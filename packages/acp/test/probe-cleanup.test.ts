@@ -4,7 +4,7 @@
  * - finally 各步抛错不产生未处理 rejection、不改写探测结论；
  * - 过期 acp-probe-* 目录的探测前清扫。
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createPlatform,
   type ExternalAgentConfig,
@@ -34,17 +34,15 @@ const onUnhandled = (reason: unknown) => {
 };
 process.on("unhandledRejection", onUnhandled);
 afterEach(async () => {
-  // 给可能的迟到 rejection 一个事件循环周期
+  // 给可能的迟到 rejection 一个事件循环周期。这里必须固定等待：
+  // unhandledRejection 没有可等待的事件/Promise 句柄，只能让出事件循环。
+  // eslint-disable-next-line no-restricted-syntax
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(unhandled.splice(0)).toEqual([]);
 });
 
 // ---- 假 ACP 子进程（内存版 ndjson 握手） ----
-type FakeBehavior =
-  | { kind: "ok" }
-  | { kind: "auth" }
-  | { kind: "hang" }
-  | { kind: "crash" };
+type FakeBehavior = { kind: "ok" } | { kind: "auth" } | { kind: "hang" } | { kind: "crash" };
 
 function encode(message: unknown): Buffer {
   return Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
@@ -139,10 +137,17 @@ function createFakePipeProcess(behavior: FakeBehavior, hooks: { onKill?: () => v
       /* 空输出 */
     })(),
     wait: () =>
-      Promise.resolve({ code: 0, signal: null, timedOut: false, killed: false } satisfies ProcessExit),
+      Promise.resolve({
+        code: 0,
+        signal: null,
+        timedOut: false,
+        killed: false,
+      } satisfies ProcessExit),
     exited: () =>
-      // 进程不退出——kill 语义由测试控制
-      new Promise<ProcessExit>(() => {}),
+      // 进程不退出——kill 语义由测试控制（executor 故意为空）
+      new Promise<ProcessExit>(() => {
+        /* 永不结算：fake 进程不退出 */
+      }),
     kill: () => {
       hooks.onKill?.();
       return Promise.resolve();
@@ -399,10 +404,7 @@ describe("probe 清理：过期目录清扫", () => {
   });
 
   it("readdir 抛错时探测照常进行", async () => {
-    const { platform, config, home } = createFakePlatform(
-      { kind: "ok" },
-      { readdirError: true },
-    );
+    const { platform, config, home } = createFakePlatform({ kind: "ok" }, { readdirError: true });
     const result = await probeAgent(platform, config, { nocturneHome: home });
     expect(result.ok).toBe(true);
   });

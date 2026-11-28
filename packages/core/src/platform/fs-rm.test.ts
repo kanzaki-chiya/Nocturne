@@ -3,9 +3,10 @@
  * 业务层依赖这两个参数覆盖 Windows 上 EBUSY/EPERM/ENOTEMPTY 竞态（probe 清理）。
  */
 import { describe, expect, it, vi } from "vitest";
+import type * as FsPromises from "node:fs/promises";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:fs/promises")>();
+  const original = await importOriginal<typeof FsPromises>();
   return {
     ...original,
     default: {
