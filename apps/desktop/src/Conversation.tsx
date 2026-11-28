@@ -13,7 +13,7 @@ import {
   type DragEvent as ReactDragEvent,
   type ReactNode,
 } from "react";
-import { marked, type Token, type Tokens } from "marked";
+import { type Token, type Tokens } from "marked";
 import { Badge, Button, Checkbox, ICON_MD, ICON_SM, Icon, IconButton } from "./ui";
 import { DraftAttachments } from "./DraftAttachments";
 import {
@@ -246,10 +246,12 @@ import { TurnRail } from "./TurnRail";
 import { goalCheckFailedItems, goalCheckUnavailableReason, isGoalUnverified } from "./goal-check";
 import {
   isClosedCodeFence,
+  lexMarkdown,
   lexMarkdownBlocks,
-  MARKED_OPTIONS,
   type MarkdownBlock,
 } from "./streaming-markdown";
+import { type MathToken } from "./marked-math";
+import { MathTex } from "./MathTex";
 import "./conversation.css";
 
 export { isClosedCodeFence, toolMeta };
@@ -855,6 +857,14 @@ function markdownNodes(
           </div>
         );
       }
+      case "math_inline": {
+        const math = token as MathToken;
+        return <MathTex key={key} tex={math.tex} display={false} source={math.raw} />;
+      }
+      case "math_block": {
+        const math = token as MathToken;
+        return <MathTex key={key} tex={math.tex} display source={math.raw} />;
+      }
       default:
         return <Fragment key={key}>{token.raw}</Fragment>;
     }
@@ -923,7 +933,7 @@ export function Markdown({
     openUrlRef.current(url);
   }, []);
   const blocks = useMemo(() => lexMarkdownBlocks(markdown, streaming), [markdown, streaming]);
-  const tokens = useMemo(() => marked.lexer(markdown, MARKED_OPTIONS), [markdown]);
+  const tokens = useMemo(() => lexMarkdown(markdown), [markdown]);
   const [refs, setRefs] = useState<Map<string, ResolvedCodeRef> | null>(null);
   useEffect(() => {
     if (session === undefined || fileLinks === undefined) {

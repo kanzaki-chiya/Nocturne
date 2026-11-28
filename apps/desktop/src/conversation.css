@@ -656,6 +656,35 @@
   font-size: var(--fs-1);
 }
 
+/* ── 数学公式（ADR-0126 §4）── */
+/* 行内公式与正文基线对齐、字号约为正文 1.05 倍；颜色继承正文，
+   加粗或链接文字内保持 KaTeX 默认字重 */
+.conversation-markdown .math-inline .katex {
+  font-size: 1.05em;
+}
+/* 块级公式居中；过长时只在公式区域内横向滚动，不撑宽对话栏或手机页面 */
+.conversation-markdown .math-display {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: var(--space-2) 0;
+  overscroll-behavior-x: contain;
+}
+.conversation-markdown .math-display .katex-display {
+  margin: 0;
+}
+/* 加载中与加载失败的源码回退只换字体与颜色，不写任何说明文字（ADR-0126 §2/§3） */
+.conversation-markdown .math-src {
+  font-family: var(--mono);
+  font-size: max(var(--fs-1), 0.92em);
+  color: var(--a-secondary);
+}
+.conversation-markdown .math-bad {
+  font-family: var(--mono);
+  font-size: max(var(--fs-1), 0.92em);
+  color: var(--a-error);
+}
+
 /* ── 工具行 ── */
 .conversation .tool {
   min-width: 0;
