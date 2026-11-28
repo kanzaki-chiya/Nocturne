@@ -1,11 +1,28 @@
-import { marked, type Token, type Tokens, type TokensList } from "marked";
+import { Marked, type Token, type Tokens, type TokensList } from "marked";
+
+import { MATH_MARKED_EXTENSIONS } from "./marked-math";
 
 /**
- * 文件引用收集与渲染共用的解析选项（两处 token 流必须一致）。
- * `breaks` 让段落内的单个换行按聊天惯例显示为换行，而不是被
- * CommonMark 软换行折叠成空格；多出的 br token 由 markdownNodes 渲染。
+ * 会话 Markdown 共享解析实例（ADR-0126 / ADR-0128 / ADR-0129）。
+ * 文件引用收集与流式分块渲染必须看到同一套 token，统一走这一个实例：
+ * - `gfm`/`breaks`：`breaks` 让段落内的单个换行按聊天惯例显示为换行，
+ *   而不是被 CommonMark 软换行折叠成空格；多出的 br token 由 markdownNodes 渲染。
+ * - 数学扩展（`MATH_MARKED_EXTENSIONS`）提供 `math_inline` / `math_block`
+ *   token（ADR-0126 §1）；未闭合定界符产出普通 text token（源码原样）。
+ * 注意：必须用实例的 `use` 注册并把 options 交给实例——`marked.lexer(src, options)`
+ * 传入裸 options 不会合并已注册扩展，lexer 会静默退回无数学识别的行为。
+ * 实例级注册不影响 `marked` 全局单例（TUI 与文档插件的原样行为不变）。
+ * `MARKED_OPTIONS` 仅作为这两处共享语义的说明导出，不再作为 lexer 参数传递。
  */
+const markdownLexer = new Marked({ gfm: true, breaks: true });
+markdownLexer.use({ extensions: MATH_MARKED_EXTENSIONS });
+
 export const MARKED_OPTIONS = { gfm: true, breaks: true } as const;
+
+/** 与会话渲染一致的 Markdown 词法分析入口（含数学扩展） */
+export function lexMarkdown(markdown: string): TokensList {
+  return markdownLexer.lexer(markdown);
+}
 
 type LinkMap = TokensList["links"];
 
@@ -115,7 +132,7 @@ function linksKeyFor(raw: string, links: LinkMap, linkEntries: readonly string[]
  * - `streaming === false`：不做流式暂缓，输出与完整历史回放完全一致的 Markdown 语义。
  */
 export function lexMarkdownBlocks(markdown: string, streaming: boolean): MarkdownBlock[] {
-  const lexed = marked.lexer(markdown, MARKED_OPTIONS);
+  const lexed = lexMarkdown(markdown);
   const links: LinkMap = lexed.links;
   const linkLabels = Object.keys(links).sort();
 
