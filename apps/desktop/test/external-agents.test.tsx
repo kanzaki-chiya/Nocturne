@@ -200,7 +200,7 @@ describe("外部 agent 设置页", () => {
     await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     // 空外部组不显示
     expect(screen.queryByRole("region", { name: /外部 Agent/ })).toBeNull();
-    const [add] = screen.getAllByRole("button", { name: "添加 agent" });
+    const [add] = screen.getAllByRole("button", { name: "添加 Agent" });
     if (add === undefined) throw new Error("外部 agent 添加入口不存在");
     fireEvent.click(add);
     await screen.findByRole("heading", { level: 1, name: /添加外部 Agent/ });
@@ -369,7 +369,7 @@ describe("外部 agent 设置页", () => {
     await f.initialize();
     render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
     await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
-    const [add] = screen.getAllByRole("button", { name: "添加 agent" });
+    const [add] = screen.getAllByRole("button", { name: "添加 Agent" });
     if (add === undefined) throw new Error("外部 agent 添加入口不存在");
     fireEvent.click(add);
     await screen.findByRole("heading", { level: 1, name: /添加外部 Agent/ });
@@ -588,6 +588,120 @@ describe("外部 agent 设置页", () => {
     // 面包屑返回列表
     fireEvent.click(screen.getByRole("button", { name: "外部 Agent" }));
     await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
+    f.close();
+  });
+
+  it("fix1：准备中副标题始终是包名与版本，不显示上一次的连接成功，无状态说明句", async () => {
+    let agents = [claudeDefault];
+    // 慢准备：prepare 挂起直到手动放行
+    let resolvePrepare: ((value: unknown) => void) | undefined;
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () =>
+          new Promise((resolve) => {
+            resolvePrepare = resolve;
+          }),
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    fireEvent.click(toggle);
+    // 准备中：开关禁用（进行态），副标题仍是包名版本，无「正在准备」说明句
+    await waitFor(() => {
+      const sw = screen.getByRole("switch", { name: "启用 Claude Code" });
+      expect(sw).toHaveProperty("disabled", true);
+    });
+    expect(screen.getByText(/@agentclientprotocol\/claude-agent-acp 0\.113\.0/)).toBeTruthy();
+    expect(screen.queryByText(/正在准备/)).toBeNull();
+    expect(screen.queryByText(/连接成功/)).toBeNull();
+    // 放行成功结果
+    agents = [claudeConfigured];
+    resolvePrepare?.({
+      ok: true,
+      durationMs: 100,
+      usedNetwork: true,
+      agent: claudeConfigured,
+      probe: prepareProbe,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    // 稳定启用态：开关可交互（不残留禁用）
+    await waitFor(() => {
+      const sw = screen.getByRole("switch", { name: "启用 Claude Code" });
+      expect(sw).toHaveProperty("disabled", false);
+    });
+    f.close();
+  });
+
+  it("fix1：未配置的受管默认行开关恒为关闭态", async () => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": { agents: [claudeDefault], warnings: [] },
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    f.close();
+  });
+
+  it("fix1：失败引导内有「重试」入口，点击重新发起一次性启用", async () => {
+    let agents = [claudeDefault];
+    let attempts = 0;
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () => {
+          attempts++;
+          if (attempts === 1)
+            return {
+              ok: false,
+              durationMs: 30,
+              usedNetwork: false,
+              stage: "discover",
+              error: { code: "cli_not_found", message: "未在本机发现 Claude Code 命令行工具" },
+            };
+          agents = [claudeConfigured];
+          return {
+            ok: true,
+            durationMs: 4200,
+            usedNetwork: true,
+            agent: claudeConfigured,
+            probe: prepareProbe,
+          };
+        },
+      }),
+    );
+    await f.initialize();
+    render(
+      <ExternalAgentsPage
+        client={f.client}
+        workspaceRoot={undefined}
+        version={0}
+        openUrl={() => undefined}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("switch", { name: "启用 Claude Code" }));
+    await screen.findByText(/未在本机发现 Claude Code 命令行工具/);
+    // 重试按钮存在且可用，点击后重新发起 prepare
+    const retry = screen.getByRole("button", { name: "重试" });
+    fireEvent.click(retry);
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(screen.queryByText(/未在本机发现/)).toBeNull();
     f.close();
   });
 

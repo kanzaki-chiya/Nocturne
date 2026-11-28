@@ -16,11 +16,13 @@
   align-items: center;
   gap: var(--space-3);
 }
-/* 详情标题前的受管图标（mockup 02 标题行的星形） */
+/* 详情标题前的受管图标（mockup 02 标题行的星形）：与标题文字同行垂直居中 */
 .external-agents-page .title-glyph {
   color: var(--a-accent);
-  margin-right: var(--space-1);
-  vertical-align: -2px;
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: var(--space-2);
+  margin-top: -2px;
 }
 /* 文字里的链接型按钮（安装引导等） */
 button.linklike {
@@ -38,8 +40,13 @@ button.linklike {
 button.linklike:hover {
   color: var(--a-accent-hover, var(--a-accent));
 }
-/* 列表行下方的准备失败引导：与行同宽、行距收紧 */
+button.linklike:disabled {
+  color: var(--a-faint);
+  cursor: default;
+  text-decoration: none;
+}
+/* 列表行下方的准备失败引导：左缘与上方列表行的名称列对齐（图标 16px + 间距 space-3） */
 .external-agents-page .sbody .desc.err {
   margin-bottom: var(--space-2);
-  padding-left: var(--space-3);
+  padding-left: calc(16px + var(--space-3));
 }

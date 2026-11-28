@@ -318,6 +318,20 @@ export function ExternalAgentsPage({
     setView({ kind: "list" });
   };
 
+  /** 重试入口：受管条目重新走一次性启用（发现→安装→握手→保存） */
+  const retryAction = (agent: ExternalAgentOverview): ReactNode => (
+    <button
+      type="button"
+      className="linklike"
+      disabled={!client || busy || preparing[agent.name] === true}
+      onClick={() => {
+        void toggleManaged(agent, true);
+      }}
+    >
+      重试
+    </button>
+  );
+
   /** 准备失败的针对性引导（ADR-0130 §3）：只在确实缺少 CLI 或要求认证时呈现入口 */
   const failureGuidance = (agent: ExternalAgentOverview, failure: PrepareFailure): ReactNode => {
     if (failure.code === "cli_not_found" && agent.managed !== undefined) {
@@ -337,7 +351,8 @@ export function ExternalAgentsPage({
                 官方安装指南
               </button>
             </>
-          )}
+          )}{" "}
+          {retryAction(agent)}
         </div>
       );
     }
@@ -345,13 +360,13 @@ export function ExternalAgentsPage({
       return (
         <div className="desc err" role="alert">
           {failure.message}
-          。请在终端运行 claude 并登录后，回到这里重试。
+          。请在终端运行 claude 并登录后，回到这里重试。 {retryAction(agent)}
         </div>
       );
     }
     return (
       <div className="desc err" role="alert">
-        {failure.message}（{stageText(failure.stage)}）
+        {failure.message}（{stageText(failure.stage)}） {retryAction(agent)}
       </div>
     );
   };
@@ -414,7 +429,7 @@ export function ExternalAgentsPage({
                 });
               }}
             >
-              添加 agent
+              添加 Agent
             </Button>
           }
         />
@@ -460,27 +475,27 @@ export function ExternalAgentsPage({
         managed.unconfigured || agent.command === ""
           ? undefined
           : [agent.command, ...agent.args].join(" ");
+      const isPreparing = preparing[agent.name] === true;
       const statusNode = conflict ? (
         <span className="st err" title={conflict}>
           <span className="dot" aria-hidden="true" />
           名称冲突
         </span>
-      ) : probe ? (
+      ) : probe !== undefined && !isPreparing ? (
         <span className={probe.ok ? "st ok" : "st err"}>
           <span className="dot" aria-hidden="true" />
-          {resultText(probe)}
+          {/* 受管行的适配器名与版本固定于副标题，状态只留成功/失败结论，不重复包名 */}
+          {probe.ok ? "连接成功" : (probe.error?.message ?? "连接失败")}
         </span>
       ) : undefined;
       return (
         <SettingsListRow
           name={managed.displayName}
           leading={<Icon name="ai" size={ICON_MD} className="glyph" />}
-          description={
-            preparing[agent.name] === true
-              ? "正在准备适配器并验证连接…"
-              : `${managed.adapterPackage} ${managed.adapterVersion}`
-          }
-          descriptionMono={preparing[agent.name] !== true}
+          // 包名与版本固定副标题位置；准备中只用开关自身的禁用进行态表示，
+          // 不替换副标题、不显示上一次的连接结果（fix1）
+          description={`${managed.adapterPackage} ${managed.adapterVersion}`}
+          descriptionMono
           disabled={!agent.enabled}
           status={statusNode}
           toggle={
