@@ -84,7 +84,7 @@ async function writeFakeClaude(): Promise<{ npmDir: string; shim: string }> {
 /** 离线 fetcher：按下载脚本的路径哈希从夹具目录取字节；校验 URL 与清单一致。 */
 function fixtureFetcher(entries = fixtureManifest.packages): typeof fetch {
   const byUrl = new Map(entries.map((entry) => [entry.url, entry]));
-  return (async (input: RequestInfo | URL) => {
+  return (async (input: Parameters<typeof fetch>[0]) => {
     const url = String(input);
     const entry = byUrl.get(url);
     if (entry === undefined) {
@@ -189,7 +189,7 @@ describe("ensureAdapterInstalled", () => {
     const entry = manifest.packages.find((item) => item.path === "node_modules/zod");
     if (entry === undefined) throw new Error("清单缺少 zod");
     // 只坏 zod 一个包：其余包仍可命中夹具
-    const tampered = (async (input: RequestInfo | URL) => {
+    const tampered = (async (input: Parameters<typeof fetch>[0]) => {
       if (String(input) === entry.url) {
         return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
       }
