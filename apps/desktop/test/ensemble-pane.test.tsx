@@ -173,7 +173,7 @@ function rowOf(container: HTMLElement, name: string): HTMLElement | undefined {
 }
 
 function lastLineOf(container: HTMLElement, name: string): string | null | undefined {
-  return rowOf(container, name)?.querySelector(".ensemble-mem-last")?.textContent;
+  return rowOf(container, name)?.querySelector(".ensemble-mem-act")?.textContent;
 }
 
 /** jsdom 不做布局：手动给出滚动尺寸，并把 scrollTop 变成可写的数据属性 */
@@ -988,7 +988,7 @@ describe("Ensemble 面板成员页", () => {
     expect(maestro?.classList.contains("coord")).toBe(true);
     expect(maestro?.querySelector(".ensemble-mem-name")?.textContent).toBe("指挥claude-opus-5.5");
     expect(maestro?.querySelector(".ensemble-mem-no")?.textContent).toBe("#3");
-    expect(maestro?.querySelector(".ensemble-mem-last")?.textContent).toBe("已分派任务");
+    expect(maestro?.querySelector(".ensemble-mem-act")?.textContent).toBe("留言板已分派任务");
     expect(maestro?.querySelector(".ensemble-dot")?.className).toBe("ensemble-dot work");
     expect(rowOf(page.container, "auth")?.querySelector(".ensemble-mem-no")?.textContent).toBe(
       "#2",
@@ -1085,7 +1085,7 @@ describe("Ensemble 面板成员页", () => {
     openMembers();
 
     expect(lastLineOf(page.container, "指挥")).toBe("等待确认：shell · pnpm test");
-    expect(lastLineOf(page.container, "auth")).toBe("读取 src/auth.ts");
+    expect(lastLineOf(page.container, "auth")).toBe("读取src/auth.ts");
     expect(lastLineOf(page.container, "schema")).toBe("找不到这个子代理的日志，可能已被删除");
     expect(lastLineOf(page.container, "ui")).toBe("ui 负责样式");
 
@@ -1102,6 +1102,80 @@ describe("Ensemble 面板成员页", () => {
     if (!(main instanceof HTMLElement)) throw new Error("缺少指挥行");
     fireEvent.click(main);
     expect(onSelectMaestro).toHaveBeenCalledTimes(1);
+  });
+
+  it("任务计数：负责 2 个完成 1 个显示「任务 1/2」，负责 0 个不显示该项；无帖号不显示帖号", () => {
+    const overview: EnsembleOverview = {
+      revision: 1,
+      checkpoints: [],
+      lines: [
+        {
+          id: "l1",
+          title: "线一",
+          owner: "maestro",
+          tasks: [
+            { id: "t1", title: "甲", status: "done", owner: "auth" },
+            { id: "t2", title: "乙", status: "work", owner: "auth" },
+            { id: "t3", title: "丙", status: "todo", owner: "maestro" },
+          ],
+        },
+      ],
+    };
+    const page = renderPane({
+      ensemble: makeEnsemble({
+        overview,
+        members: [
+          // auth：2 个任务完成 1 个；有帖号
+          makeMember("auth", { status: "working", lastPostNumber: 2 }),
+          // docs：0 个任务；无帖号 → 两项都不显示
+          makeMember("docs", { status: "working" }),
+        ],
+      }),
+    });
+    openMembers();
+
+    const auth = rowOf(page.container, "auth");
+    expect(auth?.querySelector(".ensemble-mem-tasks")?.textContent).toBe("任务 1/2");
+    expect(auth?.querySelector(".ensemble-mem-no")?.textContent).toBe("#2");
+
+    const docs = rowOf(page.container, "docs");
+    expect(docs?.querySelector(".ensemble-mem-tasks")).toBeNull();
+    expect(docs?.querySelector(".ensemble-mem-no")).toBeNull();
+    // 两项都没有时整行不渲染
+    expect(docs?.querySelector(".ensemble-mem-meta")).toBeNull();
+
+    // 指挥拥有 1 个任务（未完成）且有帖号时显示「任务 0/1」
+    page.show(
+      makeEnsemble({
+        overview,
+        maestro: {
+          model: { provider: "anthropic", model: "claude-opus-5.5" },
+          status: "working",
+          awaitingPermission: false,
+          lastPostNumber: 3,
+        },
+        members: [makeMember("auth", { status: "working" })],
+      }),
+    );
+    const maestro = page.container.querySelector(".ensemble-mem.coord");
+    expect(maestro?.querySelector(".ensemble-mem-tasks")?.textContent).toBe("任务 0/1");
+  });
+
+  it("等待确认（ask）成员卡片带警告 class，活动结束后取消", () => {
+    const page = renderPane({
+      ensemble: makeEnsemble({
+        members: [makeMember("schema", { status: "working", pendingPermissions: [PERMISSION] })],
+      }),
+    });
+    openMembers();
+    expect(rowOf(page.container, "schema")?.classList.contains("ask")).toBe(true);
+    page.show(
+      makeEnsemble({
+        status: "ended",
+        members: [makeMember("schema", { status: "working", pendingPermissions: [PERMISSION] })],
+      }),
+    );
+    expect(rowOf(page.container, "schema")?.classList.contains("ask")).toBe(false);
   });
 });
 

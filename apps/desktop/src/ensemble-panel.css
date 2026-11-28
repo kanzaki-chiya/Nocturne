@@ -140,11 +140,21 @@
   border-radius: var(--radius-1);
 }
 
-/* ── 成员行 ─────────────────────────────────────────────── */
+/* ── 成员卡片（概览软卡片改版：指挥与成员各一张，间距 --space-2）────────── */
 .ensemble-mem {
+  position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-composer);
+  background: var(--a-panel);
+}
+
+/* 有成员等待确认（ask 态）时卡片描边用警告色 */
+.ensemble-mem.ask {
+  border-color: var(--a-warning);
 }
 
 .ensemble-mem-main {
@@ -160,17 +170,22 @@
   cursor: pointer;
 }
 
+.ensemble-mem-main:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
 .ensemble-mem-col {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
+  gap: var(--space-1);
 }
 
 .ensemble-mem-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--space-1);
   min-width: 0;
 }
@@ -204,42 +219,103 @@
   box-shadow: inset 0 0 0 1px var(--a-muted);
 }
 
+.ensemble-mem-corner {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .ensemble-mem-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-2);
+  font-size: var(--fs-3);
   color: var(--a-text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .ensemble-mem-name i {
   font-style: normal;
+  font-family: var(--mono);
+  font-size: var(--fs-mono-sm);
   color: var(--a-muted);
   font-weight: 400;
   margin-left: var(--space-1);
 }
 
-.ensemble-mem-no {
-  flex: none;
-  color: var(--a-muted);
-  font-size: var(--fs-1);
-  font-variant-numeric: tabular-nums;
+/* 当前动作行：结构化动作种类为小标签（--a-raised 底），内容单行省略 */
+.ensemble-mem-act {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--a-secondary);
+  font-size: var(--fs-2);
 }
 
-.ensemble-mem-last {
-  color: var(--a-secondary);
-  font-size: var(--fs-1);
+.ensemble-mem-kind {
+  flex: none;
+  font-size: var(--fs-mono-sm);
+  color: var(--a-muted);
+  background: var(--a-raised);
+  border-radius: var(--radius-1);
+  padding: 0 var(--space-1);
+}
+
+.ensemble-mem-acttxt {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ensemble-mem.retired .ensemble-mem-name,
-.ensemble-mem.retired .ensemble-mem-last {
+/* 第三行：任务 完成/总数（等宽半粗）+ 右侧帖号；内容为空时整行不渲染 */
+.ensemble-mem-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--fs-1);
   color: var(--a-muted);
+  margin-top: var(--space-1);
+}
+
+.ensemble-mem-tasks b {
+  font-family: var(--mono);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-mono-sm);
+  color: var(--a-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ensemble-mem-no {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--mono);
+  color: var(--a-faint);
+  font-size: var(--fs-mono-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 已移除成员整卡降为 muted 色 */
+.ensemble-mem.retired .ensemble-mem-name,
+.ensemble-mem.retired .ensemble-mem-name i,
+.ensemble-mem.retired .ensemble-mem-act,
+.ensemble-mem.retired .ensemble-mem-acttxt,
+.ensemble-mem.retired .ensemble-mem-tasks b {
+  color: var(--a-muted);
+}
+
+/* 指挥卡片：强调浅底与略深的描边 */
+.ensemble-mem.coord {
+  /* stylelint-disable-next-line function-disallowed-list -- 指挥卡片用 55% 强调浅底混入面板底 */
+  background: color-mix(in srgb, var(--a-accent-subtle) 55%, var(--a-panel));
+  /* stylelint-disable-next-line function-disallowed-list -- 指挥卡片描边用 22% 强调色混入边框 */
+  border-color: color-mix(in srgb, var(--a-accent) 22%, var(--a-border));
 }
 
 .ensemble-grp {
@@ -262,13 +338,14 @@
   cursor: pointer;
 }
 
+/* 更多按钮在卡片右上角，悬停或聚焦时显示（触屏常显，见文件末尾 .phone 覆盖） */
 .ensemble-mem-menu {
   opacity: 0;
-  align-self: center;
   flex: none;
 }
 
 .ensemble-mem:hover .ensemble-mem-menu,
+.ensemble-mem:focus-within .ensemble-mem-menu,
 .ensemble-mem-menu[aria-expanded="true"] {
   opacity: 1;
 }
@@ -302,6 +379,17 @@
 .ensemble-av.xs {
   width: 16px;
   height: 16px;
+}
+
+.ensemble-av.lg {
+  width: 32px;
+  height: 32px;
+  font-size: var(--fs-3);
+}
+
+.ensemble-av.lg .ui-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .ensemble-av .ui-icon {

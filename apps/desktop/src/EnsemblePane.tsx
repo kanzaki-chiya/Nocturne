@@ -37,7 +37,7 @@ import {
   formatEnsembleTime,
   groupEnsembleMembers,
   shortModelName,
-  ensembleActivitySummary,
+  ensembleActivityParts,
   ensembleAuthorColor,
   ensembleAuthorLabel,
   ensembleMaestroDot,
@@ -367,7 +367,6 @@ export function EnsemblePane({
 
   const groups = groupEnsembleMembers(ensemble.members);
   const maestroModel = shortModelName(ensemble.maestro.model);
-  const maestroSummary = ensembleActivitySummary(ensemble.maestro.activity);
 
   // ── 概览（ADR-0131 §6）：初始展开规则与用户手动折叠状态分离 ──
   const overview = ensemble.overview;
@@ -405,15 +404,40 @@ export function EnsemblePane({
     };
   };
 
+  /** 概览任务按负责人计数（含 maestro）；一个任务只属一条线，allTasks 不会重复 */
+  const taskCountOf = (owner: string): { done: number; total: number } => {
+    let done = 0;
+    let total = 0;
+    for (const task of allTasks) {
+      if (task.owner !== owner) continue;
+      total += 1;
+      if (task.status === "done") done += 1;
+    }
+    return { done, total };
+  };
+
+  /** 活动行：有结构化动作种类（工具/留言板）时前导小标签，取不到种类时保持整段摘要文本 */
+  const activityRow = (activity: Parameters<typeof ensembleActivityParts>[0]) => {
+    const { tag, text } = ensembleActivityParts(activity);
+    if (tag === undefined && text === "") return null;
+    return (
+      <span className="ensemble-mem-act">
+        {tag !== undefined && <span className="ensemble-mem-kind">{tag}</span>}
+        <span className="ensemble-mem-acttxt">{text === "" && tag !== undefined ? tag : text}</span>
+      </span>
+    );
+  };
+
   const memberRow = (member: EnsembleMemberView) => {
-    const summary = ensembleActivitySummary(member.activity);
     const retired = member.status === "removed";
     const removable = active && !retired;
     const color = ensembleAuthorColor(ensemble.members, member.name, "member");
+    const dot = ensembleMemberDot(member, ensemble.status);
+    const tasks = taskCountOf(member.name);
     return (
       <div
         key={member.name}
-        className={retired ? "ensemble-mem retired" : "ensemble-mem"}
+        className={`ensemble-mem${retired ? " retired" : ""}${dot === "ask" ? " ask" : ""}`}
         onContextMenu={(event) => {
           if (!removable) return;
           event.preventDefault();
@@ -428,43 +452,49 @@ export function EnsemblePane({
             onOpenMember(member);
           }}
         >
-          <EnsembleAvatar kind="member" color={color} size="sm" />
+          <EnsembleAvatar kind="member" color={color} size="lg" />
           <span className="ensemble-mem-col">
             <span className="ensemble-mem-top">
-              <span
-                className={`ensemble-dot ${ensembleMemberDot(member, ensemble.status)}`}
-                aria-hidden="true"
-              />
               <span className="ensemble-mem-name">
                 {member.name}
                 <i>{ensembleMemberMetaLabel(member)}</i>
               </span>
-              {member.lastPostNumber !== undefined ? (
-                <span className="ensemble-mem-no">{`#${member.lastPostNumber}`}</span>
-              ) : (
-                <span className="ensemble-mem-no" />
-              )}
             </span>
-            {summary !== "" && <span className="ensemble-mem-last">{summary}</span>}
+            {activityRow(member.activity)}
+            {(tasks.total > 0 || member.lastPostNumber !== undefined) && (
+              <span className="ensemble-mem-meta">
+                {tasks.total > 0 && (
+                  <span className="ensemble-mem-tasks">
+                    任务 <b>{`${tasks.done}/${tasks.total}`}</b>
+                  </span>
+                )}
+                {member.lastPostNumber !== undefined && (
+                  <span className="ensemble-mem-no">{`#${member.lastPostNumber}`}</span>
+                )}
+              </span>
+            )}
           </span>
         </button>
-        {removable && (
-          <button
-            type="button"
-            className="ensemble-ib ensemble-mem-menu"
-            aria-label="更多操作"
-            aria-expanded={
-              menu !== null && menu.kind === "member" && menu.member.name === member.name
-            }
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionError(null);
-              setMenu({ kind: "member", anchor: event.currentTarget, member });
-            }}
-          >
-            <Icon name="more_1" size={ICON_MD} />
-          </button>
-        )}
+        <span className="ensemble-mem-corner">
+          <span className={`ensemble-dot ${dot}`} aria-hidden="true" />
+          {removable && (
+            <button
+              type="button"
+              className="ensemble-ib ensemble-mem-menu"
+              aria-label="更多操作"
+              aria-expanded={
+                menu !== null && menu.kind === "member" && menu.member.name === member.name
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                setActionError(null);
+                setMenu({ kind: "member", anchor: event.currentTarget, member });
+              }}
+            >
+              <Icon name="more_1" size={ICON_MD} />
+            </button>
+          )}
+        </span>
       </div>
     );
   };
@@ -1117,37 +1147,48 @@ export function EnsemblePane({
       )}
       {tab === "members" && (
         <div className="ensemble-mems">
-          <div className="ensemble-mem coord">
-            <button
-              type="button"
-              className="ensemble-mem-main"
-              onClick={() => {
-                onSelectMaestro?.();
-              }}
-            >
-              <EnsembleAvatar kind="maestro" size="sm" />
-              <span className="ensemble-mem-col">
-                <span className="ensemble-mem-top">
-                  <span
-                    className={`ensemble-dot ${ensembleMaestroDot(ensemble)}`}
-                    aria-hidden="true"
-                  />
-                  <span className="ensemble-mem-name">
-                    指挥
-                    {maestroModel !== "" ? <i>{maestroModel}</i> : null}
+          {(() => {
+            const maestroDot = ensembleMaestroDot(ensemble);
+            const maestroTasks = taskCountOf("maestro");
+            const maestro = ensemble.maestro;
+            return (
+              <div className={`ensemble-mem coord${maestroDot === "ask" ? " ask" : ""}`}>
+                <button
+                  type="button"
+                  className="ensemble-mem-main"
+                  onClick={() => {
+                    onSelectMaestro?.();
+                  }}
+                >
+                  <EnsembleAvatar kind="maestro" size="lg" />
+                  <span className="ensemble-mem-col">
+                    <span className="ensemble-mem-top">
+                      <span className="ensemble-mem-name">
+                        指挥
+                        {maestroModel !== "" ? <i>{maestroModel}</i> : null}
+                      </span>
+                    </span>
+                    {activityRow(maestro.activity)}
+                    {(maestroTasks.total > 0 || maestro.lastPostNumber !== undefined) && (
+                      <span className="ensemble-mem-meta">
+                        {maestroTasks.total > 0 && (
+                          <span className="ensemble-mem-tasks">
+                            任务 <b>{`${maestroTasks.done}/${maestroTasks.total}`}</b>
+                          </span>
+                        )}
+                        {maestro.lastPostNumber !== undefined && (
+                          <span className="ensemble-mem-no">{`#${maestro.lastPostNumber}`}</span>
+                        )}
+                      </span>
+                    )}
                   </span>
-                  {ensemble.maestro.lastPostNumber !== undefined ? (
-                    <span className="ensemble-mem-no">{`#${ensemble.maestro.lastPostNumber}`}</span>
-                  ) : (
-                    <span className="ensemble-mem-no" />
-                  )}
+                </button>
+                <span className="ensemble-mem-corner">
+                  <span className={`ensemble-dot ${maestroDot}`} aria-hidden="true" />
                 </span>
-                {maestroSummary !== "" && (
-                  <span className="ensemble-mem-last">{maestroSummary}</span>
-                )}
-              </span>
-            </button>
-          </div>
+              </div>
+            );
+          })()}
           {groups.working.length > 0 && (
             <>
               <div className="ensemble-grp">工作中</div>

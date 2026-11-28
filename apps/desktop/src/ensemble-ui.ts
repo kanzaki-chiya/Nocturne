@@ -143,29 +143,47 @@ export function ensemblePausedErrorText(code: string, message: string): string {
 }
 
 /**
+ * 将结构化 `EnsembleActivity` 拆成「动作种类标签 + 内容」：
+ * 只有结构化的工具调用与留言板动作有种类标签（`ensembleActivityTag`），
+ * 等待确认、暂停与移除没有可拆的种类，`tag` 为 undefined，内容即整段摘要。
+ */
+export function ensembleActivityParts(activity: EnsembleActivity | undefined): {
+  tag: string | undefined;
+  text: string;
+} {
+  if (activity === undefined) return { tag: undefined, text: "" };
+  switch (activity.kind) {
+    case "tool":
+      return { tag: toolMeta(activity.tool).label, text: activity.detail ?? "" };
+    case "permission":
+      return {
+        tag: undefined,
+        text:
+          activity.target !== undefined && activity.target !== ""
+            ? `等待确认：${activity.target}`
+            : "等待确认",
+      };
+    case "paused":
+      return { tag: undefined, text: ensemblePausedErrorText(activity.code, activity.message) };
+    case "post":
+      return { tag: "留言板", text: activity.line };
+    case "charter":
+      return { tag: undefined, text: activity.line };
+    case "removed":
+      return {
+        tag: undefined,
+        text: activity.reason !== undefined ? firstEnsembleLine(activity.reason) : "",
+      };
+  }
+}
+
+/**
  * 将结构化 `EnsembleActivity` 组装成成员页第二行文字；没有可显示内容（如无原因移除）时返回 `""`。
  */
 export function ensembleActivitySummary(activity: EnsembleActivity | undefined): string {
-  if (activity === undefined) return "";
-  switch (activity.kind) {
-    case "tool": {
-      const label = toolMeta(activity.tool).label;
-      return activity.detail !== undefined && activity.detail !== ""
-        ? `${label} ${activity.detail}`
-        : label;
-    }
-    case "permission":
-      return activity.target !== undefined && activity.target !== ""
-        ? `等待确认：${activity.target}`
-        : "等待确认";
-    case "paused":
-      return ensemblePausedErrorText(activity.code, activity.message);
-    case "post":
-    case "charter":
-      return activity.line;
-    case "removed":
-      return activity.reason !== undefined ? firstEnsembleLine(activity.reason) : "";
-  }
+  const { tag, text } = ensembleActivityParts(activity);
+  if (tag === undefined) return text;
+  return text === "" ? tag : `${tag} ${text}`;
 }
 
 /** Ensemble 标签与对话入口行的状态圆点 */

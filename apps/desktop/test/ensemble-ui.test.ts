@@ -21,6 +21,7 @@ import {
   shortModelName,
   splitEnsembleMentions,
   splitHighlight,
+  ensembleActivityParts,
   ensembleActivitySummary,
   ensembleAuthorColor,
   ensembleAuthorLabel,
@@ -196,12 +197,36 @@ describe("EnsembleActivity 活动摘要组词", () => {
     ).toBe("找不到这个子代理的日志，可能已被删除");
     expect(
       ensembleActivitySummary({ kind: "post", number: 11, line: "已改：数量为 0 时返回 400" }),
-    ).toBe("已改：数量为 0 时返回 400");
+    ).toBe("留言板 已改：数量为 0 时返回 400");
     expect(ensembleActivitySummary({ kind: "charter", line: "src/routes/users.ts" })).toBe(
       "src/routes/users.ts",
     );
     expect(ensembleActivitySummary({ kind: "removed", reason: "并回后移除" })).toBe("并回后移除");
     expect(ensembleActivitySummary({ kind: "removed" })).toBe("");
+  });
+
+  it("ensembleActivityParts：工具与留言板动作拆出结构化种类标签，其余保持整段摘要", () => {
+    expect(ensembleActivityParts({ kind: "tool", tool: "shell", detail: "pnpm test" })).toEqual({
+      tag: "命令",
+      text: "pnpm test",
+    });
+    expect(ensembleActivityParts({ kind: "tool", tool: "read" })).toEqual({
+      tag: "读取",
+      text: "",
+    });
+    expect(ensembleActivityParts({ kind: "post", number: 11, line: "汇报首行" })).toEqual({
+      tag: "留言板",
+      text: "汇报首行",
+    });
+    expect(ensembleActivityParts({ kind: "permission", target: "pnpm test" })).toEqual({
+      tag: undefined,
+      text: "等待确认：pnpm test",
+    });
+    expect(ensembleActivityParts({ kind: "charter", line: "src/a.ts" })).toEqual({
+      tag: undefined,
+      text: "src/a.ts",
+    });
+    expect(ensembleActivityParts(undefined)).toEqual({ tag: undefined, text: "" });
   });
 });
 
