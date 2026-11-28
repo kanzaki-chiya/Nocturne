@@ -22,7 +22,6 @@
   display: inline-flex;
   vertical-align: middle;
   margin-right: var(--space-2);
-  margin-top: -2px;
 }
 /* 文字里的链接型按钮（安装引导等） */
 button.linklike {
@@ -45,8 +44,11 @@ button.linklike:disabled {
   cursor: default;
   text-decoration: none;
 }
-/* 列表行下方的准备失败引导：左缘与上方列表行的名称列对齐（图标 16px + 间距 space-3） */
+/* 准备失败引导的左缘对齐到列表行名称列（图标宽 --icon-md + 图标与文字间距 --space-3） */
+.external-agents-page {
+  --extagent-guidance-indent: calc(var(--icon-md) + var(--space-3));
+}
 .external-agents-page .sbody .desc.err {
   margin-bottom: var(--space-2);
-  padding-left: calc(16px + var(--space-3));
+  padding-left: var(--extagent-guidance-indent);
 }
