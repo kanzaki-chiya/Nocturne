@@ -248,6 +248,8 @@ interface ExternalAgentConfig {
   configOptions?: Record<string, string>; // ACP configId → value，不透明字符串
   description?: string;
   enabled: boolean;
+  /** 受管适配器标记（ADR-0130）：一次性启用流程写入；手写同名条目不带此字段视为自定义 */
+  managedAdapter?: { recipe: string; adapterVersion: string };
 }
 ```
 

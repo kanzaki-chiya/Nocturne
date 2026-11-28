@@ -233,9 +233,12 @@ Probe 返回 `ok/durationMs/tools`，可带 `serverInfo`、`error: { code, messa
 | `agents.deleteExternalAgent` | `{ name }` → `null` |
 | `agents.setExternalAgentEnabled` | `{ name, enabled }` → `null` |
 | `agents.probeExternalAgent` | `{ name }` 或 `{ config: ExternalAgentConfig }` → `ExternalAgentProbeResult` |
+| `agents.prepareExternalAgent` | `{ name }` → `ExternalAgentPrepareResult`；受管配方一次性启用（[ADR-0130](../decisions/ADR-0130-external-agents-settings.md)），仅本机 |
 | `session.describeExternalAgents` | `{ sessionId }` → `ExternalAgentsDescription`；会话当前的外部 agent 快照 |
 
-描述结果为 `{ agents, warnings: string[] }`；条目含 `name/command/args/env?/mode?/configOptions?/description?/enabled/origin/editable/path?`。`origin` 为 `app` 或 `user`；只有 `external-agents.json` 的 app 条目可编辑，`config.json` 条目只读。创建名称跨来源不区分大小写唯一，冲突返回 `-32005`、`data.field: "name"`。项目配置的外部 agent 始终忽略；配置详情见 [config.md](../architecture/config.md#外部-agent-配置)。
+描述结果为 `{ agents, warnings: string[] }`；条目含 `name/command/args/env?/mode?/configOptions?/description?/enabled/origin/editable/path?`，另带可选 `managed: { displayName, adapterPackage, adapterVersion, adapterEntry, installUrl, unconfigured? }`（受管配方元数据，ADR-0130）。`origin` 为 `app` 或 `user`；只有 `external-agents.json` 的 app 条目可编辑，`config.json` 条目只读。创建名称跨来源不区分大小写唯一，冲突返回 `-32005`、`data.field: "name"`。项目配置的外部 agent 始终忽略；配置详情见 [config.md](../architecture/config.md#外部-agent-配置)。
+
+`agents.prepareExternalAgent` 的结果为 `{ ok, agent?, usedNetwork, probe?, stage?, error? }`：`ok` 且握手成功时 `agent` 为已保存条目；失败时 `stage` 为 `discover`（未发现本机 CLI）/ `install`（下载或校验失败）/ `handshake`（ACP 握手失败，含认证）/ `save`（写配置失败），`error.code` 细分（`cli_not_found`、`cli_unusable`、`adapter_install_failed` 或握手错误码）。同名并发调用由 Runtime 合并为一次；握手失败不写入配置。该方法是本地管理操作，不在远程白名单内（与其他 `agents.*` 一致）。
 
 探测结果包含 `ok/durationMs/configOptions`，可带 `agentInfo: { name, version, title? }`、`authMethods: { id, name, description? }[]` 和 `error: { code, message }`。`configOptions` 每项含 `id/name/description?/category?/currentValue/options: { value, name, description?, group? }[]`；对方按分组返回的选项会展平，`group` 为分组名，`description` 原样转交。探测只解析命令并执行 ACP initialize/session-new，从不发送 prompt；草稿探测不写配置、不消耗对方模型额度。
 
