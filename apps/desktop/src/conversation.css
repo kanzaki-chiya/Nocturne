@@ -657,10 +657,10 @@
 }
 
 /* ── 数学公式（ADR-0126 §4）── */
-/* 行内公式与正文基线对齐、字号约为正文 1.05 倍；颜色继承正文，
-   加粗或链接文字内保持 KaTeX 默认字重 */
+/* 行内公式与正文基线对齐、字号约为正文 1.05 倍（沿用行内代码的缩放模式，
+   随外层正文缩放且不小于 --fs-1）；颜色继承正文，加粗或链接文字内保持 KaTeX 默认字重 */
 .conversation-markdown .math-inline .katex {
-  font-size: 1.05em;
+  font-size: max(var(--fs-1), 1.05em);
 }
 /* 块级公式居中；过长时只在公式区域内横向滚动，不撑宽对话栏或手机页面 */
 .conversation-markdown .math-display {
