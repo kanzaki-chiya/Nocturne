@@ -9,7 +9,7 @@ import {
   type ProjectSubagentOverview,
   type SubagentProfileConfig,
 } from "@nocturne/core/protocol";
-import { ExternalAgentsPage } from "../src/ExternalAgentsPage";
+import { SubagentProfilesPage } from "../src/SubagentProfilesPage";
 import { fakeServer, RpcFail, withInit } from "./fake-server";
 
 afterEach(cleanup);
@@ -93,7 +93,7 @@ const effortOptionLabels = () => {
 it("default 不能删除停用；新增档位、详情即时保存、预览和更多菜单删除回列表", async () => {
   const { server, patches, getItems } = profileServer([]);
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
 
   // 列表页 default 行显示默认且无开关
@@ -187,7 +187,7 @@ it("档位详情：模型/思考档位/工具集上限/默认超时每改各 upd
   };
   const { server, patches } = profileServer([settingItem("subagents.profiles.quick", quick)]);
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
   fireEvent.click(screen.getByRole("button", { name: /quick/ }));
   await screen.findByRole("heading", { level: 1, name: /quick/ });
@@ -289,7 +289,7 @@ it("列表行 switch 切换不进入详情；保存失败显示错误并恢复�
     }),
   );
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
 
   // 列表行内 switch 不跳转
@@ -314,7 +314,7 @@ it("删除档位用应用内确认框：默认焦点在取消，取消和 Esc �
   const quick: SubagentProfileConfig = { description: "查找", tools: "explore", enabled: true };
   const { server, patches } = profileServer([settingItem("subagents.profiles.quick", quick)]);
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
   fireEvent.click(screen.getByRole("button", { name: /quick/ }));
   await screen.findByRole("heading", { level: 1, name: /quick/ });
@@ -358,7 +358,7 @@ it.each(["project", "user"] as const)(
     };
     const { server } = profileServer([item]);
     await server.initialize();
-    render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+    render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
     await screen.findByRole("heading", { level: 1, name: "子代理" });
     expect(
       (screen.getByRole("switch", { name: "启用 locked" }) as HTMLButtonElement).disabled,
@@ -376,7 +376,7 @@ it.each(["project", "user"] as const)(
 it("思考档位选项跟随所选模型：跟随当前模型列全部档位，选定模型只列它支持的，换模型清空已选强度", async () => {
   const { server } = profileServer([]);
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
   fireEvent.click(screen.getByRole("button", { name: "添加档位" }));
   expect(effortOptionLabels()).toEqual(["跟随会话", ...REASONING_EFFORT_ORDER]);
@@ -414,7 +414,7 @@ it("default 档位的模型写 modelRoles.task；预览与 Core 生成函数逐�
     [agent],
   );
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
   fireEvent.click(screen.getByRole("button", { name: /default/ }));
   await screen.findByRole("heading", { level: 1, name: /default/ });
@@ -510,14 +510,16 @@ it("插件子代理按已启用插件分组，行内改模型即时写入，详�
     [pptxPlugin, pdfPlugin, disabledPlugin],
   );
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot={undefined} version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot={undefined} version={0} />);
   await screen.findByRole("heading", { level: 1, name: "子代理" });
 
-  // 1. 仅已启用插件出现，分组顺序位于「内置档位」与「外部 Agent」之间，标题与计数正确
+  // 1. 仅已启用插件出现，分组顺序在内置档位之后，标题与计数正确；
+  // ADR-0130：外部 Agent 已拆到独立设置页，本页不再出现该分组
   const regions = await screen.findAllByRole("region");
   const regionLabels = regions.map((r) => r.getAttribute("aria-label"));
-  expect(regionLabels).toEqual(["内置档位 · 1", "演示文档 · 1", "PDF · 1", "外部 Agent · 1"]);
+  expect(regionLabels).toEqual(["内置档位 · 1", "演示文档 · 1", "PDF · 1"]);
   expect(screen.queryByRole("region", { name: /^Word 文档/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: /^外部 Agent/ })).toBeNull();
 
   // 2. 行上无前缀子代理名、「2 个工具」、无启用开关、模型下拉首项「跟随默认」
   const pptxRegion = screen.getByRole("region", { name: "演示文档 · 1" });
@@ -627,7 +629,7 @@ it("项目子代理分组排在内置档位与插件之间，展示只读详情�
   // 无项目子代理时不显示「项目」分组
   const empty = profileServer([], [], [pptxPlugin], { agents: [], warnings: [] });
   await empty.server.initialize();
-  render(<ExternalAgentsPage client={empty.server.client} workspaceRoot="/work" version={0} />);
+  render(<SubagentProfilesPage client={empty.server.client} workspaceRoot="/work" version={0} />);
   await screen.findByRole("region", { name: "演示文档 · 1" });
   expect(screen.queryByRole("region", { name: /^项目/ })).toBeNull();
   empty.server.close();
@@ -639,7 +641,7 @@ it("项目子代理分组排在内置档位与插件之间，展示只读详情�
     warnings: projectWarnings,
   });
   await server.initialize();
-  render(<ExternalAgentsPage client={server.client} workspaceRoot="/work" version={0} />);
+  render(<SubagentProfilesPage client={server.client} workspaceRoot="/work" version={0} />);
   await screen.findByRole("region", { name: "项目 · 2" });
 
   const regionLabels = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));

@@ -10,6 +10,7 @@ const SECTIONS: SettingsSection[] = [
   "git",
   "worktrees",
   "agents",
+  "externalAgents",
   "memory",
   "skills",
   "mcp",

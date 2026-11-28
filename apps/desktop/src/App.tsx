@@ -97,6 +97,7 @@ import { SessionGrants, useSessionGrants } from "./SessionGrants";
 import { desktopWarningText } from "./open-warnings";
 import { ModelRecoveryCard } from "./ModelRecoveryCard";
 import { ExternalAgentsPage } from "./ExternalAgentsPage";
+import { SubagentProfilesPage } from "./SubagentProfilesPage";
 import { MemoryPage } from "./MemoryPage";
 import { SkillsPage } from "./SkillsPage";
 import { SettingsPage, downloadSettings, type DownloadsHost } from "./SettingsPage";
@@ -2610,12 +2611,23 @@ export function App({ host }: { host: DesktopHost }) {
                     </PaneErrorBoundary>
                   ) : settingsPage === "agents" ? (
                     <PaneErrorBoundary key="agents">
+                      <SubagentProfilesPage
+                        client={pageClient}
+                        workspaceRoot={
+                          active?.view.meta?.workspaceRoot ?? effectiveWorkspace ?? undefined
+                        }
+                        version={settingsVersion}
+                      />
+                    </PaneErrorBoundary>
+                  ) : settingsPage === "externalAgents" ? (
+                    <PaneErrorBoundary key="externalAgents">
                       <ExternalAgentsPage
                         client={pageClient}
                         workspaceRoot={
                           active?.view.meta?.workspaceRoot ?? effectiveWorkspace ?? undefined
                         }
                         version={settingsVersion}
+                        openUrl={(url) => void host.openUrl(url)}
                       />
                     </PaneErrorBoundary>
                   ) : settingsPage === "browser" ? (

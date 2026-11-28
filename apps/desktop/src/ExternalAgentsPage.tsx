@@ -1,29 +1,31 @@
+/**
+ * 外部 Agent 设置页（ADR-0130）：
+ * 外部连接列表、编辑器、启停、连接测试、最近测试及宿主实际声明的会话配置项。
+ * 受管配方（Claude Code）的唯一必需操作是列表行的开关：发现本机 CLI、
+ * 准备受管适配器、真实 ACP 握手成功后自动保存启用状态（ADR-0130 §3）。
+ */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
 import { EXTERNAL_AGENT_PRESETS } from "@nocturne/core/protocol";
 import type {
   ExternalAgentConfig,
   ExternalAgentOverview,
+  ExternalAgentPrepareResult,
   ExternalAgentProbeResult,
-  PluginAgentOverview,
-  PluginOverview,
-  ProjectSubagentOverview,
   SkillOverview,
-  SubagentProfileConfig,
 } from "@nocturne/core/protocol";
 import { Dropdown } from "./Dropdown";
 import { Menu, MenuItem } from "./Menu";
-import { PluginIcon } from "./PluginsPage";
 import { ConfirmDialog } from "./ProvidersPage";
 import { externalAgentSlashConflict } from "./commands";
-import { profilesFromSettings, SubagentProfileEditor } from "./SubagentProfileEditor";
-import type { ModelInfo, SettingItem, SettingsPatch } from "./rpc-types";
+import { formatTime, probeCache, type ProbeRecord } from "./external-agent-probe";
 import {
   Badge,
   Button,
   Field,
   FormFooter,
   ICON_MD,
+  ICON_SM,
   Icon,
   IconButton,
   PageHeader,
@@ -32,33 +34,19 @@ import {
   SettingsRow,
   Switch,
 } from "./ui";
-import "./subagent-profiles.css";
 import "./pages.css";
 import "./mcp.css";
 import "./external-agents.css";
 
-interface ProbeRecord {
-  result: ExternalAgentProbeResult;
-  at: string;
-}
-
-// 测试结果只在本次应用运行内保留（不持久化，同 ADR-0047 第 4 节）；放在模块级，
-// 切换设置页、保存表单后不丢失
-const probeCache = new Map<string, ProbeRecord>();
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export { EXTERNAL_AGENT_PRESETS };
-
-function formatTime(date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
 
 const resultText = (result: ExternalAgentProbeResult | undefined): ReactNode =>
   !result ? (
     "未测试"
   ) : result.ok ? (
     <>
-      已连接
+      连接成功
       {result.agentInfo && (
         <span className="muted-value">
           {result.agentInfo.name} {result.agentInfo.version}
@@ -66,7 +54,7 @@ const resultText = (result: ExternalAgentProbeResult | undefined): ReactNode =>
       )}
     </>
   ) : (
-    (result.error?.message ?? "测试失败")
+    (result.error?.message ?? "连接失败")
   );
 
 // 探测只用启动参数（不发 configOptions），保存时据此判断测试结果是否仍然有效
@@ -83,6 +71,7 @@ function configOf(agent: ExternalAgentOverview): ExternalAgentConfig {
     ...(agent.mode ? { mode: agent.mode } : {}),
     ...(agent.description ? { description: agent.description } : {}),
     ...(agent.configOptions ? { configOptions: agent.configOptions } : {}),
+    ...(agent.managedAdapter ? { managedAdapter: agent.managedAdapter } : {}),
   };
 }
 
@@ -100,64 +89,39 @@ function stringMap(text: string, label: string): Record<string, string> {
 
 function readonlyReasonOf(agent: ExternalAgentOverview): string | undefined {
   if (agent.editable) return undefined;
+  if (agent.managed?.unconfigured) return undefined;
   const sourcePath =
     agent.path ?? (agent.origin === "app" ? "external-agents.json" : "config.json");
   return `来自 ${sourcePath}，请修改该文件`;
 }
 
-function profilePatch(name: string, value: SubagentProfileConfig | null): SettingsPatch {
-  const patch: SettingsPatch = {};
-  patch[`subagents.profiles.${name}`] = value;
-  return patch;
-}
-
-function pluginModelPatch(id: string, value: string | null): SettingsPatch {
-  const patch: SettingsPatch = {};
-  patch[`subagents.pluginModels.${id}`] = value;
-  return patch;
-}
-
-function modelIdOf(modelRef: string, models: readonly ModelInfo[]): string {
-  const found = models.find((m) => `${m.ref.provider}/${m.ref.model}` === modelRef);
-  if (found !== undefined) return found.ref.model;
-  const slash = modelRef.indexOf("/");
-  return slash >= 0 ? modelRef.slice(slash + 1) : modelRef;
-}
-
-function pluginGroupRank(plugin: PluginOverview): number {
-  if (plugin.host === "nocturne" && plugin.marketplace === "builtin") return 0;
-  if (plugin.host === "nocturne") return 1;
-  if (plugin.host === "codex") return 2;
-  return 3;
-}
-
-type SubagentView =
+type AgentView =
   | { kind: "list" }
-  | { kind: "profile"; name: string }
-  | { kind: "newProfile" }
-  | { kind: "projectAgent"; id: string }
-  | { kind: "pluginAgent"; id: string }
   | { kind: "agent"; name: string }
   | { kind: "agentForm"; config: ExternalAgentConfig; replace: boolean };
+
+/** 一次失败的启用准备（按 agent 名记住，供原处重试与针对性引导） */
+interface PrepareFailure {
+  stage: NonNullable<ExternalAgentPrepareResult["stage"]>;
+  code: string;
+  message: string;
+}
 
 export function ExternalAgentsPage({
   client,
   workspaceRoot,
   version,
+  openUrl,
 }: {
   client: RpcClient | undefined;
   workspaceRoot: string | undefined;
   version: number;
+  openUrl?: ((url: string) => void) | undefined;
 }) {
   const [agents, setAgents] = useState<ExternalAgentOverview[]>([]);
-  const [projectAgents, setProjectAgents] = useState<ProjectSubagentOverview[]>([]);
-  const [projectWarnings, setProjectWarnings] = useState<string[]>([]);
-  const [plugins, setPlugins] = useState<PluginOverview[]>([]);
-  const [items, setItems] = useState<SettingItem[]>([]);
-  const [models, setModels] = useState<ModelInfo[]>([]);
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [view, setView] = useState<SubagentView>({ kind: "list" });
+  const [view, setView] = useState<AgentView>({ kind: "list" });
   const [results, setResultsState] = useState<Record<string, ProbeRecord>>(() =>
     Object.fromEntries(probeCache),
   );
@@ -179,6 +143,9 @@ export function ExternalAgentsPage({
   const [menuOpen, setMenuOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
+  // 每个受管 agent 的准备状态：进行中（禁用开关）或最近一次失败（引导重试）
+  const [preparing, setPreparing] = useState<Record<string, boolean>>({});
+  const [failures, setFailures] = useState<Record<string, PrepareFailure>>({});
 
   useEffect(() => {
     if (!toast) return;
@@ -204,26 +171,6 @@ export function ExternalAgentsPage({
         client.runtime.describeSkills({ workspaceRoot }).then((data) => {
           if (accept()) setSkills(data.skills);
         }),
-        client.runtime.describeSettings({ workspaceRoot }).then((data) => {
-          if (accept()) setItems(data);
-        }),
-        client.runtime.listModels({ workspaceRoot }).then((data) => {
-          if (accept()) setModels(data);
-        }),
-        client.runtime
-          .describePlugins()
-          .catch(() => undefined)
-          .then((data) => {
-            if (accept() && data !== undefined) setPlugins(data.plugins);
-          }),
-        client.runtime
-          .describeProjectSubagents({ workspaceRoot })
-          .catch(() => undefined)
-          .then((data) => {
-            if (!accept() || data === undefined) return;
-            setProjectAgents(data.agents);
-            setProjectWarnings(data.warnings);
-          }),
       ]);
     } catch (e) {
       if (accept()) setError(message(e));
@@ -237,25 +184,9 @@ export function ExternalAgentsPage({
     };
   }, [refresh, version]);
 
-  const profiles = profilesFromSettings(items);
-  const defaultModel = items.find((item) => item.key === "modelRoles.task")?.effective;
-
   const currentAgent =
     view.kind === "agent" ? agents.find((agent) => agent.name === view.name) : undefined;
   const recentAgentProbe = currentAgent ? results[currentAgent.name] : undefined;
-
-  const currentProfileConfig: SubagentProfileConfig | undefined =
-    view.kind === "newProfile"
-      ? { description: "", enabled: true }
-      : view.kind === "profile"
-        ? view.name === "default"
-          ? {
-              description: "",
-              enabled: true,
-              ...(defaultModel ? { model: defaultModel } : {}),
-            }
-          : profiles.find((profile) => profile.name === view.name)?.config
-        : undefined;
 
   const changed = async (text: string) => {
     // RPC 在响应之前发 providersChanged；单后台下 App 只刷新本会话的数据版本。
@@ -293,135 +224,72 @@ export function ExternalAgentsPage({
     }
   };
 
-  const saveProfile = async (patch: SettingsPatch) => {
-    if (!client) return;
-    await client.runtime.updateSettings(patch, { workspaceRoot });
-    const profileEntry = Object.entries(patch).find(([key]) =>
-      key.startsWith("subagents.profiles."),
-    );
-    const profileKey = profileEntry?.[0];
-    const savedName =
-      profileKey !== undefined ? profileKey.slice("subagents.profiles.".length) : "default";
-    const isDelete = profileEntry?.[1] === null;
-    await refresh();
-    if (isDelete) {
-      setView({ kind: "list" });
-      setToast(`已删除 ${savedName}`);
-    } else {
-      if (view.kind === "newProfile" && profileKey !== undefined) {
-        setView({ kind: "profile", name: savedName });
-      }
-      setToast(`已保存 ${savedName}`);
-    }
-  };
-
-  const toggleProfileRow = async (
-    entry: { name: string; config: SubagentProfileConfig },
-    enabled: boolean,
-  ) => {
-    if (!client) return;
-    setBusy(true);
-    setError("");
-    try {
-      await client.runtime.updateSettings(profilePatch(entry.name, { ...entry.config, enabled }), {
-        workspaceRoot,
-      });
-      await refresh();
-      setToast(enabled ? "已启用" : "已停用");
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const orderedAgents = [
-    ...agents.filter((agent) => agent.editable),
-    ...agents.filter((agent) => !agent.editable),
-  ];
-
-  const activeProjectAgents = projectAgents.filter((agent) => agent.shadowedBy === undefined);
-  const activeProjectIds = new Set(activeProjectAgents.map((agent) => agent.id));
-
-  // 与插件页分组顺序一致（内置 → Nocturne → Codex → Claude Code），
-  // 已启用且带子代理的插件按名去重（保留发现顺序的第一个，与 Core 同口径）；
-  // 与项目子代理 id 冲突的插件条目跳过（ADR-0108）
-  const pluginAgentGroups = (() => {
-    const seenNames = new Set<string>();
-    const active: { plugin: PluginOverview; agents: PluginAgentOverview[] }[] = [];
-    for (const plugin of plugins) {
-      if (plugin.state !== "on" || (plugin.agents?.length ?? 0) === 0) continue;
-      if (seenNames.has(plugin.name)) continue;
-      seenNames.add(plugin.name);
-      const visible = (plugin.agents ?? []).filter((agent) => !activeProjectIds.has(agent.id));
-      if (visible.length === 0) continue;
-      active.push({ plugin, agents: visible });
-    }
-    return active.sort((a, b) => pluginGroupRank(a.plugin) - pluginGroupRank(b.plugin));
-  })();
-
-  const basePluginModelOptions = [
-    { value: "", label: "跟随默认" },
-    ...models
-      .filter((m) => !m.unavailable)
-      .map((m) => ({
-        value: `${m.ref.provider}/${m.ref.model}`,
-        label: m.displayName ?? m.ref.model,
-        description: m.ref.provider,
-      })),
-  ];
-  const pluginModelOptionsFor = (selected: string) =>
-    selected !== "" && !basePluginModelOptions.some((opt) => opt.value === selected)
-      ? [
-          ...basePluginModelOptions,
-          { value: selected, label: modelIdOf(selected, models), disabled: "不可用" },
-        ]
-      : basePluginModelOptions;
-
-  const savePluginAgentModel = async (agentId: string, nextModel: string) => {
-    if (!client) return;
-    setBusy(true);
-    setError("");
-    try {
-      await client.runtime.updateSettings(
-        pluginModelPatch(agentId, nextModel === "" ? null : nextModel),
-        { workspaceRoot },
+  /**
+   * 受管 agent 的开关（ADR-0130 §3）：启用永远走一次性启用流程
+   * （发现 CLI → 准备适配器 → 握手 → 保存），失败不写入配置；
+   * 停用沿用普通启停。迟到结果只更新界面，配置真实状态以重读为准。
+   */
+  const toggleManaged = async (agent: ExternalAgentOverview, enabled: boolean) => {
+    if (!client || preparing[agent.name]) return;
+    if (!enabled) {
+      if (agent.managed?.unconfigured) return;
+      await mutate(
+        () =>
+          client.runtime.setExternalAgentEnabled({
+            name: agent.name,
+            enabled: false,
+          }),
+        "已停用",
       );
-      await refresh();
-      setToast("已保存");
+      return;
+    }
+    setPreparing((old) => ({ ...old, [agent.name]: true }));
+    setFailures((old) => {
+      const { [agent.name]: _removed, ...rest } = old;
+      return rest;
+    });
+    setError("");
+    try {
+      const result = await client.runtime.prepareExternalAgent({ name: agent.name });
+      if (result.ok) {
+        // 成功同时是一次真实握手：写入最近测试，详情页直接可读
+        if (result.probe !== undefined) {
+          setResults((old) => ({
+            ...old,
+            [agent.name]: { result: result.probe as ExternalAgentProbeResult, at: formatTime() },
+          }));
+        }
+        await changed("已启用");
+      } else {
+        setFailures((old) => ({
+          ...old,
+          [agent.name]: {
+            stage: result.stage ?? "install",
+            code: result.error?.code ?? "external_agent_failed",
+            message: result.error?.message ?? "准备失败",
+          },
+        }));
+        await refresh();
+      }
     } catch (e) {
-      setError(message(e));
+      setFailures((old) => ({
+        ...old,
+        [agent.name]: { stage: "install", code: "external_agent_failed", message: message(e) },
+      }));
     } finally {
-      setBusy(false);
+      setPreparing((old) => {
+        const { [agent.name]: _removed, ...rest } = old;
+        return rest;
+      });
     }
   };
 
-  const currentProjectAgent =
-    view.kind === "projectAgent"
-      ? activeProjectAgents.find((agent) => agent.id === view.id)
-      : undefined;
-
-  const currentPluginAgent =
-    view.kind === "pluginAgent"
-      ? pluginAgentGroups
-          .flatMap((group) => group.agents.map((agent) => ({ plugin: group.plugin, agent })))
-          .find((entry) => entry.agent.id === view.id)
-      : undefined;
-
-  const previewProjectAgents = activeProjectAgents.map((agent) => ({
-    id: agent.id,
-    description: agent.description,
-    effort: agent.effort,
-  }));
-
-  const previewPluginAgents = pluginAgentGroups.flatMap((group) =>
-    group.agents.map((agent) => ({
-      id: agent.id,
-      description: agent.description,
-      effort: agent.effort,
-      model: items.find((item) => item.key === `subagents.pluginModels.${agent.id}`)?.effective,
-    })),
-  );
+  // 受管默认行在最前（Core 已保证），自定义可编辑条目其次，只读最后
+  const orderedAgents = [
+    ...agents.filter((agent) => agent.managed !== undefined),
+    ...agents.filter((agent) => agent.managed === undefined && agent.editable),
+    ...agents.filter((agent) => agent.managed === undefined && !agent.editable),
+  ];
 
   const openList = () => {
     setError("");
@@ -430,134 +298,43 @@ export function ExternalAgentsPage({
     setView({ kind: "list" });
   };
 
+  /** 准备失败的针对性引导（ADR-0130 §3）：只在确实缺少 CLI 或要求认证时呈现入口 */
+  const failureGuidance = (agent: ExternalAgentOverview, failure: PrepareFailure): ReactNode => {
+    if (failure.code === "cli_not_found" && agent.managed !== undefined) {
+      return (
+        <div className="desc err" role="alert">
+          未在本机发现 {agent.managed.displayName} 命令行工具。请先安装，然后回到这里重试。
+          {openUrl !== undefined && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="linklike"
+                onClick={() => openUrl(agent.managed?.installUrl ?? "")}
+              >
+                官方安装指南
+              </button>
+            </>
+          )}
+        </div>
+      );
+    }
+    if (failure.code === "external_agent_auth_required") {
+      return (
+        <div className="desc err" role="alert">
+          {failure.message}
+          。请在终端运行 claude 并登录后，回到这里重试。
+        </div>
+      );
+    }
+    return (
+      <div className="desc err" role="alert">
+        {failure.message}（{stageText(failure.stage)}）
+      </div>
+    );
+  };
+
   const renderBody = () => {
-    if (view.kind === "projectAgent" && currentProjectAgent) {
-      return (
-        <>
-          <PageHeader
-            crumb={{ parent: "子代理", onBack: openList }}
-            title={<span className="mono">{currentProjectAgent.name}</span>}
-          />
-          {error && (
-            <p className="errt" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="sbody">
-            <SettingsGroup plain>
-              <SettingsRow label="名称">
-                <span className="val mono">{currentProjectAgent.id}</span>
-              </SettingsRow>
-              <SettingsRow label="描述">
-                <p className="plugin-agent-detail-desc">{currentProjectAgent.description}</p>
-              </SettingsRow>
-              <SettingsRow label="来源">
-                <span className="val mono project-agent-path">{currentProjectAgent.path}</span>
-              </SettingsRow>
-              <SettingsRow label="工具">
-                {currentProjectAgent.tools !== undefined ? (
-                  currentProjectAgent.tools.length > 0 ? (
-                    <div className="plugin-agent-tools">
-                      {currentProjectAgent.tools.map((tool) => (
-                        <span key={tool}>{tool}</span>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="val">无</span>
-                  )
-                ) : (
-                  <span className="val">全部</span>
-                )}
-              </SettingsRow>
-              <SettingsRow label="思考档位">
-                <span className="val mono">{currentProjectAgent.effort ?? "跟随会话"}</span>
-              </SettingsRow>
-            </SettingsGroup>
-          </div>
-        </>
-      );
-    }
-
-    if (view.kind === "pluginAgent" && currentPluginAgent) {
-      const { plugin, agent } = currentPluginAgent;
-      const modelItem = items.find((item) => item.key === `subagents.pluginModels.${agent.id}`);
-      const selectedModel = modelItem?.effective ?? "";
-      const ro = modelItem !== undefined && modelItem.source !== "settings";
-      return (
-        <>
-          <PageHeader
-            crumb={{ parent: "子代理", onBack: openList }}
-            title={<span className="mono">{agent.name}</span>}
-          />
-          {error && (
-            <p className="errt" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="sbody">
-            <SettingsGroup plain>
-              <SettingsRow label="名称">
-                <span className="val mono">{agent.id}</span>
-              </SettingsRow>
-              <SettingsRow label="描述">
-                <p className="plugin-agent-detail-desc">{agent.description}</p>
-              </SettingsRow>
-              <SettingsRow label="来源插件">
-                <span className="val">{plugin.displayName ?? plugin.name}</span>
-              </SettingsRow>
-              <SettingsRow label="工具清单">
-                {agent.tools !== undefined && agent.tools.length > 0 ? (
-                  <div className="plugin-agent-tools">
-                    {agent.tools.map((tool) => (
-                      <span key={tool}>{tool}</span>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="val">全部</span>
-                )}
-              </SettingsRow>
-              <SettingsRow label="模型">
-                <Dropdown
-                  label="模型"
-                  value={selectedModel}
-                  searchable
-                  disabled={!client || busy || ro ? "不可编辑" : undefined}
-                  options={pluginModelOptionsFor(selectedModel)}
-                  onChange={(next) => {
-                    if (next === selectedModel) return;
-                    void savePluginAgentModel(agent.id, next);
-                  }}
-                />
-              </SettingsRow>
-            </SettingsGroup>
-          </div>
-        </>
-      );
-    }
-
-    if (view.kind === "newProfile" || (view.kind === "profile" && currentProfileConfig)) {
-      const profileName = view.kind === "newProfile" ? "" : view.name;
-      return (
-        <SubagentProfileEditor
-          key={view.kind === "newProfile" ? "new-profile" : `profile-${profileName}`}
-          name={profileName}
-          initial={currentProfileConfig ?? { description: "", enabled: true }}
-          creating={view.kind === "newProfile"}
-          items={items}
-          models={models}
-          agents={agents}
-          projectAgents={previewProjectAgents}
-          pluginAgents={previewPluginAgents}
-          onSave={saveProfile}
-          onCancel={openList}
-          onDelete={async () => {
-            if (view.kind !== "profile" || view.name === "default") return;
-            await saveProfile(profilePatch(view.name, null));
-          }}
-        />
-      );
-    }
-
     if (view.kind === "agentForm" && client) {
       const { config, replace } = view;
       return (
@@ -591,182 +368,189 @@ export function ExternalAgentsPage({
     }
 
     if (view.kind === "agent" && currentAgent) {
-      const readonlyReason = readonlyReasonOf(currentAgent);
-      const commandText = [currentAgent.command, ...currentAgent.args].join(" ");
-      const envKeys = Object.keys(currentAgent.env ?? {});
-      const cfgCount = Object.keys(currentAgent.configOptions ?? {}).length;
-      const conflict = externalAgentSlashConflict(currentAgent.name, skills);
-      return (
-        <>
-          <PageHeader
-            crumb={{ parent: "子代理", onBack: openList }}
-            title={<span className="mono">{currentAgent.name}</span>}
-            extra={!currentAgent.editable ? <Badge title={readonlyReason}>只读</Badge> : undefined}
-            actions={
-              <>
-                <Switch
-                  aria-label="启用 agent"
-                  checked={currentAgent.enabled}
-                  disabled={!client || !currentAgent.editable || busy}
-                  title={readonlyReason}
-                  onChange={(next) => {
-                    if (client)
-                      void mutate(
-                        () =>
-                          client.runtime.setExternalAgentEnabled({
-                            name: currentAgent.name,
-                            enabled: next,
-                          }),
-                        next ? "已启用" : "已停用",
-                      );
-                  }}
-                />
-                <Button
-                  disabled={!client || busy}
-                  onClick={() => void probeAgent(currentAgent.name)}
-                >
-                  {busy ? "处理中…" : "测试连接"}
-                </Button>
-                {currentAgent.editable && (
-                  <>
-                    <IconButton
-                      ref={moreRef}
-                      aria-label="更多"
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen}
-                      disabled={busy}
-                      onClick={() => {
-                        setMenuOpen((open) => !open);
-                      }}
-                    >
-                      <Icon name="more" size={ICON_MD} />
-                    </IconButton>
-                    {menuOpen && (
-                      <Menu
-                        anchor={moreRef.current}
-                        align="right"
-                        className="more-menu"
-                        label="更多"
-                        onClose={() => {
-                          setMenuOpen(false);
-                        }}
-                      >
-                        <MenuItem
-                          label="编辑"
-                          onSelect={() => {
-                            setMenuOpen(false);
-                            setError("");
-                            setView({
-                              kind: "agentForm",
-                              config: configOf(currentAgent),
-                              replace: true,
-                            });
-                          }}
-                        />
-                        <hr className="menu-sep" />
-                        <MenuItem
-                          danger
-                          label="删除"
-                          onSelect={() => {
-                            setMenuOpen(false);
-                            setDeleting(true);
-                          }}
-                        />
-                      </Menu>
-                    )}
-                  </>
-                )}
-              </>
-            }
-          />
-          {error && (
-            <div className="desc err" role="alert">
-              {error}
-            </div>
-          )}
-          {currentAgent.description && <p className="desc">{currentAgent.description}</p>}
-          {conflict && (
-            <p className="errt" role="status">
-              {conflict}
-            </p>
-          )}
-          <div className="sbody">
-            <SettingsGroup title="连接">
-              <SettingsRow label="命令">
-                <span className="val mono ellip" title={commandText}>
-                  {commandText}
-                </span>
-              </SettingsRow>
-              <SettingsRow label="模式">
-                <span className="val">
-                  {currentAgent.mode !== undefined && currentAgent.mode !== ""
-                    ? currentAgent.mode
-                    : "默认"}
-                </span>
-              </SettingsRow>
-              <SettingsRow label="环境变量">
-                {envKeys.length > 0 ? (
-                  <span className="val mono ellip">{envKeys.join(", ")}</span>
-                ) : (
-                  <span className="val dim">—</span>
-                )}
-              </SettingsRow>
-              <SettingsRow label="会话配置项">
-                {cfgCount > 0 ? (
-                  <span className="val mono">{cfgCount} 项</span>
-                ) : (
-                  <span className="val dim">—</span>
-                )}
-              </SettingsRow>
-            </SettingsGroup>
-            <ProbeDetails result={recentAgentProbe?.result} at={recentAgentProbe?.at} />
-          </div>
-        </>
-      );
+      if (currentAgent.managed !== undefined) {
+        return renderManagedDetail(currentAgent);
+      }
+      return renderCustomDetail(currentAgent);
     }
 
     // 列表页
-    const defaultEntry = {
-      name: "default",
-      config: {
-        description: "通用",
-        enabled: true,
-        ...(defaultModel ? { model: defaultModel } : {}),
-      } satisfies SubagentProfileConfig,
-      readonly: true,
-    };
-
     return (
       <>
         <PageHeader
-          title="子代理"
+          title="外部 Agent"
           actions={
+            <Button
+              size="sm"
+              disabled={!client || busy}
+              onClick={() => {
+                setError("");
+                setView({
+                  kind: "agentForm",
+                  config: { name: "", command: "", args: [], enabled: false },
+                  replace: false,
+                });
+              }}
+            >
+              添加 agent
+            </Button>
+          }
+        />
+        {error && (
+          <div className="desc err" role="alert">
+            {error}
+          </div>
+        )}
+        {warnings.map((warning, i) => (
+          <div className="desc err" role="status" key={`${i}-${warning}`}>
+            {warning}
+          </div>
+        ))}
+        <div className="sbody">
+          {orderedAgents.length > 0 && (
+            <SettingsGroup plain>
+              {orderedAgents.map((agent) => {
+                const failure = failures[agent.name];
+                const row = renderListRow(agent);
+                return (
+                  <div key={agent.name}>
+                    {row}
+                    {failure !== undefined && failureGuidance(agent, failure)}
+                  </div>
+                );
+              })}
+            </SettingsGroup>
+          )}
+        </div>
+      </>
+    );
+  };
+
+  const renderListRow = (agent: ExternalAgentOverview): ReactNode => {
+    const readonlyReason = readonlyReasonOf(agent);
+    const conflict = externalAgentSlashConflict(agent.name, skills);
+    const probe = results[agent.name]?.result;
+    const managed = agent.managed;
+    const busy_ = busy || preparing[agent.name] === true;
+
+    if (managed !== undefined) {
+      const cmdText =
+        managed.unconfigured || agent.command === ""
+          ? undefined
+          : [agent.command, ...agent.args].join(" ");
+      const statusNode = conflict ? (
+        <span className="st err" title={conflict}>
+          <span className="dot" aria-hidden="true" />
+          名称冲突
+        </span>
+      ) : probe ? (
+        <span className={probe.ok ? "st ok" : "st err"}>
+          <span className="dot" aria-hidden="true" />
+          {resultText(probe)}
+        </span>
+      ) : undefined;
+      return (
+        <SettingsListRow
+          name={managed.displayName}
+          leading={<Icon name="ai" size={ICON_MD} className="glyph" />}
+          description={
+            preparing[agent.name] === true
+              ? "正在准备适配器并验证连接…"
+              : `${managed.adapterPackage} ${managed.adapterVersion}`
+          }
+          descriptionMono={preparing[agent.name] !== true}
+          disabled={!agent.enabled}
+          status={statusNode}
+          toggle={
+            <Switch
+              aria-label={`启用 ${managed.displayName}`}
+              checked={agent.enabled}
+              disabled={!client || busy_}
+              onChange={(next) => {
+                void toggleManaged(agent, next);
+              }}
+            />
+          }
+          onOpen={() => {
+            setError("");
+            setMenuOpen(false);
+            setView({ kind: "agent", name: agent.name });
+          }}
+          {...(cmdText !== undefined ? { title: cmdText } : {})}
+        />
+      );
+    }
+
+    const cmdText = [agent.command, ...agent.args].join(" ");
+    const statusNode = conflict ? (
+      <span className="st err" title={conflict}>
+        <span className="dot" aria-hidden="true" />
+        名称冲突
+      </span>
+    ) : probe ? (
+      <span className={probe.ok ? "st ok" : "st err"}>
+        <span className="dot" aria-hidden="true" />
+        {resultText(probe)}
+      </span>
+    ) : undefined;
+    return (
+      <SettingsListRow
+        name={agent.name}
+        mono
+        badge={!agent.editable ? <Badge title={readonlyReason}>只读</Badge> : undefined}
+        description={cmdText}
+        descriptionMono
+        disabled={!agent.enabled}
+        status={statusNode}
+        toggle={
+          <Switch
+            aria-label={`启用 ${agent.name}`}
+            checked={agent.enabled}
+            disabled={!client || !agent.editable || busy}
+            title={readonlyReason}
+            onChange={(next) => {
+              if (client)
+                void mutate(
+                  () =>
+                    client.runtime.setExternalAgentEnabled({
+                      name: agent.name,
+                      enabled: next,
+                    }),
+                  next ? "已启用" : "已停用",
+                );
+            }}
+          />
+        }
+        onOpen={() => {
+          setError("");
+          setMenuOpen(false);
+          setView({ kind: "agent", name: agent.name });
+        }}
+      />
+    );
+  };
+
+  /**
+   * 受管 agent 详情（mockup 02）：面包屑、启用开关、连接组
+   * （ACP 适配器/适配器版本/连接测试）与模型组（握手声明的 model 选项）。
+   */
+  const renderManagedDetail = (agent: ExternalAgentOverview): ReactNode => {
+    const managed = agent.managed;
+    if (managed === undefined) return null;
+    const probe = recentAgentProbe?.result;
+    const modelOption = probe?.ok
+      ? probe.configOptions.find((option) => option.id === "model")
+      : undefined;
+    const failure = failures[agent.name];
+    const unconfigured = managed.unconfigured || agent.command === "";
+    return (
+      <>
+        <PageHeader
+          crumb={{ parent: "外部 Agent", onBack: openList }}
+          title={
             <>
-              <Button
-                size="sm"
-                disabled={!client || busy}
-                onClick={() => {
-                  setError("");
-                  setView({
-                    kind: "agentForm",
-                    config: { name: "", command: "", args: [], enabled: false },
-                    replace: false,
-                  });
-                }}
-              >
-                添加 agent
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={!client || busy}
-                onClick={() => {
-                  setError("");
-                  setView({ kind: "newProfile" });
-                }}
-              >
-                添加档位
-              </Button>
+              <Icon name="ai" size={ICON_SM} className="glyph title-glyph" />
+              <span>{managed.displayName}</span>
             </>
           }
         />
@@ -775,191 +559,198 @@ export function ExternalAgentsPage({
             {error}
           </div>
         )}
-        {[...warnings, ...projectWarnings].map((warning, i) => (
-          <div className="desc err" role="status" key={`${i}-${warning}`}>
-            {warning}
-          </div>
-        ))}
+        {failure !== undefined && failureGuidance(agent, failure)}
         <div className="sbody">
-          <SettingsGroup title="内置档位" count={profiles.length + 1} plain>
-            <SettingsListRow
-              key={defaultEntry.name}
-              name={defaultEntry.name}
-              mono
-              badge={
-                defaultEntry.config.model !== undefined ? (
-                  <Badge>{modelIdOf(defaultEntry.config.model, models)}</Badge>
-                ) : undefined
-              }
-              description={defaultEntry.config.description}
-              status="默认"
-              onOpen={() => {
-                setError("");
-                setView({ kind: "profile", name: "default" });
-              }}
-            />
-            {profiles.map((entry) => {
-              const ro = entry.item.source !== "settings";
-              return (
-                <SettingsListRow
-                  key={entry.name}
-                  name={entry.name}
-                  mono
-                  badge={
-                    entry.config.model !== undefined ? (
-                      <Badge>{modelIdOf(entry.config.model, models)}</Badge>
-                    ) : undefined
-                  }
-                  description={entry.config.description}
-                  disabled={!entry.config.enabled}
-                  toggle={
-                    <Switch
-                      aria-label={`启用 ${entry.name}`}
-                      checked={entry.config.enabled}
-                      disabled={!client || busy || ro}
-                      onChange={(next) => {
-                        void toggleProfileRow(entry, next);
-                      }}
-                    />
-                  }
-                  onOpen={() => {
-                    setError("");
-                    setView({ kind: "profile", name: entry.name });
-                  }}
-                />
-              );
-            })}
+          <SettingsGroup plain>
+            <SettingsRow label={`启用 ${managed.displayName}`}>
+              <Switch
+                aria-label={`启用 ${managed.displayName}`}
+                checked={agent.enabled}
+                disabled={!client || busy || preparing[agent.name] === true}
+                onChange={(next) => {
+                  void toggleManaged(agent, next);
+                }}
+              />
+            </SettingsRow>
           </SettingsGroup>
-          {activeProjectAgents.length > 0 && (
-            <SettingsGroup title="项目" count={activeProjectAgents.length} plain>
-              {activeProjectAgents.map((agent) => (
-                <SettingsListRow
-                  key={agent.id}
-                  className="plugin-agent-row"
-                  name={agent.name}
-                  mono
-                  description={agent.description}
-                  onOpen={() => {
-                    setError("");
-                    setView({ kind: "projectAgent", id: agent.id });
-                  }}
-                />
+          <SettingsGroup title="连接" plain>
+            <SettingsRow label="ACP 适配器">
+              <span className="val mono ellip">{managed.adapterPackage}</span>
+            </SettingsRow>
+            <SettingsRow label="适配器版本">
+              <span className="val mono">{managed.adapterVersion}</span>
+            </SettingsRow>
+            <SettingsRow
+              label="连接测试"
+              {...(probe !== undefined && !probe.ok
+                ? { error: probe.error?.message ?? "连接失败" }
+                : {})}
+            >
+              <span className="inline-ctl">
+                {probe !== undefined && (
+                  <span className={probe.ok ? "st ok" : "st err"}>
+                    <span className="dot" aria-hidden="true" />
+                    {probe.ok ? "连接成功" : "连接失败"}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  disabled={
+                    !client ||
+                    busy ||
+                    unconfigured ||
+                    preparing[agent.name] === true
+                  }
+                  title={
+                    unconfigured ? "尚未完成首次启用" : undefined
+                  }
+                  onClick={() => void probeAgent(agent.name)}
+                >
+                  {busy ? "处理中…" : "测试连接"}
+                </Button>
+              </span>
+            </SettingsRow>
+          </SettingsGroup>
+          {modelOption !== undefined && modelOption.options.length > 0 && (
+            <SettingsGroup title="模型" count={modelOption.options.length} plain>
+              {modelOption.options.map((option) => (
+                <SettingsRow key={option.value} label={option.name}>
+                  <span className="val mono">{option.value}</span>
+                </SettingsRow>
               ))}
             </SettingsGroup>
           )}
-          {pluginAgentGroups.map(({ plugin, agents: pluginAgents }) => (
-            <SettingsGroup
-              key={plugin.id}
-              title={plugin.displayName ?? plugin.name}
-              count={pluginAgents.length}
-              plain
-            >
-              {pluginAgents.map((agent) => {
-                const modelItem = items.find(
-                  (item) => item.key === `subagents.pluginModels.${agent.id}`,
-                );
-                const selectedModel = modelItem?.effective ?? "";
-                const ro = modelItem !== undefined && modelItem.source !== "settings";
-                return (
-                  <SettingsListRow
-                    key={agent.id}
-                    className="plugin-agent-row"
-                    leading={<PluginIcon icon={plugin.icon} size="md" />}
-                    name={agent.name}
-                    mono
-                    badge={
-                      agent.tools !== undefined ? (
-                        <Badge>{`${agent.tools.length} 个工具`}</Badge>
-                      ) : undefined
-                    }
-                    description={agent.description}
-                    toggle={
-                      <span
-                        className="plugin-agent-model"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                        }}
-                      >
-                        <Dropdown
-                          label={`${agent.name} 模型`}
-                          value={selectedModel}
-                          searchable
-                          disabled={!client || busy || ro ? "不可编辑" : undefined}
-                          options={pluginModelOptionsFor(selectedModel)}
-                          onChange={(next) => {
-                            if (next === selectedModel) return;
-                            void savePluginAgentModel(agent.id, next);
-                          }}
-                        />
-                      </span>
-                    }
-                    onOpen={() => {
-                      setError("");
-                      setMenuOpen(false);
-                      setView({ kind: "pluginAgent", id: agent.id });
+        </div>
+      </>
+    );
+  };
+
+  /** 自定义/手写条目的详情：沿用现有完整编辑器与诊断形状 */
+  const renderCustomDetail = (agent: ExternalAgentOverview): ReactNode => {
+    const readonlyReason = readonlyReasonOf(agent);
+    const commandText = [agent.command, ...agent.args].join(" ");
+    const envKeys = Object.keys(agent.env ?? {});
+    const cfgCount = Object.keys(agent.configOptions ?? {}).length;
+    const conflict = externalAgentSlashConflict(agent.name, skills);
+    return (
+      <>
+        <PageHeader
+          crumb={{ parent: "外部 Agent", onBack: openList }}
+          title={<span className="mono">{agent.name}</span>}
+          extra={!agent.editable ? <Badge title={readonlyReason}>只读</Badge> : undefined}
+          actions={
+            <>
+              <Switch
+                aria-label="启用 agent"
+                checked={agent.enabled}
+                disabled={!client || !agent.editable || busy}
+                title={readonlyReason}
+                onChange={(next) => {
+                  if (client)
+                    void mutate(
+                      () =>
+                        client.runtime.setExternalAgentEnabled({
+                          name: agent.name,
+                          enabled: next,
+                        }),
+                      next ? "已启用" : "已停用",
+                    );
+                }}
+              />
+              <Button disabled={!client || busy} onClick={() => void probeAgent(agent.name)}>
+                {busy ? "处理中…" : "测试连接"}
+              </Button>
+              {agent.editable && (
+                <>
+                  <IconButton
+                    ref={moreRef}
+                    aria-label="更多"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    disabled={busy}
+                    onClick={() => {
+                      setMenuOpen((open) => !open);
                     }}
-                  />
-                );
-              })}
-            </SettingsGroup>
-          ))}
-          {orderedAgents.length > 0 && (
-            <SettingsGroup title="外部 Agent" count={orderedAgents.length} plain>
-              {orderedAgents.map((agent) => {
-                const readonlyReason = readonlyReasonOf(agent);
-                const conflict = externalAgentSlashConflict(agent.name, skills);
-                const probe = results[agent.name]?.result;
-                const cmdText = [agent.command, ...agent.args].join(" ");
-                const statusNode = conflict ? (
-                  <span className="st err" title={conflict}>
-                    <span className="dot" aria-hidden="true" />
-                    名称冲突
-                  </span>
-                ) : probe ? (
-                  <span className={probe.ok ? "st ok" : "st err"}>
-                    <span className="dot" aria-hidden="true" />
-                    {resultText(probe)}
-                  </span>
-                ) : undefined;
-                return (
-                  <SettingsListRow
-                    key={agent.name}
-                    name={agent.name}
-                    mono
-                    badge={!agent.editable ? <Badge title={readonlyReason}>只读</Badge> : undefined}
-                    description={cmdText}
-                    descriptionMono
-                    disabled={!agent.enabled}
-                    status={statusNode}
-                    toggle={
-                      <Switch
-                        aria-label={`启用 ${agent.name}`}
-                        checked={agent.enabled}
-                        disabled={!client || !agent.editable || busy}
-                        title={readonlyReason}
-                        onChange={(next) => {
-                          if (client)
-                            void mutate(
-                              () =>
-                                client.runtime.setExternalAgentEnabled({
-                                  name: agent.name,
-                                  enabled: next,
-                                }),
-                              next ? "已启用" : "已停用",
-                            );
+                  >
+                    <Icon name="more" size={ICON_MD} />
+                  </IconButton>
+                  {menuOpen && (
+                    <Menu
+                      anchor={moreRef.current}
+                      align="right"
+                      className="more-menu"
+                      label="更多"
+                      onClose={() => {
+                        setMenuOpen(false);
+                      }}
+                    >
+                      <MenuItem
+                        label="编辑"
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          setError("");
+                          setView({
+                            kind: "agentForm",
+                            config: configOf(agent),
+                            replace: true,
+                          });
                         }}
                       />
-                    }
-                    onOpen={() => {
-                      setError("");
-                      setMenuOpen(false);
-                      setView({ kind: "agent", name: agent.name });
-                    }}
-                  />
-                );
-              })}
-            </SettingsGroup>
-          )}
+                      <hr className="menu-sep" />
+                      <MenuItem
+                        danger
+                        label="删除"
+                        onSelect={() => {
+                          setMenuOpen(false);
+                          setDeleting(true);
+                        }}
+                      />
+                    </Menu>
+                  )}
+                </>
+              )}
+            </>
+          }
+        />
+        {error && (
+          <div className="desc err" role="alert">
+            {error}
+          </div>
+        )}
+        {agent.description && <p className="desc">{agent.description}</p>}
+        {conflict && (
+          <p className="errt" role="status">
+            {conflict}
+          </p>
+        )}
+        <div className="sbody">
+          <SettingsGroup title="连接">
+            <SettingsRow label="命令">
+              <span className="val mono ellip" title={commandText}>
+                {commandText}
+              </span>
+            </SettingsRow>
+            <SettingsRow label="模式">
+              <span className="val">
+                {agent.mode !== undefined && agent.mode !== "" ? agent.mode : "默认"}
+              </span>
+            </SettingsRow>
+            <SettingsRow label="环境变量">
+              {envKeys.length > 0 ? (
+                <span className="val mono ellip">{envKeys.join(", ")}</span>
+              ) : (
+                <span className="val dim">—</span>
+              )}
+            </SettingsRow>
+            <SettingsRow label="会话配置项">
+              {cfgCount > 0 ? (
+                <span className="val mono">{cfgCount} 项</span>
+              ) : (
+                <span className="val dim">—</span>
+              )}
+            </SettingsRow>
+          </SettingsGroup>
+          <ProbeDetails result={recentAgentProbe?.result} at={recentAgentProbe?.at} />
         </div>
       </>
     );
@@ -995,6 +786,19 @@ export function ExternalAgentsPage({
       )}
     </div>
   );
+}
+
+function stageText(stage: PrepareFailure["stage"]): string {
+  switch (stage) {
+    case "discover":
+      return "未发现命令行工具";
+    case "install":
+      return "适配器准备失败";
+    case "handshake":
+      return "连接验证失败";
+    case "save":
+      return "配置保存失败";
+  }
 }
 
 function ProbeDetails({
@@ -1139,7 +943,7 @@ function ExternalAgentForm({
   return (
     <>
       <PageHeader
-        crumb={{ parent: "子代理", onBack: onBackToList }}
+        crumb={{ parent: "外部 Agent", onBack: onBackToList }}
         title={replace ? <span className="mono">{initial.name}</span> : "添加外部 Agent"}
       />
       <form

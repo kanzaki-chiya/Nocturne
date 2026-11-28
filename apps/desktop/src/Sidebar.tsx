@@ -26,6 +26,7 @@ export type SettingsSection =
   | "memory"
   | "skills"
   | "agents"
+  | "externalAgents"
   | "browser"
   | "computer"
   | "remote"
@@ -143,6 +144,11 @@ const SETTINGS_NAV_GROUPS: readonly {
         key: "agents",
         label: "子代理",
         icon: <Icon name="robot" size={ICON_MD} className="glyph" />,
+      },
+      {
+        key: "externalAgents",
+        label: "外部 Agent",
+        icon: <Icon name="ai" size={ICON_MD} className="glyph" />,
       },
       {
         key: "memory",

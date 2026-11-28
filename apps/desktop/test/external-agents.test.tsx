@@ -25,6 +25,55 @@ const manual: ExternalAgentOverview = {
   path: "home/config.json",
 };
 
+/** ADR-0130：未配置的受管默认行（Core describe 合成） */
+const claudeDefault: ExternalAgentOverview = {
+  name: "claude-code",
+  command: "",
+  args: [],
+  enabled: false,
+  origin: "app",
+  editable: false,
+  managed: {
+    recipe: "claude-code",
+    displayName: "Claude Code",
+    adapterPackage: "@agentclientprotocol/claude-agent-acp",
+    adapterVersion: "0.113.0",
+    installUrl: "https://code.claude.com/docs/en/setup",
+    unconfigured: true,
+  },
+};
+
+/** 一次性启用成功后保存的受管条目 */
+const claudeConfigured: ExternalAgentOverview = {
+  name: "claude-code",
+  command: "node",
+  args: ["C:/Users/x/.nocturne/acp-adapters/claude-code/0.113.0/node_modules/x/dist/index.js"],
+  enabled: true,
+  origin: "app",
+  editable: true,
+  managedAdapter: { recipe: "claude-code", adapterVersion: "0.113.0" },
+  managed: { ...(claudeDefault.managed ?? {}), unconfigured: false } as NonNullable<
+    ExternalAgentOverview["managed"]
+  >,
+};
+
+const prepareProbe = {
+  ok: true,
+  durationMs: 3500,
+  agentInfo: { name: "claude-agent-acp", version: "0.113.0" },
+  configOptions: [
+    {
+      id: "model",
+      name: "Model",
+      currentValue: "default",
+      options: [
+        { value: "claude-opus-4-5", name: "Opus 4.5" },
+        { value: "claude-sonnet-4-5", name: "Sonnet 4.5" },
+      ],
+    },
+  ],
+};
+
 describe("外部 agent 设置页", () => {
   it("预设只填命令、不强制 approval、默认停用", () => {
     expect(EXTERNAL_AGENT_PRESETS).toEqual([
@@ -71,7 +120,7 @@ describe("外部 agent 设置页", () => {
     );
     await f.initialize();
     render(<ExternalAgentsPage client={f.client} workspaceRoot="/work" version={0} />);
-    await screen.findByRole("heading", { level: 1, name: "子代理" });
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
 
     // 列表行内 switch 切换不进入详情
     const rowSwitch = screen.getByRole("switch", { name: "启用 managed" });
@@ -86,15 +135,15 @@ describe("外部 agent 设置页", () => {
         ),
       ).toBe(true),
     );
-    expect(screen.getByRole("heading", { level: 1, name: "子代理" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "外部 Agent" })).toBeTruthy();
 
     // 点击列表行进入详情，再点面包屑返回列表
     fireEvent.click(screen.getByRole("button", { name: /managed/ }));
     await screen.findByRole("heading", { level: 1, name: /managed/ });
     expect(screen.queryByText(/外部费用计在其自己的账号/)).toBeNull();
     expect(screen.getByRole("button", { name: "更多" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "子代理" }));
-    await screen.findByRole("heading", { level: 1, name: "子代理" });
+    fireEvent.click(screen.getByRole("button", { name: "外部 Agent" }));
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
 
     // 只读外部 agent：列表排在后，进详情无更多菜单，开关禁用并保留来源 title
     fireEvent.click(screen.getByRole("button", { name: /manual/ }));
@@ -112,7 +161,7 @@ describe("外部 agent 设置页", () => {
     await screen.findByText("Local login");
     expect(screen.queryByText(/ignored desc/)).toBeNull();
     const probeRegion = screen.getByRole("region", { name: "最近测试" });
-    expect(probeRegion.textContent).toContain("已连接Fake 1");
+    expect(probeRegion.textContent).toContain("连接成功Fake 1");
     expect(probeRegion.textContent).toMatch(/\d{2}:\d{2}:\d{2} · 25 ms/);
     expect(probeRegion.textContent).toContain("0 项");
     expect(
@@ -148,7 +197,7 @@ describe("外部 agent 设置页", () => {
     );
     await f.initialize();
     render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
-    await screen.findByRole("heading", { level: 1, name: "子代理" });
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     // 空外部组不显示
     expect(screen.queryByRole("region", { name: /外部 Agent/ })).toBeNull();
     const [add] = screen.getAllByRole("button", { name: "添加 agent" });
@@ -300,7 +349,7 @@ describe("外部 agent 设置页", () => {
     const dialog = await screen.findByRole("dialog", { name: "删除 managed？" });
     expect(dialog.textContent).not.toContain("不会卸载命令行工具");
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
-    await screen.findByRole("heading", { level: 1, name: "子代理" });
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     expect(screen.queryByRole("region", { name: /外部 Agent/ })).toBeNull();
     expect(f.calls.find((call) => call.method === "agents.deleteExternalAgent")?.params).toEqual({
       name: "managed",
@@ -319,7 +368,7 @@ describe("外部 agent 设置页", () => {
     );
     await f.initialize();
     render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
-    await screen.findByRole("heading", { level: 1, name: "子代理" });
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     const [add] = screen.getAllByRole("button", { name: "添加 agent" });
     if (add === undefined) throw new Error("外部 agent 添加入口不存在");
     fireEvent.click(add);
@@ -363,6 +412,181 @@ describe("外部 agent 设置页", () => {
         configOptions: { model: "m1" },
       },
     });
+    f.close();
+  });
+
+  it("ADR-0130：浏览页不写配置——只发起 describe 查询", async () => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": { agents: [claudeDefault], warnings: [] },
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
+    // 受管默认行：展示名 + 适配器包名与版本 + 关闭的开关
+    expect(screen.getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText(/@agentclientprotocol\/claude-agent-acp 0\.113\.0/)).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const writeMethods = new Set([
+      "agents.saveExternalAgent",
+      "agents.deleteExternalAgent",
+      "agents.setExternalAgentEnabled",
+      "agents.prepareExternalAgent",
+      "agents.probeExternalAgent",
+    ]);
+    expect(f.calls.filter((call) => writeMethods.has(call.method))).toEqual([]);
+    f.close();
+  });
+
+  it("ADR-0130：打开受管开关走一次性启用，成功后开关变启用且记录握手结果", async () => {
+    let agents = [claudeDefault];
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () => {
+          agents = [claudeConfigured];
+          return {
+            ok: true,
+            durationMs: 4200,
+            usedNetwork: true,
+            agent: claudeConfigured,
+            probe: prepareProbe,
+          };
+        },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        f.calls.some(
+          (call) =>
+            call.method === "agents.prepareExternalAgent" && call.params.name === "claude-code",
+        ),
+      ).toBe(true),
+    );
+    // 不走通用启停路径
+    expect(f.calls.some((call) => call.method === "agents.setExternalAgentEnabled")).toBe(false);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    f.close();
+  });
+
+  it("ADR-0130：CLI 缺失时原处给出安装引导与重试机会，配置不写", async () => {
+    let agents = [claudeDefault];
+    let attempts = 0;
+    const openedUrls: string[] = [];
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () => {
+          attempts++;
+          if (attempts === 1)
+            return {
+              ok: false,
+              durationMs: 30,
+              usedNetwork: false,
+              stage: "discover",
+              error: { code: "cli_not_found", message: "未在本机发现 Claude Code 命令行工具" },
+            };
+          agents = [claudeConfigured];
+          return {
+            ok: true,
+            durationMs: 4200,
+            usedNetwork: true,
+            agent: claudeConfigured,
+            probe: prepareProbe,
+          };
+        },
+      }),
+    );
+    await f.initialize();
+    render(
+      <ExternalAgentsPage
+        client={f.client}
+        workspaceRoot={undefined}
+        version={0}
+        openUrl={(url) => openedUrls.push(url)}
+      />,
+    );
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    fireEvent.click(toggle);
+    // 失败后开关回弹到关闭，给出安装引导
+    await screen.findByText(/未在本机发现 Claude Code 命令行工具/);
+    expect(
+      screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "官方安装指南" }));
+    expect(openedUrls).toEqual(["https://code.claude.com/docs/en/setup"]);
+    // 原处重试成功后启用
+    fireEvent.click(screen.getByRole("switch", { name: "启用 Claude Code" }));
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(screen.queryByText(/未在本机发现/)).toBeNull();
+    f.close();
+  });
+
+  it("ADR-0130：受管详情按 mockup 呈现——启用开关、连接组、模型组", async () => {
+    let agents = [claudeDefault];
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () => {
+          agents = [claudeConfigured];
+          return {
+            ok: true,
+            durationMs: 4200,
+            usedNetwork: true,
+            agent: claudeConfigured,
+            probe: prepareProbe,
+          };
+        },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    // 进详情：面包屑「外部 Agent › Claude Code」
+    fireEvent.click(screen.getByRole("button", { name: /Claude Code/ }));
+    await screen.findByRole("heading", { level: 1, name: /Claude Code/ });
+    expect(screen.getByRole("button", { name: "外部 Agent" })).toBeTruthy();
+    // 连接组三行
+    expect(screen.getByText("ACP 适配器")).toBeTruthy();
+    expect(screen.getByText("@agentclientprotocol/claude-agent-acp")).toBeTruthy();
+    expect(screen.getByText("适配器版本")).toBeTruthy();
+    expect(screen.getByText("0.113.0")).toBeTruthy();
+    expect(screen.getByText("连接测试")).toBeTruthy();
+    // 握手结果带来连接成功与模型组（名称 + id）
+    expect(screen.getByText("连接成功")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "模型 · 2" })).toBeTruthy();
+    expect(screen.getByText("Opus 4.5")).toBeTruthy();
+    expect(screen.getByText("claude-opus-4-5")).toBeTruthy();
+    // 受管条目不提供编辑/删除入口
+    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    // 面包屑返回列表
+    fireEvent.click(screen.getByRole("button", { name: "外部 Agent" }));
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     f.close();
   });
 });

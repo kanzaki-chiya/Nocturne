@@ -10,3 +10,36 @@
   color: var(--a-muted);
   margin-left: var(--space-1);
 }
+/* 受管条目详情：连接测试行内的状态与按钮（mockup 02） */
+.external-agents-page .inline-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+/* 详情标题前的受管图标（mockup 02 标题行的星形） */
+.external-agents-page .title-glyph {
+  color: var(--a-accent);
+  margin-right: var(--space-1);
+  vertical-align: -2px;
+}
+/* 文字里的链接型按钮（安装引导等） */
+button.linklike {
+  appearance: none;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--a-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+button.linklike:hover {
+  color: var(--a-accent-hover, var(--a-accent));
+}
+/* 列表行下方的准备失败引导：与行同宽、行距收紧 */
+.external-agents-page .sbody .desc.err {
+  margin: calc(-1 * var(--space-1)) 0 var(--space-2);
+  padding-left: var(--space-3);
+}
