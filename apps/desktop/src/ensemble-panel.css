@@ -1378,7 +1378,8 @@
 /* 窄屏：标题与进展允许换行，不横向溢出 */
 .phone .ensemble-line-name,
 .phone .ensemble-task-ttl,
-.phone .ensemble-line-progress .txt {
+.phone .ensemble-line-progress .txt,
+.phone .ensemble-mem-acttxt {
   white-space: normal;
 }
 
