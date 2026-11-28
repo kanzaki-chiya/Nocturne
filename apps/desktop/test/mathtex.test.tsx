@@ -46,7 +46,10 @@ describe("会话公式渲染（ADR-0126 §2/§3/§4，真实 katex）", () => {
 
   it("无效公式只回退本段为源码（错误色等宽、含定界符），前后公式正常排版", async () => {
     const { container } = render(
-      <Markdown text={"前文 $x^2$ 正常，$\\frac{a}{$ 失效，后文 $y_1$ 不受影响"} openUrl={openUrl} />,
+      <Markdown
+        text={"前文 $x^2$ 正常，$\\frac{a}{$ 失效，后文 $y_1$ 不受影响"}
+        openUrl={openUrl}
+      />,
     );
     await waitFor(() => {
       expect(container.querySelectorAll(".math-inline .katex").length).toBe(2);
@@ -156,7 +159,12 @@ describe("会话公式渲染（ADR-0126 §2/§3/§4，真实 katex）", () => {
       type: "turn.completed",
       durable: true,
       turnId: "t1",
-      payload: { turnIndex: 1, reason: "done", steps: 1, usage: { inputTokens: 1, outputTokens: 2 } },
+      payload: {
+        turnIndex: 1,
+        reason: "done",
+        steps: 1,
+        usage: { inputTokens: 1, outputTokens: 2 },
+      },
     });
 
     render(

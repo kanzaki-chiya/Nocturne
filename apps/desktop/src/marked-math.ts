@@ -58,7 +58,7 @@ function verbatimTextToken(raw: string): Tokens.Text {
  * 找不到合格闭定界时不产出 token，`$` 按字面量落入普通文本。
  */
 function scanDollarMath(src: string): MathToken | undefined {
-  if (src[0] !== "$" || src[1] === "$") return undefined;
+  if (!src.startsWith("$") || src[1] === "$") return undefined;
   if (src.length < 2 || /\s/.test(src[1] ?? " ")) return undefined;
   for (let i = 1; i < src.length; i += 1) {
     if (src[i] === "`") {
@@ -190,8 +190,8 @@ function scanBlockMath(src: string): MathToken | Tokens.Text | undefined {
 }
 
 function mathInlineTokenizer(src: string): MathToken | Tokens.Text | undefined {
-  if (src[0] === "$") return scanDollarMath(src);
-  if (src[0] === "\\") return scanParenMath(src);
+  if (src.startsWith("$")) return scanDollarMath(src);
+  if (src.startsWith("\\")) return scanParenMath(src);
   return undefined;
 }
 

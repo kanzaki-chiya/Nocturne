@@ -204,9 +204,7 @@ describe("数学 tokenizer（ADR-0126 §1）", () => {
     it("表格表头与单元格内", () => {
       const tokens = lexMarkdown("| 列 $x$ | 列2 |\n| --- | --- |\n| \\(y\\) | z |");
       const table = tokens[0] as Tokens.Table;
-      expect(flatInline(table.header[0]?.tokens ?? []).map((t) => t.type)).toContain(
-        "math_inline",
-      );
+      expect(flatInline(table.header[0]?.tokens ?? []).map((t) => t.type)).toContain("math_inline");
       expect(flatInline(table.rows[0]?.[0]?.tokens ?? []).map((t) => t.type)).toContain(
         "math_inline",
       );
