@@ -9,7 +9,7 @@
   min-width: 0;
 }
 
-/* ── 页签行 ─────────────────────────────────────────────── */
+/* ── 页签行：左对齐紧凑分段控件 + 右侧更多按钮 ──────────── */
 .ensemble-subbar {
   display: flex;
   align-items: center;
@@ -20,21 +20,24 @@
 }
 
 .ensemble-seg {
-  flex: 1;
-  display: flex;
+  flex: none;
+  display: inline-flex;
   gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-3);
+  background: var(--a-raised);
   min-width: 0;
 }
 
 .ensemble-seg button {
-  flex: 1;
-  padding: var(--space-1) 0;
-  border: none;
+  padding: var(--space-0-5) var(--space-3);
+  border: 1px solid transparent;
   border-radius: var(--radius-2);
   background: transparent;
   color: var(--a-secondary);
   font-size: var(--fs-2);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .ensemble-seg button:hover {
@@ -42,15 +45,17 @@
 }
 
 .ensemble-seg button.on {
-  background: var(--a-sel);
+  background: var(--a-panel);
   color: var(--a-text);
-  font-weight: 600;
+  border-color: var(--a-border);
+  font-weight: var(--fw-medium);
 }
 
 .ensemble-tools {
   display: flex;
   align-items: center;
   flex: none;
+  margin-left: auto;
 }
 
 .ensemble-ib {
