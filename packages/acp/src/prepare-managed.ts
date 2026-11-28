@@ -8,7 +8,11 @@
  */
 import type { ExternalAgentPreparer, ExternalAgentRecipe, Platform } from "@nocturne/core";
 
-import { adapterEntryPath, ensureAdapterInstalled, type ManagedInstallOptions } from "./managed-install.js";
+import {
+  adapterEntryPath,
+  ensureAdapterInstalled,
+  type ManagedInstallOptions,
+} from "./managed-install.js";
 
 export interface PrepareManagedOptions extends ManagedInstallOptions {
   /** 后台 Node 可执行文件注入点（测试用）；缺省 process.execPath */
@@ -120,7 +124,10 @@ export async function discoverClaudeCli(
  * - 原生可执行文件（.exe / 无扩展名）直接用；
  * - 其余 shim 原样返回，由 spawnPipe 经 cmd 解释。
  */
-async function resolveExecutable(platform: Platform, candidate: string): Promise<string | undefined> {
+async function resolveExecutable(
+  platform: Platform,
+  candidate: string,
+): Promise<string | undefined> {
   const windows = process.platform === "win32";
   const lower = windows ? candidate.toLowerCase() : candidate;
   if (lower.endsWith(".cmd") || lower.endsWith(".bat")) {

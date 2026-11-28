@@ -595,15 +595,8 @@ export function ExternalAgentsPage({
                 )}
                 <Button
                   size="sm"
-                  disabled={
-                    !client ||
-                    busy ||
-                    unconfigured ||
-                    preparing[agent.name] === true
-                  }
-                  title={
-                    unconfigured ? "尚未完成首次启用" : undefined
-                  }
+                  disabled={!client || busy || unconfigured || preparing[agent.name] === true}
+                  title={unconfigured ? "尚未完成首次启用" : undefined}
                   onClick={() => void probeAgent(agent.name)}
                 >
                   {busy ? "处理中…" : "测试连接"}

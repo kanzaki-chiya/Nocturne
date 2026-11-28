@@ -188,7 +188,7 @@ export async function runAcpStdio(options: RunAcpOptions): Promise<number> {
       permissions: { autoApproveAsk: false },
       mcp: createMcpConnector(),
       externalAgents: createAcpConnector(platform),
-          externalAgentPreparer: createManagedPreparer(platform),
+      externalAgentPreparer: createManagedPreparer(platform),
       openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
       ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
       debug: {

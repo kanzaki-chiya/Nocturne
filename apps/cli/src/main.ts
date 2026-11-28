@@ -200,7 +200,7 @@ async function main(): Promise<number> {
         permissions: { autoApproveAsk: args.yes },
         mcp: createMcpConnector(),
         externalAgents: createAcpConnector(platform),
-          externalAgentPreparer: createManagedPreparer(platform),
+        externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
         ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
         debug: {
@@ -322,7 +322,7 @@ async function main(): Promise<number> {
         permissions: { autoApproveAsk: args.yes },
         mcp: createMcpConnector(),
         externalAgents: createAcpConnector(platform),
-          externalAgentPreparer: createManagedPreparer(platform),
+        externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
         ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
         debug: {
@@ -398,7 +398,7 @@ async function main(): Promise<number> {
     permissions: { autoApproveAsk: args.yes },
     mcp: createMcpConnector(),
     externalAgents: createAcpConnector(platform),
-          externalAgentPreparer: createManagedPreparer(platform),
+    externalAgentPreparer: createManagedPreparer(platform),
     openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
     ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
     debug: {

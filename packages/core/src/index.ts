@@ -7305,11 +7305,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       });
       // 1) 发现 CLI 并准备适配器（网络下载/校验/布局由注入实现负责）
       if (options.externalAgentPreparer === undefined) {
-        return fail(
-          "install",
-          "external_agent_unavailable",
-          "当前安装不包含受管适配器准备能力",
-        );
+        return fail("install", "external_agent_unavailable", "当前安装不包含受管适配器准备能力");
       }
       let prepared: Awaited<ReturnType<ExternalAgentPreparer["prepare"]>>;
       try {
@@ -7325,12 +7321,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       // 2) 真实 ACP 握手（initialize + session/new，不发 prompt、不触发计费）
       if (options.externalAgents === undefined) {
-        return fail(
-          "handshake",
-          "external_agent_unavailable",
-          "未注入外部 agent connector",
-          { usedNetwork: prepared.usedNetwork },
-        );
+        return fail("handshake", "external_agent_unavailable", "未注入外部 agent connector", {
+          usedNetwork: prepared.usedNetwork,
+        });
       }
       const draft = validateExternalAgentConfig({
         name: recipe.name,

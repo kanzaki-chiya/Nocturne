@@ -10,13 +10,18 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const manifest = JSON.parse(readFileSync(join(here, "../../src/adapter-manifest-claude-code.json"), "utf8"));
+const manifest = JSON.parse(
+  readFileSync(join(here, "../../src/adapter-manifest-claude-code.json"), "utf8"),
+);
 const outDir = join(here, "adapter-tarballs");
 mkdirSync(outDir, { recursive: true });
 
 let done = 0;
 for (const entry of manifest.packages) {
-  const file = join(outDir, `${createHash("sha256").update(entry.path).digest("hex").slice(0, 16)}.tgz`);
+  const file = join(
+    outDir,
+    `${createHash("sha256").update(entry.path).digest("hex").slice(0, 16)}.tgz`,
+  );
   const response = await fetch(entry.url, { signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`下载失败 ${entry.url}: HTTP ${response.status}`);
   const bytes = new Uint8Array(await response.arrayBuffer());

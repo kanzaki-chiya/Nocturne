@@ -116,9 +116,7 @@ describe("ensureAdapterInstalled", () => {
     );
     // 适配器本体的 ACP 入口与其关键依赖都在
     await expect(
-      fs.stat(
-        path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"),
-      ),
+      fs.stat(path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json")),
     ).resolves.toBeTruthy();
     // 原生平台二进制不进闭包
     await expect(

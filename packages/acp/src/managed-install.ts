@@ -65,7 +65,11 @@ export function adapterManifest(): AdapterManifest {
 }
 
 /** 受管适配器的安装根目录 */
-export function adapterInstallRoot(platform: Platform, nocturneHome: string, recipeName: string): string {
+export function adapterInstallRoot(
+  platform: Platform,
+  nocturneHome: string,
+  recipeName: string,
+): string {
   return platform.paths.join(nocturneHome, "acp-adapters", recipeName);
 }
 
@@ -75,7 +79,10 @@ export function adapterInstallDir(
   recipeName: string,
   adapterVersion: string,
 ): string {
-  return platform.paths.join(adapterInstallRoot(platform, nocturneHome, recipeName), adapterVersion);
+  return platform.paths.join(
+    adapterInstallRoot(platform, nocturneHome, recipeName),
+    adapterVersion,
+  );
 }
 
 /** 适配器 ACP 入口文件的绝对路径（安装目录内的固定布局） */
@@ -169,7 +176,10 @@ async function installAdapter(
   }
   await platform.fs.writeFile(
     platform.paths.join(dir, COMPLETE_MARKER),
-    JSON.stringify({ adapterVersion: input.recipe.adapterVersion, installedAt: new Date().toISOString() }),
+    JSON.stringify({
+      adapterVersion: input.recipe.adapterVersion,
+      installedAt: new Date().toISOString(),
+    }),
   );
 }
 
@@ -223,7 +233,7 @@ async function extractTgz(
   const target = platform.paths.join(dir, entryPath);
   const writes: Promise<void>[] = [];
   let longName: string | undefined;
-  for (let offset = 0; offset + 512 <= tar.length; ) {
+  for (let offset = 0; offset + 512 <= tar.length;) {
     const header = tar.subarray(offset, offset + 512);
     const name = readString(header, 0, 100);
     if (name === "" && longName === undefined) break;
@@ -255,10 +265,7 @@ async function extractTgz(
       } else if (type === "5") {
         // 目录条目：写文件时 mkdir 已覆盖，忽略
       } else {
-        fail(
-          "adapter_install_failed",
-          `${entryPath} 包含不支持的路径类型（type=${type} ${base}）`,
-        );
+        fail("adapter_install_failed", `${entryPath} 包含不支持的路径类型（type=${type} ${base}）`);
       }
     }
     offset = bodyStart + Math.ceil(size / 512) * 512;
@@ -266,7 +273,11 @@ async function extractTgz(
   await Promise.all(writes);
 }
 
-async function writeFileDeep(platform: Platform, filePath: string, bytes: Uint8Array): Promise<void> {
+async function writeFileDeep(
+  platform: Platform,
+  filePath: string,
+  bytes: Uint8Array,
+): Promise<void> {
   // Platform.fs 的 writeFile 不保证父目录存在，逐段 mkdir
   const parent = platform.paths.dirname(filePath);
   await mkdirDeep(platform, parent);

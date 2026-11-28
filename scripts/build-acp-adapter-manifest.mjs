@@ -42,7 +42,10 @@ if (process.argv[2] !== undefined && process.argv[2] !== pinned) {
 
 const work = mkdtempSync(join(tmpdir(), "acp-adapter-manifest-"));
 try {
-  writeFileSync(join(work, "package.json"), JSON.stringify({ name: "manifest-build", version: "0.0.0" }));
+  writeFileSync(
+    join(work, "package.json"),
+    JSON.stringify({ name: "manifest-build", version: "0.0.0" }),
+  );
   execFileSync(
     process.platform === "win32" ? "npm.cmd" : "npm",
     [

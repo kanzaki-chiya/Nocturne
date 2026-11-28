@@ -949,7 +949,12 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
             ok: true,
             durationMs: 5,
             configOptions: [
-              { id: "model", name: "Model", currentValue: "a", options: [{ value: "a", name: "A" }] },
+              {
+                id: "model",
+                name: "Model",
+                currentValue: "a",
+                options: [{ value: "a", name: "A" }],
+              },
             ],
           },
     );
@@ -995,9 +1000,9 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
       adapterVersion: "0.113.0",
     });
     // 写入的文件可回读且 enabled（重启持久的第一环：字节落在 external-agents.json）
-    const file = JSON.parse(
-      await readFile(path.join(f.home, "external-agents.json"), "utf8"),
-    ) as { agents: { name: string; enabled: boolean; managedAdapter?: unknown }[] };
+    const file = JSON.parse(await readFile(path.join(f.home, "external-agents.json"), "utf8")) as {
+      agents: { name: string; enabled: boolean; managedAdapter?: unknown }[];
+    };
     expect(file.agents).toHaveLength(1);
     expect(file.agents[0]).toMatchObject({
       name: "claude-code",
@@ -1032,9 +1037,9 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
         unconfigured: true,
       },
     });
-    await expect(
-      readFile(path.join(f.home, "external-agents.json"), "utf8"),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(path.join(f.home, "external-agents.json"), "utf8")).rejects.toMatchObject(
+      { code: "ENOENT" },
+    );
   });
 
   it("并发调用合并为一次准备，结果共享", async () => {
@@ -1057,9 +1062,9 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
     expect(result.stage).toBe("discover");
     expect(result.error?.code).toBe("cli_not_found");
     expect(f.probe).not.toHaveBeenCalled();
-    await expect(
-      readFile(path.join(f.home, "external-agents.json"), "utf8"),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(path.join(f.home, "external-agents.json"), "utf8")).rejects.toMatchObject(
+      { code: "ENOENT" },
+    );
     // 失败后 preparations 已释放：换一个能成功的 preparer 可重试
     f.prepare.mockImplementation(async () => ({
       command: "node",
@@ -1079,9 +1084,9 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
     expect(result.stage).toBe("handshake");
     expect(result.error?.code).toBe("external_agent_auth_required");
     expect(result.probe?.error?.code).toBe("external_agent_auth_required");
-    await expect(
-      readFile(path.join(f.home, "external-agents.json"), "utf8"),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(path.join(f.home, "external-agents.json"), "utf8")).rejects.toMatchObject(
+      { code: "ENOENT" },
+    );
   });
 
   it("未知配方名抛字段错误；未注入 preparer 时返回 unavailable", async () => {
