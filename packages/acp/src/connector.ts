@@ -179,7 +179,7 @@ export function createAcpConnector(
       return runSerialized(chainKey, config, request, ctx);
     },
     async probe(config, input) {
-      return probeAgent(platform, config, input);
+      return probeAgent(platform, config, input, diagnostics);
     },
   };
 }

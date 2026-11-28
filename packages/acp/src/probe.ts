@@ -7,6 +7,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import type { ClientConnection } from "@agentclientprotocol/sdk";
 import type {
+  Diagnostics,
   ExternalAgentConfig,
   ExternalAgentProbeResult,
   PipeProcess,
@@ -14,6 +15,56 @@ import type {
 } from "@nocturne/core";
 
 const PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * 探测目录清理的 rm 重试参数：Windows 上进程终止到 cwd 句柄释放之间存在
+ * 几到几十毫秒的异步尾巴（实测 6–16ms），若为进程树没杀干净的孤儿句柄则更久；
+ * node:fs rm 的 maxRetries/retryDelay 内部覆盖 EBUSY/EPERM/ENOTEMPTY。
+ * 注意 node 的重试节奏实测（v24，Windows）不是固定间隔：
+ * 第 n 次重试约在 retryDelay×(1+…+n)+100n 毫秒，全部失败的总时长还叠加
+ * maxRetries+1 次尝试本身的耗时。窗口按产品权衡收敛：瞬时尾巴是毫秒级、
+ * 孤儿句柄经 stdin EOF 连锁退出通常 1–2 秒，6 次重试（重试时点约
+ * 0.1/0.3/0.6/1.0/1.5/2.1 秒）全部覆盖，最坏约 3 秒；更久的占用属于病态，
+ * 不值得让用户在界面前多等十秒——按清理失败记诊断，
+ * 残留目录由下次探测前的过期清扫兜底。
+ */
+const PROBE_RM_MAX_RETRIES = 6;
+const PROBE_RM_RETRY_DELAY_MS = 100;
+
+/**
+ * 过期 acp-probe-* 目录的清扫阈值：早于 10 分钟未动的目录不可能是仍在进行的探测
+ * （探测默认超时 10s），清扫失败一律忽略、绝不阻塞探测。
+ */
+const STALE_PROBE_DIR_MS = 10 * 60 * 1000;
+
+/** best-effort 清扫 nocturneHome 下过期的 acp-probe-* 残留目录；任何失败静默忽略。 */
+async function sweepStaleProbeDirs(platform: Platform, nocturneHome: string): Promise<void> {
+  let entries;
+  try {
+    entries = await platform.fs.readdir(nocturneHome);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - STALE_PROBE_DIR_MS;
+  await Promise.all(
+    entries
+      .filter((entry) => entry.type === "directory" && entry.name.startsWith("acp-probe-"))
+      .map(async (entry) => {
+        try {
+          const stat = await platform.fs.lstat(entry.path);
+          if (stat.type !== "directory" || stat.mtimeMs >= cutoff) return;
+          await platform.fs.rm(entry.path, {
+            recursive: true,
+            force: true,
+            maxRetries: 2,
+            retryDelay: PROBE_RM_RETRY_DELAY_MS,
+          });
+        } catch {
+          /* 过期清扫尽力而为：失败留给下一次 */
+        }
+      }),
+  );
+}
 
 /** PATHEXT 候选：去掉空项，按不区分大小写去重；全空时回退默认值。 */
 function pathExtensions(value: string | undefined): string[] {
@@ -35,6 +86,7 @@ export async function probeAgent(
   platform: Platform,
   config: ExternalAgentConfig,
   input: { nocturneHome: string; timeoutMs?: number | undefined },
+  diagnostics?: Diagnostics,
 ): Promise<ExternalAgentProbeResult> {
   const started = Date.now();
   const result: ExternalAgentProbeResult = { ok: false, durationMs: 0, configOptions: [] };
@@ -52,6 +104,9 @@ export async function probeAgent(
   }, input.timeoutMs ?? PROBE_TIMEOUT_MS);
   const wait = <T>(promise: Promise<T>): Promise<T> => Promise.race([promise, failed.promise]);
   try {
+    // 先清扫上次遗留的过期探测目录（best-effort，不阻塞探测）；
+    // 在分配本次目录之前执行，不可能误删本次目录。
+    await wait(sweepStaleProbeDirs(platform, input.nocturneHome).catch(() => undefined));
     const env = Object.fromEntries(
       Object.entries(config.env ?? {}).map(([key, value]) => [
         key,
@@ -143,14 +198,20 @@ export async function probeAgent(
       },
     });
     connection = client().connect(ndJsonStream(outgoing, incoming));
-    void connection.closed.then(() => {
-      if (!stopped)
-        failed.reject(
-          Object.assign(new Error(`外部 agent ${config.name} 探测连接关闭`), {
-            code: "external_agent_crashed",
-          }),
-        );
-    });
+    void connection.closed.then(
+      () => {
+        if (!stopped)
+          failed.reject(
+            Object.assign(new Error(`外部 agent ${config.name} 探测连接关闭`), {
+              code: "external_agent_crashed",
+            }),
+          );
+      },
+      () => {
+        // closed reject（连接异常关闭）：只意味着探测中断，
+        // initialize/session_new 的 await 会以各自错误结算，不需要在这里处理。
+      },
+    );
     const initialized = await wait(
       connection.agent.request(AGENT_METHODS.initialize, {
         protocolVersion: PROTOCOL_VERSION,
@@ -210,12 +271,55 @@ export async function probeAgent(
   } finally {
     stopped = true;
     clearTimeout(timer);
-    await proc?.kill();
-    connection?.close();
-    proc?.detachOutput();
-    abortInput?.();
-    proc?.stdin.end();
-    if (cwd !== undefined) await platform.fs.rm(cwd, { recursive: true, force: true });
+    // 收尾任何一步抛错都不能盖掉探测结果（无论成功还是真实失败原因），
+    // 也不能产生未处理的 rejection——逐步独立捕获，只有目录清理失败记一条诊断。
+    try {
+      await proc?.kill();
+    } catch {
+      /* 进程清理失败：探测结果不受影响 */
+    }
+    try {
+      connection?.close();
+    } catch {
+      /* 连接关闭失败：同上 */
+    }
+    try {
+      proc?.detachOutput();
+    } catch {
+      /* 输出管道分离失败：同上 */
+    }
+    try {
+      abortInput?.();
+    } catch {
+      /* 输入流中止失败：同上 */
+    }
+    try {
+      proc?.stdin.end();
+    } catch {
+      /* stdin 结束失败：同上 */
+    }
+    if (cwd !== undefined) {
+      try {
+        // Windows 上进程终止到 cwd 句柄释放有毫秒级异步尾巴，
+        // 树没杀干净时窗口更大：EBUSY/EPERM/ENOTEMPTY 由 node:fs 内部按重试参数覆盖。
+        await platform.fs.rm(cwd, {
+          recursive: true,
+          force: true,
+          maxRetries: PROBE_RM_MAX_RETRIES,
+          retryDelay: PROBE_RM_RETRY_DELAY_MS,
+        });
+      } catch (error) {
+        diagnostics?.record("external_agent.probe_cleanup_failed", {
+          agent: config.name,
+          cwd,
+          error: error instanceof Error ? error.message : String(error),
+          // 键名不能用 code——诊断通道会把 code 当作 OAuth 授权码脱敏成 "***"
+          ...((error as { code?: string } | null)?.code !== undefined
+            ? { errorCode: (error as { code?: string }).code }
+            : {}),
+        });
+      }
+    }
     result.durationMs = Date.now() - started;
   }
   return result;
