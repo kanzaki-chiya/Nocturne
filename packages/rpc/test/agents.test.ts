@@ -24,9 +24,15 @@ it("外部 agent 五方法、会话快照、委派和配置通知往返", async 
     scripts: [textScript("没有执行外部任务")],
   });
   try {
-    expect(await h.client.runtime.describeExternalAgents()).toEqual({ agents: [], warnings: [] });
+    // ADR-0130：受管默认行（未配置的 claude-code）恒在 describe 结果首位；
+    // 本用例只关心手写条目的往返，过滤掉受管默认行再断言
+    const withoutManagedDefaults = async (
+      query: () => Promise<{ agents: { name: string; enabled: boolean; managed?: unknown }[] }>,
+    ) => (await query()).agents.filter((agent) => agent.managed === undefined);
+    expect((await h.client.runtime.describeExternalAgents()).agents.every((a) => a.managed !== undefined)).toBe(true);
+    expect(await withoutManagedDefaults(() => h.client.runtime.describeExternalAgents())).toEqual([]);
     const { session } = await h.client.runtime.createSession({ model: MODEL });
-    expect((await session.describeExternalAgents()).agents).toEqual([]);
+    expect((await withoutManagedDefaults(() => session.describeExternalAgents())).length).toBe(0);
     let notifications = 0;
     const off = h.client.onProvidersChanged(() => {
       notifications += 1;
@@ -44,7 +50,7 @@ it("外部 agent 五方法、会话快照、委派和配置通知往返", async 
     expect(saved).toMatchObject({ name: "fake", origin: "app", editable: true, enabled: true });
     expect(notifications).toBe(1);
     expect(h.reloadCount()).toBe(0);
-    expect((await session.describeExternalAgents()).agents[0]).toMatchObject({ name: "fake" });
+    expect((await withoutManagedDefaults(() => session.describeExternalAgents()))[0]).toMatchObject({ name: "fake" });
     await expect(
       h.client.runtime.saveExternalAgent({
         mode: "create",
@@ -87,7 +93,7 @@ it("外部 agent 五方法、会话快照、委派和配置通知往返", async 
     ).rejects.toMatchObject({ rpcCode: -32001 });
     await h.client.runtime.setExternalAgentEnabled({ name: "fake", enabled: false });
     expect(notifications).toBe(2);
-    expect((await session.describeExternalAgents()).agents[0]?.enabled).toBe(false);
+    expect((await withoutManagedDefaults(() => session.describeExternalAgents()))[0]?.enabled).toBe(false);
     await expect(
       session.submit({ text: "bad", delegate: { agent: "fake", task } }),
     ).rejects.toMatchObject({ rpcCode: -32001 });
@@ -103,8 +109,8 @@ it("外部 agent 五方法、会话快照、委派和配置通知往返", async 
     expect(notifications).toBe(3);
     await h.client.runtime.deleteExternalAgent({ name: "fake" });
     expect(notifications).toBe(4);
-    expect((await session.describeExternalAgents()).agents).toEqual([]);
-    expect((await h.client.runtime.describeExternalAgents()).agents).toEqual([]);
+    expect(await withoutManagedDefaults(() => session.describeExternalAgents())).toEqual([]);
+    expect(await withoutManagedDefaults(() => h.client.runtime.describeExternalAgents())).toEqual([]);
     const messages = h.wire.map(
       (line) => JSON.parse(line) as { method?: string; id?: number; result?: unknown },
     );
