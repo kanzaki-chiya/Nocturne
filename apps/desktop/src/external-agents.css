@@ -44,6 +44,42 @@ button.linklike:disabled {
   cursor: default;
   text-decoration: none;
 }
+
+/* 受管开关准备中（fix2）：乐观「开」+ 滑块上的旋转弧指示忙碌，不加任何文字 */
+.external-agents-page .switch.busy:disabled {
+  opacity: 1;
+}
+.external-agents-page .switch.busy::before {
+  content: "";
+  position: absolute;
+  /* 与滑块（::after）同位同尺寸：轨道内边距即 (h-knob)/2，knob 直径即内圆直径 */
+  top: calc((var(--switch-h) - var(--switch-knob)) / 2);
+  width: var(--switch-knob);
+  height: var(--switch-knob);
+  border-radius: var(--radius-pill);
+  border: 1.5px solid transparent;
+  border-top-color: var(--a-border-strong);
+}
+.external-agents-page .switch.busy:not([aria-checked="true"])::before {
+  left: calc((var(--switch-h) - var(--switch-knob)) / 2);
+}
+.external-agents-page .switch.busy[aria-checked="true"]::before {
+  right: calc((var(--switch-h) - var(--switch-knob)) / 2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .external-agents-page .switch.busy::before {
+    animation: opening-spin 0.9s linear infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .external-agents-page .switch.busy::before {
+    /* reduced-motion：改为静态半透明弧 */
+    opacity: 0.45;
+  }
+}
+:root[data-reduce-motion] .external-agents-page .switch.busy::before {
+  opacity: 0.45;
+}
 /* 准备失败引导的左缘对齐到列表行名称列（图标宽 --icon-md + 图标与文字间距 --space-3） */
 .external-agents-page {
   --extagent-guidance-indent: calc(var(--icon-md) + var(--space-3));

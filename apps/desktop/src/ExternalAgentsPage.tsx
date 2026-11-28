@@ -501,7 +501,10 @@ export function ExternalAgentsPage({
           toggle={
             <Switch
               aria-label={`启用 ${managed.displayName}`}
-              checked={agent.enabled}
+              // 准备中乐观呈现「开」（fix2）：首次启用下载耗时约两分钟，
+              // 用户点了开关必须立刻看到状态变化；失败时随 refresh 自然弹回关闭
+              checked={agent.enabled || isPreparing}
+              busy={isPreparing}
               disabled={!client || busy_}
               onChange={(next) => {
                 void toggleManaged(agent, next);
@@ -602,7 +605,8 @@ export function ExternalAgentsPage({
             <SettingsRow label={`启用 ${managed.displayName}`}>
               <Switch
                 aria-label={`启用 ${managed.displayName}`}
-                checked={agent.enabled}
+                checked={agent.enabled || preparing[agent.name] === true}
+                busy={preparing[agent.name] === true}
                 disabled={!client || busy || preparing[agent.name] === true}
                 onChange={(next) => {
                   void toggleManaged(agent, next);

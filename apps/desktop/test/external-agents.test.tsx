@@ -524,9 +524,14 @@ describe("外部 agent 设置页", () => {
     fireEvent.click(toggle);
     // 失败后开关回弹到关闭，给出安装引导
     await screen.findByText(/未在本机发现 Claude Code 命令行工具/);
-    expect(
-      screen.getByRole("switch", { name: "启用 Claude Code" }).getAttribute("aria-checked"),
-    ).toBe("false");
+    {
+      const sw = screen.getByRole("switch", { name: "启用 Claude Code" });
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+      // fix2：忙碌态随失败一并结束
+      expect(sw.getAttribute("aria-busy")).toBeNull();
+      expect(sw.classList.contains("busy")).toBe(false);
+      expect(sw).toHaveProperty("disabled", false);
+    }
     fireEvent.click(screen.getByRole("button", { name: "官方安装指南" }));
     expect(openedUrls).toEqual(["https://code.claude.com/docs/en/setup"]);
     // 原处重试成功后启用
@@ -614,6 +619,13 @@ describe("外部 agent 设置页", () => {
       const sw = screen.getByRole("switch", { name: "启用 Claude Code" });
       expect(sw).toHaveProperty("disabled", true);
     });
+    // fix2：准备中开关乐观呈现「开」且带忙碌标记
+    {
+      const sw = screen.getByRole("switch", { name: "启用 Claude Code" });
+      expect(sw.getAttribute("aria-checked")).toBe("true");
+      expect(sw.getAttribute("aria-busy")).toBe("true");
+      expect(sw.classList.contains("busy")).toBe(true);
+    }
     expect(screen.getByText(/@agentclientprotocol\/claude-agent-acp 0\.113\.0/)).toBeTruthy();
     expect(screen.queryByText(/正在准备/)).toBeNull();
     expect(screen.queryByText(/连接成功/)).toBeNull();
