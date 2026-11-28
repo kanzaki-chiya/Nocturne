@@ -1069,6 +1069,7 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
     f.prepare.mockImplementation(async () => ({
       command: "node",
       args: ["x"],
+      env: { CLAUDE_CODE_EXECUTABLE: "claude" },
       adapterVersion: "0.113.0",
       usedNetwork: false,
     }));
