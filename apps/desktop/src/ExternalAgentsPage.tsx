@@ -254,9 +254,10 @@ export function ExternalAgentsPage({
       if (result.ok) {
         // 成功同时是一次真实握手：写入最近测试，详情页直接可读
         if (result.probe !== undefined) {
+          const probeResult = result.probe;
           setResults((old) => ({
             ...old,
-            [agent.name]: { result: result.probe as ExternalAgentProbeResult, at: formatTime() },
+            [agent.name]: { result: probeResult, at: formatTime() },
           }));
         }
         await changed("已启用");
@@ -310,7 +311,9 @@ export function ExternalAgentsPage({
               <button
                 type="button"
                 className="linklike"
-                onClick={() => openUrl(agent.managed?.installUrl ?? "")}
+                onClick={() => {
+                  openUrl(agent.managed?.installUrl ?? "");
+                }}
               >
                 官方安装指南
               </button>

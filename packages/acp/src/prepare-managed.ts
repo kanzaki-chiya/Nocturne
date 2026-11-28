@@ -161,7 +161,9 @@ async function probeVersion(platform: Platform, executable: string): Promise<str
     })();
     // --version 应当秒回；挂起的候选按不可用处理（5 秒上限）
     const timeout = new Promise<never>((_, reject) => {
-      setTimeout(() => { reject(new Error("timeout")); }, 5_000);
+      setTimeout(() => {
+        reject(new Error("timeout"));
+      }, 5_000);
     });
     try {
       const exit = await Promise.race([proc.wait(), timeout]);

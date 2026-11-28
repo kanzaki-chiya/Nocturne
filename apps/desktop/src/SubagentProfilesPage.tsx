@@ -158,11 +158,6 @@ export function SubagentProfilesPage({
           : profiles.find((profile) => profile.name === view.name)?.config
         : undefined;
 
-  const changed = async (text: string) => {
-    setToast(text);
-    await refresh();
-  };
-
   const saveProfile = async (patch: SettingsPatch) => {
     if (!client) return;
     await client.runtime.updateSettings(patch, { workspaceRoot });
