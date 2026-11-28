@@ -557,6 +557,100 @@ describe("会话 Markdown 本地文件链接（ADR-0129）", () => {
     expect(noLocal.resolveFiles).not.toHaveBeenCalled();
   });
 
+  it("前导斜杠盘符 /X:/… 与 /X:\\… 视为 Windows 绝对路径：去斜杠后解析路径、行号与编码，危险变体仍被拦", async () => {
+    // 正斜杠、尖括号包裹、反斜杠、含中文与空格：规范化后与盘符写法等价
+    expect(parseMarkdownFileLinkTarget("/X:/a/b.json")).toEqual({ path: "X:/a/b.json" });
+    expect(parseMarkdownFileLinkTarget("/X:\\a\\b.json")).toEqual({ path: "X:\\a\\b.json" });
+    expect(parseMarkdownFileLinkTarget("/X:/拉姆齐 数/a.json")).toEqual({
+      path: "X:/拉姆齐 数/a.json",
+    });
+
+    // 行号与行号范围照常从规范化后的路径剥离
+    expect(parseMarkdownFileLinkTarget("/Z:/a/b.ts:12")).toEqual({
+      path: "Z:/a/b.ts",
+      line: 12,
+    });
+    expect(parseMarkdownFileLinkTarget("/Z:/a/b.ts:12-20")).toEqual({
+      path: "Z:/a/b.ts",
+      line: 12,
+      endLine: 20,
+    });
+
+    // 编码形式解码后同样适用（单次解码）
+    expect(parseMarkdownFileLinkTarget("/X:/%E6%8B%89.md")).toEqual({ path: "X:/拉.md" });
+
+    // 非恰好一个前导斜杠盘符的变体仍按原规则拦截或不视作盘符路径
+    for (const bad of [
+      "//X:/a",
+      "\\X:/a",
+      "/\\X:/a",
+      "/XY:/a",
+      "/X:",
+      "/X:foo",
+      "/X:/a:b",
+      "file:///X:/a",
+      "%5C%5Cserver%5Cshare%5Ca",
+      "\\\\?\\C:\\a.txt",
+    ]) {
+      expect(parseMarkdownFileLinkTarget(bad), `should reject ${bad}`).toBeUndefined();
+    }
+
+    // 渲染级：[标题](</X:/…>) 在 resolveFiles 返回存在时渲染为可点链接，
+    // 送入 resolveFiles 的是去掉前导斜杠后的路径，打开钩子收到解析后的实际绝对路径与行号
+    const fileLinks = makeHooks();
+    const { resolveFiles } = mountConversation({
+      text: "扫描结果见 [逐见证扫描结果](</X:/AI4MATH/拉姆齐数猜想4.32/results/movecut_m4.json:12-20>)。",
+      fileLinks,
+      resolveFiles: async (paths) =>
+        paths.map((input) => ({
+          input,
+          absolutePath: "X:\\AI4MATH\\拉姆齐数猜想4.32\\results\\movecut_m4.json",
+          withinWorkspace: false,
+          exists: input === "X:/AI4MATH/拉姆齐数猜想4.32/results/movecut_m4.json",
+          isDirectory: false,
+        })),
+    });
+
+    const link = await screen.findByRole("button", { name: "逐见证扫描结果" });
+    expect(link.tagName).toBe("SPAN");
+    expect(link.getAttribute("title")).toBe(
+      "X:\\AI4MATH\\拉姆齐数猜想4.32\\results\\movecut_m4.json",
+    );
+    expect(resolveFiles).toHaveBeenCalledTimes(1);
+    expect(resolveFiles).toHaveBeenCalledWith([
+      "X:/AI4MATH/拉姆齐数猜想4.32/results/movecut_m4.json",
+    ]);
+
+    fireEvent.click(link);
+    await waitFor(() => {
+      expect(fileLinks.open).toHaveBeenCalledWith(
+        "X:\\AI4MATH\\拉姆齐数猜想4.32\\results\\movecut_m4.json",
+        12,
+        { endLine: 20 },
+      );
+    });
+    cleanup();
+
+    // 同一文件分别以 /X:/ 与 X:/ 写法出现时只收集、查询一次
+    const dedupeHooks = makeHooks();
+    const dedupe = mountConversation({
+      text: "对比 [斜杠写法](/X:/dup/a.md) 与 [盘符写法](X:/dup/a.md)",
+      fileLinks: dedupeHooks,
+      resolveFiles: async (paths) =>
+        paths.map((input) => ({
+          input,
+          absolutePath: "X:\\dup\\a.md",
+          withinWorkspace: false,
+          exists: true,
+          isDirectory: false,
+        })),
+    });
+    await screen.findByRole("button", { name: "斜杠写法" });
+    await screen.findByRole("button", { name: "盘符写法" });
+    expect(dedupe.resolveFiles).toHaveBeenCalledTimes(1);
+    expect(dedupe.resolveFiles).toHaveBeenCalledWith(["X:/dup/a.md"]);
+  });
+
   it("纯函数边界：单次解码、NTFS 备用数据流、控制字符、无扩展名行号与非 Windows 菜单回退", async () => {
     expect(parseMarkdownFileLinkTarget("Z:/dir/report.md:10-20")).toEqual({
       path: "Z:/dir/report.md",

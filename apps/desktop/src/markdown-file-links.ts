@@ -25,6 +25,12 @@ const DISALLOWED_SCHEMES =
   /^(?:file|http|https|javascript|vbscript|data|blob|about|mailto|tel|sms|urn|ftp|ftps|sftp|ssh|smb|ws|wss|cid|mid|geo|news|nntp|irc|ircs|chrome|edge|tauri|nocturne|vscode|vscode-insiders|cursor|obsidian|notion|slack|discord|tg|weixin|ms-settings|ms-windows-store):/i;
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[\\/]/;
 const NT_OBJECT_UNESCAPED = /^\?\?[\\/]/;
+/**
+ * 模型常见的 `/X:/…`、`/X:\…` 写法（恰好一个前导 `/`，紧跟单个 ASCII 盘符字母、
+ * 冒号与 `/` 或 `\`）：去掉前导斜杠后与 `X:/…` 等价。`//X:/`、`\X:/`、`/\X:/`、
+ * `/XY:/`、`/X:`、`/X:foo` 不匹配，仍按原规则拦截或不视作盘符路径。
+ */
+const SLASHED_DRIVE_PREFIX = /^\/[A-Za-z]:[\\/]/;
 
 function decodeHrefOnce(raw: string): string {
   if (!raw.includes("%")) return raw;
@@ -65,7 +71,10 @@ export function parseMarkdownFileLinkTarget(href: string): ParsedFileLinkTarget 
   const decoded = decodeHrefOnce(raw).trim();
   if (isDisallowedCandidate(decoded) || isAllowedExternalUrl(decoded)) return undefined;
 
-  const split = splitCodeRef(decoded);
+  // `/X:/…`、`/X:\…` 视为 Windows 绝对路径：去掉恰好一个前导斜杠后按 `X:/…` 走同一套校验
+  const normalized = SLASHED_DRIVE_PREFIX.test(decoded) ? decoded.slice(1) : decoded;
+
+  const split = splitCodeRef(normalized);
   if (split === undefined) return undefined;
 
   const targetPath = split.path;
