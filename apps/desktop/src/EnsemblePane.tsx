@@ -632,7 +632,12 @@ export function EnsemblePane({
             )}
             {line.post !== undefined && <span className="ensemble-postref">#{line.post}</span>}
           </span>
-          <span className="ensemble-line-owners">
+          <span className="ensemble-line-right">
+            {lineStats.total > 0 && (
+              <span className="ensemble-line-mini" aria-hidden="true">
+                <i style={{ width: `${Math.round(lineStats.ratio * 100)}%` }} />
+              </span>
+            )}
             {owners
               .slice(0, 4)
               .map((owner) =>
@@ -693,24 +698,28 @@ export function EnsemblePane({
       </div>
     ) : (
       <div className="ensemble-overview">
-        {overview.goal !== undefined && (
-          <section className="ensemble-ov-block">
-            <h4 className="ensemble-ov-h">目标</h4>
-            <p className="ensemble-ov-goal">{overview.goal}</p>
+        {(overview.goal !== undefined || overview.checkpoints.length > 0) && (
+          <section className="ensemble-ov-block ensemble-card">
+            {overview.goal !== undefined && (
+              <>
+                <h4 className="ensemble-ov-h">目标</h4>
+                <p className="ensemble-ov-goal">{overview.goal}</p>
+              </>
+            )}
+            {overview.checkpoints.length > 0 && (
+              /* 只显示当前检查点（列表末位，原型 eo-check 单行）；
+                 历史检查点仍在 ensemble.overview_updated 事件里可查（ADR-0131 §3 一行检查点） */
+              <ul className="ensemble-ov-cps">
+                <li>
+                  <span className="ensemble-cp-tag">检查点</span>
+                  <span>{overview.checkpoints[overview.checkpoints.length - 1]}</span>
+                </li>
+              </ul>
+            )}
           </section>
         )}
-        {overview.checkpoints.length > 0 && (
-          /* 只显示当前检查点（列表末位，原型 eo-check 单行）；
-             历史检查点仍在 ensemble.overview_updated 事件里可查（ADR-0131 §3 一行检查点） */
-          <ul className="ensemble-ov-cps">
-            <li>
-              <span className="ensemble-cp-tag">检查点</span>
-              <span>{overview.checkpoints[overview.checkpoints.length - 1]}</span>
-            </li>
-          </ul>
-        )}
         {stats !== undefined && stats.total > 0 && (
-          <div className="ensemble-ov-progress">
+          <div className="ensemble-ov-progress ensemble-card">
             <div className="ensemble-ov-sum">
               <h3>任务</h3>
               <span className="n">{`${stats.done}/${stats.total}`}</span>
@@ -718,14 +727,14 @@ export function EnsemblePane({
               <span className="flags">
                 {ended && <span className="ensemble-ov-ended">已结束</span>}
                 {stats.work > 0 && (
-                  <span className="flag">
-                    <span className="ensemble-dot work" aria-hidden="true" />
+                  <span className="flag work">
+                    <i aria-hidden="true" />
                     {`${stats.work} 进行中`}
                   </span>
                 )}
                 {stats.wait > 0 && (
                   <span className="flag wait">
-                    <Icon name="time" size={ICON_SM} />
+                    <i aria-hidden="true" />
                     {`${stats.wait} 等待`}
                   </span>
                 )}
@@ -739,7 +748,7 @@ export function EnsemblePane({
           </div>
         )}
         {ended && stats?.total === 0 && (
-          <div className="ensemble-ov-progress">
+          <div className="ensemble-ov-progress ensemble-card">
             <div className="ensemble-ov-sum">
               <span className="ensemble-ov-ended">已结束</span>
             </div>
@@ -747,13 +756,13 @@ export function EnsemblePane({
         )}
         {overview.lines.map(lineBlock)}
         {ended && ensemble.summary !== undefined && (
-          <section className="ensemble-ov-block">
+          <section className="ensemble-ov-block ensemble-card">
             <h4 className="ensemble-ov-h">结束摘要</h4>
             <p className="ensemble-ov-goal">{ensemble.summary}</p>
           </section>
         )}
         {ended && ensemble.unmerged !== undefined && ensemble.unmerged.length > 0 && (
-          <section className="ensemble-ov-block">
+          <section className="ensemble-ov-block ensemble-card">
             <h4 className="ensemble-ov-h">未并回的工作树</h4>
             {ensemble.unmerged.map((item) => (
               <div key={item.childSessionId} className="ensemble-legacy-branch">

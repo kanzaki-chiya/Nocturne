@@ -775,15 +775,22 @@
   max-width: 40%;
 }
 
-/* ── 概览（ADR-0131 §6）─────────────────────────────────── */
+/* ── 概览（ADR-0131 §6）：目标/合计/工作线各成一张软卡片 ── */
 .overview-body {
-  gap: var(--space-3);
+  gap: var(--space-2);
+}
+
+.ensemble-card {
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-composer);
+  background: var(--a-panel);
 }
 
 .ensemble-ov-block {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  padding: var(--space-3);
 }
 
 .ensemble-ov-h {
@@ -796,7 +803,8 @@
 
 .ensemble-ov-goal {
   margin: 0;
-  font-size: var(--fs-2);
+  font-size: var(--fs-3);
+  font-weight: var(--fw-medium);
   color: var(--a-text);
   word-break: break-word;
 }
@@ -825,13 +833,12 @@
   font-size: var(--fs-1);
 }
 
+/* 任务合计卡片：合计行 + 分段进度条 */
 .ensemble-ov-progress {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  border-top: 1px solid var(--a-border);
-  padding-top: var(--space-3);
-  margin-top: var(--space-2);
+  gap: var(--space-2);
+  padding: var(--space-3);
 }
 
 /* 合计行：任务 4/6 已完成 …… 1 进行中 1 等待（原型 eo-sum） */
@@ -866,25 +873,34 @@
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   font-size: var(--fs-1);
   color: var(--a-secondary);
 }
 
+/* 「n 进行中」强调浅底胶囊、「n 等待」警告浅底胶囊 */
 .ensemble-ov-sum .flag {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-pill);
+  padding: 0 var(--space-2);
+  color: var(--a-accent);
+  background: var(--a-accent-subtle);
 }
 
 .ensemble-ov-sum .flag.wait {
   color: var(--a-warning);
+  background: var(--a-warning-bg);
 }
 
-.ensemble-ov-sum .flag .ui-icon {
-  width: 12px;
-  height: 12px;
+.ensemble-ov-sum .flag i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+  flex: none;
 }
 
 .ensemble-ov-ended {
@@ -893,18 +909,17 @@
   font-size: var(--fs-1);
 }
 
-/* 分段进度条：一个任务一格，颜色按状态（原型 eo-bar） */
+/* 分段进度条：一个任务一格、两端全圆，颜色按状态（原型 eo-bar） */
 .ensemble-ov-bar {
   display: flex;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 var(--space-1);
+  gap: calc(var(--space-1) - 1px);
 }
 
 .ensemble-ov-bar i {
   flex: 1;
-  height: 4px;
-  border-radius: var(--radius-0-5);
-  background: var(--a-border-strong);
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--a-sel-strong);
 }
 
 .ensemble-ov-bar i.done {
@@ -919,26 +934,25 @@
   background: var(--a-warning);
 }
 
-/* 工作线（原型 ensemble-overview：扁平分隔行，不是卡片） */
+/* 工作线卡片：头部按钮 + 展开后的任务列表区（原型 overview-soft linec） */
 .ensemble-line {
-  border-top: 1px solid var(--a-border);
-}
-
-.ensemble-line:first-of-type {
-  margin-top: var(--space-2);
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-composer);
+  background: var(--a-panel);
+  overflow: hidden;
 }
 
 .ensemble-line-head {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
   column-gap: var(--space-2);
-  row-gap: var(--space-0-5);
+  row-gap: var(--space-1);
+  align-items: center;
   width: 100%;
-  padding: var(--space-2) var(--space-1) var(--space-2) 0;
+  padding: var(--space-3);
   border: 0;
   background: none;
   text-align: left;
-  border-radius: var(--radius-1);
   cursor: pointer;
   color: inherit;
   font: inherit;
@@ -970,7 +984,7 @@
 
 .ensemble-line-name {
   font-size: var(--fs-3);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-semibold);
   color: var(--a-text);
   white-space: nowrap;
   overflow: hidden;
@@ -989,11 +1003,28 @@
   color: var(--a-success);
 }
 
-.ensemble-line-owners {
+/* 右侧：小进度条（完成数/任务数）+ 负责人头像组 */
+.ensemble-line-right {
   display: flex;
-  gap: var(--space-1);
-  justify-self: end;
   align-items: center;
+  gap: var(--space-2);
+  justify-self: end;
+}
+
+.ensemble-line-mini {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--a-sel-strong);
+  overflow: hidden;
+  flex: none;
+}
+
+.ensemble-line-mini i {
+  display: block;
+  height: 100%;
+  background: var(--a-success);
+  border-radius: var(--radius-pill);
 }
 
 .ensemble-postref {
@@ -1040,13 +1071,16 @@
   margin-left: auto;
 }
 
-/* 任务行（待办→进行中→等待→完成，ADR-0131 §6）：状态字形 + 标题（附状态文字）+ 负责人徽标 */
+/* 任务行（待办→进行中→等待→完成，ADR-0131 §6）：列表区在卡片内，底色略深、行间无分隔线 */
 .ensemble-tasks {
   list-style: none;
-  margin: 0 0 var(--space-2);
-  padding: 0 0 0 var(--space-6);
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2);
   display: flex;
   flex-direction: column;
+  border-top: 1px solid var(--a-border);
+  /* stylelint-disable-next-line function-disallowed-list -- 任务列表区用 45% --a-raised 混入面板底的略深底色 */
+  background: color-mix(in srgb, var(--a-raised) 45%, var(--a-panel));
 }
 
 .ensemble-task {
@@ -1054,13 +1088,9 @@
   grid-template-columns: 16px minmax(0, 1fr) auto auto;
   column-gap: var(--space-2);
   align-items: start;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--a-border);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-2);
   min-width: 0;
-}
-
-.ensemble-task:first-child {
-  border-top-color: transparent;
 }
 
 .ensemble-task-glyph {
@@ -1090,13 +1120,22 @@
   border: 1.5px solid var(--a-faint);
 }
 
+/* 进行中：描边圆 + 中心实心点（accent 色） */
 .ensemble-task-glyph .work {
-  width: 9px;
-  height: 9px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   border: 1.5px solid var(--a-accent);
-  /* stylelint-disable-next-line function-disallowed-list -- 进行中字形用 40% 强调色填充 */
-  background: color-mix(in srgb, var(--a-accent) 40%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.ensemble-task-glyph .work::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--a-accent);
 }
 
 .ensemble-task-ttl {

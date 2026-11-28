@@ -288,7 +288,7 @@ describe("Ensemble 面板页签与概览", () => {
       "@runtime",
     ]);
     // 线头负责人为头像组，帖号引用在进展行右端
-    expect(lines[1]?.querySelectorAll(".ensemble-line-owners .ensemble-av").length).toBeGreaterThan(
+    expect(lines[1]?.querySelectorAll(".ensemble-line-right .ensemble-av").length).toBeGreaterThan(
       0,
     );
     expect(lines[1]?.querySelector(".ensemble-line-head .ensemble-postref")?.textContent).toBe(
@@ -383,6 +383,57 @@ describe("Ensemble 面板页签与概览", () => {
     expect(page.container.textContent).toContain("结束摘要");
     expect(nodes(page.container, ".ensemble-line")).toHaveLength(3);
     expect(page.container.textContent).toContain("已结束");
+  });
+
+  it("目标与检查点放进同一张卡片，任务合计单独一张卡片", () => {
+    const page = renderPane({
+      ensemble: makeEnsemble({ overview: makeOverview() }),
+    });
+    const goalCard = nodes(page.container, ".ensemble-ov-block.ensemble-card")[0];
+    expect(goalCard?.textContent).toContain("目标");
+    expect(goalCard?.textContent).toContain("实现 REST API v1");
+    // 检查点在目标卡内（同一张卡片），不是独立块
+    expect(goalCard?.querySelector(".ensemble-ov-cps")).not.toBeNull();
+    expect(goalCard?.textContent).toContain("检查点");
+    // 合计卡独立一张
+    const sumCard = page.container.querySelector(".ensemble-ov-progress.ensemble-card");
+    expect(sumCard).not.toBeNull();
+    expect(sumCard?.querySelector(".ensemble-ov-sum")?.textContent).toContain("2/6");
+    expect(sumCard?.querySelectorAll(".ensemble-ov-bar i")).toHaveLength(6);
+  });
+
+  it("工作线小进度条宽度比例等于完成数/任务数，0 个任务时不渲染", () => {
+    const page = renderPane({
+      ensemble: makeEnsemble({ overview: makeOverview() }),
+    });
+    const lines = nodes(page.container, ".ensemble-line");
+    // l1：2/2 全部完成 → 100%
+    const mini1 = lines[0]?.querySelector<HTMLElement>(".ensemble-line-mini i");
+    expect(mini1?.style.width).toBe("100%");
+    // l2：0/2 → 0%
+    const mini2 = lines[1]?.querySelector<HTMLElement>(".ensemble-line-mini i");
+    expect(mini2?.style.width).toBe("0%");
+    // l3：0/2 → 0%
+    expect(lines[2]?.querySelector<HTMLElement>(".ensemble-line-mini i")?.style.width).toBe("0%");
+    // 无任务的线不渲染小进度条
+    page.show(
+      makeEnsemble({
+        overview: makeOverview({
+          lines: [
+            { id: "l0", title: "空线", owner: "maestro", tasks: [] },
+            {
+              id: "l1",
+              title: "有线",
+              owner: "maestro",
+              tasks: [{ id: "t1", title: "甲", status: "done", owner: "maestro" }],
+            },
+          ],
+        }),
+      }),
+    );
+    const next = nodes(page.container, ".ensemble-line");
+    expect(next[0]?.querySelector(".ensemble-line-mini")).toBeNull();
+    expect(next[1]?.querySelector<HTMLElement>(".ensemble-line-mini i")?.style.width).toBe("100%");
   });
 });
 
