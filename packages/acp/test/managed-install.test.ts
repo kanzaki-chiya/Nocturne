@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +23,18 @@ import { createManagedPreparer, discoverClaudeCli } from "../src/prepare-managed
 
 const fixtureDir = fileURLToPath(new URL("./fixtures/adapter-tarballs", import.meta.url));
 const manifest = adapterManifest();
+/**
+ * 离线测试用清单（download-fixture-tarballs.mjs 生成）：专有包 claude-agent-sdk
+ * 不入库——它的条目被替换为合成占位 tarball（同名同版本 package.json + 空入口），
+ * 完整性对应占位内容；安装器把它们当作不透明字节处理，布局与完整性链路不变。
+ * 其余 106 个包为真实 tarball。
+ */
+const fixtureManifest = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL("./fixtures/adapter-manifest-fixture.json", import.meta.url)),
+    "utf8",
+  ),
+) as typeof manifest;
 const recipe = externalAgentRecipe("claude-code");
 if (recipe === undefined) throw new Error("缺少 claude-code 配方");
 
@@ -69,7 +82,7 @@ async function writeFakeClaude(): Promise<{ npmDir: string; shim: string }> {
 }
 
 /** 离线 fetcher：按下载脚本的路径哈希从夹具目录取字节；校验 URL 与清单一致。 */
-function fixtureFetcher(entries = manifest.packages): typeof fetch {
+function fixtureFetcher(entries = fixtureManifest.packages): typeof fetch {
   const byUrl = new Map(entries.map((entry) => [entry.url, entry]));
   return (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -86,6 +99,11 @@ function fixtureFetcher(entries = manifest.packages): typeof fetch {
   }) as typeof fetch;
 }
 
+/** 离线安装选项：夹具清单 + 夹具 fetcher（生产路径由实机验证覆盖） */
+function offlineInstallOptions(fetcher = fixtureFetcher()) {
+  return { fetcher, manifest: fixtureManifest };
+}
+
 describe("清单与配方的一致性（ADR-0130 版本固定）", () => {
   it("EXTERNAL_AGENT_RECIPES.adapterVersion 与闭包清单固定版本一致", () => {
     expect(recipe.adapterVersion).toBe(manifest.adapter.version);
@@ -98,7 +116,7 @@ describe("ensureAdapterInstalled", () => {
     const { dir, usedNetwork } = await ensureAdapterInstalled(
       platform,
       { nocturneHome: home, recipe },
-      { fetcher: fixtureFetcher() },
+      offlineInstallOptions(),
     );
     expect(usedNetwork).toBe(true);
     expect(dir).toBe(adapterInstallDir(platform, home, recipe.name, recipe.adapterVersion));
@@ -125,18 +143,14 @@ describe("ensureAdapterInstalled", () => {
   }, 120_000);
 
   it("已完整安装时复用且不请求网络", async () => {
-    await ensureAdapterInstalled(
-      platform,
-      { nocturneHome: home, recipe },
-      { fetcher: fixtureFetcher() },
-    );
+    await ensureAdapterInstalled(platform, { nocturneHome: home, recipe }, offlineInstallOptions());
     const forbidden = (() => {
       throw new Error("复用安装时不允许任何网络请求");
     }) as typeof fetch;
     const again = await ensureAdapterInstalled(
       platform,
       { nocturneHome: home, recipe },
-      { fetcher: forbidden },
+      { ...offlineInstallOptions(), fetcher: forbidden },
     );
     expect(again.usedNetwork).toBe(false);
   }, 120_000);
@@ -148,7 +162,7 @@ describe("ensureAdapterInstalled", () => {
     const result = await ensureAdapterInstalled(
       platform,
       { nocturneHome: home, recipe },
-      { fetcher: fixtureFetcher() },
+      offlineInstallOptions(),
     );
     expect(result.usedNetwork).toBe(true);
     await expect(fs.stat(path.join(dir, "node_modules", "leftover.txt"))).rejects.toThrow();
@@ -158,7 +172,14 @@ describe("ensureAdapterInstalled", () => {
   it("HTTP 失败时整体失败且不留半成品", async () => {
     const broken = (async () => new Response("upstream gone", { status: 502 })) as typeof fetch;
     await expect(
-      ensureAdapterInstalled(platform, { nocturneHome: home, recipe }, { fetcher: broken }),
+      ensureAdapterInstalled(
+        platform,
+        { nocturneHome: home, recipe },
+        {
+          ...offlineInstallOptions(),
+          fetcher: broken,
+        },
+      ),
     ).rejects.toMatchObject({ code: "adapter_install_failed" });
     const dir = adapterInstallDir(platform, home, recipe.name, recipe.adapterVersion);
     await expect(fs.stat(dir)).rejects.toThrow();
@@ -175,7 +196,14 @@ describe("ensureAdapterInstalled", () => {
       return fixtureFetcher()(input, {});
     }) as typeof fetch;
     await expect(
-      ensureAdapterInstalled(platform, { nocturneHome: home, recipe }, { fetcher: tampered }),
+      ensureAdapterInstalled(
+        platform,
+        { nocturneHome: home, recipe },
+        {
+          ...offlineInstallOptions(),
+          fetcher: tampered,
+        },
+      ),
     ).rejects.toMatchObject({ code: "adapter_install_failed" });
   }, 120_000);
 });
@@ -251,6 +279,7 @@ describe("createManagedPreparer", () => {
     const { npmDir, shim } = await writeFakeClaude();
     const env = isolatedEnv([npmDir]);
     const preparer = createManagedPreparer(platform, {
+      ...offlineInstallOptions(),
       fetcher: fixtureFetcher(),
       nodeExecutable: process.execPath,
       env,

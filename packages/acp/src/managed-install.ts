@@ -32,7 +32,7 @@ export interface AdapterManifest {
   packages: AdapterManifestEntry[];
 }
 
-const manifest = manifestJson as unknown as AdapterManifest;
+const defaultManifest = manifestJson as unknown as AdapterManifest;
 
 /** 安装完成标记：只有写完它目录才视为可用；缺失/不符的版本目录整体重装 */
 const COMPLETE_MARKER = ".install-complete";
@@ -44,6 +44,11 @@ export interface ManagedInstallOptions {
   timeoutMs?: number | undefined;
   /** 并发下载数，默认 6 */
   concurrency?: number | undefined;
+  /**
+   * 清单注入点（仅离线测试——生产必须用随版本固定的真实清单）；
+   * 夹具用它替换专有包的 tarball 与完整性，布局与路径不变。
+   */
+  manifest?: AdapterManifest | undefined;
 }
 
 export class AdapterInstallError extends Error {
@@ -61,7 +66,7 @@ function fail(code: string, message: string): never {
 }
 
 export function adapterManifest(): AdapterManifest {
-  return manifest;
+  return defaultManifest;
 }
 
 /** 受管适配器的安装根目录 */
@@ -109,6 +114,7 @@ export async function ensureAdapterInstalled(
   options?: ManagedInstallOptions,
 ): Promise<{ dir: string; usedNetwork: boolean }> {
   const { recipe } = input;
+  const manifest = options?.manifest ?? defaultManifest;
   if (manifest.adapter.package !== recipe.adapterPackage) {
     fail(
       "adapter_manifest_mismatch",
@@ -129,19 +135,24 @@ export async function ensureAdapterInstalled(
       return { dir, usedNetwork: false };
     }
   }
-  await installAdapter(platform, { ...input, dir }, options);
+  await installAdapter(platform, { ...input, dir, manifest }, options);
   return { dir, usedNetwork: true };
 }
 
 async function installAdapter(
   platform: Platform,
-  input: { nocturneHome: string; recipe: ExternalAgentRecipe; dir: string },
+  input: {
+    nocturneHome: string;
+    recipe: ExternalAgentRecipe;
+    dir: string;
+    manifest: AdapterManifest;
+  },
   options?: ManagedInstallOptions,
 ): Promise<void> {
   const fetcher = options?.fetcher ?? fetch;
   const timeoutMs = options?.timeoutMs ?? 30_000;
   const concurrency = options?.concurrency ?? 6;
-  const { dir } = input;
+  const { dir, manifest } = input;
   // 失败或版本不符的旧目录整体作废重来；失败不留半成品
   if (await platform.fs.exists(dir)) {
     await platform.fs.rm(dir, { recursive: true, force: true });
