@@ -16,7 +16,7 @@ vi.mock("katex", () => {
   return {
     default: {
       render: (tex: string, el: HTMLElement) => renderSpy(tex, el),
-      renderToString: (tex: string) => renderToStringSpy(tex),
+      renderToString: () => renderToStringSpy(),
       ParseError: class ParseError extends Error {},
       version: "0.19.1-mock",
     },
