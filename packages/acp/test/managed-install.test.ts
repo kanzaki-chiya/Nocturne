@@ -1,0 +1,282 @@
+/**
+ * 受管适配器安装器与一次性启用准备的离线测试（ADR-0130 §3）。
+ * 网络用注入 fetcher 从 fixtures/adapter-tarballs 读真实 tarball 替代；
+ * 覆盖完整性校验、tar 解包、复用/重装、失败清理与 CLI 发现，不做任何外部请求。
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createPlatform, externalAgentRecipe, type Platform } from "@nocturne/core";
+
+import {
+  adapterEntryPath,
+  adapterInstallDir,
+  adapterManifest,
+  ensureAdapterInstalled,
+} from "../src/managed-install.js";
+import { createManagedPreparer, discoverClaudeCli } from "../src/prepare-managed.js";
+
+const fixtureDir = fileURLToPath(new URL("./fixtures/adapter-tarballs", import.meta.url));
+const manifest = adapterManifest();
+const recipe = externalAgentRecipe("claude-code");
+if (recipe === undefined) throw new Error("缺少 claude-code 配方");
+
+let root: string;
+let home: string;
+const platform: Platform = createPlatform();
+
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "nctrn-acp-install-"));
+  home = path.join(root, "nocturne-home");
+  await fs.mkdir(home, { recursive: true });
+});
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+/**
+ * 隔离的环境读取（注入给 discover/prepare 的 env 钩子）：PATH 只含给定目录，
+ * APPDATA/LOCALAPPDATA 指向本测试的空目录，避免命中维护者机器上的真实安装。
+ */
+function isolatedEnv(dirs: string[]): (name: string) => string | undefined {
+  return (name) => {
+    const key = name.toUpperCase();
+    if (key === "PATH") return dirs.join(path.delimiter);
+    if (key === "APPDATA" || key === "LOCALAPPDATA") return path.join(root, "empty-appdata");
+    return undefined;
+  };
+}
+
+/**
+ * 写入一套假 Claude CLI：与真实 npm 布局一致——claude.cmd shim 经 %* 转发到
+ * 一个 node 脚本（Windows 原生 .exe 无法伪造 PE，node 脚本承担同等的可执行体）。
+ */
+async function writeFakeClaude(): Promise<{ npmDir: string; shim: string }> {
+  const npmDir = path.join(root, "npm-global");
+  await fs.mkdir(npmDir, { recursive: true });
+  const script = path.join(npmDir, "fake-claude-cli.js");
+  await fs.writeFile(
+    script,
+    'if (process.argv[2] === "--version") console.log("2.1.332 (Claude Code)");\n',
+  );
+  const shim = path.join(npmDir, "claude.cmd");
+  await fs.writeFile(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  return { npmDir, shim };
+}
+
+/** 离线 fetcher：按下载脚本的路径哈希从夹具目录取字节；校验 URL 与清单一致。 */
+function fixtureFetcher(entries = manifest.packages): typeof fetch {
+  const byUrl = new Map(entries.map((entry) => [entry.url, entry]));
+  return (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const entry = byUrl.get(url);
+    if (entry === undefined) {
+      return new Response("not found", { status: 404 });
+    }
+    const file = path.join(
+      fixtureDir,
+      `${createHash("sha256").update(entry.path).digest("hex").slice(0, 16)}.tgz`,
+    );
+    const bytes = await fs.readFile(file);
+    return new Response(new Uint8Array(bytes), { status: 200 });
+  }) as typeof fetch;
+}
+
+describe("清单与配方的一致性（ADR-0130 版本固定）", () => {
+  it("EXTERNAL_AGENT_RECIPES.adapterVersion 与闭包清单固定版本一致", () => {
+    expect(recipe.adapterVersion).toBe(manifest.adapter.version);
+    expect(recipe.adapterPackage).toBe(manifest.adapter.package);
+  });
+});
+
+describe("ensureAdapterInstalled", () => {
+  it("离线夹具完整安装：node_modules 布局、入口文件与完成标记", async () => {
+    const { dir, usedNetwork } = await ensureAdapterInstalled(
+      platform,
+      { nocturneHome: home, recipe },
+      { fetcher: fixtureFetcher() },
+    );
+    expect(usedNetwork).toBe(true);
+    expect(dir).toBe(adapterInstallDir(platform, home, recipe.name, recipe.adapterVersion));
+    await expect(fs.stat(path.join(dir, ".install-complete"))).resolves.toBeTruthy();
+    await expect(fs.stat(adapterEntryPath(platform, dir, recipe))).resolves.toBeTruthy();
+    // 嵌套 node_modules 布局必须与 npm 产物一致（lock 键即目标路径）
+    await expect(
+      fs.stat(path.join(dir, "node_modules", "zod", "package.json")),
+    ).resolves.toBeTruthy();
+    const zod = JSON.parse(
+      await fs.readFile(path.join(dir, "node_modules", "zod", "package.json"), "utf8"),
+    ) as { version?: string };
+    expect(zod.version).toBe(
+      manifest.packages.find((entry) => entry.path === "node_modules/zod")?.version,
+    );
+    // 适配器本体的 ACP 入口与其关键依赖都在
+    await expect(
+      fs.stat(
+        path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"),
+      ),
+    ).resolves.toBeTruthy();
+    // 原生平台二进制不进闭包
+    await expect(
+      fs.stat(path.join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk-win32-x64")),
+    ).rejects.toThrow();
+  }, 120_000);
+
+  it("已完整安装时复用且不请求网络", async () => {
+    await ensureAdapterInstalled(
+      platform,
+      { nocturneHome: home, recipe },
+      { fetcher: fixtureFetcher() },
+    );
+    const forbidden = (() => {
+      throw new Error("复用安装时不允许任何网络请求");
+    }) as typeof fetch;
+    const again = await ensureAdapterInstalled(
+      platform,
+      { nocturneHome: home, recipe },
+      { fetcher: forbidden },
+    );
+    expect(again.usedNetwork).toBe(false);
+  }, 120_000);
+
+  it("缺完成标记的半成品目录整体重装", async () => {
+    const dir = adapterInstallDir(platform, home, recipe.name, recipe.adapterVersion);
+    await fs.mkdir(path.join(dir, "node_modules"), { recursive: true });
+    await fs.writeFile(path.join(dir, "node_modules", "leftover.txt"), "partial");
+    const result = await ensureAdapterInstalled(
+      platform,
+      { nocturneHome: home, recipe },
+      { fetcher: fixtureFetcher() },
+    );
+    expect(result.usedNetwork).toBe(true);
+    await expect(fs.stat(path.join(dir, "node_modules", "leftover.txt"))).rejects.toThrow();
+    await expect(fs.stat(path.join(dir, ".install-complete"))).resolves.toBeTruthy();
+  }, 120_000);
+
+  it("HTTP 失败时整体失败且不留半成品", async () => {
+    const broken = (async () => new Response("upstream gone", { status: 502 })) as typeof fetch;
+    await expect(
+      ensureAdapterInstalled(platform, { nocturneHome: home, recipe }, { fetcher: broken }),
+    ).rejects.toMatchObject({ code: "adapter_install_failed" });
+    const dir = adapterInstallDir(platform, home, recipe.name, recipe.adapterVersion);
+    await expect(fs.stat(dir)).rejects.toThrow();
+  }, 60_000);
+
+  it("清单完整性被篡改时拒绝安装", async () => {
+    const entry = manifest.packages.find((item) => item.path === "node_modules/zod");
+    if (entry === undefined) throw new Error("清单缺少 zod");
+    // 只坏 zod 一个包：其余包仍可命中夹具
+    const tampered = (async (input: RequestInfo | URL) => {
+      if (String(input) === entry.url) {
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+      }
+      return fixtureFetcher()(input, {});
+    }) as typeof fetch;
+    await expect(
+      ensureAdapterInstalled(platform, { nocturneHome: home, recipe }, { fetcher: tampered }),
+    ).rejects.toMatchObject({ code: "adapter_install_failed" });
+  }, 120_000);
+});
+
+describe("discoverClaudeCli", () => {
+  it("PATH 中的 shim 发现并验证 --version", async () => {
+    if (process.platform !== "win32") return;
+    const { npmDir, shim } = await writeFakeClaude();
+    const env = isolatedEnv([npmDir]);
+    const found = await discoverClaudeCli(platform, recipe, { env });
+    expect(found).toBeDefined();
+    expect(found?.executable.replaceAll("/", "\\").toLowerCase()).toBe(shim.toLowerCase());
+    expect(found?.version).toContain("2.1.332");
+  });
+
+  it("npm shim 旁挂原生 claude.exe 时优先用原生二进制", async () => {
+    if (process.platform !== "win32") return;
+    const { npmDir } = await writeFakeClaude();
+    // 旁挂的原生二进制用一份真实 PE（node.exe 改名）：文本文件在 Windows 上不可执行。
+    // node --version 输出 v24.x（内容不同），解析路径只需验证「命中的是原生路径」。
+    const nativeDir = path.join(npmDir, "node_modules", "@anthropic-ai", "claude-code", "bin");
+    await fs.mkdir(nativeDir, { recursive: true });
+    const nativeExe = path.join(nativeDir, "claude.exe");
+    await fs.copyFile(process.execPath, nativeExe);
+    const env = isolatedEnv([npmDir]);
+    const found = await discoverClaudeCli(platform, recipe, { env });
+    expect(found?.executable.toLowerCase()).toBe(nativeExe.toLowerCase());
+  });
+
+  it("PATH 与常见位置都没有候选时返回 undefined", async () => {
+    const env = isolatedEnv([]);
+    const found = await discoverClaudeCli(platform, recipe, {
+      extraDirs: [path.join(root, "also-empty")],
+      env,
+    });
+    expect(found).toBeUndefined();
+  });
+
+  it("shim 存在但 --version 失败时不算发现", async () => {
+    if (process.platform !== "win32") return;
+    const npmDir = path.join(root, "npm-global");
+    await fs.mkdir(npmDir, { recursive: true });
+    const script = path.join(npmDir, "broken-cli.js");
+    await fs.writeFile(script, "process.exit(1);\n");
+    await fs.writeFile(
+      path.join(npmDir, "claude.cmd"),
+      `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+    );
+    const env = isolatedEnv([npmDir]);
+    const found = await discoverClaudeCli(platform, recipe, { env });
+    expect(found).toBeUndefined();
+  });
+});
+
+describe("createManagedPreparer", () => {
+  it("未发现 CLI 时报 cli_not_found，且不触碰网络", async () => {
+    const env = isolatedEnv([]);
+    const forbidden = (() => {
+      throw new Error("CLI 缺失时不允许任何网络请求");
+    }) as typeof fetch;
+    const preparer = createManagedPreparer(platform, {
+      fetcher: forbidden,
+      nodeExecutable: process.execPath,
+      env,
+    });
+    await expect(preparer.prepare(recipe, { nocturneHome: home })).rejects.toMatchObject({
+      code: "cli_not_found",
+    });
+  });
+
+  it("端到端准备：返回 node + 适配器入口 + CLI 环境", async () => {
+    if (process.platform !== "win32") return;
+    const { npmDir, shim } = await writeFakeClaude();
+    const env = isolatedEnv([npmDir]);
+    const preparer = createManagedPreparer(platform, {
+      fetcher: fixtureFetcher(),
+      nodeExecutable: process.execPath,
+      env,
+    });
+    const prepared = await preparer.prepare(recipe, { nocturneHome: home });
+    expect(prepared.command).toBe(process.execPath);
+    expect(prepared.args).toHaveLength(1);
+    const entry = prepared.args[0];
+    expect(String(entry).replaceAll("/", "\\").toLowerCase()).toContain("claude-agent-acp");
+    await expect(fs.stat(String(entry))).resolves.toBeTruthy();
+    expect(prepared.env?.CLAUDE_CODE_EXECUTABLE?.replaceAll("/", "\\").toLowerCase()).toBe(
+      shim.toLowerCase(),
+    );
+    expect(prepared.adapterVersion).toBe(recipe.adapterVersion);
+    expect(prepared.usedNetwork).toBe(true);
+    // 第二次准备复用安装，无网络
+    const forbidden = (() => {
+      throw new Error("复用时不得请求网络");
+    }) as typeof fetch;
+    const second = await createManagedPreparer(platform, {
+      fetcher: forbidden,
+      nodeExecutable: process.execPath,
+      env,
+    }).prepare(recipe, { nocturneHome: home });
+    expect(second.usedNetwork).toBe(false);
+  }, 180_000);
+});

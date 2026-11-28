@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -134,6 +134,8 @@ describe("外部 agent：Runtime 管理与 Turn 快照", () => {
     const f = await setup();
     expect(await f.runtime.describeExternalAgents()).toMatchObject({
       agents: [
+        // ADR-0130：未配置的受管默认行恒在首位（claude-code）
+        { name: "claude-code", origin: "app", editable: false, enabled: false },
         { name: "offline", origin: "app", editable: true, enabled: true },
         { name: "handwritten", origin: "user", editable: false, enabled: false },
       ],
@@ -878,5 +880,240 @@ describe("ADR-0127 第五阶段：task(worker=…) 续派", () => {
     await f.session.submit({ text: "go" });
     // 倒序最后命中优先：allow external:* 在后命中——续派放行（与创建一致的语义）。
     expect(f.run).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", () => {
+  /** 在 setup 基础上装配受管准备注入；返回可断言的桩。 */
+  async function prepareSetup() {
+    const f = await setup();
+    const prepared = {
+      command: "node",
+      args: ["C:\\adapters\\claude-code\\0.113.0\\node_modules\\adapter\\dist\\index.js"],
+      env: { CLAUDE_CODE_EXECUTABLE: "C:\\claude\\claude.exe" },
+      adapterVersion: "0.113.0",
+      usedNetwork: true,
+    };
+    const preparer = {
+      prepare: vi.fn(async () => prepared),
+    };
+    // setup 已建 Runtime：重建一个带注入的 Runtime 太重，
+    // 这里的实现把 preparer 注入建在 createRuntime 参数上——直接在原 runtime 上不可行。
+    // 改用专用装配（见 prepareRuntime）。
+    void preparer;
+    void prepared;
+    return f;
+  }
+  void prepareSetup;
+
+  /** 专用装配：带 preparer 注入的最小 Runtime（复用 setup 的配置夹具形状）。 */
+  async function prepareRuntime(
+    overrides: {
+      prepareError?: { code: string; message: string } | undefined;
+      probeResult?: "ok" | "fail" | undefined;
+      preparerDelayMs?: number | undefined;
+    } = {},
+  ) {
+    const root = await mkdtemp(path.join(tmpdir(), "nct-prepare-"));
+    roots.push(root);
+    const home = path.join(root, "home");
+    const workspace = path.join(root, "workspace");
+    await mkdir(home);
+    await mkdir(workspace);
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        modelsDev: false,
+        skills: { sources: { agents: false, claude: false } },
+      }),
+    );
+    const platform = {
+      ...createPlatform(),
+      homeDir: () => root,
+      nocturneHome: () => home,
+      env: () => undefined,
+    };
+    const config = await loadConfig(platform, { nocturneHome: home, env: () => undefined });
+    const run = vi.fn<ExternalAgentConnector["run"]>(async () => {
+      throw new Error("准备流程不得启动任务");
+    });
+    const probe = vi.fn<ExternalAgentConnector["probe"]>(async () =>
+      overrides.probeResult === "fail"
+        ? {
+            ok: false,
+            durationMs: 5,
+            configOptions: [],
+            error: { code: "external_agent_auth_required", message: "需要认证" },
+          }
+        : {
+            ok: true,
+            durationMs: 5,
+            configOptions: [
+              { id: "model", name: "Model", currentValue: "a", options: [{ value: "a", name: "A" }] },
+            ],
+          },
+    );
+    const prepared = {
+      command: "node",
+      args: [path.join(home, "acp-adapters", "claude-code", "0.113.0", "entry.js")],
+      env: { CLAUDE_CODE_EXECUTABLE: "C:\\claude\\claude.exe" },
+      adapterVersion: "0.113.0",
+      usedNetwork: true,
+    };
+    const prepare = vi.fn(async () => {
+      if (overrides.preparerDelayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, overrides.preparerDelayMs));
+      }
+      if (overrides.prepareError !== undefined) {
+        throw Object.assign(new Error(overrides.prepareError.message), {
+          code: overrides.prepareError.code,
+        });
+      }
+      return prepared;
+    });
+    const runtime = await createRuntime({
+      cwd: workspace,
+      sessionsDir: path.join(home, "sessions"),
+      config,
+      providers: [new FakeProvider({ handler: () => done() })],
+      permissions: { autoApproveAsk: true },
+      externalAgents: { run, probe },
+      externalAgentPreparer: { prepare },
+    });
+    return { runtime, home, probe, prepare, run };
+  }
+
+  it("成功路径：握手通过后原子保存启用条目，带受管标记与启动配置", async () => {
+    const f = await prepareRuntime();
+    const result = await f.runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(result.ok).toBe(true);
+    expect(result.usedNetwork).toBe(true);
+    expect(result.probe?.ok).toBe(true);
+    expect(result.agent?.enabled).toBe(true);
+    expect(result.agent?.managedAdapter).toEqual({
+      recipe: "claude-code",
+      adapterVersion: "0.113.0",
+    });
+    // 写入的文件可回读且 enabled（重启持久的第一环：字节落在 external-agents.json）
+    const file = JSON.parse(
+      await readFile(path.join(f.home, "external-agents.json"), "utf8"),
+    ) as { agents: { name: string; enabled: boolean; managedAdapter?: unknown }[] };
+    expect(file.agents).toHaveLength(1);
+    expect(file.agents[0]).toMatchObject({
+      name: "claude-code",
+      enabled: true,
+      managedAdapter: { recipe: "claude-code", adapterVersion: "0.113.0" },
+    });
+    expect(file.agents[0]?.managedAdapter).toBeDefined();
+    // 描述层：合成默认行消失，替换为已配置条目并携带展示元数据
+    const description = await f.runtime.describeExternalAgents();
+    const agent = description.agents.find((item) => item.name === "claude-code");
+    expect(agent?.managed).toMatchObject({
+      displayName: "Claude Code",
+      adapterVersion: "0.113.0",
+      unconfigured: false,
+    });
+    // 幂等：已启用条目再次 prepare 走 replace 且不报错
+    const again = await f.runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(again.ok).toBe(true);
+  });
+
+  it("未配置时默认行存在：enabled=false、无命令、带配方元数据；浏览不写任何文件", async () => {
+    const f = await prepareRuntime();
+    const description = await f.runtime.describeExternalAgents();
+    const agent = description.agents.find((item) => item.name === "claude-code");
+    expect(agent).toMatchObject({
+      enabled: false,
+      command: "",
+      editable: false,
+      managed: {
+        displayName: "Claude Code",
+        adapterVersion: "0.113.0",
+        unconfigured: true,
+      },
+    });
+    await expect(
+      readFile(path.join(f.home, "external-agents.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("并发调用合并为一次准备，结果共享", async () => {
+    const f = await prepareRuntime({ preparerDelayMs: 50 });
+    const [a, b] = await Promise.all([
+      f.runtime.prepareExternalAgent({ name: "claude-code" }),
+      f.runtime.prepareExternalAgent({ name: "claude-code" }),
+    ]);
+    expect(f.prepare).toHaveBeenCalledTimes(1);
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+  });
+
+  it("CLI 缺失（discover 阶段）失败时不写配置、可重试", async () => {
+    const f = await prepareRuntime({
+      prepareError: { code: "cli_not_found", message: "未在本机发现 Claude Code" },
+    });
+    const result = await f.runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("discover");
+    expect(result.error?.code).toBe("cli_not_found");
+    expect(f.probe).not.toHaveBeenCalled();
+    await expect(
+      readFile(path.join(f.home, "external-agents.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    // 失败后 preparations 已释放：换一个能成功的 preparer 可重试
+    f.prepare.mockImplementation(async () => ({
+      command: "node",
+      args: ["x"],
+      adapterVersion: "0.113.0",
+      usedNetwork: false,
+    }));
+    const retry = await f.runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(retry.ok).toBe(true);
+    expect(retry.usedNetwork).toBe(false);
+  });
+
+  it("握手失败（auth）不写配置，错误码原样转交", async () => {
+    const f = await prepareRuntime({ probeResult: "fail" });
+    const result = await f.runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("handshake");
+    expect(result.error?.code).toBe("external_agent_auth_required");
+    expect(result.probe?.error?.code).toBe("external_agent_auth_required");
+    await expect(
+      readFile(path.join(f.home, "external-agents.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("未知配方名抛字段错误；未注入 preparer 时返回 unavailable", async () => {
+    const f = await prepareRuntime();
+    await expect(f.runtime.prepareExternalAgent({ name: "not-a-recipe" })).rejects.toMatchObject({
+      field: "name",
+    });
+  });
+
+  it("未注入 preparer 的 Runtime：install 阶段 unavailable", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "nct-prepare-noimpl-"));
+    roots.push(root);
+    const home = path.join(root, "home");
+    await mkdir(home);
+    const workspace = path.join(root, "workspace");
+    await mkdir(workspace);
+    const platform = {
+      ...createPlatform(),
+      homeDir: () => root,
+      nocturneHome: () => home,
+      env: () => undefined,
+    };
+    const config = await loadConfig(platform, { nocturneHome: home, env: () => undefined });
+    const runtime = await createRuntime({
+      cwd: workspace,
+      sessionsDir: path.join(home, "sessions"),
+      config,
+      providers: [new FakeProvider({ handler: () => done() })],
+    });
+    const result = await runtime.prepareExternalAgent({ name: "claude-code" });
+    expect(result.ok).toBe(false);
+    expect(result.stage).toBe("install");
+    expect(result.error?.code).toBe("external_agent_unavailable");
   });
 });

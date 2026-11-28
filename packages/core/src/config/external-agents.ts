@@ -10,6 +10,7 @@ import { enqueueConfigWrite, writeJsonAtomic } from "./files.js";
 import { externalAgentSchema } from "./schema.js";
 
 export { EXTERNAL_AGENT_PRESETS } from "../protocol/external-agents.js";
+import { EXTERNAL_AGENT_RECIPES, externalAgentRecipe } from "../protocol/external-agents.js";
 
 export class ExternalAgentSettingsError extends Error {
   constructor(
@@ -123,6 +124,57 @@ export async function loadExternalAgentStore(platform: Platform, home: string) {
   };
 }
 
+/**
+ * ADR-0130：受管配方的展示元数据。已配置且带受管标记的条目展示其配方信息；
+ * 同名配方没有任何条目时补一行未配置的默认行（enabled=false、无启动命令——
+ * 真正的启动配置只在一次性启用握手成功后写入）。
+ * 手写同名条目不携带受管标记时视为普通自定义条目，不重复补默认行。
+ */
 export function describeExternalAgents(resolved: ResolvedConfig): ExternalAgentOverview[] {
-  return resolved.externalAgents.map((agent) => ({ ...agent, editable: agent.origin === "app" }));
+  const overview = resolved.externalAgents.map((agent) => {
+    const recipe = agent.managedAdapter
+      ? externalAgentRecipe(agent.managedAdapter.recipe)
+      : undefined;
+    const managed =
+      agent.managedAdapter !== undefined && recipe !== undefined
+        ? managedMeta(recipe, agent.managedAdapter.adapterVersion, false)
+        : undefined;
+    return {
+      ...agent,
+      editable: agent.origin === "app",
+      ...(managed !== undefined ? { managed } : {}),
+    };
+  });
+  for (const recipe of EXTERNAL_AGENT_RECIPES) {
+    const existing = resolved.externalAgents.find(
+      (agent) => agent.name.toLowerCase() === recipe.name,
+    );
+    if (existing !== undefined) continue;
+    overview.unshift({
+      name: recipe.name,
+      command: "",
+      args: [],
+      enabled: false,
+      origin: "app",
+      // 未配置行不是存储条目：不提供手改/删除入口；唯一的启用路径是一次性启用流程
+      editable: false,
+      managed: managedMeta(recipe, recipe.adapterVersion, true),
+    });
+  }
+  return overview;
+}
+
+function managedMeta(
+  recipe: (typeof EXTERNAL_AGENT_RECIPES)[number],
+  adapterVersion: string,
+  unconfigured: boolean,
+): NonNullable<ExternalAgentOverview["managed"]> {
+  return {
+    recipe: recipe.name,
+    displayName: recipe.displayName,
+    adapterPackage: recipe.adapterPackage,
+    adapterVersion,
+    installUrl: recipe.installUrl,
+    unconfigured,
+  };
 }

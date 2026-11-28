@@ -69,8 +69,11 @@ import type {
 import {
   ExternalAgentSettingsError,
   validateExternalAgentConfig,
+  externalAgentRecipe,
   type ExternalAgentConfig,
   type ExternalAgentOverview,
+  type ExternalAgentPrepareResult,
+  type ExternalAgentPreparer,
   type ExternalAgentProbeInput,
   type ExternalAgentProbeResult,
   type ExternalAgentSaveInput,
@@ -555,6 +558,11 @@ export interface RuntimeOptions {
   shell?: { background: boolean } | undefined;
   /** ADR-0049：外部 agent 连接器；Core 只负责委派、权限和共享并发限制。 */
   externalAgents?: ExternalAgentConnector | undefined;
+  /**
+   * ADR-0130：受管配方的一次性启用准备（发现本机 CLI、准备受管适配器）。
+   * 实现负责下载/校验/布局；缺省时 prepareExternalAgent 返回 unavailable 错误。
+   */
+  externalAgentPreparer?: ExternalAgentPreparer | undefined;
   /** ADR-0125：Open Artifact 连接器（Core 不依赖上游 SDK，装配方注入） */
   openArtifact?: OpenArtifactConnector | undefined;
   /** ADR-0100：随发行包分发的内置插件目录（宿主显式传入；缺省时无内置插件） */
@@ -1040,6 +1048,12 @@ export interface Runtime {
   deleteExternalAgent(input: { name: string }): Promise<void>;
   setExternalAgentEnabled(input: { name: string; enabled: boolean }): Promise<void>;
   probeExternalAgent(input: ExternalAgentProbeInput): Promise<ExternalAgentProbeResult>;
+  /**
+   * 受管配方的一次性启用（ADR-0130 §3）：发现本机 CLI、准备受管适配器、
+   * 执行真实 ACP 握手，全部成功后保存启用条目；任一步失败不写入配置。
+   * 同名已启用条目重复调用是安全的（幂等重存）；并发调用合并为一次准备。
+   */
+  prepareExternalAgent(input: { name: string }): Promise<ExternalAgentPrepareResult>;
   /**
    * 启停服务商（ADR-0054 §3）：写 settings.json 的 disabledProviders（专用读写，
    * 用户级；项目配置不能启停）。停用的服务商不从注册表移除，其模型在下一次
@@ -7261,6 +7275,126 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       );
     return parsed.data;
   }
+
+  /**
+   * ADR-0130 §3：受管配方的一次性启用。流程：发现 CLI + 准备适配器（注入实现）
+   * → 真实 ACP 握手（不发 prompt）→ 保存启用条目。失败不写入任何配置。
+   * 同一配方的并发调用合并为一次准备（重复点击开关、准备中页面关闭后重开都安全）。
+   */
+  const preparations = new Map<string, Promise<ExternalAgentPrepareResult>>();
+  async function prepareManagedExternalAgent(name: string): Promise<ExternalAgentPrepareResult> {
+    const recipe = externalAgentRecipe(name);
+    if (recipe === undefined)
+      throw new ExternalAgentSettingsError("name", `没有名为 ${name} 的受管外部 agent`);
+    const inflight = preparations.get(recipe.name);
+    if (inflight !== undefined) return inflight;
+    const run = (async (): Promise<ExternalAgentPrepareResult> => {
+      const startedAt = Date.now();
+      const fail = (
+        stage: "discover" | "install" | "handshake" | "save",
+        code: string,
+        message: string,
+        extra?: Partial<ExternalAgentPrepareResult>,
+      ): ExternalAgentPrepareResult => ({
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        usedNetwork: extra?.usedNetwork ?? false,
+        stage,
+        error: { code, message },
+        ...(extra?.probe !== undefined ? { probe: extra.probe } : {}),
+      });
+      // 1) 发现 CLI 并准备适配器（网络下载/校验/布局由注入实现负责）
+      if (options.externalAgentPreparer === undefined) {
+        return fail(
+          "install",
+          "external_agent_unavailable",
+          "当前安装不包含受管适配器准备能力",
+        );
+      }
+      let prepared: Awaited<ReturnType<ExternalAgentPreparer["prepare"]>>;
+      try {
+        prepared = await options.externalAgentPreparer.prepare(recipe, { nocturneHome });
+      } catch (e) {
+        const code = (e as { code?: unknown }).code;
+        const stage = code === "cli_not_found" ? "discover" : "install";
+        return fail(
+          stage,
+          typeof code === "string" ? code : "adapter_install_failed",
+          e instanceof Error ? e.message : String(e),
+        );
+      }
+      // 2) 真实 ACP 握手（initialize + session/new，不发 prompt、不触发计费）
+      if (options.externalAgents === undefined) {
+        return fail(
+          "handshake",
+          "external_agent_unavailable",
+          "未注入外部 agent connector",
+          { usedNetwork: prepared.usedNetwork },
+        );
+      }
+      const draft = validateExternalAgentConfig({
+        name: recipe.name,
+        command: prepared.command,
+        args: prepared.args,
+        ...(prepared.env !== undefined ? { env: prepared.env } : {}),
+        description: recipe.displayName,
+        enabled: true,
+        managedAdapter: { recipe: recipe.name, adapterVersion: prepared.adapterVersion },
+      });
+      const probe = await options.externalAgents.probe(draft, { nocturneHome });
+      if (!probe.ok) {
+        return fail(
+          "handshake",
+          probe.error?.code ?? "external_agent_failed",
+          probe.error?.message ?? `外部 agent ${recipe.displayName} 连接测试失败`,
+          { usedNetwork: prepared.usedNetwork, probe },
+        );
+      }
+      // 3) 握手成功才写入启用配置（settingsPending 串行；mode 在保存时决定）
+      try {
+        const operation = settingsPending.then(async () => {
+          const description = await requireExternalAgentConfig().describeExternalAgents();
+          const existing = description.agents.find(
+            (agent) =>
+              agent.name.toLowerCase() === recipe.name &&
+              agent.origin === "app" &&
+              !agent.managed?.unconfigured,
+          );
+          const saved = await requireExternalAgentConfig().saveExternalAgent({
+            mode: existing !== undefined ? "replace" : "create",
+            name: recipe.name,
+            config: draft,
+          });
+          await reloadMcpConfig();
+          return saved;
+        });
+        settingsPending = operation.then(
+          () => undefined,
+          () => undefined,
+        );
+        const agent = await operation;
+        return {
+          ok: true,
+          durationMs: Date.now() - startedAt,
+          usedNetwork: prepared.usedNetwork,
+          agent,
+          probe,
+        };
+      } catch (e) {
+        return fail(
+          "save",
+          "external_agent_save_failed",
+          e instanceof Error ? e.message : String(e),
+          { usedNetwork: prepared.usedNetwork, probe },
+        );
+      }
+    })();
+    preparations.set(recipe.name, run);
+    void run.finally(() => {
+      if (preparations.get(recipe.name) === run) preparations.delete(recipe.name);
+    });
+    return run;
+  }
   const workspaceField = z.string().min(1).optional();
   const idFields = z.object({ id: z.string().min(1), workspaceRoot: workspaceField });
 
@@ -7636,6 +7770,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
         if (agent === undefined)
           throw new ExternalAgentSettingsError("name", `外部 agent ${parsed.name} 不存在`);
+        if (agent.command.length === 0) {
+          // ADR-0130：未配置的受管默认行没有启动命令，唯一的启用路径是一次性启用流程
+          return {
+            ok: false,
+            durationMs: 0,
+            configOptions: [],
+            error: {
+              code: "external_agent_not_configured",
+              message: `外部 agent ${parsed.name} 尚未完成首次启用`,
+            },
+          };
+        }
         entry = validateExternalAgentConfig({
           name: agent.name,
           command: agent.command,
@@ -7657,6 +7803,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           error: { code: "external_agent_unavailable", message: "未注入外部 agent connector" },
         };
       return options.externalAgents.probe(entry, { nocturneHome });
+    },
+    prepareExternalAgent(input) {
+      const parsed = externalAgentInput(z.object({ name: z.string().min(1) }).strict(), input);
+      return prepareManagedExternalAgent(parsed.name);
     },
     async describeSkills(input = {}) {
       const parsed = z.object({ workspaceRoot: z.string().min(1).optional() }).parse(input);

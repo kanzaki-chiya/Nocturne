@@ -2033,6 +2033,14 @@ class Connection implements HubPeer {
         this.runtime().probeExternalAgent(
           p as unknown as Parameters<Runtime["probeExternalAgent"]>[0],
         ),
+      // ADR-0130：受管配方一次性启用（下载/握手可能耗分钟级），不进 enqueueConfig
+      // 以免阻塞其他配置方法；内部的保存步骤仍走 Core 的 settingsPending 串行，
+      // 同配方并发由 Core 合并为一次准备。
+      "agents.prepareExternalAgent": async (p) => {
+        const result = await this.runtime().prepareExternalAgent({ name: reqString(p, "name") });
+        if (result.ok) this.hub.notifyProvidersChanged();
+        return result;
+      },
       "session.describeExternalAgents": (p) => this.session(p).session.describeExternalAgents(),
       "skills.describeSkills": (p) =>
         this.runtime().describeSkills({ workspaceRoot: optString(p, "workspaceRoot") }),

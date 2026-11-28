@@ -8,7 +8,7 @@ import path from "node:path";
 import { projectGrants } from "./grants.js";
 import { createInterface } from "node:readline/promises";
 
-import { createAcpConnector } from "@nocturne/acp";
+import { createAcpConnector, createManagedPreparer } from "@nocturne/acp";
 import {
   configureEnvProxy,
   createPlatform,
@@ -200,6 +200,7 @@ async function main(): Promise<number> {
         permissions: { autoApproveAsk: args.yes },
         mcp: createMcpConnector(),
         externalAgents: createAcpConnector(platform),
+          externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
         ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
         debug: {
@@ -321,6 +322,7 @@ async function main(): Promise<number> {
         permissions: { autoApproveAsk: args.yes },
         mcp: createMcpConnector(),
         externalAgents: createAcpConnector(platform),
+          externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
         ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
         debug: {
@@ -396,6 +398,7 @@ async function main(): Promise<number> {
     permissions: { autoApproveAsk: args.yes },
     mcp: createMcpConnector(),
     externalAgents: createAcpConnector(platform),
+          externalAgentPreparer: createManagedPreparer(platform),
     openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
     ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
     debug: {

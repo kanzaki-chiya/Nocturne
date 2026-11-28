@@ -34,6 +34,7 @@ import type {
  */
 import type {
   ExternalAgentOverview,
+  ExternalAgentPrepareResult,
   ExternalAgentProbeInput,
   ExternalAgentProbeResult,
   ExternalAgentSaveInput,
@@ -487,6 +488,10 @@ export interface RpcMethods {
   "agents.probeExternalAgent": {
     params: ExternalAgentProbeInput;
     result: ExternalAgentProbeResult;
+  };
+  "agents.prepareExternalAgent": {
+    params: { name: string };
+    result: ExternalAgentPrepareResult;
   };
   "session.describeExternalAgents": { params: SessionParams; result: ExternalAgentsDescription };
   "skills.describeSkills": {
@@ -1289,6 +1294,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "agents.deleteExternalAgent": true,
   "agents.setExternalAgentEnabled": true,
   "agents.probeExternalAgent": true,
+  "agents.prepareExternalAgent": true,
   "session.describeExternalAgents": true,
   "skills.describeSkills": true,
   "skills.setSkillEnabled": true,

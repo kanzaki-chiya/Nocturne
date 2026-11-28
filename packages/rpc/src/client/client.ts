@@ -37,6 +37,7 @@ import {
 } from "@nocturne/core/protocol";
 import type {
   ExternalAgentOverview,
+  ExternalAgentPrepareResult,
   ExternalAgentProbeInput,
   ExternalAgentProbeResult,
   ExternalAgentSaveInput,
@@ -349,6 +350,7 @@ export interface RpcRuntime {
   deleteExternalAgent(input: { name: string }): Promise<void>;
   setExternalAgentEnabled(input: { name: string; enabled: boolean }): Promise<void>;
   probeExternalAgent(input: ExternalAgentProbeInput): Promise<ExternalAgentProbeResult>;
+  prepareExternalAgent(input: { name: string }): Promise<ExternalAgentPrepareResult>;
   describeSkills(input?: { workspaceRoot?: string | undefined }): Promise<SkillsDescription>;
   setSkillEnabled(input: { name: string; enabled: boolean }): Promise<{ affectedSessions: number }>;
   /**
@@ -1198,6 +1200,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       await call("agents.setExternalAgentEnabled", input);
     },
     probeExternalAgent: (input) => call("agents.probeExternalAgent", input),
+    prepareExternalAgent: (input) => call("agents.prepareExternalAgent", input),
     describeMcpServers: (input = {}) => call("mcp.describeMcpServers", input),
     describeHooks: (input = {}) => call("hooks.describeHooks", input),
     describeSkills: (input = {}) => call("skills.describeSkills", input),

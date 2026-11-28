@@ -49,9 +49,14 @@ export type { AnnotatedRule };
 export type {
   CustomTheme,
   ExternalAgentConfig,
+  ExternalAgentManagedMeta,
   ExternalAgentOverview,
+  ExternalAgentPrepareInput,
+  ExternalAgentPrepareResult,
+  ExternalAgentPreparer,
   ExternalAgentProbeInput,
   ExternalAgentProbeResult,
+  ExternalAgentRecipe,
   ExternalAgentSaveInput,
   ExternalAgentsDescription,
   ResolvedExternalAgentConfig,
@@ -59,6 +64,7 @@ export type {
   SubagentProfileInfo,
   SubagentProfilesDescription,
 } from "../protocol/index.js";
+export { EXTERNAL_AGENT_RECIPES, externalAgentRecipe } from "../protocol/index.js";
 export type { HookEntry, HookPoint, McpServerEntry };
 
 export type ModelRole = "task" | "vision" | "smol";

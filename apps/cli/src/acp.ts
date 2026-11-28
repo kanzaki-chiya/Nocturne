@@ -9,7 +9,7 @@
  */
 import type { Readable, Writable } from "node:stream";
 
-import { createAcpConnector } from "@nocturne/acp";
+import { createAcpConnector, createManagedPreparer } from "@nocturne/acp";
 import { createAcpAgentServer, createAcpStdioStream } from "@nocturne/acp/agent";
 import {
   createRuntime,
@@ -188,6 +188,7 @@ export async function runAcpStdio(options: RunAcpOptions): Promise<number> {
       permissions: { autoApproveAsk: false },
       mcp: createMcpConnector(),
       externalAgents: createAcpConnector(platform),
+          externalAgentPreparer: createManagedPreparer(platform),
       openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
       ...(builtinPluginsDir !== undefined ? { builtinPluginsDir } : {}),
       debug: {

@@ -5,6 +5,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCredentialStore, createPlatform, loadConfig } from "../src/index.js";
 import { mergeLayers } from "../src/config/merge.js";
 import type { ExternalAgentConfig } from "../src/config/types.js";
+import { EXTERNAL_AGENT_RECIPES } from "../src/protocol/index.js";
+
+/** ADR-0130：未配置的受管默认行恒在 describe 首位（合成行，非存储条目） */
+function syntheticManagedRows() {
+  return EXTERNAL_AGENT_RECIPES.map((recipe) =>
+    expect.objectContaining({
+      name: recipe.name,
+      enabled: false,
+      command: "",
+      editable: false,
+      managed: expect.objectContaining({ unconfigured: true }),
+    }),
+  );
+}
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -52,7 +66,10 @@ describe("外部 agent 程序层与管理（ADR-0049 Step 2）", () => {
       version: 1,
       agents: [agent],
     });
-    expect((await config.describeExternalAgents()).agents).toEqual([overview]);
+    expect((await config.describeExternalAgents()).agents).toEqual([
+      ...syntheticManagedRows(),
+      overview,
+    ]);
     await config.saveExternalAgent({
       mode: "replace",
       name: agent.name,
@@ -89,6 +106,7 @@ describe("外部 agent 程序层与管理（ADR-0049 Step 2）", () => {
     await writeFile(path.join(home, "config.json"), text);
     const current = await config.reload();
     expect((await current.describeExternalAgents()).agents).toEqual([
+      ...syntheticManagedRows(),
       {
         name: user.name,
         command: user.command,

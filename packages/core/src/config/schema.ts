@@ -40,6 +40,14 @@ export const externalAgentSchema = z.object({
   configOptions: z.record(z.string().min(1), z.string()).optional(),
   description: z.string().optional(),
   enabled: z.boolean(),
+  // ADR-0130：受管适配器标记（一次性启用流程写入；手写生成的条目不带该字段）
+  managedAdapter: z
+    .object({
+      recipe: z.string().regex(/^[a-z0-9-]+$(?![\s\S])/),
+      adapterVersion: z.string().min(1),
+    })
+    .strict()
+    .optional(),
 });
 
 /** 逐模型协议（ADR-0026；Responses 由 ADR-0031 §1 接入）：models/userModels 的 protocol 字段取值 */

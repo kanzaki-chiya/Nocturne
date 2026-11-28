@@ -8,7 +8,7 @@
  */
 import type { Readable, Writable } from "node:stream";
 
-import { createAcpConnector } from "@nocturne/acp";
+import { createAcpConnector, createManagedPreparer } from "@nocturne/acp";
 import { createRuntime, type Platform } from "@nocturne/core";
 import {
   createMcpConnector,
@@ -127,6 +127,7 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
           permissions: { autoApproveAsk: false },
           mcp: createMcpConnector({ runtimeServers }),
           externalAgents: createAcpConnector(platform),
+          externalAgentPreparer: createManagedPreparer(platform),
           openArtifact: createOpenArtifactConnector({
             embedMode: "view",
             ...(debugEnabled
