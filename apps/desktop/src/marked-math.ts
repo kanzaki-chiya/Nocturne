@@ -61,11 +61,28 @@ function scanDollarMath(src: string): MathToken | undefined {
   if (src[0] !== "$" || src[1] === "$") return undefined;
   if (src.length < 2 || /\s/.test(src[1] ?? " ")) return undefined;
   for (let i = 1; i < src.length; i += 1) {
+    if (src[i] === "`") {
+      // 行内代码区整体跳过：公式不得吞掉 codespan 的开反引号，
+      // codespan 里的 $ 也不能当闭定界（与 fence 区同理，配对失败时照常后移）
+      const runMatch = /^`+/.exec(src.slice(i));
+      const run = runMatch?.[0] ?? "`";
+      const end = src.indexOf(run, i + run.length);
+      if (end < 0) return undefined;
+      i = end + run.length - 1;
+      continue;
+    }
     if (src[i] !== "$") continue;
     const left = src[i - 1] ?? "";
-    if (left === "\\" || /\s/.test(left)) continue;
+    if (left === "\\") continue; // `\$` 是内容里的字面 $（TeX 语义），不构成边界
     const right = src[i + 1] ?? "";
-    if (/[0-9]/.test(right)) continue; // 紧跟数字：不是闭定界，继续向后找
+    if (/\s/.test(left) || /[0-9]/.test(right)) {
+      // 不合格闭定候选：Pandoc 语义下它不是闭定界，但 marked 的行内 lexing
+      // 不可逆——开定界失败后 `$` 已被消费为字面量，后续字符无法重新充当
+      // 下一段的开定界。越过它只会让 span 跨过本属于文字或下一个 span 的
+      // 内容（`$5 到 $20` 与 `$x^2$` 串行）。因此内容中出现任何不合格 `$`
+      // 候选即整个 span 不成立，开定界按字面量落入普通文本。
+      return undefined;
+    }
     const tex = src.slice(1, i);
     if (tex === "") return undefined;
     return { type: "math_inline", raw: src.slice(0, i + 1), tex };
@@ -85,17 +102,19 @@ function scanParenMath(src: string): MathToken | Tokens.Text | undefined {
   if (open === null) return undefined;
   const close = open === "\\(" ? "\\)" : "\\]";
   for (let i = 2; i < src.length; i += 1) {
-    if (src[i] === "\\" && src[i + 1] === "\\") {
-      i += 1; // `\\` 是内容里的字面反斜杠，其后字符不构成闭定界
-      continue;
+    if (src[i] !== "\\") continue;
+    if (src[i + 1] === close[1]) {
+      // 闭定界：`\)` / `\]`。反斜杠配对按从左到右消耗处理——`\\` 是内容
+      // 里的字面反斜杠（见下方的成对跳过），其后单独的 `\` 才构成闭定界
+      if (i === 2) return undefined; // 空内容：按普通文本处理
+      return {
+        type: "math_inline",
+        raw: src.slice(0, i + 2),
+        tex: src.slice(2, i),
+      };
     }
-    if (src[i] !== close[0] || src[i + 1] !== close[1]) continue;
-    if (i === 2) return undefined; // 空内容：按普通文本处理
-    return {
-      type: "math_inline",
-      raw: src.slice(0, i + 2),
-      tex: src.slice(2, i),
-    };
+    // 其余 `\x`（含 `\\`）按转义对整体跳过：被转义的字符不参与闭定界判断
+    i += 1;
   }
   // 未闭合：消费到行内源末尾（段落边界），整体按源码显示，闭合后重新分词自然接管
   return verbatimTextToken(src);
