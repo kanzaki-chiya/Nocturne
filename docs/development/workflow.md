@@ -64,7 +64,7 @@ pnpm install        # 安装依赖
 pnpm verify         # 本地日常验证入口（scripts/verify.mjs）：自动清代理，依次跑 typecheck / lint / format:check / depcheck / 相关包测试（--maxWorkers=2）/ build；支持 --base <ref>、--report <绝对路径>、--skip-build、--no-cache
 pnpm shot           # 隔离环境启动调试版桌面端并按步骤脚本 CDP 截图（scripts/shot.mjs），详见下方「桌面端截图」
 pnpm typecheck      # tsc --noEmit（src 与 test 两套 tsconfig）
-pnpm lint           # eslint（strictTypeChecked + stylisticTypeChecked）、stylelint 样式检查（pnpm lint:css，含警告数上限 --max-warnings 598，只能减不能增；实际数低于上限时同样失败，需把上限改成实际数）、gen-tokens --check、桌面端未定义 CSS 变量检查、界面功能地图路径检查（check-ui-map.mjs）与已跟踪 Markdown 的相对链接检查（check-doc-links.mjs，只查目标文件是否存在，不查锚点）
+pnpm lint           # eslint（strictTypeChecked + stylisticTypeChecked）、stylelint 样式检查（pnpm lint:css，含警告数上限 --max-warnings 577，只能减不能增；实际数低于上限时同样失败，需把上限改成实际数）、gen-tokens --check、桌面端未定义 CSS 变量检查、界面功能地图路径检查（check-ui-map.mjs）与已跟踪 Markdown 的相对链接检查（check-doc-links.mjs，只查目标文件是否存在，不查锚点）
 pnpm lint:css       # stylelint 检查 apps/desktop/src/**/*.css（排除 tokens.css），锁定存量间距警告上限 598（实际数低于上限时同样失败，需把上限改成实际数）
 pnpm format:check   # prettier --check；修复用 pnpm format
 pnpm test           # vitest run，默认测试集：完全离线，不依赖网络/API key/外部服务；各包依次运行，TUI 包内限 4 个 worker，避免渲染测试在并行负载下超时；`CI=true` 时（GitHub runner 明显更慢）core 与 cli 单测超时由 5s 放宽到 30s、TUI 由 15s 放宽到 60s，各包（含 `scripts/` 测试，其超时本地 30s、CI 60s）失败重试 2 次，本地不重试；TUI 测试固定 `CI=false`，避免 Ink 在 CI 下关闭增量渲染。本轮实测大致耗时：core 约 25 秒、TUI 约 312 秒、ACP 约 112 秒、桌面端约 9 秒，全量约 8 分钟；Agent 在本仓库跑全量测试时把 shell `timeoutMs` 设为 1800000，或以后台命令运行。
