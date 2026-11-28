@@ -763,6 +763,174 @@ it("标签栏：关闭按钮与新标签按钮", () => {
   expect(p.onNewTab).toHaveBeenCalled();
 });
 
+/** jsdom 不做布局：给标签栏容器手动定义溢出尺寸 */
+function overflowingTabs(container: HTMLElement, scrollWidth: number, clientWidth: number) {
+  const tabs = container.querySelector<HTMLElement>(".sp-tabs");
+  if (tabs === null) throw new Error("缺少 .sp-tabs");
+  Object.defineProperties(tabs, {
+    scrollWidth: { configurable: true, get: () => scrollWidth },
+    clientWidth: { configurable: true, get: () => clientWidth },
+    scrollLeft: { configurable: true, value: 0, writable: true },
+  });
+  return tabs;
+}
+
+const manyTabs: PanelTab[] = Array.from({ length: 9 }, (_, i) => ({
+  id: `t${i}`,
+  kind: "new" as const,
+}));
+
+it("标签栏溢出时竖向滚轮横向滚动并 preventDefault；不溢出不接管；deltaX 非零不改写", () => {
+  const { container, unmount } = render(
+    <SidePanel {...props({ tabs: manyTabs, activeId: "t0" })} />,
+  );
+  const tabs = overflowingTabs(container, 1200, 400);
+
+  // 溢出：deltaY 映射到 scrollLeft，事件被 preventDefault
+  let wheel = new WheelEvent("wheel", { deltaY: 100, deltaX: 0, cancelable: true });
+  tabs.dispatchEvent(wheel);
+  expect(tabs.scrollLeft).toBe(100);
+  expect(wheel.defaultPrevented).toBe(true);
+
+  // deltaX 非零（触控板横划）：不改写、不接管
+  wheel = new WheelEvent("wheel", { deltaY: 100, deltaX: 24, cancelable: true });
+  tabs.dispatchEvent(wheel);
+  expect(tabs.scrollLeft).toBe(100);
+  expect(wheel.defaultPrevented).toBe(false);
+
+  unmount();
+  // 不溢出：不 preventDefault，不滚动
+  const plain = render(<SidePanel {...props({ tabs: manyTabs, activeId: "t0" })} />);
+  const small = plain.container.querySelector<HTMLElement>(".sp-tabs");
+  if (small === null) throw new Error("缺少 .sp-tabs");
+  wheel = new WheelEvent("wheel", { deltaY: 100, deltaX: 0, cancelable: true });
+  small.dispatchEvent(wheel);
+  expect(wheel.defaultPrevented).toBe(false);
+  expect(small.scrollLeft).toBe(0);
+});
+
+it("标签栏两端渐隐标记：起点只有右端，中间两端都有，到底只有左端", () => {
+  const { container } = render(<SidePanel {...props({ tabs: manyTabs, activeId: "t0" })} />);
+  const tabs = overflowingTabs(container, 1200, 400);
+
+  // 初始 scrollLeft=0：只有右端
+  fireEvent.scroll(tabs);
+  expect(tabs.dataset.fadeLeft).toBeUndefined();
+  expect(tabs.dataset.fadeRight).toBe("");
+
+  // 中间：两端都有
+  tabs.scrollLeft = 400;
+  fireEvent.scroll(tabs);
+  expect(tabs.dataset.fadeLeft).toBe("");
+  expect(tabs.dataset.fadeRight).toBe("");
+
+  // 到底（scrollWidth - clientWidth = 800）：只有左端
+  tabs.scrollLeft = 800;
+  fireEvent.scroll(tabs);
+  expect(tabs.dataset.fadeLeft).toBe("");
+  expect(tabs.dataset.fadeRight).toBeUndefined();
+});
+
+it("标签数量变化（尺寸不变）时渐隐重算：加到溢出出现右端渐隐，关到不溢出全部移除", () => {
+  // jsdom 不做布局：scrollWidth 跟随标签数量变化，模拟真实浏览器里内容加宽
+  const mutable = (tabs: HTMLElement, count: () => number) => {
+    Object.defineProperties(tabs, {
+      scrollWidth: { configurable: true, get: () => count() * 150 },
+      clientWidth: { configurable: true, get: () => 400 },
+      scrollLeft: { configurable: true, value: 0, writable: true },
+    });
+  };
+  const few: PanelTab[] = [
+    { id: "a", kind: "new" },
+    { id: "b", kind: "new" },
+  ];
+  const more = (n: number): PanelTab[] =>
+    Array.from({ length: n }, (_, i) => ({ id: `t${i}`, kind: "new" as const }));
+
+  const p = props({ tabs: few, activeId: "a" });
+  const { container, rerender } = render(<SidePanel {...p} />);
+  const tabsEl = container.querySelector<HTMLElement>(".sp-tabs");
+  if (tabsEl === null) throw new Error("缺少 .sp-tabs");
+  let count = few.length;
+  mutable(tabsEl, () => count);
+
+  // 初始 2 个不溢出：没有渐隐
+  fireEvent.scroll(tabsEl);
+  expect(tabsEl.dataset.fadeLeft).toBeUndefined();
+  expect(tabsEl.dataset.fadeRight).toBeUndefined();
+
+  // 只加标签（尺寸不变、不滚动）到溢出：右端渐隐出现
+  count = 6;
+  rerender(<SidePanel {...props({ tabs: more(6), activeId: "a" })} />);
+  expect(tabsEl.dataset.fadeRight).toBe("");
+  expect(tabsEl.dataset.fadeLeft).toBeUndefined();
+
+  // 关到不再溢出：两个属性都被移除
+  count = 2;
+  rerender(<SidePanel {...props({ tabs: more(2), activeId: "a" })} />);
+  expect(tabsEl.dataset.fadeLeft).toBeUndefined();
+  expect(tabsEl.dataset.fadeRight).toBeUndefined();
+});
+
+/** 手动触发的 ResizeObserver：捕获注册的回调，测试里用 fire() 模拟面板 resize */
+function mockResizeObservers() {
+  const observers: { callback: ResizeObserverCallback; observe: ReturnType<typeof vi.fn> }[] = [];
+  class FakeResizeObserver {
+    callback: ResizeObserverCallback;
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+      observers.push(this as never);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  return {
+    /** 触发全部已注册观察者的回调（模拟尺寸变化） */
+    fire() {
+      for (const observer of observers) {
+        observer.callback([], observer as unknown as ResizeObserver);
+      }
+    },
+  };
+}
+
+it("滚轮滚开后，resize 触发 reveal 不会把激活标签拉回视野；切换标签后恢复", () => {
+  const ro = mockResizeObservers();
+  try {
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute("data-tab-id") ?? "");
+    };
+    const p = props({ tabs: manyTabs, activeId: "t0" });
+    const view = render(<SidePanel {...p} />);
+    const tabs = overflowingTabs(view.container, 1200, 400);
+    // 挂载时 reveal 一次
+    expect(scrolled).toEqual(["t0"]);
+    scrolled.length = 0;
+
+    // 滚轮滚开：用户主动离开当前标签的视野位置
+    tabs.dispatchEvent(new WheelEvent("wheel", { deltaY: 150, deltaX: 0, cancelable: true }));
+    expect(tabs.scrollLeft).toBe(150);
+
+    // resize（如拖窄面板）触发 reveal：标签数量与 activeId 不变，不回拉
+    ro.fire();
+    expect(scrolled).toEqual([]);
+
+    // rerender（实时刷新）后同样不回拉
+    view.rerender(<SidePanel {...p} />);
+    ro.fire();
+    expect(scrolled).toEqual([]);
+
+    // 切换激活标签后恢复 reveal 行为
+    view.rerender(<SidePanel {...p} activeId="t3" />);
+    expect(scrolled).toEqual(["t3"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("快速打开：点在对话框外（包括标题栏按钮）就关闭，点在里面不关", () => {
   const onClose = vi.fn();
   render(

@@ -433,9 +433,14 @@ function TabBar(props: SidePanelProps) {
   const { tabs, activeId, onActivate, onCloseTab, onMoveTab, onNewTab } = props;
   const [dragging, setDragging] = useState<string | null>(null);
   const bar = useRef<HTMLDivElement>(null);
-  // 选中的标签滚进可见区；拖窄面板时也要重新滚，不然选中的标签会被挤到右边看不见
+
+  // 选中的标签滚进可见区；拖窄面板时也要重新滚，不然选中的标签会被挤到右边看不见。
+  // 用户用滚轮主动滚过之后，标签与激活项不变时不再拉回（ADR-0060 面板标签栏）。
+  const userScrolled = useRef(false);
   useEffect(() => {
+    userScrolled.current = false;
     const reveal = () => {
+      if (userScrolled.current) return;
       const node = bar.current?.querySelector<HTMLElement>(
         `[data-tab-id="${CSS.escape(activeId)}"]`,
       );
@@ -452,6 +457,61 @@ function TabBar(props: SidePanelProps) {
       observer.disconnect();
     };
   }, [activeId, tabs.length]);
+
+  // 竖向滚轮在标签栏上左右滚动（触控板横划的 deltaX 保持原生）；两端有遮挡时两端渐隐
+  useEffect(() => {
+    const node = bar.current;
+    if (node === null) return;
+    const overflows = () => node.scrollWidth > node.clientWidth;
+    const updateFades = () => {
+      if (!overflows()) {
+        delete node.dataset.fadeLeft;
+        delete node.dataset.fadeRight;
+        return;
+      }
+      const max = node.scrollWidth - node.clientWidth;
+      if (node.scrollLeft > 1) node.dataset.fadeLeft = "";
+      else delete node.dataset.fadeLeft;
+      if (node.scrollLeft < max - 1) node.dataset.fadeRight = "";
+      else delete node.dataset.fadeRight;
+    };
+    const onWheel = (event: WheelEvent) => {
+      // 触控板横划（deltaX 非零）按原生处理，不改写方向
+      if (event.deltaX !== 0) return;
+      if (event.deltaY === 0) return;
+      // 只有在溢出时才接管滚轮：不溢出的事件冒泡给上层滚动区
+      if (!overflows()) return;
+      event.preventDefault();
+      userScrolled.current = true;
+      node.scrollLeft += event.deltaY;
+    };
+    const onScroll = () => {
+      updateFades();
+    };
+    updateFades();
+    node.addEventListener("wheel", onWheel, { passive: false });
+    node.addEventListener("scroll", onScroll, { passive: true });
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateFades);
+      observer.observe(node);
+    }
+    // 新增/关闭/换名标签只改内容不改容器尺寸，ResizeObserver 不会触发；
+    // 内容变化后 scrollWidth 变了，渐隐需要重算
+    let mutations: MutationObserver | undefined;
+    if (typeof MutationObserver !== "undefined") {
+      mutations = new MutationObserver(updateFades);
+      mutations.observe(node, { childList: true, subtree: true, characterData: true });
+    }
+    return () => {
+      node.removeEventListener("wheel", onWheel);
+      node.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      mutations?.disconnect();
+    };
+    // 标签数量与激活项变化后 React 已提交新子节点，effect 重跑时 updateFades 立即重算
+  }, [activeId, tabs.length]);
+
   return (
     <div className="sp-tabbar">
       <div className="sp-tabs" role="tablist" aria-label="面板标签" ref={bar}>
