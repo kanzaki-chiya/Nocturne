@@ -48,8 +48,9 @@ export interface FileSystem {
   /**
    * 删除临时目录及其内容；不跟随目录中的符号链接。
    * maxRetries/retryDelay 透传给 node:fs——recursive 时 node 内部对
-   * EBUSY/EPERM/ENOTEMPTY 等按 retryDelay 间隔重试至多 maxRetries 次，
-   * 覆盖 Windows 上进程刚终止、cwd 句柄尚未释放的毫秒级竞态窗口。
+   * EBUSY/EPERM/ENOTEMPTY 等错误按递增间隔重试至多 maxRetries 次
+   * （实测节奏约为 retryDelay×(1+…+n)+100n 毫秒，非固定间隔），
+   * 覆盖 Windows 上进程刚终止、cwd 句柄尚未释放的竞态窗口。
    */
   rm(
     path: string,
