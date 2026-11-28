@@ -52,6 +52,9 @@ export function authorizationDataPatterns(nocturneHome: string, caseSensitive: b
     "mcp.json",
     "external-agents.json",
     "settings.json",
+    // ADR-0130：受管适配器目录装的是会以宿主权限执行的可执行代码，
+    // 直接改写等同于替换外部 agent 本体
+    "acp-adapters/**",
   ].map((name) => `${home}/${name}`);
 }
 
