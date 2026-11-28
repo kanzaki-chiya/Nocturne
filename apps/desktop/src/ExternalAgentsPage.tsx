@@ -146,6 +146,16 @@ export function ExternalAgentsPage({
   // 每个受管 agent 的准备状态：进行中（禁用开关）或最近一次失败（引导重试）
   const [preparing, setPreparing] = useState<Record<string, boolean>>({});
   const [failures, setFailures] = useState<Record<string, PrepareFailure>>({});
+  // 迟到结果丢弃：prepare 尝试序号 + 组件挂载标记
+  const prepareAttempts = useRef<Record<string, number>>({});
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -249,8 +259,20 @@ export function ExternalAgentsPage({
       return rest;
     });
     setError("");
+    // 尝试序号：慢请求迟到时（用户已再次点击或离开页面）整体丢弃，不覆盖新状态
+    const attempt = (prepareAttempts.current[agent.name] ?? 0) + 1;
+    prepareAttempts.current[agent.name] = attempt;
+    const stale = () => !mountedRef.current || prepareAttempts.current[agent.name] !== attempt;
+    const endPreparing = () => {
+      setPreparing((old) => {
+        const { [agent.name]: _removed, ...rest } = old;
+        return rest;
+      });
+    };
     try {
       const result = await client.runtime.prepareExternalAgent({ name: agent.name });
+      if (stale()) return;
+      endPreparing(); // 先结束准备态再刷新，避免「正在准备」与结果/引导同框
       if (result.ok) {
         // 成功同时是一次真实握手：写入最近测试，详情页直接可读
         if (result.probe !== undefined) {
@@ -273,15 +295,12 @@ export function ExternalAgentsPage({
         await refresh();
       }
     } catch (e) {
+      if (stale()) return;
+      endPreparing();
       setFailures((old) => ({
         ...old,
         [agent.name]: { stage: "install", code: "external_agent_failed", message: message(e) },
       }));
-    } finally {
-      setPreparing((old) => {
-        const { [agent.name]: _removed, ...rest } = old;
-        return rest;
-      });
     }
   };
 

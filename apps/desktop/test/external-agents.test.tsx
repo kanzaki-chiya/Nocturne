@@ -590,4 +590,46 @@ describe("外部 agent 设置页", () => {
     await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
     f.close();
   });
+
+  it("ADR-0130：离开页面后迟到的 prepare 结果被丢弃，不报错、不残留状态更新", async () => {
+    let agents = [claudeDefault];
+    // 慢准备：结果在组件卸载后才到达
+    let resolvePrepare: ((value: unknown) => void) | undefined;
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.prepareExternalAgent": () =>
+          new Promise((resolve) => {
+            resolvePrepare = resolve;
+          }),
+      }),
+    );
+    await f.initialize();
+    const { unmount } = render(
+      <ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />,
+    );
+    const toggle = await screen.findByRole("switch", { name: "启用 Claude Code" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(f.calls.some((call) => call.method === "agents.prepareExternalAgent")).toBe(true),
+    );
+    unmount();
+    agents = [claudeConfigured];
+    resolvePrepare?.({
+      ok: true,
+      durationMs: 100,
+      usedNetwork: true,
+      agent: claudeConfigured,
+      probe: prepareProbe,
+    });
+    // eslint-disable-next-line no-restricted-syntax -- 反向断言「迟到结果没有任何副作用」：没有可等待的正向事件
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // 不应再发起任何额外写/刷新调用（prepare 本身是点击发起的，允许在列）
+    const writes = f.calls.filter((call) =>
+      ["agents.saveExternalAgent", "agents.setExternalAgentEnabled"].includes(call.method),
+    );
+    expect(writes).toEqual([]);
+    f.close();
+  });
 });
