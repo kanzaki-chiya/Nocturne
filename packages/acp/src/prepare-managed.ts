@@ -152,16 +152,17 @@ async function probeVersion(platform: Platform, executable: string): Promise<str
   let proc: ReturnType<Platform["process"]["spawnPipe"]> | undefined;
   try {
     proc = platform.process.spawnPipe(executable, ["--version"], { envMode: "minimal" });
+    const stdoutRaw = proc.stdoutRaw;
     // stdout 收集与退出等待并行：输出在进程退出后仍需 drain 完才能读全
     const output = (async () => {
       const chunks: string[] = [];
-      for await (const chunk of proc!.stdoutRaw) chunks.push(new TextDecoder().decode(chunk));
+      for await (const chunk of stdoutRaw) chunks.push(new TextDecoder().decode(chunk));
       return chunks.join("");
     })();
     // --version 应当秒回；挂起的候选按不可用处理（5 秒上限）
-    const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("timeout")), 5_000),
-    );
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => { reject(new Error("timeout")); }, 5_000);
+    });
     try {
       const exit = await Promise.race([proc.wait(), timeout]);
       const text = await Promise.race([output, timeout]);

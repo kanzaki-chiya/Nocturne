@@ -428,6 +428,7 @@ describe("外部 agent 设置页", () => {
     // 受管默认行：展示名 + 适配器包名与版本 + 关闭的开关
     expect(screen.getByText("Claude Code")).toBeTruthy();
     expect(screen.getByText(/@agentclientprotocol\/claude-agent-acp 0\.113\.0/)).toBeTruthy();
+    // eslint-disable-next-line no-restricted-syntax -- 反向断言「浏览不产生任何写调用」：没有可等待的正向事件，用固定静默窗口兜底
     await new Promise((resolve) => setTimeout(resolve, 100));
     const writeMethods = new Set([
       "agents.saveExternalAgent",
