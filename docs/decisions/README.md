@@ -133,6 +133,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0123](ADR-0123-desktop-manual-compaction-feedback.md) | 桌面会话中的手动压缩反馈（提交 `/compact` 即刻清草稿与就地秒表计时、保护新草稿、合入摘要回执、停止/失败收束与按会话归属） | 已接受 |
 | [ADR-0124](ADR-0124-file-reference-context-menu.md) | Windows 桌面会话文件引用右键菜单（五项顺序、「打开方式 ›」前三推荐应用与原生 `SHOpenWithDialog` 选择器、目录与工作区外及可执行保护） | 已接受 |
 | [ADR-0125](ADR-0125-open-artifact-replaces-cadenza.md) | 用 Open Artifact 替换华彩（第一批清退 `/cadenza` 与 `render_html` 面板创建/更新，保留聊天内嵌图表与历史只读查看；第二批接入 Open Artifact） | 已接受 |
+| [ADR-0126](ADR-0126-conversation-math.md) | 聊天正文中的数学公式（KaTeX 本地资产按需加载、四种定界符的 marked tokenizer、`render` 直建 DOM 不放宽 CSP） | 已接受 |
 | [ADR-0127](ADR-0127-acp-capability-roadmap.md) | ACP 能力分期：派单选模型与思考档位、跨进程恢复、宿主提问、附件与进度、外部 agent 续派 | 已接受 |
 | [ADR-0128](ADR-0128-stable-streaming-markdown.md) | 会话流式输出的阅读稳定性（已定型段落稳定、表格列结构确定后排版、围栏代码闭合后高亮、实时转历史保留正文与选区） | 已接受 |
 | [ADR-0129](ADR-0129-markdown-local-file-links.md) | 会话 Markdown 链接引用本地文件（保留标题样式、复用 `session.resolveFiles` 与文件引用打开/右键菜单边界、拦截非本地与危险 URI） | 已接受 |
