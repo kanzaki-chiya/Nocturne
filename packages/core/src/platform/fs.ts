@@ -45,8 +45,21 @@ export interface FileSystem {
   mkdir(path: string, options?: { mode?: number }): Promise<void>;
   /** 排他创建随机后缀目录，供外部进程探测使用。 */
   mkdtemp(prefix: string): Promise<string>;
-  /** 删除临时目录及其内容；不跟随目录中的符号链接。 */
-  rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
+  /**
+   * 删除临时目录及其内容；不跟随目录中的符号链接。
+   * maxRetries/retryDelay 透传给 node:fs——recursive 时 node 内部对
+   * EBUSY/EPERM/ENOTEMPTY 等按 retryDelay 间隔重试至多 maxRetries 次，
+   * 覆盖 Windows 上进程刚终止、cwd 句柄尚未释放的毫秒级竞态窗口。
+   */
+  rm(
+    path: string,
+    options?: {
+      recursive?: boolean;
+      force?: boolean;
+      maxRetries?: number;
+      retryDelay?: number;
+    },
+  ): Promise<void>;
   readdir(path: string): Promise<DirEntry[]>;
   /** 跟随符号链接 */
   stat(path: string): Promise<FileStat>;
