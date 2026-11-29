@@ -1107,4 +1107,120 @@ describe("ADR-0123 修订：运行中压缩排队", () => {
     expect(session.pendingInputs()).toEqual({ items: [], paused: false });
     await session.close();
   });
+
+  it("空闲补发路径：压缩进行中撤回后面唯一的排队消息，压缩完成后状态回到 idle 且没有新 Turn", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        textScript("SUMMARY-CANCELLED"),
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestionWithoutAnswer(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      await enqueue(session, "queue", { text: "压缩期间撤回的消息" });
+      session.interrupt();
+    });
+    expect(await session.submit({ text: "busy work" })).toBe("aborted");
+
+    const queuedId = session.pendingInputs().items.find((item) => item.mode === "queue")?.id;
+    expect(queuedId).toBeDefined();
+    let cancelPromise: Promise<void> | undefined;
+    session.subscribe((event) => {
+      // 压缩真正开始时撤回后面唯一的排队消息：压缩结束后队列为空、没有接续 Turn
+      if (event.type === "runtime.status" && event.payload.status === "compacting" && queuedId) {
+        cancelPromise = session.cancelInput(queuedId);
+        void cancelPromise.catch(() => undefined);
+      }
+    });
+
+    await session.resumeInputs();
+    expect(compactPromise).toBeDefined();
+    // 撤回先于压缩完成落地（用户在压缩进行中撤回）：断言依赖这个时序
+    expect(cancelPromise).toBeDefined();
+    await cancelPromise;
+    await compactPromise;
+
+    // 压缩完成且没有新 Turn（撤回的消息没有发出）
+    expect(events.some((event) => event.type === "context.compacted")).toBe(true);
+    expect(
+      session
+        .state()
+        .history.filter((entry) => entry.kind === "user")
+        .some((entry) =>
+          JSON.stringify(entry.kind === "user" ? entry.content : "").includes("压缩期间撤回的消息"),
+        ),
+    ).toBe(false);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    // 修复点：压缩开始之后再无 idle 以外的结束状态——最后一个 runtime.status 必须是 idle
+    const statuses = events
+      .filter((event) => event.type === "runtime.status")
+      .map((event) => (event.type === "runtime.status" ? event.payload.status : ""));
+    expect(statuses).toContain("compacting");
+    expect(statuses.at(-1)).toBe("idle");
+    // seed + busy work 之外没有为撤回的消息开第 3 个 Turn
+    expect(events.filter((event) => event.type === "turn.started").length).toBe(2);
+    await session.close();
+  });
+
+  it("空闲补发路径：压缩被停止时列表暂停，状态回到 idle", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        [
+          { type: "wait", ms: 500 },
+          { type: "text_delta", text: "late" },
+          { type: "finish", reason: "stop" },
+        ],
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestionWithoutAnswer(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      await enqueue(session, "queue", { text: "停止后保留的消息" });
+      session.interrupt();
+    });
+    expect(await session.submit({ text: "busy work" })).toBe("aborted");
+
+    // resumeInputs 进入空闲补发路径（pumpQueue）：压缩开始时立即停止它
+    session.subscribe((event) => {
+      if (event.type === "runtime.status" && event.payload.status === "compacting") {
+        session.interrupt();
+      }
+    });
+
+    const resume = session.resumeInputs();
+    expect(compactPromise).toBeDefined();
+    await expect(compactPromise).rejects.toMatchObject({ code: "compaction_interrupted" });
+    await resume;
+
+    // ADR-0070 §4：压缩被停止时列表暂停，后面的条目不丢
+    const pending = session.pendingInputs();
+    expect(pending.paused).toBe(true);
+    expect(pending.items).toHaveLength(1);
+    expect(pending.items[0]?.text).toBe("停止后保留的消息");
+    // 修复点：没有接续 Turn 也必须回到 idle，不能停在 compacting
+    const statuses = events
+      .filter((event) => event.type === "runtime.status")
+      .map((event) => (event.type === "runtime.status" ? event.payload.status : ""));
+    expect(statuses).toContain("compacting");
+    expect(statuses.at(-1)).toBe("idle");
+    await session.close();
+  });
 });

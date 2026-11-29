@@ -5888,28 +5888,32 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      * 空闲边界的队首消费（ADR-0070 §3、ADR-0123 修订）：按待发顺序先就地执行
      * 连续的压缩条目（成功且后面还有未暂停条目时不留 idle 间隙），再把队首
      * 输入条目交给 startTurn 开新 Turn。压缩失败或被停止时暂停列表并截停，
-     * 后面的条目留在列表里不丢（ADR-0070 §4）。返回是否消费了条目。
+     * 后面的条目留在列表里不丢（ADR-0070 §4）。
+     * 返回 { turnStarted, compacted }：turnStarted 表示是否开了新 Turn（供
+     * startTurns 链尾的「是否已占用」判断），compacted 表示是否跑过压缩——
+     * 调用方据此在没有接续 Turn 时补发 idle 并做普通空闲收尾，客户端不能
+     * 停在 compacting。
      */
     const drainQueue = async (
       startTurn: (input: PreparedInput) => Promise<void>,
-    ): Promise<boolean> => {
-      let consumed = false;
+    ): Promise<{ turnStarted: boolean; compacted: boolean }> => {
+      let compacted = false;
       for (;;) {
         const head = pendingInputStore.takeQueueHead();
-        if (head === undefined) return consumed;
-        consumed = true;
+        if (head === undefined) return { turnStarted: false, compacted };
         if ("input" in head) {
           await startTurn(head.input);
-          return true;
+          return { turnStarted: true, compacted };
         }
         try {
           const suppressFinalIdle = pendingInputStore.snapshot().items.some((item) => !item.paused);
           await runExclusiveCompaction({ suppressFinalIdle });
           settleCompactWaiter({ ok: true });
+          compacted = true;
         } catch (cause) {
           settleCompactWaiter({ ok: false, error: cause });
           pendingInputStore.pauseAll();
-          return true;
+          return { turnStarted: false, compacted: true };
         }
         if (
           closing ||
@@ -5917,7 +5921,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           switching(branchWatchPath()) ||
           pendingInputStore.snapshot().paused
         )
-          return true;
+          return { turnStarted: false, compacted };
       }
     };
     /** 空闲时未暂停的插话也按排队发出；忙时留给安全点或 Turn 结束 */
@@ -5930,10 +5934,24 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         switching(branchWatchPath())
       )
         return false;
-      return await drainQueue(async (input) => {
+      const outcome = await drainQueue(async (input) => {
         const ac = new AbortController();
         await startTurns(ac, () => Promise.resolve(input));
       });
+      // 压缩结束而没有接续开新 Turn：suppressed 的 idle 在这里补发，收尾行为
+      // 与 Turn 链结束后的普通空闲一致（ADR-0123 修订 fix1）
+      if (!outcome.turnStarted && outcome.compacted) {
+        // 经函数间接读取：drainQueue 内的压缩会重置这些状态，直接读被流分析
+        // 误判为不变量（compacting()/closing 等也可能在压缩期间变化）
+        const idleSafe = () =>
+          !busy() && compactController === undefined && session.health === "ok" && !closing;
+        if (idleSafe()) {
+          session.emitEphemeral("runtime.status", { status: "idle" });
+          ensembleController?.onMaestroTurnSettled();
+        }
+        notifyIdle();
+      }
+      return outcome.turnStarted;
     };
 
     if (suiteController !== undefined) {
