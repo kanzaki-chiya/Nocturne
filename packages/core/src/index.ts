@@ -7303,7 +7303,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         error: { code, message },
         ...(extra?.probe !== undefined ? { probe: extra.probe } : {}),
       });
-      // 1) 发现 CLI 并准备适配器（网络下载/校验/布局由注入实现负责）
+      // 0) 名称冲突检查（ADR-0132 §名称冲突）：同名手写条目绝不能被准备流程覆盖，
+      //    在任何网络/进程动作之前失败，写得进配置的只有同配方的受管条目（重启用即升级）。
+      const upfrontDescription = await requireExternalAgentConfig().describeExternalAgents();
+      const upfrontManual = upfrontDescription.agents.find(
+        (agent) =>
+          agent.name.toLowerCase() === recipe.name &&
+          !agent.managed?.unconfigured &&
+          agent.managedAdapter?.recipe !== recipe.name,
+      );
+      if (upfrontManual !== undefined) {
+        return fail(
+          "save",
+          "external_agent_name_conflict",
+          `${recipe.name} 已被一条手写条目占用。受管配方不会覆盖手写配置；请先移除该手写条目（或保留它作为自定义 agent）后重试`,
+        );
+      }
+      // 1) 发现 CLI 并（适配器型配方）准备适配器（网络下载/校验/布局由注入实现负责）
       if (options.externalAgentPreparer === undefined) {
         return fail("install", "external_agent_unavailable", "当前安装不包含受管适配器准备能力");
       }
@@ -7332,7 +7348,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ...(prepared.env !== undefined ? { env: prepared.env } : {}),
         description: recipe.displayName,
         enabled: true,
-        managedAdapter: { recipe: recipe.name, adapterVersion: prepared.adapterVersion },
+        managedAdapter: {
+          recipe: recipe.name,
+          ...(prepared.adapterVersion !== undefined
+            ? { adapterVersion: prepared.adapterVersion }
+            : {}),
+        },
       });
       const probe = await options.externalAgents.probe(draft, { nocturneHome });
       if (!probe.ok) {
@@ -7343,15 +7364,30 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           { usedNetwork: prepared.usedNetwork, probe },
         );
       }
-      // 3) 握手成功才写入启用配置（settingsPending 串行；mode 在保存时决定）
+      // 3) 握手成功才写入启用配置（settingsPending 串行；mode 在保存时决定）。
+      //    写前权威复核名称冲突：覆盖只发生在「同配方受管条目」上（重启用=升级）；
+      //    手写同名条目即使绕过前置检查（并发创建）也绝不覆盖（ADR-0132 §名称冲突）。
       try {
         const operation = settingsPending.then(async () => {
           const description = await requireExternalAgentConfig().describeExternalAgents();
+          const conflicting = description.agents.find(
+            (agent) =>
+              agent.name.toLowerCase() === recipe.name &&
+              !agent.managed?.unconfigured &&
+              agent.managedAdapter?.recipe !== recipe.name,
+          );
+          if (conflicting !== undefined) {
+            throw new ExternalAgentSettingsError(
+              "name",
+              `${recipe.name} 已被一条手写条目占用。受管配方不会覆盖手写配置；请先移除该手写条目（或保留它作为自定义 agent）后重试`,
+            );
+          }
           const existing = description.agents.find(
             (agent) =>
               agent.name.toLowerCase() === recipe.name &&
               agent.origin === "app" &&
-              !agent.managed?.unconfigured,
+              !agent.managed?.unconfigured &&
+              agent.managedAdapter?.recipe === recipe.name,
           );
           const saved = await requireExternalAgentConfig().saveExternalAgent({
             mode: existing !== undefined ? "replace" : "create",

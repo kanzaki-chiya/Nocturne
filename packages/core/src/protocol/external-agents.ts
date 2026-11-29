@@ -11,11 +11,12 @@ export interface ExternalAgentConfig {
   description?: string | undefined;
   enabled: boolean;
   /**
-   * 受管适配器标记（ADR-0130）：一次性启用流程写入，表示该条目由 Nocturne
-   * 的受管配方准备；recipe 关联配方名，adapterVersion 是写入时安装的适配器版本。
+   * 受管配方标记（ADR-0130；ADR-0132 起原生配方复用此字段）：一次性启用流程写入，
+   * 表示该条目由 Nocturne 的受管配方准备；recipe 关联配方名。
+   * adapterVersion 只在适配器型配方上有值；原生配方不经适配器，该字段缺省。
    * 未携带该字段的条目完全按用户手写命令处理。
    */
-  managedAdapter?: { recipe: string; adapterVersion: string } | undefined;
+  managedAdapter?: { recipe: string; adapterVersion?: string | undefined } | undefined;
 }
 
 export interface ResolvedExternalAgentConfig extends ExternalAgentConfig {
@@ -29,12 +30,14 @@ export interface ExternalAgentManagedMeta {
   recipe: string;
   /** 展示名（如 Claude Code） */
   displayName: string;
-  /** ACP 适配器的 npm 包名 */
-  adapterPackage: string;
-  /** 随 Nocturne 版本固定的适配器版本 */
-  adapterVersion: string;
+  /** ACP 适配器的 npm 包名；原生配方不经适配器时为 undefined */
+  adapterPackage?: string | undefined;
+  /** 随 Nocturne 版本固定的适配器版本；已写入配置时是被写条目当时安装的版本 */
+  adapterVersion?: string | undefined;
   /** 本机 CLI 的官方安装入口（缺失时的引导链接） */
   installUrl: string;
+  /** 原生配方的 CLI 调用形态（如 omp acp），未配置行副标题用；适配器型配方缺省 */
+  cliCommand?: string | undefined;
   /** 尚未保存配置、开关只决定首次启用动作 */
   unconfigured: boolean;
 }
@@ -61,7 +64,7 @@ export const EXTERNAL_AGENT_PRESETS: readonly ExternalAgentConfig[] = [
   {
     name: "omp",
     command: "omp",
-    args: ["--mode", "acp"],
+    args: ["acp"],
     enabled: false,
     description: "omp ACP 子代理",
   },
@@ -94,14 +97,39 @@ export interface ExternalAgentProbeResult {
 }
 
 /**
- * 受管配方数据表（ADR-0130 §3）：配方的行为差异全部用数据表达，
- * Core 不按配方名写分支。一次性启用按表驱动：发现 CLI → 准备适配器 → 握手 → 保存。
+ * 受管配方数据表（ADR-0130 §3；ADR-0132 扩展为两类）：配方的行为差异全部用数据
+ * 表达，Core 不按配方名写分支。一次性启用按表驱动：发现 CLI →（适配器型）准备
+ * 适配器 → 握手 → 保存。两类配方：
+ * - adapter：CLI 自身不说 ACP，由随版本固定的 npm 适配器桥接（ADR-0130 原始形态）；
+ * - native：CLI 自带 ACP 子命令（如 `omp acp`），直接用 CLI 本身做 agent 进程，
+ *   不下载任何东西，启用流程没有 install 阶段的网络动作。
  */
-export interface ExternalAgentRecipe {
+interface ExternalAgentRecipeBase {
   /** 配方名，同时是受管条目的默认 agent 名（claude-code） */
   name: string;
   /** 列表/详情展示名 */
   displayName: string;
+  /** CLI 的官方安装入口（本机未装时的引导链接） */
+  installUrl: string;
+  /** CLI 可执行文件名（不含扩展名；发现时按平台补全） */
+  cliBinaryName: string;
+  /**
+   * npm 全局 shim 目录内 node_modules 下的原生二进制相对路径（无扩展名，按平台补全；
+   * 如 opencode-ai 的 bin/opencode）。命中 shim 时优先解析到原生二进制——
+   * 不依赖 .cmd shim 布局与 COMSPEC 解释。
+   */
+  cliNativePaths?: readonly string[] | undefined;
+  /**
+   * PATH 无命中时按序尝试的官方安装目录（${VAR} 环境变量与 ~ 可在发现时展开；
+   * 如 Antigravity 的 ${LOCALAPPDATA}/agy/bin）。PATH 之后、声明顺序之前
+   * 还会尝试通用的 ~/.local/bin 与 /usr/local/bin。
+   */
+  cliExtraDirs?: readonly string[] | undefined;
+}
+
+/** 适配器型配方：经固定版本的 npm ACP 适配器桥接（ADR-0130 §3） */
+export interface ExternalAgentAdapterRecipe extends ExternalAgentRecipeBase {
+  kind: "adapter";
   /** 详情页「ACP 适配器」行的展示值 */
   adapterLabel: string;
   /** 适配器 npm 包名与随版本固定的目标版本 */
@@ -109,22 +137,36 @@ export interface ExternalAgentRecipe {
   adapterVersion: string;
   /** 适配器包内 ACP 入口文件（相对包根） */
   adapterEntry: string;
-  /** 交给适配器、指向用户本机 CLI 的环境变量名 */
-  cliExecutableEnv: string;
-  /** 用户环境若已设置则透传给适配器的变量（登录目录重定向等） */
+  /**
+   * 交给适配器、指向用户本机 CLI 的环境变量名。适配器没有此类变量时缺省，
+   * 改用 prependCliDirToPath 让适配器按自己的方式找到 CLI（pi-acp 走 PATH）。
+   */
+  cliExecutableEnv?: string | undefined;
+  /** 适配器靠 PATH 找 CLI 时置真：把发现的 CLI 所在目录前置到适配器进程 PATH */
+  prependCliDirToPath?: boolean | undefined;
+  /** 用户环境若已设置则透传给适配器的变量（登录目录重定向等；仅非机密变量） */
   passEnv: readonly string[];
-  /** CLI 的官方安装入口（本机未装时的引导链接） */
-  installUrl: string;
-  /** CLI 可执行文件名（不含扩展名；发现时按平台补全） */
-  cliBinaryName: string;
 }
 
+/** 原生配方：CLI 自带 ACP 子命令，直接用 CLI 做 agent 进程（ADR-0132） */
+export interface ExternalAgentNativeRecipe extends ExternalAgentRecipeBase {
+  kind: "native";
+  /** 启动 ACP 模式的固定参数（如 ["acp"]） */
+  args: readonly string[];
+  /** 未配置行副标题展示用的 CLI 调用形态（如 "omp acp"） */
+  cliCommand: string;
+}
+
+export type ExternalAgentRecipe = ExternalAgentAdapterRecipe | ExternalAgentNativeRecipe;
+
 /**
- * 当前启用的受管配方。首版只有 Claude Code（ADR-0130 §1）；
- * adapterVersion 必须与 packages/acp 闭包清单的固定版本一致（有测试锁住）。
+ * 当前启用的受管配方（顺序即设置页未配置行的展示顺序，ADR-0132 §配方表）。
+ * 适配器型配方的 adapterVersion 必须与 packages/acp 对应闭包清单的固定版本一致
+ * （有测试锁住）；清单由 scripts/build-acp-adapter-manifest.mjs 重新生成。
  */
 export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
   {
+    kind: "adapter",
     name: "claude-code",
     displayName: "Claude Code",
     adapterLabel: "@agentclientprotocol/claude-agent-acp",
@@ -135,6 +177,65 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     passEnv: ["CLAUDE_CONFIG_DIR"],
     installUrl: "https://code.claude.com/docs/en/setup",
     cliBinaryName: "claude",
+    cliNativePaths: ["node_modules/@anthropic-ai/claude-code/bin/claude"],
+    cliExtraDirs: ["${LOCALAPPDATA}/Programs/claude"],
+  },
+  {
+    kind: "adapter",
+    name: "codex",
+    displayName: "Codex",
+    adapterLabel: "@agentclientprotocol/codex-acp",
+    adapterPackage: "@agentclientprotocol/codex-acp",
+    adapterVersion: "2.12.1",
+    adapterEntry: "dist/index.js",
+    cliExecutableEnv: "CODEX_PATH",
+    passEnv: ["CODEX_HOME"],
+    installUrl: "https://developers.openai.com/codex/cli",
+    cliBinaryName: "codex",
+  },
+  {
+    kind: "native",
+    name: "opencode",
+    displayName: "opencode",
+    installUrl: "https://opencode.ai/docs/",
+    cliBinaryName: "opencode",
+    cliNativePaths: ["node_modules/opencode-ai/bin/opencode"],
+    args: ["acp"],
+    cliCommand: "opencode acp",
+  },
+  {
+    kind: "adapter",
+    name: "pi",
+    displayName: "Pi",
+    adapterLabel: "pi-acp",
+    adapterPackage: "pi-acp",
+    adapterVersion: "0.0.35",
+    adapterEntry: "dist/index.js",
+    // pi-acp 没有 CLI 路径变量：它按 PATH 找 pi（Windows 为 pi.cmd），
+    // 因此把发现的 pi 所在目录前置到适配器进程 PATH。
+    prependCliDirToPath: true,
+    passEnv: [],
+    installUrl: "https://pi.dev/",
+    cliBinaryName: "pi",
+  },
+  {
+    kind: "native",
+    name: "omp",
+    displayName: "Oh My Pi",
+    installUrl: "https://omp.sh/",
+    cliBinaryName: "omp",
+    args: ["acp"],
+    cliCommand: "omp acp",
+  },
+  {
+    kind: "native",
+    name: "antigravity",
+    displayName: "Antigravity",
+    installUrl: "https://antigravity.google/docs/getting-started",
+    cliBinaryName: "agy",
+    cliExtraDirs: ["${LOCALAPPDATA}/agy/bin"],
+    args: ["acp"],
+    cliCommand: "agy acp",
   },
 ];
 
@@ -169,8 +270,9 @@ export interface ExternalAgentPrepareResult {
 /** 受管配方准备的实现注入点（modules.md：Core 不依赖 acp，装配方注入）。 */
 export interface ExternalAgentPreparer {
   /**
-   * 发现本机 CLI 并把受管适配器准备到可启动状态；返回可保存的启动配置
-   * （command/args/env）与安装元数据。实现负责下载、完整性校验与目录布局，
+   * 发现本机 CLI 并把配方准备到可启动状态；返回可保存的启动配置
+   * （command/args/env）与安装元数据。适配器型配方的实现负责下载、完整性校验
+   * 与目录布局；原生配方不经适配器，adapterVersion 缺省且 usedNetwork 恒 false。
    * 失败抛错（code 挂在 Error.code 上，如 cli_not_found / adapter_install_failed）。
    */
   prepare(
@@ -180,7 +282,7 @@ export interface ExternalAgentPreparer {
     command: string;
     args: string[];
     env?: Record<string, string> | undefined;
-    adapterVersion: string;
+    adapterVersion?: string | undefined;
     usedNetwork: boolean;
   }>;
 }

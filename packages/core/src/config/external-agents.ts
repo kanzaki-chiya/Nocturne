@@ -10,7 +10,11 @@ import { enqueueConfigWrite, writeJsonAtomic } from "./files.js";
 import { externalAgentSchema } from "./schema.js";
 
 export { EXTERNAL_AGENT_PRESETS } from "../protocol/external-agents.js";
-import { EXTERNAL_AGENT_RECIPES, externalAgentRecipe } from "../protocol/external-agents.js";
+import {
+  EXTERNAL_AGENT_RECIPES,
+  externalAgentRecipe,
+  type ExternalAgentRecipe,
+} from "../protocol/external-agents.js";
 
 export class ExternalAgentSettingsError extends Error {
   constructor(
@@ -129,9 +133,14 @@ export async function loadExternalAgentStore(platform: Platform, home: string) {
  * 同名配方没有任何条目时补一行未配置的默认行（enabled=false、无启动命令——
  * 真正的启动配置只在一次性启用握手成功后写入）。
  * 手写同名条目不携带受管标记时视为普通自定义条目，不重复补默认行。
+ *
+ * 行序（ADR-0132 §配方顺序）：带受管标记且配方仍在表中的条目按配方表顺序排前，
+ * 未配置的默认行插在其对应配方位次上；其余手写/受管标记配方已下线的条目
+ * 按配置书写顺序排在后面。
  */
 export function describeExternalAgents(resolved: ResolvedConfig): ExternalAgentOverview[] {
-  const overview = resolved.externalAgents.map((agent) => {
+  const recipeIndex = new Map(EXTERNAL_AGENT_RECIPES.map((recipe, index) => [recipe.name, index]));
+  const describe = (agent: (typeof resolved.externalAgents)[number]): ExternalAgentOverview => {
     const recipe = agent.managedAdapter
       ? externalAgentRecipe(agent.managedAdapter.recipe)
       : undefined;
@@ -144,13 +153,29 @@ export function describeExternalAgents(resolved: ResolvedConfig): ExternalAgentO
       editable: agent.origin === "app",
       ...(managed !== undefined ? { managed } : {}),
     };
-  });
+  };
+  const affiliated = resolved.externalAgents
+    .filter(
+      (agent) =>
+        agent.managedAdapter !== undefined &&
+        recipeIndex.has(agent.managedAdapter.recipe) &&
+        externalAgentRecipe(agent.managedAdapter.recipe) !== undefined,
+    )
+    .map(describe);
+  const rest = resolved.externalAgents
+    .filter((agent) => !affiliated.some((row) => row.name === agent.name && row.managed))
+    .map((agent) => ({
+      ...describe(agent),
+    }));
+  const rows: ExternalAgentOverview[] = [];
   for (const recipe of EXTERNAL_AGENT_RECIPES) {
+    const configured = affiliated.filter((row) => row.managed?.recipe === recipe.name);
+    rows.push(...configured);
     const existing = resolved.externalAgents.find(
       (agent) => agent.name.toLowerCase() === recipe.name,
     );
     if (existing !== undefined) continue;
-    overview.unshift({
+    rows.push({
       name: recipe.name,
       command: "",
       args: [],
@@ -158,22 +183,28 @@ export function describeExternalAgents(resolved: ResolvedConfig): ExternalAgentO
       origin: "app",
       // 未配置行不是存储条目：不提供手改/删除入口；唯一的启用路径是一次性启用流程
       editable: false,
-      managed: managedMeta(recipe, recipe.adapterVersion, true),
+      managed: managedMeta(recipe, recipeAdapterVersion(recipe), true),
     });
   }
-  return overview;
+  rows.push(...rest);
+  return rows;
+}
+
+function recipeAdapterVersion(recipe: ExternalAgentRecipe): string | undefined {
+  return recipe.kind === "adapter" ? recipe.adapterVersion : undefined;
 }
 
 function managedMeta(
-  recipe: (typeof EXTERNAL_AGENT_RECIPES)[number],
-  adapterVersion: string,
+  recipe: ExternalAgentRecipe,
+  adapterVersion: string | undefined,
   unconfigured: boolean,
 ): NonNullable<ExternalAgentOverview["managed"]> {
   return {
     recipe: recipe.name,
     displayName: recipe.displayName,
-    adapterPackage: recipe.adapterPackage,
-    adapterVersion,
+    ...(recipe.kind === "adapter" ? { adapterPackage: recipe.adapterPackage } : {}),
+    ...(adapterVersion !== undefined ? { adapterVersion } : {}),
+    ...(recipe.kind === "native" ? { cliCommand: recipe.cliCommand } : {}),
     installUrl: recipe.installUrl,
     unconfigured,
   };

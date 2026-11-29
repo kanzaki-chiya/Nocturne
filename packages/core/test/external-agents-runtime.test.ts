@@ -134,8 +134,13 @@ describe("外部 agent：Runtime 管理与 Turn 快照", () => {
     const f = await setup();
     expect(await f.runtime.describeExternalAgents()).toMatchObject({
       agents: [
-        // ADR-0130：未配置的受管默认行恒在首位（claude-code）
+        // ADR-0130/ADR-0132：未配置的受管默认行按配方表顺序排前，手写/自定义随后
         { name: "claude-code", origin: "app", editable: false, enabled: false },
+        { name: "codex", origin: "app", editable: false, enabled: false },
+        { name: "opencode", origin: "app", editable: false, enabled: false },
+        { name: "pi", origin: "app", editable: false, enabled: false },
+        { name: "omp", origin: "app", editable: false, enabled: false },
+        { name: "antigravity", origin: "app", editable: false, enabled: false },
         { name: "offline", origin: "app", editable: true, enabled: true },
         { name: "handwritten", origin: "user", editable: false, enabled: false },
       ],
@@ -912,6 +917,8 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
       prepareError?: { code: string; message: string } | undefined;
       probeResult?: "ok" | "fail" | undefined;
       preparerDelayMs?: number | undefined;
+      /** config.json 的附加字段（如预置的 user 层手写外部 agent） */
+      configExtra?: Record<string, unknown> | undefined;
     } = {},
   ) {
     const root = await mkdtemp(path.join(tmpdir(), "nct-prepare-"));
@@ -925,6 +932,7 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
       JSON.stringify({
         modelsDev: false,
         skills: { sources: { agents: false, claude: false } },
+        ...(overrides.configExtra ?? {}),
       }),
     );
     const platform = {
@@ -1121,5 +1129,111 @@ describe("ADR-0130：受管配方的一次性启用（prepareExternalAgent）", 
     expect(result.ok).toBe(false);
     expect(result.stage).toBe("install");
     expect(result.error?.code).toBe("external_agent_unavailable");
+  });
+
+  it("ADR-0132 名称冲突：手写同名条目时准备在任何准备动作前失败，手写条目原样保留", async () => {
+    const f = await prepareRuntime();
+    // 手写一条 omp 条目（app 层、无 managedAdapter 标记）——模拟升级前的老用户配置
+    await f.runtime.saveExternalAgent({
+      mode: "create",
+      name: "omp",
+      config: { command: "omp", args: ["--mode", "acp"], enabled: true },
+    });
+    const before = await readFile(path.join(f.home, "external-agents.json"), "utf8");
+    const result = await f.runtime.prepareExternalAgent({ name: "omp" });
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("external_agent_name_conflict");
+    // preparer 与 probe 都没有被调用（无任何网络/进程动作）
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
+    // 手写条目逐字节不变——覆盖不得发生
+    expect(await readFile(path.join(f.home, "external-agents.json"), "utf8")).toBe(before);
+    // 描述层：手写条目抑制同名默认行，不重复出现两行 omp
+    const description = await f.runtime.describeExternalAgents();
+    const ompRows = description.agents.filter((agent) => agent.name === "omp");
+    expect(ompRows).toHaveLength(1);
+    expect(ompRows[0]?.managed).toBeUndefined();
+    expect(ompRows[0]?.editable).toBe(true);
+  });
+
+  it("ADR-0132 名称冲突：config.json（user 层只读）手写同名同样拦截覆盖", async () => {
+    // user 层手写 antigravity 条目（origin=user 不可经程序层修改）
+    const f = await prepareRuntime({
+      configExtra: {
+        externalAgents: [{ name: "antigravity", command: "agy", args: ["acp"], enabled: true }],
+      },
+    });
+    const result = await f.runtime.prepareExternalAgent({ name: "antigravity" });
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("external_agent_name_conflict");
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
+  });
+
+  it("ADR-0132 原生配方：无 adapterVersion 的受管标记保存，重装名同配方条目走 replace", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "nct-prepare-native-"));
+    roots.push(root);
+    const home = path.join(root, "home");
+    const workspace = path.join(root, "workspace");
+    await mkdir(home);
+    await mkdir(workspace);
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({ modelsDev: false, skills: { sources: { agents: false, claude: false } } }),
+    );
+    const platform = {
+      ...createPlatform(),
+      homeDir: () => root,
+      nocturneHome: () => home,
+      env: () => undefined,
+    };
+    const config = await loadConfig(platform, { nocturneHome: home, env: () => undefined });
+    const run = vi.fn<ExternalAgentConnector["run"]>(async () => {
+      throw new Error("准备流程不得启动任务");
+    });
+    const probe = vi.fn<ExternalAgentConnector["probe"]>(async () => ({
+      ok: true,
+      durationMs: 5,
+      configOptions: [],
+    }));
+    // 原生配方的 prepared：直接是 CLI 本身（无 env、无 adapterVersion、无网络）
+    const prepare = vi.fn(async () => ({
+      command: "C:\\omp\\omp.exe",
+      args: ["acp"],
+      usedNetwork: false,
+    }));
+    const runtime = await createRuntime({
+      cwd: workspace,
+      sessionsDir: path.join(home, "sessions"),
+      config,
+      providers: [new FakeProvider({ handler: () => done() })],
+      permissions: { autoApproveAsk: true },
+      externalAgents: { run, probe },
+      externalAgentPreparer: { prepare },
+    });
+    const result = await runtime.prepareExternalAgent({ name: "omp" });
+    expect(result.ok).toBe(true);
+    expect(result.usedNetwork).toBe(false);
+    expect(result.agent?.managedAdapter).toEqual({ recipe: "omp" });
+    expect(result.agent?.command).toBe("C:\\omp\\omp.exe");
+    expect(result.agent?.args).toEqual(["acp"]);
+    // 磁盘条目：managedAdapter 无 adapterVersion 键
+    const file = JSON.parse(await readFile(path.join(home, "external-agents.json"), "utf8")) as {
+      agents: { managedAdapter?: Record<string, unknown> }[];
+    };
+    expect(file.agents[0]?.managedAdapter).toEqual({ recipe: "omp" });
+    expect(file.agents[0]?.managedAdapter).not.toHaveProperty("adapterVersion");
+    // 描述层：受管条目带原生元数据（无 adapterPackage，有 cliCommand）
+    const description = await runtime.describeExternalAgents();
+    const omp = description.agents.find((agent) => agent.name === "omp");
+    expect(omp?.managed).toMatchObject({
+      displayName: "Oh My Pi",
+      cliCommand: "omp acp",
+      unconfigured: false,
+    });
+    expect(omp?.managed?.adapterPackage).toBeUndefined();
+    // 重启用（同配方受管条目）走 replace 不冲突
+    const again = await runtime.prepareExternalAgent({ name: "omp" });
+    expect(again.ok).toBe(true);
   });
 });

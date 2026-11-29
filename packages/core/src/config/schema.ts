@@ -40,11 +40,12 @@ export const externalAgentSchema = z.object({
   configOptions: z.record(z.string().min(1), z.string()).optional(),
   description: z.string().optional(),
   enabled: z.boolean(),
-  // ADR-0130：受管适配器标记（一次性启用流程写入；手写生成的条目不带该字段）
+  // ADR-0130：受管配方标记（一次性启用流程写入；手写生成的条目不带该字段）。
+  // adapterVersion 只在适配器型配方上有值，原生配方（ADR-0132）不带。
   managedAdapter: z
     .object({
       recipe: z.string().regex(/^[a-z0-9-]+$(?![\s\S])/),
-      adapterVersion: z.string().min(1),
+      adapterVersion: z.string().min(1).optional(),
     })
     .strict()
     .optional(),
