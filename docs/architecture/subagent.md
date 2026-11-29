@@ -223,6 +223,7 @@ launch(request, ctx)
 - **系统提示**：`BuildContextInput` 新增可选 `basePrompt`（缺省即现有 `BASE_SYSTEM_PROMPT`），子会话传入子代理提示：身份（父代理派生的任务会话）、`finish` 提交协议（含 `outputSchema` 要求）、不能向用户提问的约束、其余工作约定。工具规格、项目指令、环境信息段的组装不变。
 - **继承**：项目指令（用户级与各级 `AGENTS.md`——它们是项目事实）、环境信息、由 task 角色决定的 `ResolvedModel`（未配置时继承父模型，模型清单与 Provider 由会话级注册表解析，子会话不另建）。思考档位同样继承：子会话 `session.created.reasoningEffort` 写父会话当前档位按子模型可用集合就近降档后的值（ADR-0018 第 5 节）。
 - **预算与压缩**：按子模型自己的能力与窗口独立计算；L1/L2 压缩机制照常（它就是一次普通 Turn）。子会话通常短命，压缩很少触发，但机制不需要例外。
+- **回读原文**：子代理基础提示说明如何用 `history_search` 定位 seq、用 `history_read` 回读自己的会话。`explore` 同样可用，显式工具白名单仍限定模型可调用的范围。详见 [ADR-0133](../decisions/ADR-0133-context-recall.md)。
 - **token 成本**：子会话的用量记在子日志的 `turn.completed.usage`，并随 `task` 结果的 `output.usage` 汇总给父侧。
 
 ## 9. 模型选择与 Turn / Agent Loop

@@ -109,6 +109,8 @@ execute(call, ctx):
 | `edit` | 精确字符串替换 | 写文件 | `old` 必须在文件中唯一出现（或显式 `replaceAll`）；同样要求先读且未过期；未命中只诊断、不写入；`output` 返回 unified 风格 `diff` 供客户端显示 |
 | `apply_patch` | Codex 式多文件补丁（ADR-0035） | 写文件 | 只在 `capabilities.editTool` 为 `apply_patch` 的模型上暴露（取代 `edit`/`write`）；先读后写与过期检测同 `edit`；全部文件算完才写盘，中途失败回滚已写文件；`output.files` 逐文件给出 `op`/`movedTo?`/`diff?` |
 | `grep` | 按正则搜索文件内容 | 无 | 优先使用 ripgrep；遵守 `.gitignore`；不跟随符号链接；结果逐条经权限过滤；数量有上限 |
+| `history_read` | 按 seq 回读当前会话有效历史的原文 | 无 | 含完整工具调用组，按 `maxChars` 分页，返回 `nextSeq` |
+| `history_search` | 按关键词搜索当前会话的有效历史 | 无 | 忽略大小写，按 seq 降序返回，支持 `before` 与 `limit` |
 | `glob` | 按模式匹配文件路径 | 无 | 遵守 `.gitignore`；不跟随符号链接；结果逐条经权限过滤；按修改时间排序；数量有上限 |
 | `shell` | 执行非交互式命令 | 执行命令 | 指定工作目录与超时；合并输出流并截断；返回退出码；shell 与进程树终止见下 |
 | `task` | 启动一个子代理会话执行独立任务（Phase 6） | 运行一个受控子 Turn | 输入 `task`/`preset`/`tools`/`outputSchema`/`timeoutMs`；受限工具集、独立上下文、继承或收紧的权限；结果上限与落盘走第 4 节既有路径；完整契约见 [subagent.md](subagent.md) |
@@ -117,6 +119,8 @@ execute(call, ctx):
 | `ask_user` | 需要用户拍板时暂停并提问（ADR-0032） | 无 | 输入与结果契约见 [tool-api.md](../protocols/tool-api.md)；等待经临时事件 `question.requested` 与会话命令 `respondQuestion`（[events.md](../protocols/events.md) 第 3、7 节）；声明 `needsUser`，子代理可选池按特性排除 |
 | `render_html` | 将自包含的单文件 HTML 图表存为会话附件并在当前回复内嵌沙箱渲染，支持按图表多版本更新（[ADR-0088](../decisions/ADR-0088-inline-html.md)、[ADR-0109](../decisions/ADR-0109-page-versions.md)、[ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md)） | 仅写会话附件，不改工作区 | 新建 `{ title, html, images? }`、更新 `{ page, html \| edits, title?, images? }`（单行标题 ≤ 80 字符、UTF-8 HTML ≤ 256 KiB；`edits` 按序精确替换上一版且每条 `old` 须唯一命中；始终以 `"inline"` 渲染，拒绝 `display: "panel"`、跨会话 `<sessionId>/<page>` 及指向当前会话历史面板页的 `page` 更新，均返回 `invalid_input`；`page` 由 Core 分配 `page-<n>`、版本号从 1 递增；`images` 至多 20 个本地图片路径，替换后整页 ≤ 8 MiB）；本会话落盘附件目录由权限层 `read` 规则放行，不带 `images` 时无权限主体；声明 `mainSessionOnly`，仅对顶层交互主会话开放；页面自带浅色/深色 CSS 变量（宿主仅下发深浅色与兼容层变量），可从 cdnjs 加载精确版本的资源，`fetch` 等连接仍禁止，见 [ADR-0112](../decisions/ADR-0112-page-cdn.md)。注：原 `list_pages`、`reply_page_comment` 与跨会话面板编辑已在 [ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md) 第一批清退 |
 | `schedule` | 列出、创建、修改、暂停、删除定时任务（ADR-0064） | 写 `schedules.json`，不改工作区文件 | 见下方；声明 `mutatesSchedule`，定时会话与子代理按特性排除 |
+
+`history_read` 与 `history_search` 在各类会话的内置工具池中常驻，两个工具均声明 `mutates: false`、`fileEffects: "none"`、`concurrencySafe: true`，无权限主体，结果可参与 L1 修剪。Runtime 通过 `ToolContext.history` 提供当前会话的读取能力，tools 层独立于 session。输入与结果见 [tool-api.md](../protocols/tool-api.md#5-示例示意)，压缩与回读规则见 [ADR-0133](../decisions/ADR-0133-context-recall.md)。
 
 顶层后台功能开启时另注册 `apply_subagent_changes({ id, mode?: "clean" | "3way", expectedHead?: string })`，声明 `mutates`，以改动文件的 `edit` 主体记录检查点；成功并回按有效事件判断，回退后允许再次并回。传入可选 `expectedHead`（完整 commit SHA 或至少 7 位十六进制前缀）时，要求目标当前待并回提交头与之匹配，不符或格式非法时以 `invalid_input` 拒绝且不改工作区，省略时保持原行为（见 [ADR-0089 2026-11-24 修订](../decisions/ADR-0089-ensemble.md#修订2026-11-24验证结论绑定版本与按必验项汇报覆盖)）。完整 Git 与冲突语义见 [ADR-0075 §5](../decisions/ADR-0075-worktree-isolation.md#5-交付与合并)。
 

@@ -150,6 +150,8 @@ interface ToolContext extends ToolScope {
   }): Promise<FileAttachment>
   /** 读取当前会话持久化笔记（ADR-0095）；子会话独立 */
   notes?(): readonly NoteItem[]
+  /** 当前会话的有效历史，截止于本次调用所在的助手步骤之前（ADR-0133） */
+  history?: HistoryAccess
 }
 
 /** askUser 的入参与返回（ADR-0032 §3）；QuestionItem / QuestionAnswer
@@ -253,6 +255,12 @@ type ToolExecution = {
 执行器对可选 `validateInput` 的调用顺序是固定的（[tools.md](../architecture/tools.md) 第 3 节第 2.6 步）：在 `PreToolUse` Hook 处理完成、且 Hook 给出的 `updatedInput` 通过最终 schema 重新校验之后，`permissionSubjects` 计算与权限闸门求值之前调用。返回非空错误说明时，该调用以 `error`/`invalid_input` 结算并发出唯一的 `tool.completed`——不发出 `permission.requested`、不发出 `tool.started`，`execute` 不会被调用；返回 `undefined` 或未声明该字段时管线照常继续。
 
 ## 5. 示例（示意）
+
+`history_read` 接受 `{ fromSeq: number, toSeq?: number, maxChars?: number }`，三项均为整数。`toSeq` 默认到当前调用所在助手步骤之前的最后一条有效事件；两端包含在范围内。`maxChars` 默认 20,000，接受 1 至 100,000 个 UTF-16 代码单元。成功时 `output` 为 `{ text, nextSeq? }`，`modelContent` 包含带 `[seq N]` 的转录与可选续读游标。任一端点命中工具调用组时纳入整组。超出页预算时在完整条目处截止，`nextSeq` 指向下一条或下一组开头；首组过大时以 `invalid_input` 告知所需字符数。倒序、越界或命中回退空洞的端点返回 `invalid_input`，并说明有效 seq 范围。
+
+`history_search` 接受 `{ query: string, before?: number, limit?: number }`。`query` 为非空子串，保留首尾空白，匹配忽略大小写。`before` 为正整数，只取 seq 严格小于它的结果；`limit` 默认 20，接受 1 至 50 的整数。成功时 `output` 为 `{ hits: { seq, kind, name?, snippet, ranges }[], hasMore }`，`kind` 可为 `user`、`assistant`、`tool` 或 `summary`，工具结果额外返回 `name`，`ranges` 给出片段内 UTF-16 命中的 `{ start, end }`（右端不含）。命中按 seq 降序返回，`modelContent` 附上可选的下一页 `before`。
+
+两个工具拒绝未知字段，只能经 `ctx.history` 访问本会话的有效历史，分叉可见其继承前缀。`HistoryAccess` 提供 `read(input, callId)` 和 `search(input, callId)`，`callId` 取自当前 `ToolContext`。`permissionSubjects` 返回 `[]`，`traits` 为 `mutates: false, fileEffects: "none", concurrencySafe: true`，结果可被 L1 修剪。详见 [ADR-0133](../decisions/ADR-0133-context-recall.md)。
 
 `task` 的后台隔离默认值按最终工具集决定：省略 `isolation` 且含写操作时创建工作树，全部只读时不隔离；显式 `none` 的可写后台调用以 `invalid_input` 拒绝。非 git、没有 HEAD 提交或裸仓库准确说明不能创建工作树，建议只读子代理或主代理直接完成。父模型说明要求隔离任务用相对文件路径，子模型说明带工作树绝对路径及主仓库映射。完整契约见 [subagent.md §20](../architecture/subagent.md#20-后台子代理)。
 

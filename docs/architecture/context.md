@@ -63,7 +63,7 @@ Context Builder 不做 I/O，也不调用 Provider：指令文件由 `config` / 
 
 项目指令之后、环境信息之前注入有界的技能目录（`skills` section，含截断标记），其发现、快照和预算规则见 [skills.md](skills.md) 第 3 节。
 
-1. **基础系统提示**：英文的 Nocturne 身份、先读后改与验证的工作方式、工具使用约定（命令输出自动收集，勿接分页工具——shell 会对末尾接 `more`/`less` 的命令硬拒绝并回以补救说明，见 [tools.md](tools.md) 第 6 节；大量输出先重定向到文件再用 `grep` 工具搜索）、安全边界、按用户语言回复。正文以 [ADR-0021](../decisions/ADR-0021-tui-daily-usability.md) 第 9 条及附录为准；2026-10-08 起按 ADR-0021 修订节更新了开头、先读后写、shell 超时与 task 委派（含 2026-10-31 明确同一步多个 `task` 依次执行、不并行）几条；其中编辑工具一节经 [ADR-0035](../decisions/ADR-0035-apply-patch.md) 第 7 节修订——提示对编辑工具保持中性（"file-editing tools" 标题、不点名 `edit`/`write`/`apply_patch`），两种 `editTool` 能力下是同一份文本以保住缓存前缀。随版本变化，会话内不变。可由 `BuildContextInput.basePrompt` 覆盖——唯一的用户是子会话（Phase 6），它换成中文的"子代理 + `finish` 提交协议"提示，并与主提示对齐验证与安全要求（[subagent.md](subagent.md) 第 8 节）。
+1. **基础系统提示**：英文的 Nocturne 身份、先读后改与验证的工作方式、工具使用约定（命令输出自动收集，勿接分页工具——shell 会对末尾接 `more`/`less` 的命令硬拒绝并回以补救说明，见 [tools.md](tools.md) 第 6 节；大量输出先重定向到文件再用 `grep` 工具搜索）、安全边界、按用户语言回复。正文以 [ADR-0021](../decisions/ADR-0021-tui-daily-usability.md) 第 9 条及附录为准；2026-10-08 起按 ADR-0021 修订节更新了开头、先读后写、shell 超时与 task 委派（含 2026-10-31 明确同一步多个 `task` 依次执行、不并行）几条；其中编辑工具一节经 [ADR-0035](../decisions/ADR-0035-apply-patch.md) 第 7 节修订——提示对编辑工具保持中性（"file-editing tools" 标题、不点名 `edit`/`write`/`apply_patch`），两种 `editTool` 能力下是同一份文本以保住缓存前缀。随版本变化，会话内不变。基础系统提示按 [ADR-0133](../decisions/ADR-0133-context-recall.md) 引导模型用 `history_search` 定位、用 `history_read` 查回用户原话或历史工具结果；需要文件当前内容时重新读取文件。可由 `BuildContextInput.basePrompt` 覆盖——唯一的用户是子会话（Phase 6），它换成中文的"子代理 + `finish` 提交协议"提示，并与主提示对齐验证与安全要求（[subagent.md](subagent.md) 第 8 节）。
 2. **工具规格**：名称、描述、输入 schema。同一次模型请求内不变；用户插话后 MCP 工具集合有变化时，下一次请求改用新列表（[ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)）。MCP 按需加载模式（[ADR-0067](../decisions/ADR-0067-mcp-tool-search.md)）启用时，请求中的 `tools` 只含内置工具与 `mcp_search` / `mcp_call`，`ContextReport` 的 `tools` 段 `source` 注明 `N tools（MCP 按需，M 个工具未列出）`。
 3. **项目指令**：用户级 `<NOCTURNE_HOME>/AGENTS.md`，以及从 `workspaceRoot` 到 `cwd` 路径上各级目录的 `AGENTS.md`。前言说明这些是用户和项目指令，冲突时优先于默认做法。每个文件有大小上限，超出截断并在报告中标注。
    工具成功访问子目录后，运行时按批准的实际路径查找 `AGENTS.md`。已在 system 中的文件跳过，新文件按目录从上到下加载，将当时的 UTF-8 正文记录为 `instructions.loaded` 快照。单文件上限为 64 KiB，会话中新加载的正文累计上限为 128 KiB（均按 UTF-8 字节计）。首个放不下的文件及之后发现的文件会在 note 前言后的单行列明。回退后按有效快照重新计算上限。详见 [ADR-0118](../decisions/ADR-0118-subdir-instructions.md)。
@@ -76,7 +76,7 @@ Context Builder 不做 I/O，也不调用 Provider：指令文件由 `config` / 
    MCP 可用性变化同样通过持久 `note` 追加为环境说明，沿用 shell 说明的投影、修剪与压缩规则，见 [ADR-0071](../decisions/ADR-0071-mcp-availability-notes.md)。用户插话后的记录见 [ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)。`UserPromptSubmit` Hook 产生的上下文同样写为持久事件 `hook.context`，在 `session/fold.ts` 中紧随对应 `message.user` 折叠为一条 `note`（`<hook-context point="UserPromptSubmit">…</hook-context>`），沿用上述 `note` 的投影、工具邻接、L1 不修剪与 L2 纳入摘要规则，在 `ContextReport` 中计入 `history.breakdown.user`。
 8. **历史**：最近一个压缩边界之后的消息与工具结果；若存在摘要，摘要作为历史的第一条。
 
-当前任务清单（[ADR-0028](../decisions/ADR-0028-session-task-list.md)，2026-10-11 修订）与会话笔记（[ADR-0095](../decisions/ADR-0095-session-notes-board-read.md)）均只追加、不回改：`todo_write` 与 `note_write` 的工具结果即包含完整块（与注入块同格式、同边界，标明数据、不是指令，`traits pinResult` 让 L1 不裁它们），之后的请求原样保留，不再移动。Builder 只在需要补注时注入——位置固定在摘要处（`notes` 排在 `todos` 之前，并入摘要消息之后，不放请求末尾），因此只在压缩边界变化时变一次，而压缩本身就会重置缓存。其中会话笔记由 `protocol` 纯函数按当前压缩边界的有效事件确定快照，并通过投影中未修剪工具结果的来源元信息（`seq`/`callId`）判定该合法成功结果是否仍保留在投影里（不以摘要/用户粘贴/其他工具/失败结果的纯文本匹配抑制补注，也不在 Context/Agent Loop 按工具名分支）；边界之后更新或清空只追加工具结果，不撤回已发补注。任务清单仍沿用原有 `content` 匹配判定（不按工具名分支）。两者都不写入历史，也不放进 system，也不进 L2 摘要输入。空笔记或空清单不注入。全部完成的清单在下一条非插话的持久化 `message.user` 到达时归档（插话不触发归档，[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md) §7），归档后不再注入；笔记**不归档**，由模型显式删除。两块均有界，文本不能覆盖系统、用户或项目指令。`ContextReport` 的 `notes` / `todos` section 只在走压缩后注入时出现（笔记来源计数按实际补注快照条数计）；在工具结果里时计入 `tool`（历史细分），不另立 section。笔记不设久未更新提醒；基础系统提示英文说明 `note_write` 用于记录事实、约束、决定与已失败做法，过时时删除，`todo_write` 仍负责进度。L2 摘要固定指令不改。
+当前任务清单（[ADR-0028](../decisions/ADR-0028-session-task-list.md)，2026-10-11 修订）与会话笔记（[ADR-0095](../decisions/ADR-0095-session-notes-board-read.md)）均只追加、不回改：`todo_write` 与 `note_write` 的工具结果即包含完整块（与注入块同格式、同边界，标明数据、不是指令，`traits pinResult` 让 L1 不裁它们），之后的请求原样保留，不再移动。Builder 只在需要补注时注入——位置固定在摘要处（`notes` 排在 `todos` 之前，并入摘要消息之后，不放请求末尾），因此只在压缩边界变化时变一次，而压缩本身就会重置缓存。其中会话笔记由 `protocol` 纯函数按当前压缩边界的有效事件确定快照，并通过投影中未修剪工具结果的来源元信息（`seq`/`callId`）判定该合法成功结果是否仍保留在投影里（不以摘要/用户粘贴/其他工具/失败结果的纯文本匹配抑制补注，也不在 Context/Agent Loop 按工具名分支）；边界之后更新或清空只追加工具结果，不撤回已发补注。任务清单仍沿用原有 `content` 匹配判定（不按工具名分支）。两者都不写入历史，也不放进 system，也不进 L2 摘要输入。空笔记或空清单不注入。全部完成的清单在下一条非插话的持久化 `message.user` 到达时归档（插话不触发归档，[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md) §7），归档后不再注入；笔记**不归档**，由模型显式删除。两块均有界，文本不能覆盖系统、用户或项目指令。`ContextReport` 的 `notes` / `todos` section 只在走压缩后注入时出现（笔记来源计数按实际补注快照条数计）；在工具结果里时计入 `tool`（历史细分），不另立 section。笔记不设久未更新提醒；基础系统提示英文说明 `note_write` 用于记录事实、约束、决定与已失败做法，过时时删除，`todo_write` 仍负责进度。L2 摘要规则见 [ADR-0133](../decisions/ADR-0133-context-recall.md) 第 4 节。
 
 Builder 在请求的 `cachePrefix` 中标出"可缓存前缀"的边界：全部 system 块加全部消息（只追加保证每次请求都是下一次的严格前缀）。是否以及如何使用提示缓存由 Provider 适配器决定（Anthropic 的做法见 [providers.md](providers.md) 第 4 节）。
 
@@ -158,6 +158,7 @@ Agent Loop                 → prune：直接写入事件
 
 - 同一会话中，每种压缩的 `throughSeq` 必须严格递增；Agent Loop 保证这一点，折叠时遇到不递增的压缩事件视为不变量被破坏（记录诊断并忽略该事件）。
 - **摘要是累积的**：新摘要的输入是"上一个摘要 + 其后到新边界为止的历史"，因此只有最新的摘要生效，更早的摘要与其覆盖的历史都不再进入上下文。
+- 最新摘要首行为 `[会话历史摘要]（覆盖 seq ≤ N；原文可用 history_read / history_search 查）`，`N` 为摘要的 `throughSeq`。回读只在历史末尾追加工具结果，已投影的历史前缀保持原样。工具契约见 [tool-api.md](../protocols/tool-api.md#5-示例示意)。
 - **子目录指令保留原文**。L1 保留其历史 note。L2 生效时，取摘要事件之前的所有有效 `instructions.loaded` 快照，按 `source` 排序合并成一条补注，放在摘要之后、会话笔记与任务清单之前。摘要生效后新加载的指令仍追加到历史。补注单列 `subdirInstructions` 统计，来源列出相对路径，正文按事件投影时的内容计量。
 - **修剪只作用于最新摘要之后的历史**：生效的修剪截止点是最新摘要之后、`throughSeq` 最大的那次修剪；覆盖的工具结果与调用参数按 §6.5 投影。
 - 最新摘要之后附上「本会话最近读过或改过的文件」提示：从被覆盖的 `tool.started.subjects` 中取 `kind: read/edit` 的路径，去重、最近优先，最多 20 个；不按工具名判断、不带文件内容。来源仍是持久事件，恢复后投影相同，不改变旧会话的事件重放与状态折叠结果。
@@ -181,17 +182,17 @@ Agent Loop                 → prune：直接写入事件
 - prune 的呈现：最新摘要之后、`throughSeq` 及之前的非 `pinResult` 工具结果替换为占位说明（保留工具名与参数摘要，标注"输出已省略"）；参数摘要来自 `tool.started.input` 折叠进历史条目的 `inputSummary` 字段（见 [events.md](../protocols/events.md) 第 8 节）。对应 assistant `toolCalls` 的参数同时按 JSON 结构递归投影：保留对象所有键、数组顺序、数字、布尔、null 和短字符串；超过 200 字符的字符串保留前 200 字符，追加 `…[已省略 N 字符]`。常量位于 `build.ts`，不按工具名分支；可解析的 `rawInput` 按同一规则序列化，解析失败的原文保留。范围由结果的 seq 与 `pinResult` 决定，不能只看 assistant 的 seq。
 - 参数签名例外：同源回传时，若该 assistant 的任一内容块或调用含 `providerData`，整组调用参数原样保留；Context 不解释不透明数据，以此覆盖推理块签名和并行调用只在首项带签名的情况。跨服务商/协议按第 7 节剥离专有数据后可正常截短。所有修剪仅改投影，不改事件；同一历史重建逐字节一致，截止点不变且只追加历史时已有前缀保持一致。`projectedTokens`、回收量及 `ContextReport.history.breakdown.tool` 的字符数/token 均以最终参数投影计数。
 
-占位说明固定为 `[输出已省略] 工具 <工具名>（<参数摘要>） 的结果已被 context.compacted 修剪；需要原文请重新运行或重新读取，不要凭记忆复述或补写`（无参数摘要时省略括号）。补救说明不含时间、计数等动态内容，同一份历史每次构建仍逐字节一致；升级后第一次请求会使包含占位说明的那段前缀重建一次缓存，属于预期变化。
+占位说明固定为 `[输出已省略] 工具 <工具名>（<参数摘要>）的结果（seq N）已被修剪。需要当时的原文用 history_read 读取；需要文件当前内容请重新读取文件。不要凭记忆复述或补写。` 无参数摘要时省略该括号。`N` 为工具结果事件的 `seq`，同一份历史每次构建逐字节一致。升级后的缓存变化见 [ADR-0133](../decisions/ADR-0133-context-recall.md) 第 6 节。
 
 ### 6.6 摘要请求本身的约束与失败处理
 
 摘要流的中性 `usage` 事件与正文一起返回，只有成功的摘要写入用量；失败、超时或中断仍不写任何压缩事件。
 
-- **沿用主请求前缀**：摘要请求直接复用主请求的全部 system、工具声明，以及投影中直到边界的消息，包含上一个摘要、修剪占位与当前模型的图片投影；末尾追加一条 user 消息，要求不调用工具，并按固定条目输出摘要：总体目标；已完成的工作（逐条写出已提交的提交——哈希和标题——以及已写出或修改的文件与报告）；任务清单的真实状态（逐项写明已完成、进行中、待办，不重置或改写）；关键文件与工具结果；未决事项与下一步（从已完成的部分接着做，不从头开始）；已加载技能名。「已完成」以转录里的工具结果为准，没有证据的不写成已完成。`cachePrefix` 覆盖全部 system 与边界内消息，末尾摘要指令不缓存；不携带 `reasoningEffort`。
+- **沿用主请求前缀**：摘要请求直接复用主请求的全部 system、工具声明，以及投影中直到边界的消息，包含上一个摘要、修剪占位与当前模型的图片投影。末尾追加一条 user 消息，禁止调用工具，给出按显示顺序排列的 seq，并按 [ADR-0133](../decisions/ADR-0133-context-recall.md) 第 4 节要求生成摘要。`cachePrefix` 覆盖全部 system 与边界内消息，末尾摘要指令不缓存。请求省略 `reasoningEffort`。
 - **摘要请求必须装得进窗口**：沿用前缀装不下时，退回独立 system + 文本转录 + 空工具集；转录沿用修剪规则。仍装不下则把边界提前到更早的闭合边界；不存在任何可行边界时不给出计划。沿用前缀的请求失败时（非中断），也以同一 `throughSeq` 退回文本转录再试一次——有的网关不接受末尾是截断历史里 `tool_result` 的请求，两种形式都失败才算这次摘要失败。自动压缩与 `/compact` 共用该路径。
 - **边界只取新内容**：候选边界必须落在最新摘要的 `throughSeq` 之后（即摘要覆盖之后存在新的闭合边界）；最新摘要之后没有新内容时不给出计划，手动 `/compact` 因此返回 `compaction_failed` 而不是对同一历史再压出第二份摘要。
 - **摘要输出有上限**（默认约 4,000 token），并作为有界内容写入事件。
-- **仅回退转录不携带图片字节**：`renderTranscript` 对每个附件输出文本标记 `[image: <label ?? file>]`（不管模型能力）。正常前缀请求保留主请求的图片投影。
+- **回退转录**：`renderTranscript` 为每条消息加 `[seq N]`，只渲染正文与工具调用及结果。每个图像附件写为 `[image: <label ?? file>]`。沿用前缀的请求保留主请求的图片投影。
 - **摘要只取非空文本**：有非空文本即采用并忽略模型输出的工具调用；只有工具调用、推理或空文本则按摘要失败处理，不执行工具。
 - **失败、超时、被中断**：不写任何压缩事件，会话历史不变。
   - 预防性压缩失败：本 Step 照常使用未压缩的上下文，不发出 `runtime.warning`；本 Turn 内不再尝试预防性压缩，避免每个 Step 重复失败。
