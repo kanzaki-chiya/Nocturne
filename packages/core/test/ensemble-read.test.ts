@@ -755,6 +755,11 @@ describe("ADR-0095 §2 ensemble_read Core 单元与集成测试", { timeout: 30_
     expect(readerReq.tools.map((t) => t.name)).toContain("ensemble_read");
     const workerReq = must(recorded.find((r) => r.role === "member:worker")).req;
     expect(workerReq.tools.map((t) => t.name)).toContain("ensemble_read");
+    for (const req of [maestroReq, readerReq, workerReq]) {
+      expect(req.tools.map((t) => t.name)).toEqual(
+        expect.arrayContaining(["history_read", "history_search"]),
+      );
+    }
 
     // 成员的第二次模型请求中应包含完整 44k+ 字符的 ensemble_read 工具结果
     const readerSecondReq = must(recorded.filter((r) => r.role === "member:reader")[1]).req;

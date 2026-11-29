@@ -28,8 +28,8 @@ export const historyReadTool: ToolDefinition<HistoryReadInput, HistoryReadPage> 
   inputSchema: {
     type: "object",
     properties: {
-      fromSeq: seqSchema,
-      toSeq: seqSchema,
+      fromSeq: { type: "integer" },
+      toSeq: { type: "integer" },
       maxChars: { type: "integer", minimum: 1, maximum: HISTORY_READ_MAX_CHARS },
     },
     required: ["fromSeq"],

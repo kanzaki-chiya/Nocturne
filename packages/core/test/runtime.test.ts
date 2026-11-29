@@ -2265,13 +2265,14 @@ describe("上下文与运行时命令（Phase 2）", () => {
   });
 
   it("editTool 能力：换模型后下一次请求的工具单随之变化（ADR-0035 §5）", async () => {
+    const editModel = { ...tinyModel, contextWindow: 16_000 };
     const patchModel: ModelInfo = {
-      ...tinyModel,
+      ...editModel,
       ref: { provider: "fake", model: "patchy" },
       capabilities: { ...tinyModel.capabilities, editTool: "apply_patch" },
     };
     const provider = new FakeProvider({
-      models: [tinyModel, patchModel],
+      models: [editModel, patchModel],
       // finish-only 脚本算空响应会触发重试——带一个 text_delta
       // 让每次 submit 恰好消耗一份脚本
       scripts: [

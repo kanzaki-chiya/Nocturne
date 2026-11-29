@@ -366,6 +366,8 @@ describe("组曲（Suite）一期 Core（ADR-0097）", { timeout: 30_000 }, () =
       "grep",
       "glob",
       "web_fetch",
+      "history_read",
+      "history_search",
       "shell",
       "shell_output",
       "shell_kill",
@@ -422,6 +424,9 @@ describe("组曲（Suite）一期 Core（ADR-0097）", { timeout: 30_000 }, () =
 
     // 线程请求系统上下文带 suite 记忆索引与组曲说明
     const threadReq = must(env.requests.find((r) => requestKind(r) === "thread"));
+    expect(threadReq.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["history_read", "history_search"]),
+    );
     const threadSys = systemText(threadReq);
     expect(threadSys).toContain("Keep changes minimal.");
     expect(threadSys).toContain("conventions");
