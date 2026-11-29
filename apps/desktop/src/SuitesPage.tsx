@@ -8,7 +8,6 @@ import { ConfirmDialog, Scrim } from "./ProvidersPage";
 import { projectName } from "./session-tree";
 import {
   Button,
-  EmptyState,
   Field,
   ICON_SM,
   Icon,
@@ -205,67 +204,54 @@ export function SuitesPage({
               {error}
             </div>
           )}
-          {suites?.length === 0 ? (
-            readOnly ? null : (
-              <EmptyState
-                action={
-                  <Button variant="primary" disabled={!client || busy} onClick={openCreate}>
-                    <Icon name="add" size={ICON_SM} />
-                    新建
-                  </Button>
-                }
-              />
-            )
-          ) : (
-            suites !== undefined && (
-              <div className="sbody">
-                <SettingsGroup plain>
-                  {suites.map((suite) => {
-                    const attention = needsAttentionBySuite?.get(suite.id) ?? 0;
-                    return (
-                      <SettingsListRow
-                        key={suite.id}
-                        name={suite.name}
-                        description={suite.goal}
-                        status={
-                          attention > 0 ? (
-                            <span className="suites-attn">
-                              <span className="suites-attn-dot" aria-hidden="true" />
-                              {attention}
-                            </span>
-                          ) : undefined
-                        }
-                        toggle={
-                          readOnly ? undefined : (
-                            <IconButton
-                              size="sm"
-                              aria-label={`${suite.name} 操作`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setMenu({ anchor: event.currentTarget, suite });
-                              }}
-                            >
-                              <Icon name="more" size={ICON_SM} />
-                            </IconButton>
-                          )
-                        }
-                        onOpen={() => {
-                          onOpenSuite(suite.id);
-                        }}
-                        onContextMenu={
-                          readOnly
-                            ? undefined
-                            : (event) => {
-                                event.preventDefault();
-                                setMenu({ anchor: event.currentTarget, suite });
-                              }
-                        }
-                      />
-                    );
-                  })}
-                </SettingsGroup>
-              </div>
-            )
+          {suites !== undefined && suites.length > 0 && (
+            <div className="sbody">
+              <SettingsGroup plain>
+                {suites.map((suite) => {
+                  const attention = needsAttentionBySuite?.get(suite.id) ?? 0;
+                  return (
+                    <SettingsListRow
+                      key={suite.id}
+                      name={suite.name}
+                      description={suite.goal}
+                      status={
+                        attention > 0 ? (
+                          <span className="suites-attn">
+                            <span className="suites-attn-dot" aria-hidden="true" />
+                            {attention}
+                          </span>
+                        ) : undefined
+                      }
+                      toggle={
+                        readOnly ? undefined : (
+                          <IconButton
+                            size="sm"
+                            aria-label={`${suite.name} 操作`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setMenu({ anchor: event.currentTarget, suite });
+                            }}
+                          >
+                            <Icon name="more" size={ICON_SM} />
+                          </IconButton>
+                        )
+                      }
+                      onOpen={() => {
+                        onOpenSuite(suite.id);
+                      }}
+                      onContextMenu={
+                        readOnly
+                          ? undefined
+                          : (event) => {
+                              event.preventDefault();
+                              setMenu({ anchor: event.currentTarget, suite });
+                            }
+                      }
+                    />
+                  );
+                })}
+              </SettingsGroup>
+            </div>
           )}
         </div>
       </div>

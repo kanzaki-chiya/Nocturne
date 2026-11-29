@@ -157,7 +157,7 @@ describe("侧栏组曲入口与分组", () => {
 });
 
 describe("SuitesPage 组曲列表页", () => {
-  it("空列表时仅显示「新建」按钮，不显示说明文字", async () => {
+  it("空列表时只有标题栏一个「新建」，列表区留白", async () => {
     const f = fakeServer(
       withInit({
         "suites.list": () => [],
@@ -174,10 +174,11 @@ describe("SuitesPage 组曲列表页", () => {
 
     const region = screen.getByRole("region", { name: "组曲" });
     await waitFor(() => {
-      const empty = region.querySelector(".empty");
-      expect(empty).not.toBeNull();
-      expect(empty?.textContent?.trim()).toBe("新建");
+      expect(f.calls.some((call) => call.method === "suites.list")).toBe(true);
     });
+    expect(screen.getAllByRole("button", { name: "新建" })).toHaveLength(1);
+    expect(region.querySelector(".empty")).toBeNull();
+    expect(region.querySelector(".sbody")).toBeNull();
 
     f.close();
   });
