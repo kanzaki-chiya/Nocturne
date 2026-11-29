@@ -80,7 +80,7 @@ export function searchHistory(
       event.type === "context.compacted" && event.payload.kind === "summary"
         ? event.payload.summary
         : historySearchText(event);
-    if (text === undefined || !text.toLowerCase().includes(lower)) continue;
+    if (!text?.toLowerCase().includes(lower)) continue;
     if (hits.length === limit) return { hits, hasMore: true };
     const snippet = historySearchSnippet(text, query, 500);
     const match = { seq: event.seq, snippet: snippet.text, ranges: snippet.ranges };

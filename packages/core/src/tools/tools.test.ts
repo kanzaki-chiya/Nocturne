@@ -138,6 +138,8 @@ describe("ToolRegistry", () => {
       "edit",
       "glob",
       "grep",
+      "history_read",
+      "history_search",
       "note_write",
       "read",
       "render_html",

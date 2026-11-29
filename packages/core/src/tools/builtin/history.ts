@@ -13,11 +13,12 @@ import type { ToolDefinition, ToolResult } from "../types.js";
 const traits = { mutates: false, fileEffects: "none", concurrencySafe: true } as const;
 const seqSchema = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
 
-const invalidInput = (message: string): ToolResult<never> => ({
-  status: "error",
-  modelContent: message,
-  error: { code: "invalid_input", message },
-});
+const invalidInput = (message: string): Promise<ToolResult<never>> =>
+  Promise.resolve({
+    status: "error",
+    modelContent: message,
+    error: { code: "invalid_input", message },
+  });
 
 export const historyReadTool: ToolDefinition<HistoryReadInput, HistoryReadPage> = {
   name: "history_read",
@@ -42,17 +43,17 @@ export const historyReadTool: ToolDefinition<HistoryReadInput, HistoryReadPage> 
     maxOutputChars: 6 * HISTORY_READ_MAX_CHARS + 128,
   },
   permissionSubjects: () => [],
-  async execute(input, ctx) {
+  execute(input, ctx) {
     const page = ctx.history?.read(input, ctx.callId);
     if (page === undefined) return invalidInput("当前会话的历史读取不可用。");
     if ("error" in page) return invalidInput(page.error);
     const text = page.text === "" ? "此范围内没有可显示的历史。" : page.text;
-    return {
+    return Promise.resolve({
       status: "ok",
       modelContent:
         page.nextSeq === undefined ? text : `${text}\n\n[续读 nextSeq: ${page.nextSeq}]`,
       output: page,
-    };
+    });
   },
 };
 
@@ -73,11 +74,11 @@ export const historySearchTool: ToolDefinition<HistorySearchInput, HistorySearch
   },
   traits: { ...traits, maxModelChars: 40_000, maxOutputChars: 512_000 },
   permissionSubjects: () => [],
-  async execute(input, ctx) {
+  execute(input, ctx) {
     const page = ctx.history?.search(input, ctx.callId);
     if (page === undefined) return invalidInput("当前会话的历史搜索不可用。");
     const last = page.hits.at(-1);
-    return {
+    return Promise.resolve({
       status: "ok",
       modelContent: [
         ...page.hits.map(
@@ -89,6 +90,6 @@ export const historySearchTool: ToolDefinition<HistorySearchInput, HistorySearch
           : `hasMore: ${page.hasMore}${page.hasMore ? `（续搜 before: ${last.seq}）` : ""}`,
       ].join("\n"),
       output: page,
-    };
+    });
   },
 };
