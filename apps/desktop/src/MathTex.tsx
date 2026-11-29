@@ -7,9 +7,19 @@
  *   （等宽、错误色，原样包含定界符），前后公式不受影响。
  * - `memo` 以 tex/display/source 为键，同一公式不重复排版。
  *
+ * 行内公式与相邻标点不断行（ADR-0126 §4 修订）：KaTeX 行内输出是一串相邻的
+ * .katex-base 原子 inline-block，Unicode 行断行规则（CB 类）使原子对象后总允许
+ * 断行，覆盖中文收尾标点的禁则；外层 nowrap 又会同时消灭公式内部合法的
+ * base 间断行。因此排版完成后把首/末一个 .katex-base 与紧邻标点组成
+ * `.math-punct-unit` 原子单元（inline-block + nowrap）：标点在其内部与 base 之间
+ * 不存在可断行的边界，公式其余 base 之间的断行能力不受影响。标点 span 放在
+ * .katex 层叠之外，继承正文字体与字号。加载中与失败回退状态下标点是普通文本
+ * （非原子边界），kinsoku 禁则天然生效，同样不断行。
+ *
  * DOM 所有权：内层 span 在 React 眼里永远没有子节点，排版产物由 katex.render
- * 独占管理（换 tex 时先 replaceChildren 再重排）；源码回退节点是外层 span 的
- * 兄弟子节点，完全由 React 增删，两者互不越界。
+ * 独占管理（换 tex 时先 replaceChildren 再重排）；`.math-punct-unit` 同样由
+ * 排版效果创建与清理（cleanup 里 remove），React 从不渲染它们。源码回退节点
+ * 是外层 span 的兄弟子节点，完全由 React 增删，两者互不越界。
  */
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
@@ -17,7 +27,90 @@ import { loadKatex } from "./math-katex";
 
 type RenderState = "loading" | "rendered" | "failed";
 
-function MathTexView({ tex, display, source }: { tex: string; display: boolean; source: string }) {
+/**
+ * 把行内公式的首/末 .katex-base 与紧邻标点重组为原子不断行单元。
+ * 只在排版产物（container 内的 .katex-html）上操作；结构不满足预期时不动。
+ */
+function bindAdjacentPunctuation(
+  mathEl: HTMLSpanElement,
+  lead: string | undefined,
+  trail: string | undefined,
+): HTMLSpanElement[] {
+  const html = mathEl.querySelector<HTMLElement>(".katex-html");
+  const katexRoot = mathEl.querySelector<HTMLElement>(".katex");
+  if (html === null || katexRoot === null) return [];
+  const bases = [...html.querySelectorAll<HTMLElement>(":scope > .katex-base")];
+  if (bases.length === 0) return [];
+
+  const created: HTMLSpanElement[] = [];
+
+  const makeUnit = () => {
+    const unit = document.createElement("span");
+    unit.className = "math-punct-unit";
+    const kx = document.createElement("span");
+    kx.className = "katex";
+    const kh = document.createElement("span");
+    kh.className = "katex-html";
+    kh.setAttribute("aria-hidden", "true");
+    kx.appendChild(kh);
+    return { unit, kx, kh };
+  };
+  const punctSpan = (text: string) => {
+    const s = document.createElement("span");
+    s.className = "math-punct";
+    s.textContent = text;
+    return s;
+  };
+
+  const firstBase = bases[0];
+  const lastBase = bases[bases.length - 1];
+  if (firstBase === undefined || lastBase === undefined) return [];
+
+  if (lead !== undefined && trail !== undefined && bases.length === 1) {
+    // 单段公式两侧都有标点：整体一个单元，公式不会变得更不可拆
+    const { unit, kx, kh } = makeUnit();
+    kh.appendChild(firstBase);
+    unit.appendChild(punctSpan(lead));
+    unit.appendChild(kx);
+    unit.appendChild(punctSpan(trail));
+    katexRoot.after(unit);
+    created.push(unit);
+    return created;
+  }
+  if (trail !== undefined) {
+    const { unit, kx, kh } = makeUnit();
+    kh.appendChild(lastBase);
+    unit.appendChild(kx);
+    unit.appendChild(punctSpan(trail));
+    katexRoot.after(unit);
+    created.push(unit);
+  }
+  if (lead !== undefined) {
+    const { unit, kx, kh } = makeUnit();
+    kh.appendChild(firstBase);
+    unit.appendChild(punctSpan(lead));
+    unit.appendChild(kx);
+    katexRoot.before(unit);
+    created.push(unit);
+  }
+  return created;
+}
+
+function MathTexView({
+  tex,
+  display,
+  source,
+  lead,
+  trail,
+}: {
+  tex: string;
+  display: boolean;
+  source: string;
+  /** 紧邻公式之前的开头标点（渲染态绑入头部单元，回退态按普通文本渲染） */
+  lead?: string | undefined;
+  /** 紧邻公式之后的收尾标点 */
+  trail?: string | undefined;
+}) {
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const [state, setState] = useState<RenderState>("loading");
 
@@ -26,8 +119,10 @@ function MathTexView({ tex, display, source }: { tex: string; display: boolean; 
     const container = containerRef.current;
     if (container === null) return;
     // 换 tex 或重排前清掉上一版排版产物；该容器的子节点不属于 React
+    // （.math-punct-unit 是 .katex 的兄弟节点，同在容器内，随 replaceChildren 一并清除）
     container.replaceChildren();
     setState("loading");
+    let units: HTMLSpanElement[] = [];
     loadKatex()
       .then((katex) => {
         if (cancelled) return;
@@ -42,6 +137,12 @@ function MathTexView({ tex, display, source }: { tex: string; display: boolean; 
             trust: false,
             output: "htmlAndMathml",
           });
+          if (!display && (lead !== undefined || trail !== undefined)) {
+            const host = el.parentElement;
+            if (host instanceof HTMLSpanElement) {
+              units = bindAdjacentPunctuation(host, lead, trail);
+            }
+          }
           setState("rendered");
         } catch {
           setState("failed");
@@ -52,14 +153,27 @@ function MathTexView({ tex, display, source }: { tex: string; display: boolean; 
       });
     return () => {
       cancelled = true;
+      for (const unit of units) unit.remove();
     };
-  }, [tex, display]);
+  }, [tex, display, lead, trail]);
 
   let fallback: ReactNode = null;
   if (state === "loading") {
-    fallback = <code className="math-src">{source}</code>;
+    fallback = (
+      <>
+        {lead}
+        <code className="math-src">{source}</code>
+        {trail}
+      </>
+    );
   } else if (state === "failed") {
-    fallback = <code className="math-bad">{source}</code>;
+    fallback = (
+      <>
+        {lead}
+        <code className="math-bad">{source}</code>
+        {trail}
+      </>
+    );
   }
   return (
     <span className={display ? "math-display" : "math-inline"}>

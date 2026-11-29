@@ -662,6 +662,15 @@
 .conversation-markdown .math-inline .katex {
   font-size: max(var(--fs-1), 1.05em);
 }
+/* 行内公式与紧邻标点不断行（ADR-0126 §4 修订）：排版完成后由 MathTex 把首/末
+   一个 .katex-base 与标点组成原子单元。KaTeX 的 base 是 inline-block 原子对象，
+   原子对象与文本之间 Unicode 行断行规则（CB）总允许断行，kinsoku 禁则不适用；
+   只有让标点和末段处于同一个不可拆的原子内部，才能消除它们之间的边界。
+   单元内标点（.math-punct）在 .katex 层叠之外，继承正文字体字号，不参与缩放 */
+.conversation-markdown .math-punct-unit {
+  display: inline-block;
+  white-space: nowrap;
+}
 /* 块级公式居中；过长时只在公式区域内横向滚动，不撑宽对话栏或手机页面 */
 .conversation-markdown .math-display {
   display: block;

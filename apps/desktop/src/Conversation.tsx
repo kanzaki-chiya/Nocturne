@@ -645,6 +645,68 @@ const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   );
 });
 
+/**
+ * 与行内公式紧邻（无空格）的中文/英文标点。行内公式与相邻标点不断行
+ * （ADR-0126 §4 修订）：闭标点绑到公式末段、开标点绑到公式首段。
+ */
+const MATH_TRAIL_PUNCT = /^[。，、；：！？）」』】》〉”’.,;:!?)'\]"]+/;
+const MATH_LEAD_PUNCT = /[（「『【《〈“‘([]+$/;
+
+interface MathPunctBinding {
+  /** 前一个 text token 末尾被拆出的开头标点 */
+  lead?: string;
+  /** 后一个 text token 开头被拆出的收尾标点 */
+  trail?: string;
+}
+
+/** 无子 token 的普通文本 token 才参与标点拆分（verbatim 回退文本等跳过） */
+function plainTextOf(token: Token | undefined): string | undefined {
+  if (token?.type !== "text") return undefined;
+  const node = token as Tokens.Text;
+  if (node.tokens !== undefined) return undefined;
+  return node.text;
+}
+
+/**
+ * 预扫描同一层 token 序列，找出 math_inline 与相邻 text token 之间紧邻的标点。
+ * 标点仍属于原 text token 的文字内容（复制、原始 Markdown 都不变），只在渲染时
+ * 从文本流里拆出、作为参数传给公式组件做不断行绑定。
+ */
+function scanMathPunctBindings(tokens: readonly Token[]): Map<number, MathPunctBinding> {
+  const bindings = new Map<number, MathPunctBinding>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i]?.type !== "math_inline") continue;
+    const binding: MathPunctBinding = {};
+    const before = plainTextOf(tokens[i - 1]);
+    if (before !== undefined) {
+      const m = MATH_LEAD_PUNCT.exec(before);
+      if (m !== null) binding.lead = m[0];
+    }
+    const after = plainTextOf(tokens[i + 1]);
+    if (after !== undefined) {
+      const m = MATH_TRAIL_PUNCT.exec(after);
+      if (m !== null) binding.trail = m[0];
+    }
+    if (binding.lead !== undefined || binding.trail !== undefined) {
+      bindings.set(i, binding);
+    }
+  }
+  return bindings;
+}
+
+/** 从文本两端剥掉已被公式绑定的标点，返回剩余文本（空串表示整段都是标点） */
+function stripBoundPunctuation(
+  text: string,
+  stripStart: string | undefined,
+  stripEnd: string | undefined,
+): string {
+  let out = text;
+  if (stripStart !== undefined && out.startsWith(stripStart)) out = out.slice(stripStart.length);
+  if (stripEnd !== undefined && out.endsWith(stripEnd))
+    out = out.slice(0, out.length - stripEnd.length);
+  return out;
+}
+
 /** Only lexer tokens become React elements. Raw HTML and remote images stay inert text. */
 function markdownNodes(
   tokens: readonly Token[],
@@ -653,6 +715,14 @@ function markdownNodes(
   highlight?: string,
   inLink = false,
 ): ReactNode[] {
+  const punctBindings = scanMathPunctBindings(tokens);
+  // 各 text token 需要剥掉的标点：开头（trail 绑给前一个公式）、结尾（lead 绑给后一个公式）
+  const stripStartByIndex = new Map<number, string>();
+  const stripEndByIndex = new Map<number, string>();
+  for (const [mathIndex, binding] of punctBindings) {
+    if (binding.lead !== undefined) stripEndByIndex.set(mathIndex - 1, binding.lead);
+    if (binding.trail !== undefined) stripStartByIndex.set(mathIndex + 1, binding.trail);
+  }
   return tokens.map((token, index) => {
     const key = index;
     switch (token.type) {
@@ -693,6 +763,20 @@ function markdownNodes(
         );
       case "text": {
         const node = token as Tokens.Text;
+        if (!node.tokens) {
+          // 紧邻行内公式的开头/收尾标点已拆出绑定给公式组件，剩余文本正常渲染；
+          // 整段只剩标点时渲染空串（标点本身由公式侧的单元负责显示）
+          const stripped = stripBoundPunctuation(
+            node.text,
+            stripStartByIndex.get(index),
+            stripEndByIndex.get(index),
+          );
+          if (stripped !== node.text) {
+            return (
+              <Fragment key={key}>{renderEnsembleTextNode(stripped, mentions, highlight)}</Fragment>
+            );
+          }
+        }
         return (
           <Fragment key={key}>
             {node.tokens
@@ -859,7 +943,17 @@ function markdownNodes(
       }
       case "math_inline": {
         const math = token as MathToken;
-        return <MathTex key={key} tex={math.tex} display={false} source={math.raw} />;
+        const binding = punctBindings.get(index);
+        return (
+          <MathTex
+            key={key}
+            tex={math.tex}
+            display={false}
+            source={math.raw}
+            lead={binding?.lead}
+            trail={binding?.trail}
+          />
+        );
       }
       case "math_block": {
         const math = token as MathToken;
