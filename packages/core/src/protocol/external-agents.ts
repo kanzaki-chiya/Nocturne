@@ -225,7 +225,11 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     installUrl: "https://omp.sh/",
     cliBinaryName: "omp",
     args: ["acp"],
+    // Windows 安装器（omp.sh/install.ps1）默认落在 %LOCALAPPDATA%\omp\omp.exe（不经 npm、不进 PATH 时靠它命中）
+    cliExtraDirs: ["${LOCALAPPDATA}/omp"],
     cliCommand: "omp acp",
+    // omp 继承 pi-mono 的配置目录变量：用户自定义 PI_CONFIG_DIR 时沿用，否则用默认 ~/.omp（omp.sh/install.ps1 注释佐证）
+    passEnv: ["PI_CONFIG_DIR"],
   },
   {
     kind: "native",
