@@ -905,7 +905,7 @@ describe("ADR-0037 保留、触发、缓存与用量", () => {
         summary: undefined,
       },
     ]);
-    expect(JSON.stringify(withExistingPrune.request.messages)).toContain("context.compacted 修剪");
+    expect(JSON.stringify(withExistingPrune.request.messages)).toContain("的结果（seq 1）已被修剪");
   });
   it("200k 在大预算模型中严格超过 200000 token 才触发", () => {
     const large = { ...small, contextWindow: 1_000_000 };
@@ -1880,6 +1880,22 @@ describe("L2 摘要请求（context.md 6.2/6.6）", () => {
 
   it("buildSummaryRequest：转录 + 指令，maxOutput 有上限，不带工具", () => {
     const req = buildSummaryRequest({ history: hist, model, throughSeq: 3 });
+    expect(req.system[0]?.text).toMatchInlineSnapshot(`
+      "你是 Nocturne 会话的压缩器。把给定的会话转录压缩为一段结构化中文摘要，供后续模型继续任务时阅读。
+      摘要必须包含这几项：
+      1. 用户的总体目标。
+      2. 已经完成的工作及结论：逐条写出已提交的提交（哈希和标题）、已写出或修改的文件与报告。
+      3. 当前任务清单的真实状态：逐项写明已完成、进行中、待办，不要重置或改写。
+      4. 关键文件与工具调用结果。
+      5. 未决事项，以及下一步要做什么：从已完成的部分接着往下做，不要从头开始。
+      6. 已经加载的技能名（需要正文时可重新加载）。
+      "已完成"以转录里的工具结果为准（例如 git commit 的输出）；没有证据的不要写成已完成。
+      原样保留带行号的文件路径、关键函数签名和关键代码行、精确报错、具体数值和配置值。保留决定及理由、用户原始要求和约束及其后续修改，并为关键条目标注出处 [seq N]。
+      可省略已提取结论的冗长日志、同一文件的重复读取、走不通的探索过程和得出结论前的中间步骤。保留从失败中得到的教训。
+      篇幅不足时，按目标、决定及理由、产出物、结论、教训的顺序取舍。
+      在摘要中注明：细节以 seq 为准，可用 history_read 回读核对。
+      只输出摘要正文，不要寒暄、不要复述指令。"
+    `);
     expect(req.tools).toHaveLength(0);
     expect(req.maxOutputTokens).toBeLessThanOrEqual(4_000);
     const user = req.messages.find((m) => m.role === "user");
@@ -3134,14 +3150,24 @@ describe("history 细分（ADR-0046 第 5 节）", () => {
       { role: "tool", callId: "c7", name: "read", content: "pending结果", isError: false },
       { role: "user", content: [{ type: "text", text: "pending输入" }] },
     ];
-    const s = historySection(buildContext(baseInput({ history, pendingMessages: pending })));
+    const built = buildContext(baseInput({ history, pendingMessages: pending }));
+    const summary = built.request.messages[0];
+    const summaryText = summary?.role === "user" ? summary.content[0]?.text : undefined;
+    expect(summaryText).toMatchInlineSnapshot(`
+      "[会话历史摘要]（覆盖 seq ≤ 2；原文可用 history_read / history_search 查）
+      进展摘要"
+    `);
+    const pruned = built.request.messages.find((message) => message.role === "tool");
+    const placeholder = pruned?.role === "tool" ? pruned.content : undefined;
+    expect(placeholder).toMatchInlineSnapshot(
+      `"[输出已省略] 工具 read（path=b）的结果（seq 4）已被修剪。需要当时的原文用 history_read 读取；需要文件当前内容请重新读取文件。不要凭记忆复述或补写。"`,
+    );
+    if (summaryText === undefined || placeholder === undefined) throw new Error("missing history");
+    const s = historySection(built);
     const b = s.breakdown;
-    const summaryText = "[会话历史摘要]\n进展摘要";
     expect(b?.summary.chars).toBe(summaryText.length);
     expect(b?.summary.estimatedTokens).toBe(estimateTokens(summaryText));
     // 修剪占位说明与未覆盖的新结果都归 tool；pending 工具结果同归 tool
-    const placeholder =
-      "[输出已省略] 工具 read（path=b） 的结果已被 context.compacted 修剪；需要原文请重新运行或重新读取，不要凭记忆复述或补写";
     expect(b?.tool.chars).toBe(placeholder.length + "新结果".length + "pending结果".length);
     // 旧问题被摘要覆盖不计；pending 用户输入归 user
     expect(b?.user.chars).toBe("pending输入".length);

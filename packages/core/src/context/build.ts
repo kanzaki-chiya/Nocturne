@@ -64,6 +64,10 @@ const SUMMARY_SYSTEM = `你是 Nocturne 会话的压缩器。把给定的会话�
 5. 未决事项，以及下一步要做什么：从已完成的部分接着往下做，不要从头开始。
 6. 已经加载的技能名（需要正文时可重新加载）。
 "已完成"以转录里的工具结果为准（例如 git commit 的输出）；没有证据的不要写成已完成。
+原样保留带行号的文件路径、关键函数签名和关键代码行、精确报错、具体数值和配置值。保留决定及理由、用户原始要求和约束及其后续修改，并为关键条目标注出处 [seq N]。
+可省略已提取结论的冗长日志、同一文件的重复读取、走不通的探索过程和得出结论前的中间步骤。保留从失败中得到的教训。
+篇幅不足时，按目标、决定及理由、产出物、结论、教训的顺序取舍。
+在摘要中注明：细节以 seq 为准，可用 history_read 回读核对。
 只输出摘要正文，不要寒暄、不要复述指令。`;
 
 /**
@@ -452,7 +456,11 @@ function pruneArgument(value: unknown): unknown {
 /** L1 修剪后工具结果的占位说明（context.md 6.5：保留工具名与参数摘要） */
 function prunedPlaceholder(entry: Extract<HistoryEntry, { kind: "tool" }>): string {
   const args = entry.inputSummary !== undefined ? `（${entry.inputSummary}）` : "";
-  return `[输出已省略] 工具 ${entry.name}${args} 的结果已被 context.compacted 修剪；需要原文请重新运行或重新读取，不要凭记忆复述或补写`;
+  return `[输出已省略] 工具 ${entry.name}${args}的结果（seq ${entry.seq}）已被修剪。需要当时的原文用 history_read 读取；需要文件当前内容请重新读取文件。不要凭记忆复述或补写。`;
+}
+
+function summaryText(summary: string, throughSeq: number): string {
+  return `[会话历史摘要]（覆盖 seq ≤ ${throughSeq}；原文可用 history_read / history_search 查）\n${summary}`;
 }
 
 /**
@@ -1007,7 +1015,7 @@ function historyToMessages(
       }
     }
     const text =
-      `[会话历史摘要]\n${latestSummary.summary}` +
+      summaryText(latestSummary.summary, latestSummary.throughSeq) +
       (paths.size > 0 ? `\n\n本会话最近读过或改过的文件：\n${[...paths].join("\n")}` : "");
     byChars.summary += text.length;
     summaryMessage = { role: "user", content: [{ type: "text", text }] };
@@ -1164,7 +1172,10 @@ function historyToMessages(
           entry.summary !== undefined
         ) {
           inject(
-            { role: "user", content: [{ type: "text", text: `[会话历史摘要]\n${entry.summary}` }] },
+            {
+              role: "user",
+              content: [{ type: "text", text: summaryText(entry.summary, entry.throughSeq) }],
+            },
             entry.seq,
           );
         }
@@ -1301,33 +1312,44 @@ export function buildSummaryRequest(input: BuildSummaryRequestInput): ModelReque
       SUMMARY_MAX_OUTPUT_TOKENS,
     );
     const main = input.mainRequest;
-    const count = historyToMessages(
+    const seqs = new Map<ModelMessage, number>();
+    const { messages: coveredMessages } = historyToMessages(
       covered,
       model.ref.provider,
       model.protocol,
       undefined,
       input.events,
-    ).messages.length;
+      undefined,
+      undefined,
+      { seqs },
+    );
     // 压缩后注入的独立笔记/清单消息与重新注入的当前请求都不进摘要输入；
     // 按 buildContext 记录的运行期注入对象身份排除，不按正文前缀判定。
     const mainBase = main.messages.some((m) => runtimeSummaryExcludedMessages.has(m))
       ? main.messages.filter((m) => !runtimeSummaryExcludedMessages.has(m))
       : main.messages;
+    const prefix = mainBase.slice(0, coveredMessages.length);
+    // Append the seq index to the summary instruction so the cached messages stay byte-for-byte intact.
+    const index = coveredMessages
+      .slice(0, prefix.length)
+      .map((message) => seqs.get(message))
+      .join(", ");
+    const instruction =
+      `请把以上对话压缩为摘要，不要调用工具。\n${SUMMARY_SYSTEM}` +
+      (index === "" ? "" : `\n\n以上历史消息按显示顺序对应的 seq：${index}。`);
     const request: ModelRequest = {
       model: main.model,
       ...(main.protocol !== undefined ? { protocol: main.protocol } : {}),
       system: main.system,
       tools: main.tools,
       messages: [
-        ...mainBase.slice(0, count),
+        ...prefix,
         {
           role: "user",
-          content: [
-            { type: "text", text: `请把以上对话压缩为摘要，不要调用工具。\n${SUMMARY_SYSTEM}` },
-          ],
+          content: [{ type: "text", text: instruction }],
         },
       ],
-      cachePrefix: { systemBlocks: main.system.length, messages: count },
+      cachePrefix: { systemBlocks: main.system.length, messages: prefix.length },
       maxOutputTokens,
     };
     if (requestTokens(request) <= inputBudgetTokens(model, maxOutputTokens)) return request;

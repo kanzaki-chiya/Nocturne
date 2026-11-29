@@ -930,7 +930,7 @@ describe("上下文与运行时命令（Phase 2）", () => {
     const req2 = provider.requests[1];
     const toolMsg = req2?.messages.find((m) => m.role === "tool");
     expect(toolMsg?.role === "tool" && toolMsg.content).toContain(
-      "结果已被 context.compacted 修剪；需要原文请重新运行或重新读取，不要凭记忆复述或补写",
+      "已被修剪。需要当时的原文用 history_read 读取；需要文件当前内容请重新读取文件。",
     );
     expect(toolMsg?.role === "tool" && toolMsg.content).not.toContain("xxxx");
     // 修剪事件持久化：折叠后的历史带 inputSummary
@@ -1241,7 +1241,7 @@ describe("上下文与运行时命令（Phase 2）", () => {
     const req3 = provider.requests[2];
     const toolMsg = req3?.messages.find((m) => m.role === "tool");
     expect(toolMsg?.role === "tool" && toolMsg.content).toContain(
-      "结果已被 context.compacted 修剪；需要原文请重新运行或重新读取，不要凭记忆复述或补写",
+      "已被修剪。需要当时的原文用 history_read 读取；需要文件当前内容请重新读取文件。",
     );
     await session.close();
   });
