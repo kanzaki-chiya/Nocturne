@@ -97,9 +97,14 @@ function readonlyReasonOf(agent: ExternalAgentOverview): string | undefined {
   return `来自 ${sourcePath}，请修改该文件`;
 }
 
-/** 原生配方行的副标题：CLI 调用形态（omp acp）；适配器行在调用处用包名+版本。 */
-function managedDescription(managed: NonNullable<ExternalAgentOverview["managed"]>): string {
-  return managed.cliCommand ?? managed.displayName;
+/**
+ * 原生配方行的副标题：CLI 调用形态（omp acp）；适配器行在调用处用包名+版本。
+ * cliCommand 缺失（手写 managedAdapter 标记的退化配置）时不渲染副标题，不回退到任何文字。
+ */
+function managedDescription(
+  managed: NonNullable<ExternalAgentOverview["managed"]>,
+): string | undefined {
+  return managed.cliCommand;
 }
 
 type AgentView =
@@ -648,7 +653,7 @@ export function ExternalAgentsPage({
               /* 原生配方（ADR-0132）：不经适配器，CLI 自带 ACP 子命令；
                  连接组结构不变，两行适配器信息换成启动形态一行 */
               <SettingsRow label="启动方式">
-                <span className="val mono ellip">{managed.cliCommand ?? "CLI 原生 ACP"}</span>
+                <span className="val mono ellip">{managed.cliCommand ?? "—"}</span>
               </SettingsRow>
             )}
             <SettingsRow

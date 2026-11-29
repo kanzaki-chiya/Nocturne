@@ -928,4 +928,49 @@ describe("外部 agent 设置页", () => {
     expect(screen.queryByText("启动方式")).toBeNull();
     f.close();
   });
+
+  it("cliCommand 缺失的退化配置不回退到任何文字：副标题不渲染，详情启动方式为占位符", async () => {
+    // 手写 managedAdapter 标记而 managed 元数据缺 cliCommand（理论上配方表恒有值，
+    // 防回归的是界面不为此发明替代文案——提示词禁止新增界面文字）。
+    const degenerateOmp: ExternalAgentOverview = {
+      name: "omp",
+      command: "Z:/omp/omp.exe",
+      args: ["acp"],
+      enabled: false,
+      origin: "app",
+      editable: true,
+      managedAdapter: { recipe: "omp" },
+      managed: {
+        recipe: "omp",
+        displayName: "Oh My Pi",
+        installUrl: "https://omp.sh/",
+        unconfigured: false,
+      },
+    };
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [degenerateOmp], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    expect(await screen.findByText("Oh My Pi")).toBeTruthy();
+    // 行上没有副标题（slist-desc 不渲染），页面上任何位置都不出现替代文案
+    const row = (await screen.findAllByText("Oh My Pi"))
+      .find((node) => node.className === "slist-name")
+      ?.closest(".slist-row");
+    expect(row).toBeTruthy();
+    expect(row?.querySelector(".slist-desc")).toBeNull();
+    expect(document.body.textContent ?? "").not.toContain("CLI 原生");
+    // 详情页启动方式同样不发明文案，用占位符
+    const rowName = (await screen.findAllByText("Oh My Pi")).find(
+      (node) => node.className === "slist-name",
+    );
+    if (rowName === undefined) throw new Error("Oh My Pi 行名元素缺失");
+    fireEvent.click(rowName);
+    expect(await screen.findByText("启动方式")).toBeTruthy();
+    expect(document.body.textContent ?? "").not.toContain("CLI 原生");
+    f.close();
+  });
 });
