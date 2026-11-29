@@ -259,7 +259,7 @@ describe("外部 agent 配置（ADR-0049）", () => {
       {
         name: "omp",
         command: "omp",
-        args: ["--mode", "acp"],
+        args: ["acp"],
         enabled: false,
         description: "omp ACP 子代理",
       },

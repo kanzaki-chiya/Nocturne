@@ -155,6 +155,8 @@ export interface ExternalAgentNativeRecipe extends ExternalAgentRecipeBase {
   args: readonly string[];
   /** 未配置行副标题展示用的 CLI 调用形态（如 "omp acp"） */
   cliCommand: string;
+  /** 用户环境若已设置则透传给 CLI 进程的变量（登录目录重定向等；仅非机密变量；无透传时为空数组） */
+  passEnv: readonly string[];
 }
 
 export type ExternalAgentRecipe = ExternalAgentAdapterRecipe | ExternalAgentNativeRecipe;
@@ -202,6 +204,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     cliNativePaths: ["node_modules/opencode-ai/bin/opencode"],
     args: ["acp"],
     cliCommand: "opencode acp",
+    passEnv: [],
   },
   {
     kind: "adapter",
@@ -240,6 +243,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     cliExtraDirs: ["${LOCALAPPDATA}/agy/bin"],
     args: ["acp"],
     cliCommand: "agy acp",
+    passEnv: [],
   },
 ];
 
@@ -252,7 +256,7 @@ export function externalAgentRecipe(name: string): ExternalAgentRecipe | undefin
  * 全部成功后保存启用条目。任一步失败不写入配置，已启用状态不变。
  */
 export interface ExternalAgentPrepareInput {
-  /** 受管配方名（目前只有 claude-code） */
+  /** 受管配方名 */
   name: string;
 }
 
