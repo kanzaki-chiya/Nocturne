@@ -783,8 +783,19 @@ export type McpToolSearchMode = "auto" | "always" | "never";
 
 // ── 待发输入（ADR-0070）──────────────────────────────────
 
-/** 待发输入的两种方式（ADR-0070 §1）：插话并入当前 Turn，排队在 done 后开新 Turn */
-export type PendingInputMode = "steer" | "queue" | "subagent" | "shell" | "ensemble" | "suite";
+/**
+ * 待发输入的方式（ADR-0070 §1）：插话并入当前 Turn，排队在 done 后开新 Turn。
+ * `compact` 是排队压缩条目（ADR-0123 修订）：不是用户输入，不产生 message.user，
+ * 在 done 之后按待发顺序执行压缩；只能取消，不能编辑或转成插话。
+ */
+export type PendingInputMode =
+  | "steer"
+  | "queue"
+  | "subagent"
+  | "shell"
+  | "ensemble"
+  | "suite"
+  | "compact";
 
 /**
  * 一条待发输入的展示快照（ADR-0070 §6）：待发输入是 Runtime 内存中的会话状态，
@@ -796,7 +807,7 @@ export interface PendingInputItem {
   /** Runtime 分配的条目 id（会话内唯一） */
   id: string;
   mode: PendingInputMode;
-  /** 用户输入的文本（原文，未截断；界面自行按单行省略） */
+  /** 用户输入的文本（原文，未截断；界面自行按单行省略）；压缩条目为 `/compact` */
   text: string;
   /** 已附图的数量；附件、@ 引用与技能快照随原提交保留，编辑只替换文本 */
   attachments: number;

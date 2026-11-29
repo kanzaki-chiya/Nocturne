@@ -19,7 +19,11 @@ import type {
 interface Entry {
   id: string;
   mode: PendingInputMode;
-  input: PreparedInput;
+  /**
+   * 压缩条目（ADR-0123 修订，mode === "compact"）没有输入内容：它不是用户消息，
+   * 被消费时执行压缩而不是开新 Turn。其余条目不省略。
+   */
+  input?: PreparedInput | undefined;
   paused: boolean;
   createdAt: string;
 }
@@ -31,6 +35,9 @@ export interface PendingInputPatch {
 }
 
 export type PendingInputOutcome = "ok" | "consumed" | "readonly" | "work_mode" | "empty_task";
+
+/** 取出的队首条目：普通输入（开新 Turn）或压缩条目（执行压缩，ADR-0123 修订） */
+export type PendingQueueHead = { input: PreparedInput } | { compact: true };
 
 export class PendingInputs {
   private readonly entries: Entry[] = [];
@@ -46,39 +53,52 @@ export class PendingInputs {
   }
 
   snapshot(): PendingInputsSnapshot {
-    const items: PendingInputItem[] = this.entries.map((entry) => ({
-      id: entry.id,
-      mode: entry.mode,
-      ...(entry.input.backgroundShell?.name !== undefined
-        ? { shellName: entry.input.backgroundShell.name }
-        : {}),
-      text: entry.input.content
-        .filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
-        .map((block) => block.text)
-        .join("\n"),
-      attachments: (entry.input.attachments?.length ?? 0) + (entry.input.files?.length ?? 0),
-      ...(entry.input.files?.length
-        ? { files: entry.input.files.map(({ label, bytes }) => ({ label, bytes })) }
-        : {}),
-      createdAt: entry.createdAt,
-      paused: entry.paused,
-      ...(entry.input.workMode !== undefined ? { workMode: entry.input.workMode.name } : {}),
-      ...(entry.input.pageComments !== undefined
-        ? {
-            pageComments: {
-              page: entry.input.pageComments.page,
-              version: entry.input.pageComments.version,
-              title: entry.input.pageComments.title,
-              count: entry.input.pageComments.comments.length,
-              items: entry.input.pageComments.comments,
-            },
-          }
-        : {}),
-      ...(entry.input.openArtifactWake !== undefined
-        ? { openArtifactWake: entry.input.openArtifactWake }
-        : {}),
-      ...(entry.input.quotes?.length ? { quotes: entry.input.quotes } : {}),
-    }));
+    const items: PendingInputItem[] = this.entries.map((entry) => {
+      // 压缩条目没有输入内容：展示文本固定为 /compact（ADR-0123 修订）
+      if (entry.input === undefined) {
+        return {
+          id: entry.id,
+          mode: entry.mode,
+          text: "/compact",
+          attachments: 0,
+          createdAt: entry.createdAt,
+          paused: entry.paused,
+        };
+      }
+      return {
+        id: entry.id,
+        mode: entry.mode,
+        ...(entry.input.backgroundShell?.name !== undefined
+          ? { shellName: entry.input.backgroundShell.name }
+          : {}),
+        text: entry.input.content
+          .filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
+          .map((block) => block.text)
+          .join("\n"),
+        attachments: (entry.input.attachments?.length ?? 0) + (entry.input.files?.length ?? 0),
+        ...(entry.input.files?.length
+          ? { files: entry.input.files.map(({ label, bytes }) => ({ label, bytes })) }
+          : {}),
+        createdAt: entry.createdAt,
+        paused: entry.paused,
+        ...(entry.input.workMode !== undefined ? { workMode: entry.input.workMode.name } : {}),
+        ...(entry.input.pageComments !== undefined
+          ? {
+              pageComments: {
+                page: entry.input.pageComments.page,
+                version: entry.input.pageComments.version,
+                title: entry.input.pageComments.title,
+                count: entry.input.pageComments.comments.length,
+                items: entry.input.pageComments.comments,
+              },
+            }
+          : {}),
+        ...(entry.input.openArtifactWake !== undefined
+          ? { openArtifactWake: entry.input.openArtifactWake }
+          : {}),
+        ...(entry.input.quotes?.length ? { quotes: entry.input.quotes } : {}),
+      };
+    });
     return { items, paused: items.length > 0 && items.every((item) => item.paused) };
   }
 
@@ -100,6 +120,27 @@ export class PendingInputs {
     return entry.id;
   }
 
+  /**
+   * 追加一条排队压缩（ADR-0123 修订）：压缩是用户意图，不继承列表暂停——
+   * 暂停中提交由调用方追加后恢复（ADR-0070 §4 同款语义）。
+   */
+  addCompact(): string {
+    const entry: Entry = {
+      id: this.newId(),
+      mode: "compact",
+      paused: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.entries.push(entry);
+    this.publish();
+    return entry.id;
+  }
+
+  /** 待发列表里是否已有待执行的压缩条目（含暂停的） */
+  hasCompact(): boolean {
+    return this.entries.some((entry) => entry.mode === "compact");
+  }
+
   /** 生成一个不与列表条目关联的 id（空闲时直接开始 Turn 的返回值用） */
   nextId(): string {
     return this.newId();
@@ -112,6 +153,7 @@ export class PendingInputs {
   takeSteers(): PreparedInput[] {
     const taken = this.entries.filter(
       (entry) =>
+        entry.input !== undefined &&
         (entry.mode === "steer" ||
           entry.mode === "subagent" ||
           entry.mode === "shell" ||
@@ -122,32 +164,40 @@ export class PendingInputs {
     if (taken.length === 0) return [];
     for (const entry of taken) this.remove(entry);
     this.publish();
-    return taken.map((entry) => entry.input);
+    return taken.flatMap((entry) => (entry.input === undefined ? [] : [entry.input]));
   }
 
-  /** 没有 Turn 可接收插话时，所有未暂停条目按提交顺序作为新 Turn 发出 */
-  takeQueueHead(): PreparedInput | undefined {
+  /**
+   * 没有 Turn 可接收插话时，按提交顺序取出队首的未暂停条目：
+   * 普通输入作为新 Turn 发出；压缩条目（ADR-0123 修订）交给调用方执行压缩。
+   */
+  takeQueueHead(): PendingQueueHead | undefined {
     const head = this.entries.find((entry) => !entry.paused);
     if (head === undefined) return undefined;
     // 已错过当前 Turn 的插话全部转排队，避免被接续 Turn 的安全点抢先消费。
+    // 压缩条目不转换：它不是输入，没有插话可言。
     for (const entry of this.entries) {
       if (
         !entry.paused &&
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&
         entry.mode !== "ensemble" &&
-        entry.mode !== "suite"
+        entry.mode !== "suite" &&
+        entry.mode !== "compact"
       )
         entry.mode = "queue";
     }
     this.remove(head);
     this.publish();
-    return head.input;
+    if (head.input === undefined) return { compact: true };
+    return { input: head.input };
   }
 
   update(id: string, patch: PendingInputPatch): PendingInputOutcome {
     const entry = this.entries.find((candidate) => candidate.id === id);
     if (entry === undefined) return "consumed";
+    if (entry.input === undefined) return "readonly";
+    const input = entry.input;
     if (
       entry.mode === "subagent" ||
       entry.mode === "shell" ||
@@ -156,22 +206,22 @@ export class PendingInputs {
     )
       return "readonly";
     // ADR-0076 §1：带执行方式的条目只能排队，不能转成插话
-    if (patch.mode === "steer" && entry.input.workMode !== undefined) return "work_mode";
-    if (entry.input.workMode !== undefined && patch.input?.text?.trim() === "") return "empty_task";
+    if (patch.mode === "steer" && input.workMode !== undefined) return "work_mode";
+    if (input.workMode !== undefined && patch.input?.text?.trim() === "") return "empty_task";
     if (patch.mode !== undefined) entry.mode = patch.mode;
     if (patch.input?.text !== undefined) {
       const text = { type: "text" as const, text: patch.input.text };
-      const firstText = entry.input.content.findIndex((block) => block.type === "text");
-      const content: ContentBlock[] = entry.input.content.filter((block) => block.type !== "text");
+      const firstText = input.content.findIndex((block) => block.type === "text");
+      const content: ContentBlock[] = input.content.filter((block) => block.type !== "text");
       content.splice(firstText < 0 ? 0 : firstText, 0, text);
-      entry.input.content = content;
+      input.content = content;
     }
     this.publish();
     return "ok";
   }
 
   shellResult(id: string) {
-    return this.entries.find((entry) => entry.id === id)?.input.backgroundShell;
+    return this.entries.find((entry) => entry.id === id)?.input?.backgroundShell;
   }
 
   cancel(id: string): PendingInputOutcome {
@@ -182,7 +232,12 @@ export class PendingInputs {
     return "ok";
   }
 
-  /** 非 done 结束（ADR-0070 §4）：剩余条目全部转为排队并暂停，不自动发送 */
+  /** 条目还在列表中时返回它的 mode；不在（已消费或撤回）返回 undefined */
+  modeOf(id: string): PendingInputMode | undefined {
+    return this.entries.find((candidate) => candidate.id === id)?.mode;
+  }
+
+  /** 非 done 结束（ADR-0070 §4）：剩余条目全部转为排队并暂停，不自动发送；压缩条目保持原样 */
   pauseAll(): void {
     this.paused = true;
     if (this.entries.length === 0) return;
@@ -191,7 +246,8 @@ export class PendingInputs {
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&
         entry.mode !== "ensemble" &&
-        entry.mode !== "suite"
+        entry.mode !== "suite" &&
+        entry.mode !== "compact"
       )
         entry.mode = "queue";
       entry.paused = true;
@@ -211,12 +267,13 @@ export class PendingInputs {
   dropSubagents(keep: ReadonlySet<string>): void {
     const dropped = this.entries.filter(
       (entry) =>
-        (entry.mode === "subagent" &&
+        entry.input !== undefined &&
+        ((entry.mode === "subagent" &&
           entry.input.subagent !== undefined &&
           !keep.has(entry.input.subagent.callId)) ||
-        (entry.mode === "shell" &&
-          entry.input.backgroundShell !== undefined &&
-          !keep.has(entry.input.backgroundShell.callId)),
+          (entry.mode === "shell" &&
+            entry.input.backgroundShell !== undefined &&
+            !keep.has(entry.input.backgroundShell.callId))),
     );
     if (dropped.length === 0) return;
     for (const entry of dropped) this.remove(entry);

@@ -888,10 +888,13 @@ export interface RuntimeSession {
     available: ReasoningEffortLevel[];
   };
   /**
-   * 手动压缩（context.md 6.2/6.6）：一次模型调用生成 L2 摘要，
-   * 写入 context.compacted(kind="summary")。Turn 进行中拒绝 session_busy，
-   * 已有压缩进行中拒绝 compaction_in_progress，被中断拒绝
-   * compaction_interrupted；失败不写任何事件、历史不变。
+   * 手动压缩（context.md 6.2/6.6，ADR-0123 修订）：一次模型调用生成 L2 摘要，
+   * 写入 context.compacted(kind="summary")。空闲时立即执行；Turn 进行中
+   * 进入待发列表排队（ADR-0070），在本轮 done 之后按待发顺序执行，请求挂到
+   * 压缩实际结算（完成 resolve；失败或停止以原错误拒绝；排队中被撤回以
+   * compaction_interrupted 拒绝）。已有压缩进行中或待发列表已有压缩条目时
+   * 拒绝 compaction_in_progress；执行被中断拒绝 compaction_interrupted；
+   * 失败不写任何事件、历史不变。
    */
   compact(): Promise<void>;
   /** 当前上下文构建结果与报告（cli.md /context 命令的数据来源） */
@@ -4455,6 +4458,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let compactController: AbortController | undefined;
     let turnSettled: Promise<void> | undefined;
     let compactSettled: Promise<void> | undefined;
+    /**
+     * 排队压缩的调用方请求（ADR-0123 修订）：同一时刻至多一条（去重规则）。
+     * 压缩实际执行后按结果结算；排队中被撤回或会话关闭按 compaction_interrupted 拒绝。
+     */
+    let compactWaiter:
+      | {
+          id: string;
+          resolve: () => void;
+          reject: (reason: unknown) => void;
+        }
+      | undefined;
     let closing = false;
     let rewinding = false;
     let rewindSettled: Promise<void> | undefined;
@@ -5461,6 +5475,150 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
 
     /**
+     * 压缩主体（context.md 6.2/6.6）：一次模型调用生成 L2 摘要并写
+     * context.compacted(kind="summary")。调用方负责占用 compactController
+     * 与状态事件；本函数只按传入的 signal 执行并在失败时抛错
+     * （中断 → compaction_interrupted；不写任何事件、历史不变）。
+     */
+    const executeCompaction = async (signal: AbortSignal): Promise<void> => {
+      try {
+        await rebuildProviders();
+        // ADR-0054：会话模型被停用时压缩同样不可用（与 submit 同一说明，不发 HTTP）
+        try {
+          model = resolveSessionModel(session.state().config.model);
+        } catch {
+          // 保留旧解析；解析失败由下方 unavailable 检查或请求路径报告
+        }
+        if (model.model.unavailable !== undefined) {
+          throw invalidModelError(model.model.unavailable.reason, model.model);
+        }
+        const events = session.durableEvents();
+        const state = session.state();
+        const history = state.history;
+        const attachmentData = new Map<string, string>();
+        for (const ref of attachmentsToLoad(history, model.model, events)) {
+          const bytes = await execEnv.attachments?.load(ref);
+          if (bytes !== undefined)
+            attachmentData.set(ref.sha256, Buffer.from(bytes).toString("base64"));
+        }
+        const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
+        const plan = buildContext({
+          ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
+          ...(gitPreferences !== undefined ? { gitPreferences } : {}),
+          skills: catalog,
+          ...(state.hookContext !== undefined ? { hookContext: state.hookContext } : {}),
+          history,
+          todos: state.todos,
+          notes: state.notes,
+          model: model.model,
+          tools: tools.specs(model.model.capabilities.editTool),
+          instructions,
+          environment,
+          events,
+          attachmentData,
+          // ADR-0063：压缩计划的预算与 Turn 内一致（只影响说明的计入）
+          loopGuard: turnConfig.loopGuard,
+          compactionState: { force: true, summaryOnly: true },
+        }).compaction;
+        if (plan?.summaryRequest === undefined) {
+          throw new RuntimeCommandError(
+            "compaction_failed",
+            "没有可行的压缩边界（历史为空、最新摘要之后没有新内容，或摘要请求在任何边界下都装不进窗口）",
+          );
+        }
+        // context.md 6.6：沿用前缀失败（非中断）时以同一 throughSeq 退回文本转录再试一次，不嵌套压缩
+        const summaryResult = await runSummaryWithFallback({
+          model,
+          plan,
+          history,
+          sessionId: session.id,
+          signal,
+          firstEventTimeoutMs: turnConfig.firstEventTimeoutMs,
+          idleTimeoutMs: turnConfig.idleTimeoutMs,
+          diagnostics,
+        });
+        await session.emit(
+          "context.compacted",
+          {
+            kind: "summary",
+            throughSeq: plan.throughSeq,
+            ...summaryResult,
+            model: model.model.ref,
+          },
+          {},
+        );
+        await runHookContextSnapshot(
+          session,
+          hookRunner,
+          "SessionStart",
+          { resumed: false, source: "compact" },
+          signal,
+        );
+        await refreshMemorySnapshot();
+      } catch (e) {
+        if (signal.aborted) {
+          // 中断：不写任何事件，历史不变（context.md 6.6）
+          throw new RuntimeCommandError("compaction_interrupted", "压缩被中断");
+        }
+        if (e instanceof RuntimeCommandError) throw e;
+        if (e instanceof SessionError) {
+          throw new RuntimeCommandError("session_failed", e.message);
+        }
+        throw new RuntimeCommandError(
+          "compaction_failed",
+          e instanceof Error ? e.message : String(e),
+        );
+      } finally {
+        await applySkills().catch((error: unknown) =>
+          session.emitEphemeral("runtime.warning", {
+            code: "skills_reload_failed",
+            message: `技能目录更新失败：${error instanceof Error ? error.message : String(error)}`,
+          }),
+        );
+        applyExternalAgents();
+      }
+    };
+
+    /**
+     * 独占执行一次压缩（直接调用与排队接续共用）：占用 compactController、
+     * 发 compacting 状态，结束后回到 idle——除非后面紧跟了接续 Turn
+     * （由调用方标记链内最后一步是否落定）。
+     */
+    const runExclusiveCompaction = async (options?: {
+      suppressFinalIdle?: boolean | undefined;
+    }): Promise<void> => {
+      const ac = new AbortController();
+      compactController = ac;
+      let settleCompact!: () => void;
+      compactSettled = new Promise<void>((resolve) => {
+        settleCompact = resolve;
+      });
+      session.emitEphemeral("runtime.status", { status: "compacting" });
+      try {
+        await executeCompaction(ac.signal);
+      } finally {
+        compactController = undefined;
+        if (options?.suppressFinalIdle !== true) {
+          session.emitEphemeral("runtime.status", { status: "idle" });
+        }
+        compactSettled = undefined;
+        settleCompact();
+      }
+    };
+
+    /**
+     * 结算排队压缩的调用方请求（ADR-0123 修订）：成功 resolve，失败/停止按
+     * 原错误拒绝，排队中被撤回按 compaction_interrupted 拒绝。
+     */
+    const settleCompactWaiter = (outcome: { ok: true } | { ok: false; error: unknown }): void => {
+      const waiter = compactWaiter;
+      if (waiter === undefined) return;
+      compactWaiter = undefined;
+      if (outcome.ok) waiter.resolve();
+      else waiter.reject(outcome.error);
+    };
+
+    /**
      * 设置 Turn 控制器并跑一个或连续多个 Turn（ADR-0070 §3：`done` 结束后取队首
      * 一条排队输入作为新 Turn；其他结束原因把剩余条目全部转排队并暂停）。
      */
@@ -5668,8 +5826,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           }
           if (reason !== "done") break;
           pendingInputStore.turnDone();
-          const head = pendingInputStore.takeQueueHead();
-          if (head !== undefined) prepare = () => Promise.resolve(head);
+          // ADR-0070 §3 + ADR-0123 修订：done 之后按待发顺序接续——压缩条目就地
+          // 执行压缩（成功且后面还有未暂停条目时不留 idle 间隙），队首输入条目
+          // 作为新 Turn 接续。压缩失败或被停止时 drainQueue 按 §4 暂停列表，
+          // 这里自然断链，后面的条目留在列表里不丢。
+          await drainQueue((input) => {
+            prepare = () => Promise.resolve(input);
+            return Promise.resolve();
+          });
         }
         return reason;
       } finally {
@@ -5720,6 +5884,42 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         notifyIdle();
       }
     };
+    /**
+     * 空闲边界的队首消费（ADR-0070 §3、ADR-0123 修订）：按待发顺序先就地执行
+     * 连续的压缩条目（成功且后面还有未暂停条目时不留 idle 间隙），再把队首
+     * 输入条目交给 startTurn 开新 Turn。压缩失败或被停止时暂停列表并截停，
+     * 后面的条目留在列表里不丢（ADR-0070 §4）。返回是否消费了条目。
+     */
+    const drainQueue = async (startTurn: (input: PreparedInput) => Promise<void>): Promise<boolean> => {
+      let consumed = false;
+      for (;;) {
+        const head = pendingInputStore.takeQueueHead();
+        if (head === undefined) return consumed;
+        consumed = true;
+        if ("input" in head) {
+          await startTurn(head.input);
+          return true;
+        }
+        try {
+          const suppressFinalIdle = pendingInputStore
+            .snapshot()
+            .items.some((item) => !item.paused);
+          await runExclusiveCompaction({ suppressFinalIdle });
+          settleCompactWaiter({ ok: true });
+        } catch (cause) {
+          settleCompactWaiter({ ok: false, error: cause });
+          pendingInputStore.pauseAll();
+          return true;
+        }
+        if (
+          closing ||
+          session.health !== "ok" ||
+          switching(branchWatchPath()) ||
+          pendingInputStore.snapshot().paused
+        )
+          return true;
+      }
+    };
     /** 空闲时未暂停的插话也按排队发出；忙时留给安全点或 Turn 结束 */
     const pumpQueue = async (): Promise<boolean> => {
       if (
@@ -5730,11 +5930,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         switching(branchWatchPath())
       )
         return false;
-      const head = pendingInputStore.takeQueueHead();
-      if (head === undefined) return false;
-      const ac = new AbortController();
-      await startTurns(ac, () => Promise.resolve(head));
-      return true;
+      return await drainQueue(async (input) => {
+        const ac = new AbortController();
+        await startTurns(ac, () => Promise.resolve(input));
+      });
     };
 
     if (suiteController !== undefined) {
@@ -6420,9 +6619,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           pendingInputStore.add("queue", prepared);
           pendingInputStore.resume();
           const head = pendingInputStore.takeQueueHead();
-          if (head === undefined) return "done";
+          if (head === undefined || !("input" in head)) return "done";
           const ac = new AbortController();
-          return await startTurns(ac, () => Promise.resolve(head));
+          return await startTurns(ac, () => Promise.resolve(head.input));
         }
         // controller 必须同步置位：之后的 interrupt 一定落在这一轮上。
         const ac = new AbortController();
@@ -6502,10 +6701,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         Promise.resolve().then(async () => {
           assertUsable();
           assertInputQueueAllowed();
+          const mode = pendingInputStore.modeOf(id);
           const result = pendingInputStore.shellResult(id);
           if (pendingInputStore.cancel(id) === "consumed")
             throw new RuntimeCommandError("input_consumed", "这条待发输入已经发出");
           if (result) await session.emit("shell.result_discarded", result);
+          // ADR-0123 修订：撤回排队中的压缩 = 压缩从未执行，挂着的 compact()
+          // 按 compaction_interrupted 结算（与中断同一收束语义）
+          if (mode === "compact") {
+            settleCompactWaiter({
+              ok: false,
+              error: new RuntimeCommandError("compaction_interrupted", "压缩被中断"),
+            });
+          }
         }),
       async resumeInputs() {
         assertUsable();
@@ -6780,119 +6988,45 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async compact() {
         assertUsable();
         assertBranchNotSwitching();
-        if (busy()) {
-          throw new RuntimeCommandError("session_busy", "Turn 运行中，不能压缩");
-        }
         if (compactController !== undefined) {
           throw new RuntimeCommandError("compaction_in_progress", "已有压缩在进行中");
         }
-        const ac = new AbortController();
-        compactController = ac;
-        let settleCompact!: () => void;
-        compactSettled = new Promise<void>((resolve) => {
-          settleCompact = resolve;
-        });
-        session.emitEphemeral("runtime.status", { status: "compacting" });
-        try {
-          await rebuildProviders();
-          // ADR-0054：会话模型被停用时压缩同样不可用（与 submit 同一说明，不发 HTTP）
-          try {
-            model = resolveSessionModel(session.state().config.model);
-          } catch {
-            // 保留旧解析；解析失败由下方 unavailable 检查或请求路径报告
-          }
-          if (model.model.unavailable !== undefined) {
-            throw invalidModelError(model.model.unavailable.reason, model.model);
-          }
-          const events = session.durableEvents();
-          const state = session.state();
-          const history = state.history;
-          const attachmentData = new Map<string, string>();
-          for (const ref of attachmentsToLoad(history, model.model, events)) {
-            const bytes = await execEnv.attachments?.load(ref);
-            if (bytes !== undefined)
-              attachmentData.set(ref.sha256, Buffer.from(bytes).toString("base64"));
-          }
-          const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
-          const plan = buildContext({
-            ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
-            ...(gitPreferences !== undefined ? { gitPreferences } : {}),
-            skills: catalog,
-            ...(state.hookContext !== undefined ? { hookContext: state.hookContext } : {}),
-            history,
-            todos: state.todos,
-            notes: state.notes,
-            model: model.model,
-            tools: tools.specs(model.model.capabilities.editTool),
-            instructions,
-            environment,
-            events,
-            attachmentData,
-            // ADR-0063：压缩计划的预算与 Turn 内一致（只影响说明的计入）
-            loopGuard: turnConfig.loopGuard,
-            compactionState: { force: true, summaryOnly: true },
-          }).compaction;
-          if (plan?.summaryRequest === undefined) {
-            throw new RuntimeCommandError(
-              "compaction_failed",
-              "没有可行的压缩边界（历史为空、最新摘要之后没有新内容，或摘要请求在任何边界下都装不进窗口）",
-            );
-          }
-          // context.md 6.6：沿用前缀失败（非中断）时以同一 throughSeq 退回文本转录再试一次，不嵌套压缩
-          const summaryResult = await runSummaryWithFallback({
-            model,
-            plan,
-            history,
-            sessionId: session.id,
-            signal: ac.signal,
-            firstEventTimeoutMs: turnConfig.firstEventTimeoutMs,
-            idleTimeoutMs: turnConfig.idleTimeoutMs,
-            diagnostics,
-          });
-          await session.emit(
-            "context.compacted",
-            {
-              kind: "summary",
-              throughSeq: plan.throughSeq,
-              ...summaryResult,
-              model: model.model.ref,
-            },
-            {},
-          );
-          await runHookContextSnapshot(
-            session,
-            hookRunner,
-            "SessionStart",
-            { resumed: false, source: "compact" },
-            ac.signal,
-          );
-          await refreshMemorySnapshot();
-        } catch (e) {
-          if (ac.signal.aborted) {
-            // 中断：不写任何事件，历史不变（context.md 6.6）
-            throw new RuntimeCommandError("compaction_interrupted", "压缩被中断");
-          }
-          if (e instanceof RuntimeCommandError) throw e;
-          if (e instanceof SessionError) {
-            throw new RuntimeCommandError("session_failed", e.message);
-          }
-          throw new RuntimeCommandError(
-            "compaction_failed",
-            e instanceof Error ? e.message : String(e),
-          );
-        } finally {
-          compactController = undefined;
-          await applySkills().catch((error: unknown) =>
-            session.emitEphemeral("runtime.warning", {
-              code: "skills_reload_failed",
-              message: `技能目录更新失败：${error instanceof Error ? error.message : String(error)}`,
-            }),
-          );
-          applyExternalAgents();
-          session.emitEphemeral("runtime.status", { status: "idle" });
-          compactSettled = undefined;
-          settleCompact();
+        // ADR-0123 修订：待发列表已有压缩条目时拒绝，不追加第二个
+        if (pendingInputStore.hasCompact()) {
+          throw new RuntimeCommandError("compaction_in_progress", "已有压缩在进行中");
         }
+        // 空闲：立即压缩（与 ADR-0123 原行为相同）
+        if (!busy() && !pendingInputStore.snapshot().paused) {
+          await runExclusiveCompaction();
+          return;
+        }
+        // Turn 进行中或暂停中：进入待发列表排队（ADR-0070），本轮 done 后按
+        // 待发顺序执行。请求挂到压缩实际结算，调用方据此显示计时与回执。
+        assertInputQueueAllowed();
+        let settleResolve!: () => void;
+        let settleReject!: (reason: unknown) => void;
+        const completion = new Promise<void>((resolve, reject) => {
+          settleResolve = resolve;
+          settleReject = reject;
+        });
+        const id = pendingInputStore.addCompact();
+        compactWaiter = { id, resolve: settleResolve, reject: settleReject };
+        const release = (): void => {
+          if (compactWaiter?.id === id) compactWaiter = undefined;
+        };
+        completion.then(release, release);
+        void completion.catch(() => undefined);
+        if (pendingInputStore.snapshot().paused) {
+          // 暂停中提交 = 追加到队尾并恢复（ADR-0070 §4），与消息排队同款语义
+          pendingInputStore.resume();
+        }
+        if (!busy()) {
+          // 边界（暂停中的空闲会话）：立即由泵消费；Turn 进行中留给结束边界
+          void pumpQueue().catch(() => {
+            pendingInputStore.pauseAll();
+          });
+        }
+        await completion;
       },
       warnings,
       recovery: session.recovery,
@@ -7151,6 +7285,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         titleController.abort();
         controller?.abort();
         compactController?.abort();
+        // 排队中的压缩随会话关闭作废，不挂住调用方（ADR-0123 修订）
+        settleCompactWaiter({
+          ok: false,
+          error: new RuntimeCommandError("compaction_interrupted", "压缩被中断"),
+        });
         gate.cancelAll?.();
         forwardedPermissions.cancelWaiting();
         questions.cancelAll();

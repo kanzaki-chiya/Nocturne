@@ -1779,7 +1779,7 @@ describe("上下文与运行时命令（Phase 2）", () => {
     await session.close();
   });
 
-  it("compact 并发约束：Turn 进行中 session_busy；压缩进行中 compaction_in_progress", async () => {
+  it("compact 并发约束：压缩进行中 compaction_in_progress；Turn 进行中改为排队（ADR-0123 修订）", async () => {
     const provider = new FakeProvider({
       handler: async () => {
         // eslint-disable-next-line no-restricted-syntax -- 测试替身故意延时，模拟慢响应以制造 Turn 进行中窗口
@@ -1794,12 +1794,18 @@ describe("上下文与运行时命令（Phase 2）", () => {
     const session = await makeSession(runtime);
     await session.submit({ text: "seed" });
 
-    // Turn 进行中
+    // Turn 进行中不再拒绝：进入待发列表排队，本轮 done 后执行（详细时序见 pending-inputs.test.ts）
     const turn = session.submit({ text: "busy" });
-    await expect(session.compact()).rejects.toMatchObject({ code: "session_busy" });
-    await turn;
+    const queuedCompact = session.compact();
+    expect(session.pendingInputs().items).toHaveLength(1);
+    expect(session.pendingInputs().items[0]?.mode).toBe("compact");
+    await expect(turn).resolves.toBe("done");
+    await queuedCompact;
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
 
-    // 压缩进行中（compacting 状态在 compact() 调用内同步发出，先订阅再启动）
+    // 压缩进行中（compacting 状态在 compact() 调用内同步发出，先订阅再启动）。
+    // 上一轮排队的压缩刚执行完，需要新内容才有可压缩边界
+    await session.submit({ text: "more" });
     const compacting = new Promise<void>((resolve) => {
       const unsub = session.subscribe((e) => {
         if (e.type === "runtime.status" && e.payload.status === "compacting") {

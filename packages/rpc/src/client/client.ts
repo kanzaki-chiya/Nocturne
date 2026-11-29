@@ -293,6 +293,12 @@ export interface RpcSession {
   setPermissionPreset(name: string): Promise<void>;
   setReasoningEffort(level: string): Promise<void>;
   setShell(kind: string): Promise<void>;
+  /**
+   * 手动压缩（ADR-0123 修订）：空闲立即执行；Turn 进行中进入待发列表排队，
+   * 本轮 done 后按待发顺序执行。Promise 挂到压缩实际结算：完成 resolve，
+   * 失败/被停止/排队中被撤回按相应错误拒绝。压缩进行中或待发已有压缩
+   * 条目时以 compaction_in_progress 拒绝重复提交。
+   */
   compact(): Promise<void>;
   rewindTargets(): Promise<RewindTarget[]>;
   turnChanges(): Promise<RpcResult<"session.turnChanges">>;

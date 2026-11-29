@@ -758,3 +758,344 @@ describe("ADR-0070 快照、回退与子会话", () => {
     });
   });
 });
+
+describe("ADR-0123 修订：运行中压缩排队", () => {
+  it("运行中提交压缩：进入待发列表，done 后按顺序压缩再发后面的排队消息", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        textScript("SUMMARY-QUEUED"),
+        textScript("排队消息回复"),
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      expect(session.pendingInputs().items).toHaveLength(1);
+      expect(session.pendingInputs().items[0]).toMatchObject({
+        mode: "compact",
+        text: "/compact",
+        paused: false,
+      });
+      await enqueue(session, "queue", { text: "压缩之后的排队消息" });
+    });
+
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(compactPromise).toBeDefined();
+    await compactPromise;
+
+    // 压缩写入了摘要，且排在排队消息的新 Turn 之前
+    const types = durableTypes(events);
+    const compactedAt = types.indexOf("context.compacted");
+    expect(compactedAt).toBeGreaterThan(-1);
+    const compacted = events.find((event) => event.type === "context.compacted");
+    expect(compacted?.type === "context.compacted" && compacted.payload.summary).toContain(
+      "SUMMARY-QUEUED",
+    );
+    const queueUserAt = events.findIndex(
+      (event) =>
+        event.type === "message.user" && messageText(event.payload).includes("压缩之后的排队消息"),
+    );
+    expect(queueUserAt).toBeGreaterThan(compactedAt);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    await session.close();
+  });
+
+  it("排队的压缩失败：列表暂停，后面的条目不丢，compact() 按原错误拒绝", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        // 摘要沿用前缀失败 + 退回文本转录也失败 → compaction_failed
+        [{ type: "throw", error: new Error("summary provider down") }],
+        [{ type: "throw", error: new Error("summary provider down") }],
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider, retryLimit: 0 });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      await enqueue(session, "queue", { text: "压缩失败后的排队消息" });
+    });
+
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(compactPromise).toBeDefined();
+    await expect(compactPromise).rejects.toMatchObject({ code: "compaction_failed" });
+
+    // 列表暂停且不吞条目：排队消息还在，没有发出
+    const pending = session.pendingInputs();
+    expect(pending.paused).toBe(true);
+    expect(pending.items).toHaveLength(1);
+    expect(pending.items[0]?.text).toBe("压缩失败后的排队消息");
+    expect(pending.items[0]?.mode).toBe("queue");
+    expect(
+      session
+        .state()
+        .history.filter((entry) => entry.kind === "user")
+        .some((entry) =>
+          JSON.stringify(entry.kind === "user" ? entry.content : "").includes(
+            "压缩失败后的排队消息",
+          ),
+        ),
+    ).toBe(false);
+    await session.close();
+  });
+
+  it("排队的压缩被停止（interrupt）：列表暂停，compact() 以 compaction_interrupted 拒绝", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        [
+          { type: "wait", ms: 500 },
+          { type: "text_delta", text: "late" },
+          { type: "finish", reason: "stop" },
+        ],
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      await enqueue(session, "queue", { text: "停止后的排队消息" });
+    });
+    session.subscribe((event) => {
+      if (event.type === "runtime.status" && event.payload.status === "compacting") {
+        session.interrupt();
+      }
+    });
+
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(compactPromise).toBeDefined();
+    await expect(compactPromise).rejects.toMatchObject({ code: "compaction_interrupted" });
+    const pending = session.pendingInputs();
+    expect(pending.paused).toBe(true);
+    expect(pending.items).toHaveLength(1);
+    expect(pending.items[0]?.text).toBe("停止后的排队消息");
+    await session.close();
+  });
+
+  it("撤回排队的压缩：不执行压缩，compact() 以 compaction_interrupted 拒绝，后面的排队不受影响", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        textScript("排队消息回复"),
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      const entry = session.pendingInputs().items[0];
+      expect(entry).toBeDefined();
+      await enqueue(session, "queue", { text: "撤回压缩后的排队消息" });
+      await session.cancelInput(entry?.id as string);
+    });
+
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(compactPromise).toBeDefined();
+    await expect(compactPromise).rejects.toMatchObject({ code: "compaction_interrupted" });
+    // 压缩没有执行：没有摘要事件，压缩请求没有发出；排队消息照常开新 Turn
+    expect(events.some((event) => event.type === "context.compacted")).toBe(false);
+    expect(
+      session
+        .state()
+        .history.filter((entry) => entry.kind === "user")
+        .some((entry) => JSON.stringify(entry.kind === "user" ? entry.content : "").includes("撤回压缩后的排队消息")),
+    ).toBe(true);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    await session.close();
+  });
+
+  it("重复提交：待发已有压缩或压缩进行中都以 compaction_in_progress 拒绝", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        textScript("SUMMARY"),
+        textScript("新内容回复"),
+        [{ type: "wait", ms: 500 }, { type: "text_delta", text: "SUMMARY2" }, { type: "finish", reason: "stop" }],
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    await session.submit({ text: "seed" });
+
+    let firstCompact: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      firstCompact = session.compact();
+      // 待发列表已有压缩条目：第二次提交被拒绝，列表仍只有一条
+      await expect(session.compact()).rejects.toMatchObject({
+        code: "compaction_in_progress",
+      });
+      expect(session.pendingInputs().items).toHaveLength(1);
+    });
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(firstCompact).toBeDefined();
+    await firstCompact;
+
+    // 压缩进行中（空闲路径）：同样拒绝。先补一轮新内容，让第二次压缩有可压缩边界
+    expect(await session.submit({ text: "再来一轮" })).toBe("done");
+    const compacting = new Promise<void>((resolve) => {
+      const unsub = session.subscribe((event) => {
+        if (event.type === "runtime.status" && event.payload.status === "compacting") {
+          unsub();
+          resolve();
+        }
+      });
+    });
+    const second = session.compact();
+    await compacting;
+    await expect(session.compact()).rejects.toMatchObject({ code: "compaction_in_progress" });
+    await second;
+    await session.close();
+  });
+
+  it("压缩条目只能撤回：编辑与模式切换以 invalid_command 拒绝", async () => {
+    const provider = new FakeProvider({
+      scripts: [textScript("种子回复"), askScript, textScript("忙碌轮收尾"), textScript("SUMMARY")],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    await session.submit({ text: "seed" });
+
+    let entryId = "";
+    onQuestion(session, async () => {
+      void session.compact().catch(() => undefined);
+      entryId = session.pendingInputs().items[0]?.id as string;
+      await expect(session.updateInput(entryId, { input: { text: "改写" } })).rejects.toMatchObject(
+        { code: "invalid_command" },
+      );
+      await expect(session.updateInput(entryId, { mode: "steer" })).rejects.toMatchObject({
+        code: "invalid_command",
+      });
+    });
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    await session.close();
+  });
+
+  it("空闲时 compact() 与原来一样立即压缩，不进待发列表", async () => {
+    const provider = new FakeProvider({
+      scripts: [textScript("种子回复"), textScript("SUMMARY-IDLE")],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    await session.compact();
+    const compacted = events.find((event) => event.type === "context.compacted");
+    expect(compacted?.type === "context.compacted" && compacted.payload.summary).toContain(
+      "SUMMARY-IDLE",
+    );
+    // 整个过程中待发列表没有出现过压缩条目
+    expect(
+      pendingSnapshots(events).some((snapshot) =>
+        (snapshot?.items ?? []).some((item) => item.mode === "compact"),
+      ),
+    ).toBe(false);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    await session.close();
+  });
+
+  it("压缩在前的排队顺序：压缩先于已排队的消息执行（消息在压缩之后开新 Turn）", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("忙碌轮收尾"),
+        textScript("排队消息回复"),
+        textScript("SUMMARY-FIRST"),
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    const events = collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestion(session, async () => {
+      await enqueue(session, "queue", { text: "先排队的消息" });
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+    });
+
+    expect(await session.submit({ text: "busy work" })).toBe("done");
+    expect(compactPromise).toBeDefined();
+    await compactPromise;
+
+    // 消息在队首先发出，压缩跟随其后（按提交顺序）
+    const types = durableTypes(events);
+    const queueUserAt = events.findIndex(
+      (event) => event.type === "message.user" && messageText(event.payload).includes("先排队的消息"),
+    );
+    const compactedAt = events.findIndex((event) => event.type === "context.compacted");
+    expect(queueUserAt).toBeGreaterThan(-1);
+    expect(compactedAt).toBeGreaterThan(queueUserAt);
+    expect(types.indexOf("turn.completed")).toBeLessThan(compactedAt);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    await session.close();
+  });
+
+  it("压缩条目在队首时暂停列表，resumeInputs 后执行压缩再继续", async () => {
+    const provider = new FakeProvider({
+      scripts: [
+        textScript("种子回复"),
+        askScript,
+        textScript("SUMMARY-RESUMED"),
+        textScript("排队消息回复"),
+      ],
+    });
+    const { runtime } = await makeRuntime({ provider });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    collect(session);
+    await session.submit({ text: "seed" });
+
+    let compactPromise: Promise<void> | undefined;
+    onQuestionWithoutAnswer(session, async () => {
+      compactPromise = session.compact();
+      void compactPromise.catch(() => undefined);
+      await enqueue(session, "queue", { text: "恢复后的排队消息" });
+      session.interrupt();
+    });
+    expect(await session.submit({ text: "busy work" })).toBe("aborted");
+
+    // 中断后全部暂停：压缩与消息都还在列表里
+    const paused = session.pendingInputs();
+    expect(paused.paused).toBe(true);
+    expect(paused.items.map((item) => item.mode)).toEqual(["compact", "queue"]);
+
+    await session.resumeInputs();
+    expect(compactPromise).toBeDefined();
+    await compactPromise;
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    await session.close();
+  });
+});
