@@ -6,6 +6,8 @@ coverage
 pnpm-lock.yaml
 *.md
 packages/core/src/config/models-dev-snapshot.ts
+# npm 生成的锁快照（种子）：保持 npm 输出格式，保证清单重跑逐字节稳定（ADR-0132）
+packages/acp/src/adapter-lock-*.json
 apps/desktop/src/tokens.css
 **/src-tauri/target/
 **/src-tauri/gen/
