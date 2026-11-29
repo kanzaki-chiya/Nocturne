@@ -45,20 +45,25 @@ button.linklike:disabled {
   text-decoration: none;
 }
 
-/* 受管开关准备中（fix2）：乐观「开」+ 滑块上的旋转弧指示忙碌，不加任何文字 */
+/* 受管开关准备中（fix2）：乐观「开」+ 滑块上的旋转弧 + 轨道呼吸脉冲指示忙碌，不加任何文字 */
 .external-agents-page .switch.busy:disabled {
   opacity: 1;
 }
 .external-agents-page .switch.busy::before {
   content: "";
   position: absolute;
-  /* 与滑块（::after）同位同尺寸：轨道内边距即 (h-knob)/2，knob 直径即内圆直径 */
+  /* 滑块是 ::after，默认绘制在 ::before 之上会盖住弧，显式抬升 */
+  z-index: 1;
+  /* 与滑块同位同尺寸（轨道内边距即 (h-knob)/2）：弧环恰好落在滑块表面不被覆盖。
+     弧色用 --a-accent-hover：跨主题与「开」态滑块（亮色白/暗色深藏青）都有清晰对比
+     （亮色 #4e42a0 深紫、暗色 #bcb9f3 亮薰衣草），且随主题保持与强调色同族；
+     1.5px 在普通密度屏被量化到不足 1px，2px 才可读 */
   top: calc((var(--switch-h) - var(--switch-knob)) / 2);
   width: var(--switch-knob);
   height: var(--switch-knob);
   border-radius: var(--radius-pill);
-  border: 1.5px solid transparent;
-  border-top-color: var(--a-border-strong);
+  border: 2px solid transparent;
+  border-top-color: var(--a-accent-hover);
 }
 .external-agents-page .switch.busy:not([aria-checked="true"])::before {
   left: calc((var(--switch-h) - var(--switch-knob)) / 2);
@@ -66,7 +71,20 @@ button.linklike:disabled {
 .external-agents-page .switch.busy[aria-checked="true"]::before {
   right: calc((var(--switch-h) - var(--switch-knob)) / 2);
 }
+@keyframes extagent-busy-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.18) saturate(1.1);
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion]) .external-agents-page .switch.busy {
+    /* 轨道呼吸脉冲：低分辨率下旋转弧细弱，轨道明度脉动是主力忙碌信号 */
+    animation: extagent-busy-pulse 1.6s var(--ease-both) infinite;
+  }
   :root:not([data-reduce-motion]) .external-agents-page .switch.busy::before {
     animation: opening-spin 0.9s linear infinite;
   }
