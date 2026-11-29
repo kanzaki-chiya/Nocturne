@@ -2660,6 +2660,13 @@ it("新会话页托盘与分支选择：普通对话不显示分支 chip，项�
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("目标工作树目录已存在");
   expect(textarea.value).toBe("我的首条草稿消息");
+  // ADR-0123 修订：错误提示归属 .cw（与输入卡片同列），位于托盘下方而非 .composer 底部
+  const cw = document.querySelector(".cw");
+  expect(cw).not.toBeNull();
+  expect(alert.parentElement).toBe(cw);
+  const cwChildren = Array.from(cw?.children ?? []).map((el) => el.className.split(" ")[0]);
+  expect(cwChildren.indexOf("tray")).toBeGreaterThanOrEqual(0);
+  expect(cwChildren.indexOf("composer-error")).toBeGreaterThan(cwChildren.indexOf("tray"));
 
   // 恢复成功后再发：createSession 收到 branch: { name: "r1110e/new-feature", create: true }
   failCreate = false;

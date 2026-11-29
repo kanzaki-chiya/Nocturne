@@ -1742,6 +1742,11 @@ export function Composer({
             {branchIsGit && branchMenu?.trigger}
           </div>
         )}
+        {shownError !== null && (
+          <div className="composer-error" role="alert">
+            {shownError}
+          </div>
+        )}
       </div>
       {openMenu === "plus" && (
         <Menu
@@ -1928,11 +1933,6 @@ export function Composer({
         </Menu>
       )}
       {branchMenu?.menu}
-      {shownError !== null && (
-        <div className="composer-error" role="alert">
-          {shownError}
-        </div>
-      )}
     </div>
   );
 }

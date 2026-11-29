@@ -651,10 +651,12 @@
   box-shadow: var(--shadow-popover);
 }
 
+/* 与卡片同列对齐：在 .cw 内、卡片（和新会话托盘）下方，间距用 token */
 .composer-error {
   color: var(--a-error);
   font-size: var(--fs-1);
-  padding: 0 4px;
+  margin-top: var(--space-1);
+  padding: 0 var(--space-1);
 }
 
 /* ── 引用回复草稿（ADR-0116） ── */
