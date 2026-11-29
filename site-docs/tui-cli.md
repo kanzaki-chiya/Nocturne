@@ -80,7 +80,7 @@ git diff | nctrn -p "审查这段改动" --preset auto-edit -y
 | `/theme` | 在「月之暗面」（`dark`）与「月之亮面」（`light`）主题间切换（仅 TUI） |
 | `/context` | 查看当前上下文窗口占用与组成细分 |
 | `/cost` | 查看当前会话与近 30 天的 Token 用量与预估费用 |
-| `/compact` | 立即手动压缩当前会话上下文 |
+| `/compact` | 手动压缩当前会话上下文（回复进行中会排队到回复结束后执行） |
 | `/grill-me` | 追问需求：先读代码，再用 `ask_user` 逐个追问、确认需求清单后再动手 |
 | `/goal` | 目标模式：带目标时做到核对通过为止；不带参数查看当前目标状态；支持 `stop`、`resume` |
 | `/plan` | 计划模式：切到 `read-only` 产出实施计划；支持 `approve`、`cancel` |
