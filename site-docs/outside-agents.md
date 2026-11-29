@@ -1,18 +1,23 @@
 # 外部 Agent
 
-如果你本机已经安装了 Claude Code、Codex、omp 等支持 ACP（Agent Client Protocol）的编码命令行工具，可以把它们接入 Nocturne：既能由主会话通过 `task` 工具委派独立任务，也能在输入框里用斜杠命令直接跟它对话。
+如果你本机已经安装了 Claude Code、Codex、opencode、Pi、Oh My Pi、Antigravity 等支持 ACP（Agent Client Protocol）的编码命令行工具，可以把它们接入 Nocturne：既能由主会话通过 `task` 工具委派独立任务，也能在输入框里用斜杠命令直接跟它对话。
 
 （若要反过来从其他编码工具通过 MCP 操控 Nocturne 桌面端，请见 [MCP](mcp.md) 中的 `nctrn mcp` 说明；经 MCP 接入的外部 agent 现可回答它自己创建的会话里的提问。）
 
-## 一键接入 Claude Code
+## 一键接入受支持的工具
 
-在桌面端打开「设置」→「外部 Agent」，列表第一行就是 Claude Code。拨动这一行的开关即可，Nocturne 会依次完成：
+在桌面端打开「设置」→「外部 Agent」，列表按固定顺序列出六个受支持的配方：**Claude Code、Codex、opencode、Pi、Oh My Pi、Antigravity**。拨动对应行的开关即可，Nocturne 会依次完成：
 
-1. **发现本机 Claude Code**：先决条件是本机已安装 Claude Code 命令行（`claude`）；没找到时界面会给出官方安装说明的链接（只打开浏览器，不代办安装）。
-2. **准备 ACP 适配器**：按当前 Nocturne 版本固定的方式下载 `@agentclientprotocol/claude-agent-acp` 及其依赖到本机 `~/.nocturne/acp-adapters/`（下载内容经完整性校验；之后再次启用直接复用，不会重复下载）。首次启用需要联网。
-3. **真实连接验证**：执行一次 ACP 握手（initialize + 新建会话，不发送任何对话内容、不消耗你的 Claude 额度）。握手成功后自动保存并启用；失败则不写入任何配置，界面显示原因与重试。
+1. **发现本机命令行工具**：先决条件是本机已安装对应的 CLI（`claude` / `codex` / `opencode` / `pi` / `omp` / `agy`）；没找到时界面会给出官方安装说明的链接（只打开浏览器，不代办安装）。Windows 上 Antigravity 的默认安装位置（`%LOCALAPPDATA%\agy\bin`）即使不在 PATH 里也能被发现。
+2. **准备连接方式**：分两种形态——opencode、Oh My Pi、Antigravity 自带 ACP 子命令，直接以本机 CLI 连接，**没有下载、不需要联网**；Claude Code、Codex、Pi 需要 ACP 适配器，按当前 Nocturne 版本固定的方式下载适配器及其依赖到本机 `~/.nocturne/acp-adapters/`（下载内容经完整性校验；之后再次启用直接复用，不会重复下载，首次启用需要联网）。CLI 运行时永远来自你本机的安装，Nocturne 不分发各家 CLI。
+3. **真实连接验证**：执行一次 ACP 握手（initialize + 新建会话，不发送任何对话内容、不消耗对应账号的模型额度）。握手成功后自动保存并启用；失败则不写入任何配置，界面显示原因与重试。
 
-启用成功后，详情页会显示适配器信息、连接测试结果，以及宿主当前声明的全部可用模型清单；「测试连接」按钮可随时重新验证。外部 Agent 的账号登录不在 Nocturne 内进行——如果 Claude Code 尚未登录，请先在终端运行 `claude` 按提示登录，然后回来重新启用或测试连接。
+启用成功后，详情页会显示连接信息、连接测试结果，以及宿主当前声明的全部可用模型清单；「测试连接」按钮可随时重新验证。外部 Agent 的账号登录不在 Nocturne 内进行——如果需要登录，界面会原样展示对方给出的登录指引（例如 opencode 的「Run `opencode auth login` in the terminal」），按其说明在终端完成后回来重新启用或测试连接。
+
+两条如实说明：
+
+- **Pi** 经 `pi-acp` 适配器连接时有两个对方侧的限制：委派任务里注入的 MCP servers 不会透传给 Pi；Pi 也不经 Nocturne 代理文件读写与终端（它直接使用自己的工具链）。
+- 如果你早前手动添加过与配方同名的条目（比如自己手写过 `omp`），列表只会显示你那条手写配置，配方行不会出现；想用一键接入请先删除或改名手写条目。手写条目在任何情况下都不会被覆盖。
 
 ## 手动添加其他外部 Agent
 
@@ -22,7 +27,7 @@
 | 内置预设名 | 默认命令 (`command`) | 默认参数 (`args`) |
 |---|---|---|
 | `codex` | `npx` | `@agentclientprotocol/codex-acp` |
-| `omp` | `omp` | `--mode`、`acp` |
+| `omp` | `omp` | `acp` |
 
 3. 根据需要填写「名称」、「描述」、「命令」、「参数」、「模式 id」和「环境变量」。
 4. 点击表单底部「测试连接」：Nocturne 会按配置启动进程并执行 ACP 握手。探测成功后，可在「会话配置项」下拉框中选择对方使用的模型或模式，点击「恢复默认」可还原，也可直接编辑「会话配置项」下的「JSON」。

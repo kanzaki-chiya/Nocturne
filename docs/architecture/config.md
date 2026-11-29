@@ -259,7 +259,9 @@ interface ExternalAgentConfig {
 
 条目校验沿 MCP 的逐条降级方式：非法名称或字段发警告并忽略该条目；用户段本身不是数组时配置加载失败。`env` 只接受字符串（字面值或 `${NAME}`，在进程启动时展开），不支持 `{ stored: true }` 或 Nocturne 凭据库引用。外部 agent 使用自己的登录。`mode` 与 `configOptions` 都由 ACP 服务端解释；`session/new` 后逐项设置配置项，拒绝时返回 `external_agent_config_rejected` 并指明 configId。
 
-Core 公开导出 `EXTERNAL_AGENT_PRESETS` 数据表，默认全部禁用：omp 为 `omp --mode acp`；Codex 为 `npx @agentclientprotocol/codex-acp`（Windows 由进程平台层处理 `npx.cmd`）。此表供设置界面填入草稿，不自动启动、探测或登录，也不强制逐项询问模式。Nocturne 只能拦截外部 agent 主动请求的权限。
+Core 公开导出 `EXTERNAL_AGENT_PRESETS` 数据表，默认全部禁用：omp 为 `omp acp`；Codex 为 `npx @agentclientprotocol/codex-acp`（Windows 由进程平台层处理 `npx.cmd`）。此表供设置界面填入草稿，不自动启动、探测或登录，也不强制逐项询问模式。Nocturne 只能拦截外部 agent 主动请求的权限。
+
+受管配方（`EXTERNAL_AGENT_RECIPES`）在 `externalAgents` 之上提供一键启用路径：Claude Code、Codex、opencode、Pi、Oh My Pi、Antigravity 六个配方分两类型（原生 ACP 子命令 / 随包固定版本的 npm 适配器），行为差异全部以配方数据表达。手写条目与配方同名时抑制默认行并阻止准备流程覆盖（`external_agent_name_conflict`），只有同配方受管条目允许重装升级。配方细节、适配器闭包、CLI 发现与冲突规则见 [ADR-0130](../decisions/ADR-0130-external-agents-settings.md) 与 [ADR-0132](../decisions/ADR-0132-external-agents-batch1.md)。
 
 `RuntimeConfig` 与 `Runtime` 提供 `describeExternalAgents({ workspaceRoot? })`、`saveExternalAgent({ mode: "create" | "replace", name, config })`、`deleteExternalAgent({ name })`、`setExternalAgentEnabled({ name, enabled })`。查询返回 `{ agents, warnings }`，条目包括命令、参数、env、mode、configOptions、description、enabled 及 `origin: "app" | "user"`、`editable`、`path`。仅程序维护且未被手写条目覆盖的条目可编辑，名称创建后不可改；创建时各来源间重名拒绝，字段错误携带 `field`。程序从不改写 `config.json`。
 

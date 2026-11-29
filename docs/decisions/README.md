@@ -139,6 +139,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0129](ADR-0129-markdown-local-file-links.md) | 会话 Markdown 链接引用本地文件（保留标题样式、复用 `session.resolveFiles` 与文件引用打开/右键菜单边界、拦截非本地与危险 URI） | 已接受 |
 | [ADR-0130](ADR-0130-external-agents-settings.md) | 桌面设置将「外部 Agent」独立，首版接入 Claude Code（一键发现 CLI、准备受管适配器、真实握手后保存启用） | 已接受 |
 | [ADR-0131](ADR-0131-ensemble-overview-board.md) | 合奏概览、常驻搜索与留言筛选（指挥维护的目标/检查点/工作线/任务、`ensemble_overview` 增量工具、留言板常驻搜索与来自/发给筛选） | 已接受 |
+| [ADR-0132](ADR-0132-external-agents-batch1.md) | 外部 Agent 第一批配方（Codex、opencode、Pi、Oh My Pi、Antigravity；原生/适配器两类声明式区分、名称冲突保留规则、认证引导原文引用） | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 
