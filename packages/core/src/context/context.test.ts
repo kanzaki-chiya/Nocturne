@@ -297,6 +297,14 @@ describe("buildContext", () => {
     expect(child.request.system[0]?.text).not.toContain("check your last paragraph");
   });
 
+  it("基础系统提示说明何时回读历史与何时读取当前文件", () => {
+    const system = buildContext(baseInput()).request.system[0]?.text;
+    const paragraph = system?.split("\n\n").find((block) => block.includes("history_search"));
+    expect(paragraph).toMatchInlineSnapshot(
+      `"If you need the user's exact wording, an error message, a specific value, or an earlier tool result and have only a placeholder or summary, use history_search to find the seq and history_read to recover the original. If you already have the seq, call history_read directly. Avoid guessing or rerunning commands that are not idempotent. To get the current contents of a file, read the file again."`,
+    );
+  });
+
   it("assistant + tool 条目转为成对消息", () => {
     const history: HistoryEntry[] = [
       {
