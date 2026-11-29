@@ -42,7 +42,11 @@ afterEach(async () => {
 });
 
 // ---- 假 ACP 子进程（内存版 ndjson 握手） ----
-type FakeBehavior = { kind: "ok" } | { kind: "auth" } | { kind: "hang" } | { kind: "crash" };
+type FakeBehavior =
+  | { kind: "ok" }
+  | { kind: "auth"; authMethods?: { id: string; name: string; description?: string | null }[] }
+  | { kind: "hang" }
+  | { kind: "crash" };
 
 function encode(message: unknown): Buffer {
   return Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
@@ -70,7 +74,20 @@ function createFakePipeProcess(behavior: FakeBehavior, hooks: { onKill?: () => v
     }
     if (method === "initialize") {
       if (behavior.kind === "auth") {
-        push(encode({ jsonrpc: "2.0", id, error: { code: -32000, message: "auth required" } }));
+        push(
+          encode({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32000,
+              message: "auth required",
+              // ACP 的 -32000 载荷可携带 authMethods——opencode 实测即如此
+              ...(behavior.authMethods !== undefined
+                ? { data: { authMethods: behavior.authMethods } }
+                : {}),
+            },
+          }),
+        );
         return;
       }
       push(
@@ -344,6 +361,36 @@ describe("probe 清理：rm 重试与结果保护", () => {
     expect(
       records.filter((entry) => entry.kind === "external_agent.probe_cleanup_failed"),
     ).toHaveLength(1);
+  });
+
+  it("ADR-0132 认证引导：authMethods 的原文描述逐字进入错误消息", async () => {
+    // opencode 实测形态：-32000 载荷里 authMethods[0].description 是
+    // "Run `opencode auth login` in the terminal"——界面/命令行原样展示，不编造。
+    const { platform, config, home, diagnostics } = createFakePlatform(
+      {
+        kind: "auth",
+        authMethods: [
+          {
+            id: "opencode-login",
+            name: "Login with opencode",
+            description: "Run `opencode auth login` in the terminal",
+          },
+        ],
+      },
+      {},
+    );
+    const result = await probeAgent(platform, config, { nocturneHome: home }, diagnostics);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("external_agent_auth_required");
+    expect(result.error?.message).toContain("Run `opencode auth login` in the terminal");
+  });
+
+  it("ADR-0132 认证引导：无 authMethods 描述时退回通用登录提示", async () => {
+    const { platform, config, home, diagnostics } = createFakePlatform({ kind: "auth" }, {});
+    const result = await probeAgent(platform, config, { nocturneHome: home }, diagnostics);
+    expect(result.ok).toBe(false);
+    expect(result.error?.message).toContain("登录后重试");
+    expect(result.error?.message).not.toContain("auth required");
   });
 
   it("握手超时 + 清理也失败：返回 timeout 错误而不是 EBUSY", async () => {

@@ -259,11 +259,25 @@ export async function probeAgent(
         : error instanceof Error && "code" in error && typeof error.code === "string"
           ? error.code
           : "external_agent_failed";
+    // 认证引导（ADR-0132 §认证引导）：认证失败发生在 initialize，此时没有成功结果
+    // 可读——authMethods 由对方的错误载荷携带（opencode 实测：data.authMethods[0].
+    // description 是 "Run `opencode auth login` in the terminal"）。逐字引用原文，
+    // 不发明我们自己的登录指引；对方没给描述时退回通用文案。
+    let authHint: string | undefined;
+    if (code === "external_agent_auth_required" && error instanceof RequestError) {
+      const methods = (error.data as { authMethods?: { description?: unknown }[] } | undefined)
+        ?.authMethods;
+      authHint = methods?.find(
+        (method) => typeof method.description === "string" && method.description.length > 0,
+      )?.description as string | undefined;
+    }
     result.error = {
       code,
       message:
         code === "external_agent_auth_required"
-          ? `外部 agent ${config.name} 需要认证，请先在该命令行工具中登录后重试`
+          ? authHint !== undefined && authHint.length > 0
+            ? `外部 agent ${config.name} 需要认证。${authHint}`
+            : `外部 agent ${config.name} 需要认证，请先在该命令行工具中登录后重试`
           : error instanceof Error
             ? error.message
             : String(error),

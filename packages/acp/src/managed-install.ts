@@ -14,9 +14,11 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
-import type { ExternalAgentRecipe, Platform } from "@nocturne/core";
+import type { ExternalAgentAdapterRecipe, Platform } from "@nocturne/core";
 
-import manifestJson from "./adapter-manifest-claude-code.json" with { type: "json" };
+import claudeCodeManifestJson from "./adapter-manifest-claude-code.json" with { type: "json" };
+import codexManifestJson from "./adapter-manifest-codex.json" with { type: "json" };
+import piManifestJson from "./adapter-manifest-pi.json" with { type: "json" };
 
 export interface AdapterManifestEntry {
   /** node_modules 内的目标相对路径（与 npm lock 的键一致，如 node_modules/zod） */
@@ -32,7 +34,22 @@ export interface AdapterManifest {
   packages: AdapterManifestEntry[];
 }
 
-const defaultManifest = manifestJson as unknown as AdapterManifest;
+/**
+ * 随版本固定的全部适配器闭包清单，按适配器包名索引（ADR-0132：同一配方表的
+ * 数据驱动，包名即键，不存在按配方名的代码分支）。清单由
+ * scripts/build-acp-adapter-manifest.mjs 生成，重建逐字节一致（有测试锁住）。
+ */
+const manifests: Readonly<Record<string, AdapterManifest>> = Object.fromEntries(
+  [claudeCodeManifestJson, codexManifestJson, piManifestJson].map((json) => {
+    const manifest = json as unknown as AdapterManifest;
+    return [manifest.adapter.package, manifest];
+  }),
+);
+
+/** 受管配方声明的适配器清单；包名未随版本固定清单时返回 undefined（装配缺陷）。 */
+export function adapterManifest(adapterPackage: string): AdapterManifest | undefined {
+  return manifests[adapterPackage];
+}
 
 /** 安装完成标记：只有写完它目录才视为可用；缺失/不符的版本目录整体重装 */
 const COMPLETE_MARKER = ".install-complete";
@@ -65,10 +82,6 @@ function fail(code: string, message: string): never {
   throw new AdapterInstallError(code, message);
 }
 
-export function adapterManifest(): AdapterManifest {
-  return defaultManifest;
-}
-
 /** 受管适配器的安装根目录 */
 export function adapterInstallRoot(
   platform: Platform,
@@ -94,7 +107,7 @@ export function adapterInstallDir(
 export function adapterEntryPath(
   platform: Platform,
   installDir: string,
-  recipe: ExternalAgentRecipe,
+  recipe: ExternalAgentAdapterRecipe,
 ): string {
   return platform.paths.join(
     installDir,
@@ -110,11 +123,17 @@ export function adapterEntryPath(
  */
 export async function ensureAdapterInstalled(
   platform: Platform,
-  input: { nocturneHome: string; recipe: ExternalAgentRecipe },
+  input: { nocturneHome: string; recipe: ExternalAgentAdapterRecipe },
   options?: ManagedInstallOptions,
 ): Promise<{ dir: string; usedNetwork: boolean }> {
   const { recipe } = input;
-  const manifest = options?.manifest ?? defaultManifest;
+  const manifest = options?.manifest ?? adapterManifest(recipe.adapterPackage);
+  if (manifest === undefined) {
+    fail(
+      "adapter_manifest_mismatch",
+      `没有随版本固定的 ${recipe.adapterPackage} 闭包清单（装配缺陷）`,
+    );
+  }
   if (manifest.adapter.package !== recipe.adapterPackage) {
     fail(
       "adapter_manifest_mismatch",
@@ -143,7 +162,7 @@ async function installAdapter(
   platform: Platform,
   input: {
     nocturneHome: string;
-    recipe: ExternalAgentRecipe;
+    recipe: ExternalAgentAdapterRecipe;
     dir: string;
     manifest: AdapterManifest;
   },

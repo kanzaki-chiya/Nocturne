@@ -11,18 +11,29 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createPlatform, externalAgentRecipe, type Platform } from "@nocturne/core";
+import {
+  createPlatform,
+  EXTERNAL_AGENT_RECIPES,
+  externalAgentRecipe,
+  type Platform,
+} from "@nocturne/core";
 
 import {
   adapterEntryPath,
   adapterInstallDir,
   adapterManifest,
   ensureAdapterInstalled,
+  type AdapterManifest,
 } from "../src/managed-install.js";
-import { createManagedPreparer, discoverClaudeCli } from "../src/prepare-managed.js";
+import { createManagedPreparer, discoverRecipeCli } from "../src/prepare-managed.js";
 
 const fixtureDir = fileURLToPath(new URL("./fixtures/adapter-tarballs", import.meta.url));
-const manifest = adapterManifest();
+const claudeRecipe = externalAgentRecipe("claude-code");
+if (claudeRecipe === undefined) throw new Error("缺少 claude-code 配方");
+if (claudeRecipe.kind !== "adapter") throw new Error("claude-code 必须是适配器型配方");
+const recipe = claudeRecipe;
+const manifest = adapterManifest(recipe.adapterPackage);
+if (manifest === undefined) throw new Error("缺少 claude-code 清单");
 /**
  * 离线测试用清单（download-fixture-tarballs.mjs 生成）：专有包 claude-agent-sdk
  * 不入库——它的条目被替换为合成占位 tarball（同名同版本 package.json + 空入口），
@@ -34,9 +45,7 @@ const fixtureManifest = JSON.parse(
     fileURLToPath(new URL("./fixtures/adapter-manifest-fixture.json", import.meta.url)),
     "utf8",
   ),
-) as typeof manifest;
-const recipe = externalAgentRecipe("claude-code");
-if (recipe === undefined) throw new Error("缺少 claude-code 配方");
+) as AdapterManifest;
 
 let root: string;
 let home: string;
@@ -104,10 +113,39 @@ function offlineInstallOptions(fetcher = fixtureFetcher()) {
   return { fetcher, manifest: fixtureManifest };
 }
 
-describe("清单与配方的一致性（ADR-0130 版本固定）", () => {
+describe("清单与配方的一致性（ADR-0130/ADR-0132 版本固定）", () => {
   it("EXTERNAL_AGENT_RECIPES.adapterVersion 与闭包清单固定版本一致", () => {
     expect(recipe.adapterVersion).toBe(manifest.adapter.version);
     expect(recipe.adapterPackage).toBe(manifest.adapter.package);
+  });
+
+  it("每个适配器型配方的固定版本与随版本清单一一对应，闭包不含平台原生二进制", () => {
+    const adapterRecipes = EXTERNAL_AGENT_RECIPES.filter((item) => item.kind === "adapter");
+    // ADR-0132 首批：claude-code / codex / pi 三个适配器型配方都有清单
+    expect(adapterRecipes.map((item) => item.name)).toEqual(["claude-code", "codex", "pi"]);
+    for (const item of adapterRecipes) {
+      const entry = adapterManifest(item.adapterPackage);
+      expect(entry, `缺少 ${item.name} 的清单`).toBeDefined();
+      expect(entry?.adapter.version).toBe(item.adapterVersion);
+      expect(entry?.adapter.package).toBe(item.adapterPackage);
+      expect(entry?.packages.length).toBeGreaterThan(0);
+      // 闭包不得包含 CLI 运行时的平台原生二进制（任何时候都不随适配器分发）
+      const native = (entry?.packages ?? []).filter((pkg) =>
+        /@(anthropic-ai|openai)\/(claude-agent-sdk|codex)-(win32|darwin|linux|windows)/.test(
+          pkg.path,
+        ),
+      );
+      expect(native).toEqual([]);
+    }
+  });
+
+  it("原生配方按配方表声明 ACP 参数，adapterManifest 对未知包名返回 undefined", () => {
+    const natives = EXTERNAL_AGENT_RECIPES.filter((item) => item.kind === "native");
+    expect(natives.map((item) => item.name)).toEqual(["opencode", "omp", "antigravity"]);
+    for (const item of natives) {
+      expect(item.args).toEqual(["acp"]);
+    }
+    expect(adapterManifest("definitely-not-a-package")).toBeUndefined();
   });
 });
 
@@ -208,12 +246,12 @@ describe("ensureAdapterInstalled", () => {
   }, 120_000);
 });
 
-describe("discoverClaudeCli", () => {
+describe("discoverRecipeCli", () => {
   it("PATH 中的 shim 发现并验证 --version", async () => {
     if (process.platform !== "win32") return;
     const { npmDir, shim } = await writeFakeClaude();
     const env = isolatedEnv([npmDir]);
-    const found = await discoverClaudeCli(platform, recipe, { env });
+    const found = await discoverRecipeCli(platform, recipe, { env });
     expect(found).toBeDefined();
     expect(found?.executable.replaceAll("/", "\\").toLowerCase()).toBe(shim.toLowerCase());
     expect(found?.version).toContain("2.1.332");
@@ -229,13 +267,13 @@ describe("discoverClaudeCli", () => {
     const nativeExe = path.join(nativeDir, "claude.exe");
     await fs.copyFile(process.execPath, nativeExe);
     const env = isolatedEnv([npmDir]);
-    const found = await discoverClaudeCli(platform, recipe, { env });
+    const found = await discoverRecipeCli(platform, recipe, { env });
     expect(found?.executable.toLowerCase()).toBe(nativeExe.toLowerCase());
   });
 
   it("PATH 与常见位置都没有候选时返回 undefined", async () => {
     const env = isolatedEnv([]);
-    const found = await discoverClaudeCli(platform, recipe, {
+    const found = await discoverRecipeCli(platform, recipe, {
       extraDirs: [path.join(root, "also-empty")],
       env,
     });
@@ -253,7 +291,7 @@ describe("discoverClaudeCli", () => {
       `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
     );
     const env = isolatedEnv([npmDir]);
-    const found = await discoverClaudeCli(platform, recipe, { env });
+    const found = await discoverRecipeCli(platform, recipe, { env });
     expect(found).toBeUndefined();
   });
 });
@@ -307,3 +345,191 @@ describe("createManagedPreparer", () => {
     expect(second.usedNetwork).toBe(false);
   }, 180_000);
 });
+
+/** 写入任意名字的假 CLI（.cmd shim → node 脚本，输出给定版本行） */
+async function writeFakeCli(binary: string, versionLine: string): Promise<string> {
+  const dir = path.join(root, `cli-${binary}`);
+  await fs.mkdir(dir, { recursive: true });
+  const script = path.join(dir, `fake-${binary}-cli.js`);
+  await fs.writeFile(
+    script,
+    `if (process.argv[2] === "--version") console.log(${JSON.stringify(versionLine)});\n`,
+  );
+  await fs.writeFile(
+    path.join(dir, `${binary}.cmd`),
+    `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+  );
+  return dir;
+}
+
+/** 按名字取配方并保证存在（缺了直接让测试失败得明明白白） */
+function requireRecipe(name: string) {
+  const recipe = EXTERNAL_AGENT_RECIPES.find((item) => item.name === name);
+  if (recipe === undefined) throw new Error(`配方表缺少 ${name}`);
+  return recipe;
+}
+
+describe("discoverRecipeCli：通用安装位置（ADR-0132）", () => {
+  it("cliExtraDirs 的 ${LOCALAPPDATA} 模板在发现时展开并命中 agy", async () => {
+    if (process.platform !== "win32") return;
+    const agyRecipe = requireRecipe("antigravity");
+    expect(agyRecipe?.cliExtraDirs).toEqual(["${LOCALAPPDATA}/agy/bin"]);
+    // 伪造官方安装位置 %LOCALAPPDATA%\agy\bin\agy.cmd（写入被隔离的 LOCALAPPDATA 根）
+    const appData = path.join(root, "empty-appdata");
+    const binDir = path.join(appData, "agy", "bin");
+    await fs.mkdir(binDir, { recursive: true });
+    const script = path.join(binDir, "fake-agy.js");
+    await fs.writeFile(script, 'if (process.argv[2] === "--version") console.log("agy 1.5.18");\n');
+    await fs.writeFile(
+      path.join(binDir, "agy.cmd"),
+      `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+    );
+    // PATH 完全为空：只能靠 cliExtraDirs 命中（通用 ~/.local/bin 里没有 agy）
+    const env = isolatedEnv([]);
+    const found = await discoverRecipeCli(platform, agyRecipe, { env });
+    expect(found?.executable.replaceAll("/", "\\").toLowerCase()).toContain("agy.cmd");
+    expect(found?.version).toContain("1.5.18");
+  });
+
+  it("PATH 优先于 cliExtraDirs：同一二进制两个位置时取 PATH 命中", async () => {
+    if (process.platform !== "win32") return;
+    const agyRecipe = requireRecipe("antigravity");
+    const pathDir = await writeFakeCli("agy", "agy 9.9.9-path");
+    // 隔离 LOCALAPPDATA 里也放一份（不同版本输出），PATH 命中应先返回
+    const appData = path.join(root, "empty-appdata");
+    const binDir = path.join(appData, "agy", "bin");
+    await fs.mkdir(binDir, { recursive: true });
+    const script = path.join(binDir, "fake-agy.js");
+    await fs.writeFile(
+      script,
+      'if (process.argv[2] === "--version") console.log("agy 0.0.0-localappdata");\n',
+    );
+    await fs.writeFile(
+      path.join(binDir, "agy.cmd"),
+      `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`,
+    );
+    const env = isolatedEnv([pathDir]);
+    const found = await discoverRecipeCli(platform, agyRecipe, { env });
+    expect(found?.version).toContain("9.9.9-path");
+  });
+
+  it("opencode 的 npm shim 旁挂原生二进制时优先解析（cliNativePaths）", async () => {
+    if (process.platform !== "win32") return;
+    const opencodeRecipe = requireRecipe("opencode");
+    const npmDir = await writeFakeCli("opencode", "1.19.4");
+    // node_modules/opencode-ai/bin/opencode.exe（配方声明的原生路径，扩展名按平台补全）
+    const nativeDir = path.join(npmDir, "node_modules", "opencode-ai", "bin");
+    await fs.mkdir(nativeDir, { recursive: true });
+    const nativeExe = path.join(nativeDir, "opencode.exe");
+    await fs.copyFile(process.execPath, nativeExe);
+    const env = isolatedEnv([npmDir]);
+    const found = await discoverRecipeCli(platform, opencodeRecipe, { env });
+    expect(found?.executable.toLowerCase()).toBe(nativeExe.toLowerCase());
+  });
+});
+
+describe("createManagedPreparer：原生配方与 pi 的 PATH 前置（ADR-0132）", () => {
+  it("原生配方 omp：直接用 CLI 做 agent，无网络、无 adapterVersion", async () => {
+    if (process.platform !== "win32") return;
+    const ompRecipe = requireRecipe("omp");
+    const dir = await writeFakeCli("omp", "omp 18.6.0");
+    const env = isolatedEnv([dir]);
+    const forbidden = (() => {
+      throw new Error("原生配方不允许任何网络请求");
+    }) as typeof fetch;
+    const preparer = createManagedPreparer(platform, {
+      fetcher: forbidden,
+      nodeExecutable: process.execPath,
+      env,
+    });
+    const prepared = await preparer.prepare(ompRecipe, { nocturneHome: home });
+    expect(prepared.command.replaceAll("/", "\\").toLowerCase()).toContain("omp.cmd");
+    expect(prepared.args).toEqual(["acp"]);
+    expect(prepared.adapterVersion).toBeUndefined();
+    expect(prepared.usedNetwork).toBe(false);
+    // 不创建任何适配器安装目录
+    await expect(fs.stat(path.join(home, "acp-adapters"))).rejects.toThrow();
+  });
+
+  it("pi 配方：CLI 目录前置进适配器进程 PATH，pi 可执行体按 PATH 可解析", async () => {
+    if (process.platform !== "win32") return;
+    const piRecipe = EXTERNAL_AGENT_RECIPES.find((item) => item.name === "pi");
+    expect(piRecipe?.kind).toBe("adapter");
+    if (piRecipe?.kind !== "adapter") throw new Error("unreachable");
+    expect(piRecipe.prependCliDirToPath).toBe(true);
+    expect(piRecipe.cliExecutableEnv).toBeUndefined();
+    const dir = await writeFakeCli("pi", "1.7.0");
+    const env = isolatedEnv([dir]);
+    // 夹具清单只含 pi-acp 一个合成包（测试合成 tarball：布局与完整性链路一致）
+    const fixture = await writePiFixtureManifest();
+    const preparer = createManagedPreparer(platform, {
+      fetcher: fixture.fetcher,
+      manifest: fixture.manifest,
+      nodeExecutable: process.execPath,
+      env,
+    });
+    const prepared = await preparer.prepare(piRecipe, { nocturneHome: home });
+    expect(prepared.command).toBe(process.execPath);
+    const pathValue = prepared.env?.PATH ?? "";
+    const first = pathValue.split(path.delimiter)[0] ?? "";
+    expect(first.replaceAll("/", "\\").toLowerCase()).toBe(dir.toLowerCase());
+    expect(pathValue).toContain(path.delimiter + dir); // 原 PATH 保留在后
+    expect(prepared.adapterVersion).toBe("0.0.35");
+    expect(prepared.usedNetwork).toBe(true);
+    // 入口布局与清单路径一致
+    await expect(fs.stat(String(prepared.args[0]))).resolves.toBeTruthy();
+  }, 120_000);
+});
+
+/** pi-acp 合成夹具：在测试临时目录现做一个小 tarball 与配套清单（不入库、不触网） */
+async function writePiFixtureManifest(): Promise<{
+  manifest: AdapterManifest;
+  fetcher: typeof fetch;
+}> {
+  const piRecipe = requireRecipe("pi");
+  if (piRecipe.kind !== "adapter") throw new Error("pi 必须是适配器型配方");
+  const { gzipSync } = await import("node:zlib");
+  // 最小可启动布局：package.json + dist/index.js（入口路径与配方 adapterEntry 一致）
+  const pkgJson = Buffer.from(
+    JSON.stringify({ name: "pi-acp", version: piRecipe.adapterVersion, type: "module" }),
+    "utf8",
+  );
+  const entry = Buffer.from("// fixture entry\nexport {};\n", "utf8");
+  const files = [
+    { name: "package/package.json", body: pkgJson },
+    { name: "package/dist/index.js", body: entry },
+  ];
+  const blocks: Buffer[] = [];
+  for (const file of files) {
+    const header = Buffer.alloc(512);
+    header.write(file.name, 0, Math.min(file.name.length, 100), "utf8");
+    header.write("0000644\0", 100, 8, "latin1");
+    header.write("0000000\0" + "0000000\0", 108, 16, "latin1");
+    header.write(file.body.length.toString(8).padStart(11, "0") + "\0", 124, 12, "latin1");
+    header.write("00000000000\0", 136, 12, "latin1");
+    header.write("        ", 148, 8, "latin1");
+    header.write("0", 156, 1, "latin1");
+    header.write("ustar\0" + "00", 257, 8, "latin1");
+    let sum = 0;
+    for (const b of header) sum += b;
+    header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "latin1");
+    blocks.push(header, file.body);
+    const pad = (512 - (file.body.length % 512)) % 512;
+    if (pad > 0) blocks.push(Buffer.alloc(pad));
+  }
+  blocks.push(Buffer.alloc(1024));
+  const tgz = gzipSync(Buffer.concat(blocks));
+  const url = `https://registry.npmjs.org/pi-acp/-/pi-acp-${piRecipe.adapterVersion}.tgz`;
+  const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+  const manifest: AdapterManifest = {
+    version: 1,
+    adapter: { package: "pi-acp", version: piRecipe.adapterVersion },
+    packages: [{ path: "node_modules/pi-acp", version: piRecipe.adapterVersion, url, integrity }],
+  };
+  const bytes = new Uint8Array(tgz);
+  const fetcher = (async (input: Parameters<typeof fetch>[0]) => {
+    if (String(input) !== url) return new Response("not found", { status: 404 });
+    return new Response(bytes, { status: 200 });
+  }) as typeof fetch;
+  return { manifest, fetcher };
+}
