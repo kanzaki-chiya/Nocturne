@@ -180,6 +180,8 @@ describe("工具行与文案", () => {
       ].map(toolDisplayName),
     ).toEqual(["合奏", "添加", "发帖", "换模型", "移除", "结束", "检出"]);
     expect(toolDisplayName("shell")).toBe("shell");
+    expect(toolDisplayName("history_read")).toBe("history_read");
+    expect(toolDisplayName("history_search")).toBe("history_search");
     expect(toolDisplayName("note_write")).toBe("笔记");
     expect(toolDisplayName("ensemble_read")).toBe("留言板");
     expect(ensembleToolSummary("ensemble_add_member", { name: "orders" })).toBe("@orders");

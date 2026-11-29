@@ -14,6 +14,8 @@ export const TOOL_META: Record<string, string> = {
   ArtifactComments: "作品评论",
   skill: "技能",
   read: "读取",
+  history_read: "回读",
+  history_search: "搜索历史",
   grep: "搜索",
   glob: "查找文件",
   edit: "编辑",

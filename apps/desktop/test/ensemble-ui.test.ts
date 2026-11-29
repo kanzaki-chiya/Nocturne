@@ -89,6 +89,11 @@ describe("toolMeta Ensemble 工具标签与参数", () => {
     expect(mcpToolLabel("mcp__github__list_prs")).toBe("github/list_prs");
   });
 
+  it("回读工具使用简短中文动词", () => {
+    expect(toolMeta("history_read").label).toBe("回读");
+    expect(toolMeta("history_search").label).toBe("搜索历史");
+  });
+
   it("ensembleToolSummary 提取单行参数摘要", () => {
     expect(ensembleToolSummary("ensemble_init", { title: "  API 输入校验\n次行  " })).toBe(
       "API 输入校验",
