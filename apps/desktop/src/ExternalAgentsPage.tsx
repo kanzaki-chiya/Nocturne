@@ -15,6 +15,8 @@ import type {
   SkillOverview,
 } from "@nocturne/core/protocol";
 import { Dropdown } from "./Dropdown";
+import { BrandIcon } from "./BrandIcon";
+import { externalAgentIcon } from "./brand-icons";
 import { Menu, MenuItem } from "./Menu";
 import { ConfirmDialog } from "./ProvidersPage";
 import { externalAgentSlashConflict } from "./commands";
@@ -93,6 +95,11 @@ function readonlyReasonOf(agent: ExternalAgentOverview): string | undefined {
   const sourcePath =
     agent.path ?? (agent.origin === "app" ? "external-agents.json" : "config.json");
   return `来自 ${sourcePath}，请修改该文件`;
+}
+
+/** 原生配方行的副标题：CLI 调用形态（omp acp）；适配器行在调用处用包名+版本。 */
+function managedDescription(managed: NonNullable<ExternalAgentOverview["managed"]>): string {
+  return managed.cliCommand ?? managed.displayName;
 }
 
 type AgentView =
@@ -357,10 +364,12 @@ export function ExternalAgentsPage({
       );
     }
     if (failure.code === "external_agent_auth_required") {
+      // 认证引导（ADR-0132 §认证引导）：消息由探测层组装——对方 authMethods 的
+      // 原文描述（opencode: Run `opencode auth login` in the terminal）或通用的
+      // 登录提示。界面不编造任何登录命令，原样展示并给重试入口。
       return (
         <div className="desc err" role="alert">
-          {failure.message}
-          。请在终端运行 claude 并登录后，回到这里重试。 {retryAction(agent)}
+          {failure.message} {retryAction(agent)}
         </div>
       );
     }
@@ -488,13 +497,24 @@ export function ExternalAgentsPage({
           {probe.ok ? "连接成功" : (probe.error?.message ?? "连接失败")}
         </span>
       ) : undefined;
+      const brand = externalAgentIcon(managed.recipe);
       return (
         <SettingsListRow
           name={managed.displayName}
-          leading={<Icon name="ai" size={ICON_MD} className="glyph" />}
-          // 包名与版本固定副标题位置；准备中只用开关自身的禁用进行态表示，
-          // 不替换副标题、不显示上一次的连接结果（fix1）
-          description={`${managed.adapterPackage} ${managed.adapterVersion}`}
+          leading={
+            brand !== undefined ? (
+              <BrandIcon icon={brand} size="md" className="glyph" />
+            ) : (
+              <Icon name="ai" size={ICON_MD} className="glyph" />
+            )
+          }
+          // 适配器型：包名与固定版本；原生配方（ADR-0132）：CLI 调用形态。
+          // 准备中只用开关自身的禁用进行态表示，不替换副标题、不显示上一次的连接结果（fix1）
+          description={
+            managed.adapterPackage !== undefined
+              ? `${managed.adapterPackage} ${managed.adapterVersion ?? ""}`.trim()
+              : managedDescription(managed)
+          }
           descriptionMono
           disabled={!agent.enabled}
           status={statusNode}
@@ -615,12 +635,22 @@ export function ExternalAgentsPage({
             </SettingsRow>
           </SettingsGroup>
           <SettingsGroup title="连接" plain>
-            <SettingsRow label="ACP 适配器">
-              <span className="val mono ellip">{managed.adapterPackage}</span>
-            </SettingsRow>
-            <SettingsRow label="适配器版本">
-              <span className="val mono">{managed.adapterVersion}</span>
-            </SettingsRow>
+            {managed.adapterPackage !== undefined ? (
+              <>
+                <SettingsRow label="ACP 适配器">
+                  <span className="val mono ellip">{managed.adapterPackage}</span>
+                </SettingsRow>
+                <SettingsRow label="适配器版本">
+                  <span className="val mono">{managed.adapterVersion}</span>
+                </SettingsRow>
+              </>
+            ) : (
+              /* 原生配方（ADR-0132）：不经适配器，CLI 自带 ACP 子命令；
+                 连接组结构不变，两行适配器信息换成启动形态一行 */
+              <SettingsRow label="启动方式">
+                <span className="val mono ellip">{managed.cliCommand ?? "CLI 原生 ACP"}</span>
+              </SettingsRow>
+            )}
             <SettingsRow
               label="连接测试"
               {...(probe !== undefined && !probe.ok

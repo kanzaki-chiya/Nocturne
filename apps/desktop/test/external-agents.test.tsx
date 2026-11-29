@@ -57,6 +57,88 @@ const claudeConfigured: ExternalAgentOverview = {
   >,
 };
 
+/** ADR-0132：六个配方的未配置默认行（Core describe 按配方表顺序合成） */
+const sixRecipeDefaults: ExternalAgentOverview[] = [
+  claudeDefault,
+  {
+    name: "codex",
+    command: "",
+    args: [],
+    enabled: false,
+    origin: "app",
+    editable: false,
+    managed: {
+      recipe: "codex",
+      displayName: "Codex",
+      adapterPackage: "@agentclientprotocol/codex-acp",
+      adapterVersion: "2.12.1",
+      installUrl: "https://developers.openai.com/codex/cli",
+      unconfigured: true,
+    },
+  },
+  {
+    name: "opencode",
+    command: "",
+    args: [],
+    enabled: false,
+    origin: "app",
+    editable: false,
+    managed: {
+      recipe: "opencode",
+      displayName: "opencode",
+      cliCommand: "opencode acp",
+      installUrl: "https://opencode.ai/docs/",
+      unconfigured: true,
+    },
+  },
+  {
+    name: "pi",
+    command: "",
+    args: [],
+    enabled: false,
+    origin: "app",
+    editable: false,
+    managed: {
+      recipe: "pi",
+      displayName: "Pi",
+      adapterPackage: "pi-acp",
+      adapterVersion: "0.0.35",
+      installUrl: "https://pi.dev/",
+      unconfigured: true,
+    },
+  },
+  {
+    name: "omp",
+    command: "",
+    args: [],
+    enabled: false,
+    origin: "app",
+    editable: false,
+    managed: {
+      recipe: "omp",
+      displayName: "Oh My Pi",
+      cliCommand: "omp acp",
+      installUrl: "https://omp.sh/",
+      unconfigured: true,
+    },
+  },
+  {
+    name: "antigravity",
+    command: "",
+    args: [],
+    enabled: false,
+    origin: "app",
+    editable: false,
+    managed: {
+      recipe: "antigravity",
+      displayName: "Antigravity",
+      cliCommand: "agy acp",
+      installUrl: "https://antigravity.google/docs/getting-started",
+      unconfigured: true,
+    },
+  },
+];
+
 const prepareProbe = {
   ok: true,
   durationMs: 3500,
@@ -80,7 +162,7 @@ describe("外部 agent 设置页", () => {
       {
         name: "omp",
         command: "omp",
-        args: ["--mode", "acp"],
+        args: ["acp"],
         enabled: false,
         description: "omp ACP 子代理",
       },
@@ -223,7 +305,7 @@ describe("外部 agent 设置页", () => {
       name: "omp",
       config: {
         command: "omp",
-        args: ["--mode", "acp"],
+        args: ["acp"],
         enabled: false,
         description: "omp ACP 子代理",
         env: {},
@@ -756,6 +838,94 @@ describe("外部 agent 设置页", () => {
       ["agents.saveExternalAgent", "agents.setExternalAgentEnabled"].includes(call.method),
     );
     expect(writes).toEqual([]);
+    f.close();
+  });
+
+  it("ADR-0132：六个配方默认行按固定顺序渲染，原生行用 CLI 副标题，适配器行用包名+版本", async () => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: sixRecipeDefaults, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    // 六行按配方表顺序全部出现
+    const switches = await screen.findAllByRole("switch", { name: /^启用 / });
+    const names = switches.map((sw) => sw.getAttribute("aria-label") ?? "");
+    expect(names).toEqual([
+      "启用 Claude Code",
+      "启用 Codex",
+      "启用 opencode",
+      "启用 Pi",
+      "启用 Oh My Pi",
+      "启用 Antigravity",
+    ]);
+    // 适配器型行：副标题是包名+固定版本
+    expect(screen.getByText("@agentclientprotocol/codex-acp 2.12.1")).toBeTruthy();
+    expect(screen.getByText("pi-acp 0.0.35")).toBeTruthy();
+    // 原生行：副标题是 CLI 调用形态
+    expect(screen.getByText("opencode acp")).toBeTruthy();
+    expect(screen.getByText("omp acp")).toBeTruthy();
+    expect(screen.getByText("agy acp")).toBeTruthy();
+    // 品牌图标：六行 leading 槽里渲染出内联 SVG（claude/codex/opencode/pi/omp/antigravity）
+    const brandIcons = document.querySelectorAll(".slist-row .brand-icon svg");
+    expect(brandIcons.length).toBeGreaterThanOrEqual(6);
+    f.close();
+  });
+
+  it("ADR-0132：原生配方详情页没有适配器行，启动方式一行展示 CLI 调用形态", async () => {
+    const ompConfigured: ExternalAgentOverview = {
+      name: "omp",
+      command: "Z:/omp/omp.exe",
+      args: ["acp"],
+      enabled: true,
+      origin: "app",
+      editable: true,
+      managedAdapter: { recipe: "omp" },
+      managed: {
+        recipe: "omp",
+        displayName: "Oh My Pi",
+        cliCommand: "omp acp",
+        installUrl: "https://omp.sh/",
+        unconfigured: false,
+      },
+    };
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [ompConfigured], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    // omp 品牌 SVG 也带 <title>Oh My Pi</title>，行名按类名精确匹配
+    const rowName = (await screen.findAllByText("Oh My Pi")).find(
+      (node) => node.className === "slist-name",
+    );
+    if (rowName === undefined) throw new Error("Oh My Pi 行名元素缺失");
+    fireEvent.click(rowName);
+    // 启动方式行存在，适配器行不存在
+    expect(await screen.findByText("启动方式")).toBeTruthy();
+    expect(screen.getByText("omp acp")).toBeTruthy();
+    expect(screen.queryByText("ACP 适配器")).toBeNull();
+    expect(screen.queryByText("适配器版本")).toBeNull();
+    f.close();
+  });
+
+  it("ADR-0132：适配器型配方详情页保留适配器行（对照组）", async () => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [claudeConfigured], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    fireEvent.click(await screen.findByText("Claude Code"));
+    expect(await screen.findByText("ACP 适配器")).toBeTruthy();
+    expect(screen.getByText("@agentclientprotocol/claude-agent-acp")).toBeTruthy();
+    expect(screen.queryByText("启动方式")).toBeNull();
     f.close();
   });
 });

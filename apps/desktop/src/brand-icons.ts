@@ -8,6 +8,7 @@ import bailianSvg from "./brand-icons/bailian.svg?raw";
 import cerebrasSvg from "./brand-icons/cerebras.svg?raw";
 import claudeColorSvg from "./brand-icons/claude-color.svg?raw";
 import clineSvg from "./brand-icons/cline.svg?raw";
+import codexSvg from "./brand-icons/codex.svg?raw";
 import commandcodeSvg from "./brand-icons/commandcode.svg?raw";
 import deepseekColorSvg from "./brand-icons/deepseek-color.svg?raw";
 import deepseekSvg from "./brand-icons/deepseek.svg?raw";
@@ -36,9 +37,11 @@ import moonshotSvg from "./brand-icons/moonshot.svg?raw";
 import nousresearchSvg from "./brand-icons/nousresearch.svg?raw";
 import nvidiaSvg from "./brand-icons/nvidia.svg?raw";
 import ollamaSvg from "./brand-icons/ollama.svg?raw";
+import ompSvg from "./brand-icons/omp.svg?raw";
 import openaiSvg from "./brand-icons/openai.svg?raw";
 import opencodeSvg from "./brand-icons/opencode.svg?raw";
 import openrouterSvg from "./brand-icons/openrouter.svg?raw";
+import piSvg from "./brand-icons/pi.svg?raw";
 import qwenColorSvg from "./brand-icons/qwen-color.svg?raw";
 import siliconcloudSvg from "./brand-icons/siliconcloud.svg?raw";
 import stepfunColorSvg from "./brand-icons/stepfun-color.svg?raw";
@@ -60,6 +63,7 @@ const BRAND_ICON_SVGS = {
   cerebras: cerebrasSvg,
   "claude-color": claudeColorSvg,
   cline: clineSvg,
+  codex: codexSvg,
   commandcode: commandcodeSvg,
   deepseek: deepseekSvg,
   "deepseek-color": deepseekColorSvg,
@@ -88,9 +92,11 @@ const BRAND_ICON_SVGS = {
   nousresearch: nousresearchSvg,
   nvidia: nvidiaSvg,
   ollama: ollamaSvg,
+  omp: ompSvg,
   openai: openaiSvg,
   opencode: opencodeSvg,
   openrouter: openrouterSvg,
+  pi: piSvg,
   "qwen-color": qwenColorSvg,
   siliconcloud: siliconcloudSvg,
   "stepfun-color": stepfunColorSvg,
@@ -223,6 +229,25 @@ const MODEL_ICON_RULES: readonly { readonly pattern: RegExp; readonly icon: Bran
 
 function brandResult(name: BrandIconName): BrandIconResult {
   return { kind: "brand", name, svg: BRAND_ICON_SVGS[name].trim() };
+}
+
+/**
+ * 受管外部 agent 配方 → 品牌图标（ADR-0132：设置页六行的图标槽位）。
+ * 键是 EXTERNAL_AGENT_RECIPES 的配方名；表外配方调用方自行回退通用 ai 图标。
+ */
+const EXTERNAL_AGENT_ICON_MAP: Readonly<Record<string, BrandIconName>> = {
+  "claude-code": "claude-color",
+  codex: "codex",
+  opencode: "opencode",
+  pi: "pi",
+  omp: "omp",
+  antigravity: "antigravity",
+};
+
+/** 按受管配方名解析品牌图标；无匹配返回 undefined（调用方回退通用图标）。 */
+export function externalAgentIcon(recipe: string): BrandIconResult | undefined {
+  const brand = EXTERNAL_AGENT_ICON_MAP[recipe.trim().toLowerCase()];
+  return brand === undefined ? undefined : brandResult(brand);
 }
 
 /** 按服务商 ID 或预设 ID 解析品牌图标；无匹配时回退到通用服务商图标 cloud。 */
