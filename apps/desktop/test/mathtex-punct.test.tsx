@@ -4,6 +4,7 @@ import { createSessionView, reduceSessionView, type RuntimeEvent } from "@noctur
 import type { RpcSession } from "@nocturne/rpc/client";
 
 import { Conversation, Markdown } from "../src/Conversation";
+import { MathTex } from "../src/MathTex";
 import { createAttachmentImageSource } from "../src/attachment-images";
 
 afterEach(() => {
@@ -273,5 +274,79 @@ describe("行内公式与相邻标点不断行（ADR-0126 §4 修订）", () => 
       },
       { timeout: 2000 },
     );
+  });
+});
+
+describe("流式中标点后到不闪源码（ADR-0126 §2 / ADR-0128）", () => {
+  it("已排好的公式只有 trail 变化时：不插入源码节点、容器不被清空", async () => {
+    // 先渲染无标点的公式并等排版完成（KaTeX 已加载，模拟流式中的稳定帧）
+    const view = render(
+      <MathTex tex={"\\lambda_{\\max} = 2"} display={false} source={"$\\lambda_{\\max} = 2$"} />,
+    );
+    const host = view.container.querySelector(".math-inline");
+    expect(host).not.toBeNull();
+    await waitFor(() => {
+      expect(host?.querySelector(".katex")).not.toBeNull();
+      expect(host?.querySelector(".math-src")).toBeNull();
+    });
+
+    // MutationObserver 旁观整个 trail 变化过程：
+    // 记录 .math-src/.math-bad 是否被插入过，以及容器（排版产物宿主）是否被清空过
+    const inner = host?.querySelector("span");
+    const events: string[] = [];
+    const childCounts: number[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        for (const node of rec.addedNodes) {
+          if (node instanceof Element) {
+            if (node.classList.contains("math-src") || node.querySelector?.(".math-src")) {
+              events.push("inserted:.math-src");
+            }
+            if (node.classList.contains("math-bad") || node.querySelector?.(".math-bad")) {
+              events.push("inserted:.math-bad");
+            }
+          }
+        }
+        if (rec.target === inner && rec.type === "childList") {
+          childCounts.push(inner.childNodes.length);
+        }
+      }
+    });
+    if (host) observer.observe(host, { childList: true, subtree: true });
+
+    // 模拟流式：下一个分片带来「。」——rerender 自身属同步提交（rerender 内置 act
+    // 只包裹同步部分），之后的排版/绑定链不整体包 act，waitFor 逐次轮询微任务边界
+    view.rerender(
+      <MathTex
+        tex={"\\lambda_{\\max} = 2"}
+        display={false}
+        source={"$\\lambda_{\\max} = 2$"}
+        trail={"。"}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(host?.querySelector(".math-punct-unit .math-punct")?.textContent).toBe("。");
+    });
+    // 让可能的滞后微任务全部冲刷，确保观察覆盖整个异步过程
+    await vi.waitFor(
+      () => {
+        expect(host?.querySelector(".math-src")).toBeNull();
+      },
+      { timeout: 1000 },
+    );
+    observer.disconnect();
+
+    // 打印原始观察结果（报告引用）
+    console.log("FLICKER-OBSERVE", JSON.stringify({ events, childCounts }));
+
+    expect(
+      events,
+      `流式 trail 变化过程中不应插入源码回退节点，实际事件: ${events.join(",")}`,
+    ).toEqual([]);
+    expect(
+      childCounts.some((c) => c === 0),
+      `排版容器不应被清空过，childCounts: ${childCounts.join(",")}`,
+    ).toBe(false);
   });
 });

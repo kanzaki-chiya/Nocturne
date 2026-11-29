@@ -16,10 +16,16 @@
  * .katex 层叠之外，继承正文字体与字号。加载中与失败回退状态下标点是普通文本
  * （非原子边界），kinsoku 禁则天然生效，同样不断行。
  *
+ * 流式稳定性（ADR-0126 §2 / ADR-0128）：排版与标点绑定分属两个 effect。
+ * lead/trail 变化（流式中标点后到）只重跑绑定 effect：撤掉旧单元、把 base
+ * 放回原 `.katex-html` 的原位置后按新标点重新绑定，不回到 loading、不清空容器、
+ * 不重新排版——同一公式不会因为后续 token 到达而闪源码或重排。
+ * tex/display 变化才走完整重排路径（清空容器回退源码）。
+ *
  * DOM 所有权：内层 span 在 React 眼里永远没有子节点，排版产物由 katex.render
- * 独占管理（换 tex 时先 replaceChildren 再重排）；`.math-punct-unit` 同样由
- * 排版效果创建与清理（cleanup 里 remove），React 从不渲染它们。源码回退节点
- * 是外层 span 的兄弟子节点，完全由 React 增删，两者互不越界。
+ * 独占管理（换 tex 时先 replaceChildren 再重排）；`.math-punct-unit` 由绑定
+ * effect 创建与清理，React 从不渲染它们。源码回退节点是外层 span 的兄弟子节点，
+ * 完全由 React 增删，两者互不越界。
  */
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
@@ -27,9 +33,22 @@ import { loadKatex } from "./math-katex";
 
 type RenderState = "loading" | "rendered" | "failed";
 
+interface UnitRestore {
+  /** base 原来的宿主（原始 .katex-html） */
+  homeHtml: HTMLElement;
+  /** 被移动进单元的 base 元素 */
+  base: HTMLElement;
+  /** base 在原宿主中原来的位置参照（插入其前） */
+  nextSibling: Node | null;
+}
+
+/** 单元 → 还原信息（模块级 WeakMap，随单元 GC 自动释放） */
+const unitRestore = new WeakMap<HTMLSpanElement, UnitRestore[]>();
+
 /**
  * 把行内公式的首/末 .katex-base 与紧邻标点重组为原子不断行单元。
  * 只在排版产物（container 内的 .katex-html）上操作；结构不满足预期时不动。
+ * 移动前记录 base 的原位置，供解绑时精确还原。
  */
 function bindAdjacentPunctuation(
   mathEl: HTMLSpanElement,
@@ -69,31 +88,68 @@ function bindAdjacentPunctuation(
   if (lead !== undefined && trail !== undefined && bases.length === 1) {
     // 单段公式两侧都有标点：整体一个单元，公式不会变得更不可拆
     const { unit, kx, kh } = makeUnit();
+    const restore: UnitRestore = {
+      homeHtml: html,
+      base: firstBase,
+      nextSibling: firstBase.nextSibling,
+    };
     kh.appendChild(firstBase);
     unit.appendChild(punctSpan(lead));
     unit.appendChild(kx);
     unit.appendChild(punctSpan(trail));
     katexRoot.after(unit);
+    unitRestore.set(unit, [restore]);
     created.push(unit);
     return created;
   }
   if (trail !== undefined) {
     const { unit, kx, kh } = makeUnit();
+    const restore: UnitRestore = {
+      homeHtml: html,
+      base: lastBase,
+      nextSibling: lastBase.nextSibling,
+    };
     kh.appendChild(lastBase);
     unit.appendChild(kx);
     unit.appendChild(punctSpan(trail));
     katexRoot.after(unit);
+    unitRestore.set(unit, [restore]);
     created.push(unit);
   }
   if (lead !== undefined) {
     const { unit, kx, kh } = makeUnit();
+    const restore: UnitRestore = {
+      homeHtml: html,
+      base: firstBase,
+      nextSibling: firstBase.nextSibling,
+    };
     kh.appendChild(firstBase);
     unit.appendChild(punctSpan(lead));
     unit.appendChild(kx);
     katexRoot.before(unit);
+    unitRestore.set(unit, [restore]);
     created.push(unit);
   }
   return created;
+}
+
+/** 解绑：base 还原到原 .katex-html 的原位置，单元从 DOM 移除 */
+function unbindUnit(unit: HTMLSpanElement) {
+  const restores = unitRestore.get(unit) ?? [];
+  // 逆序还原：lead 与 trail 的移动可能相互影响参照节点
+  for (const restore of [...restores].reverse()) {
+    const { homeHtml, base, nextSibling } = restore;
+    if (!base.isConnected) continue;
+    try {
+      homeHtml.insertBefore(
+        base,
+        nextSibling !== null && nextSibling.parentNode === homeHtml ? nextSibling : null,
+      );
+    } catch {
+      /* 结构已被外部清理时放弃还原，单元照常移除 */
+    }
+  }
+  unit.remove();
 }
 
 function MathTexView({
@@ -114,6 +170,8 @@ function MathTexView({
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const [state, setState] = useState<RenderState>("loading");
 
+  // 排版 effect：只随 tex/display 变化重排。lead/trail 不在依赖里——
+  // 流式中标点后到不能清空容器重排（ADR-0126 §2 / ADR-0128）。
   useLayoutEffect(() => {
     let cancelled = false;
     const container = containerRef.current;
@@ -122,7 +180,6 @@ function MathTexView({
     // （.math-punct-unit 是 .katex 的兄弟节点，同在容器内，随 replaceChildren 一并清除）
     container.replaceChildren();
     setState("loading");
-    let units: HTMLSpanElement[] = [];
     loadKatex()
       .then((katex) => {
         if (cancelled) return;
@@ -137,12 +194,6 @@ function MathTexView({
             trust: false,
             output: "htmlAndMathml",
           });
-          if (!display && (lead !== undefined || trail !== undefined)) {
-            const host = el.parentElement;
-            if (host instanceof HTMLSpanElement) {
-              units = bindAdjacentPunctuation(host, lead, trail);
-            }
-          }
           setState("rendered");
         } catch {
           setState("failed");
@@ -153,9 +204,24 @@ function MathTexView({
       });
     return () => {
       cancelled = true;
-      for (const unit of units) unit.remove();
     };
-  }, [tex, display, lead, trail]);
+  }, [tex, display]);
+
+  // 绑定 effect：排版完成后（state=rendered）按当前 lead/trail 同步绑定；
+  // lead/trail 变化时先解绑（base 还原原位）再重绑，不触碰排版产物其余部分。
+  useLayoutEffect(() => {
+    if (state !== "rendered" || display) return;
+    if (lead === undefined && trail === undefined) return;
+    const container = containerRef.current;
+    const host = container?.parentElement;
+    if (!(host instanceof HTMLSpanElement)) return;
+    // 防御：上一次渲染的旧单元可能残留在容器内（排版产物由排版 effect 重建时
+    // 已随容器清空，此处只处理同一份排版产物上的单元）
+    const units = bindAdjacentPunctuation(host, lead, trail);
+    return () => {
+      for (const unit of units) unbindUnit(unit);
+    };
+  }, [state, display, lead, trail, tex]);
 
   let fallback: ReactNode = null;
   if (state === "loading") {
