@@ -149,9 +149,11 @@ async function resolveExecutable(
   const shimDir = platform.paths.dirname(candidate);
   for (const relative of nativePaths) {
     const parts = relative.split("/");
+    // POSIX npm 全局布局：shim 在 <prefix>/bin，包在 <prefix>/lib/node_modules——
+    // 因此变体从 shim 目录的父级（prefix）拼 lib/，不是 shim 目录本身。
     const variants = [
       platform.paths.join(shimDir, ...parts) + (windows ? ".exe" : ""),
-      ...(!windows ? [platform.paths.join(shimDir, "lib", ...parts)] : []),
+      ...(!windows ? [platform.paths.join(platform.paths.dirname(shimDir), "lib", ...parts)] : []),
     ];
     for (const native of variants) {
       if (await platform.fs.exists(native)) return native;
