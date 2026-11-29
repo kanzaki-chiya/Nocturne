@@ -416,7 +416,8 @@ describe("工作树设置页", () => {
       expect(await screen.findByText("nocturne/20261125-a1b2c3")).toBeTruthy();
 
       // 1) 清理预览弹窗：打开后默认聚焦「取消」，Esc 仅关弹窗不关设置、不删并还焦给「清理…」
-      const cleanTrigger = screen.getByRole("button", { name: "清理…" });
+      // findByRole：canClean 由列表数据派生，比 findByText 晚一个 commit，高负载下同步取会落空
+      const cleanTrigger = await screen.findByRole("button", { name: "清理…" });
       cleanTrigger.focus();
       fireEvent.click(cleanTrigger);
       const cleanDialog = await screen.findByRole("dialog", { name: "清理工作树" });
