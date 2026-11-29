@@ -72,7 +72,9 @@ export class PendingInputs {
           ? { shellName: entry.input.backgroundShell.name }
           : {}),
         text: entry.input.content
-          .filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
+          .filter(
+            (block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text",
+          )
           .map((block) => block.text)
           .join("\n"),
         attachments: (entry.input.attachments?.length ?? 0) + (entry.input.files?.length ?? 0),

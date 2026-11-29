@@ -5890,7 +5890,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      * 输入条目交给 startTurn 开新 Turn。压缩失败或被停止时暂停列表并截停，
      * 后面的条目留在列表里不丢（ADR-0070 §4）。返回是否消费了条目。
      */
-    const drainQueue = async (startTurn: (input: PreparedInput) => Promise<void>): Promise<boolean> => {
+    const drainQueue = async (
+      startTurn: (input: PreparedInput) => Promise<void>,
+    ): Promise<boolean> => {
       let consumed = false;
       for (;;) {
         const head = pendingInputStore.takeQueueHead();
@@ -5901,9 +5903,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           return true;
         }
         try {
-          const suppressFinalIdle = pendingInputStore
-            .snapshot()
-            .items.some((item) => !item.paused);
+          const suppressFinalIdle = pendingInputStore.snapshot().items.some((item) => !item.paused);
           await runExclusiveCompaction({ suppressFinalIdle });
           settleCompactWaiter({ ok: true });
         } catch (cause) {

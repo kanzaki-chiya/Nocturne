@@ -789,13 +789,7 @@ export type McpToolSearchMode = "auto" | "always" | "never";
  * 在 done 之后按待发顺序执行压缩；只能取消，不能编辑或转成插话。
  */
 export type PendingInputMode =
-  | "steer"
-  | "queue"
-  | "subagent"
-  | "shell"
-  | "ensemble"
-  | "suite"
-  | "compact";
+  "steer" | "queue" | "subagent" | "shell" | "ensemble" | "suite" | "compact";
 
 /**
  * 一条待发输入的展示快照（ADR-0070 §6）：待发输入是 Runtime 内存中的会话状态，

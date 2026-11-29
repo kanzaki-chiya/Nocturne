@@ -927,7 +927,11 @@ describe("ADR-0123 修订：运行中压缩排队", () => {
       session
         .state()
         .history.filter((entry) => entry.kind === "user")
-        .some((entry) => JSON.stringify(entry.kind === "user" ? entry.content : "").includes("撤回压缩后的排队消息")),
+        .some((entry) =>
+          JSON.stringify(entry.kind === "user" ? entry.content : "").includes(
+            "撤回压缩后的排队消息",
+          ),
+        ),
     ).toBe(true);
     expect(session.pendingInputs()).toEqual({ items: [], paused: false });
     await session.close();
@@ -941,7 +945,11 @@ describe("ADR-0123 修订：运行中压缩排队", () => {
         textScript("忙碌轮收尾"),
         textScript("SUMMARY"),
         textScript("新内容回复"),
-        [{ type: "wait", ms: 500 }, { type: "text_delta", text: "SUMMARY2" }, { type: "finish", reason: "stop" }],
+        [
+          { type: "wait", ms: 500 },
+          { type: "text_delta", text: "SUMMARY2" },
+          { type: "finish", reason: "stop" },
+        ],
       ],
     });
     const { runtime } = await makeRuntime({ provider });
@@ -1054,7 +1062,8 @@ describe("ADR-0123 修订：运行中压缩排队", () => {
     // 消息在队首先发出，压缩跟随其后（按提交顺序）
     const types = durableTypes(events);
     const queueUserAt = events.findIndex(
-      (event) => event.type === "message.user" && messageText(event.payload).includes("先排队的消息"),
+      (event) =>
+        event.type === "message.user" && messageText(event.payload).includes("先排队的消息"),
     );
     const compactedAt = events.findIndex((event) => event.type === "context.compacted");
     expect(queueUserAt).toBeGreaterThan(-1);
