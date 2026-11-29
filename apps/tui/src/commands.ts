@@ -346,11 +346,22 @@ export async function runSlash(
         ).join("\n"),
       };
     case "/compact": {
+      // ADR-0123 修订：Turn 进行中进入待发列表排队，Promise 挂到压缩实际结算。
+      // 排队中被撤回（压缩从未开始）不是错误：撤回本身就是用户的取消动作。
+      const compactionState = { started: false };
+      const off = session.subscribe((event) => {
+        if (event.type === "runtime.status" && event.payload.status === "compacting") {
+          compactionState.started = true;
+        }
+      });
       try {
         await session.compact();
         return { kind: "none" };
       } catch (e) {
+        if (!compactionState.started && isCompactionInterrupted(e)) return { kind: "none" };
         return { kind: "message", text: `! ${errText(e)}` };
+      } finally {
+        off();
       }
     }
     case "/resume":
@@ -375,6 +386,13 @@ export async function runSlash(
 
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** compaction_interrupted（压缩被中断/排队中被撤回）的错误码判断 */
+export function isCompactionInterrupted(e: unknown): boolean {
+  if (e instanceof RuntimeCommandError && e.code === "compaction_interrupted") return true;
+  if (e instanceof Error && e.name === "AbortError") return true;
+  return false;
 }
 
 /**

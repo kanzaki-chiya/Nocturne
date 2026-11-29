@@ -109,11 +109,13 @@ export function SuiteThreadPane({
   const handleSlash = (line: string): boolean => {
     const parsed = parseSlash(line, "session", skills, externalAgents);
     if (parsed?.kind === "command" && parsed.name === "/compact") {
-      if (compactionRunning || view.status === "compacting") {
+      // ADR-0123 修订：Turn 进行中进入待发列表排队，不再拒绝；只拦明显重复
+      if (
+        compactionRunning ||
+        view.status === "compacting" ||
+        pendingInputs.items.some((item) => item.mode === "compact")
+      ) {
         throw new Error("已有压缩在进行中");
-      }
-      if (showRunning || state.busy) {
-        throw new Error("会话正在运行");
       }
       void session.recordInputHistory(line).catch(() => undefined);
       void runSessionCompaction(store, session, () => view.entries);

@@ -3073,7 +3073,13 @@ function SessionApp({
       const queued = pendingInputsRef.current;
       const picked = queued.items[Math.min(pendingIndexRef.current, queued.items.length - 1)];
       if (ch === "e" || ch === "E") {
-        if (picked === undefined || picked.mode === "subagent" || picked.mode === "shell") return;
+        if (
+          picked === undefined ||
+          picked.mode === "subagent" ||
+          picked.mode === "shell" ||
+          picked.mode === "compact"
+        )
+          return;
         editingPendingRef.current = picked.id;
         setEditingPending(picked.id);
         updateInput(picked.text, picked.text.length);
@@ -3087,7 +3093,13 @@ function SessionApp({
         return;
       }
       if (ch === "t" || ch === "T") {
-        if (picked === undefined || picked.mode === "subagent" || picked.mode === "shell") return;
+        if (
+          picked === undefined ||
+          picked.mode === "subagent" ||
+          picked.mode === "shell" ||
+          picked.mode === "compact"
+        )
+          return;
         void session
           .updateInput(picked.id, { mode: picked.mode === "steer" ? "queue" : "steer" })
           .catch((e: unknown) => {

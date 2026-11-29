@@ -1069,6 +1069,10 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     const field = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
     fireEvent.change(field, { target: { value: "/compact" } });
     fireEvent.keyDown(field, { key: "Enter" });
+    // 先让 compacting 事件循环落地（计时从那时才开始），再推进时钟
+    await act(async () => {
+      await flushMicrotasks();
+    });
     await act(async () => {
       vi.advanceTimersByTime(3000);
       await flushMicrotasks();
@@ -1090,6 +1094,9 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     fireEvent.change(field, { target: { value: "/compact" } });
     fireEvent.keyDown(field, { key: "Enter" });
     await act(async () => {
+      await flushMicrotasks();
+    });
+    await act(async () => {
       vi.advanceTimersByTime(2000);
       await flushMicrotasks();
     });
@@ -1103,7 +1110,7 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     expect(screen.getByRole("alert").textContent).toContain("没有可行的压缩边界");
   });
 
-  it("提交前即被拒绝（无会话草稿页、会话已有 Turn 运行中）报原因且不产生压缩状态行", async () => {
+  it("无会话草稿页报原因；Turn 运行中不再拒绝（ADR-0123 修订：进入排队，后端排队语义由核心覆盖）", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-26T10:00:00.000Z"));
     const fx = controllableAppHost();
@@ -1113,7 +1120,7 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
       await flushMicrotasks(12);
     });
 
-    // 1. 新会话草稿页直接执行 /compact
+    // 1. 新会话草稿页直接执行 /compact：没有会话可压缩，仍然报原因且不发请求
     const draftField = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
     fireEvent.change(draftField, { target: { value: "/compact" } });
     fireEvent.keyDown(draftField, { key: "Enter" });
@@ -1123,7 +1130,8 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     expect(screen.getByRole("alert").textContent).toContain("请先打开会话");
     expect(fx.calls.filter((c) => c.method === "session.compact").length).toBe(0);
 
-    // 2. 打开 alpha 并推入进行中的 Turn，此时提交 /compact 应报「会话正在运行」
+    // 2. 打开 alpha 并推入进行中的 Turn：/compact 不再在客户端报「会话正在运行」，
+    //    请求照常发出（是否排队由 Core 决定；这里后端直接开始压缩，界面进入计时）
     fireEvent.click(screen.getByRole("button", { name: /^alpha 首句/ }));
     await act(async () => {
       await flushMicrotasks(12);
@@ -1146,9 +1154,13 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     await act(async () => {
       await flushMicrotasks();
     });
-    expect(screen.getByRole("alert").textContent).toContain("会话正在运行");
-    expect(screen.queryByText(/正在压缩上下文/)).toBeNull();
-    expect(fx.calls.filter((c) => c.method === "session.compact").length).toBe(0);
+    expect(screen.queryByText("会话正在运行")).toBeNull();
+    expect(fx.calls.filter((c) => c.method === "session.compact").length).toBe(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await flushMicrotasks();
+    });
+    expect(screen.getByText("正在压缩上下文 · 1 秒")).toBeTruthy();
   });
 
   it("切换到另一会话再返回：运行中保留正确秒数，后台完成后返回显示固定耗时", async () => {
@@ -1169,6 +1181,9 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     const alphaField = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
     fireEvent.change(alphaField, { target: { value: "/compact" } });
     fireEvent.keyDown(alphaField, { key: "Enter" });
+    await act(async () => {
+      await flushMicrotasks();
+    });
     await act(async () => {
       vi.advanceTimersByTime(2000);
       await flushMicrotasks();
@@ -1284,6 +1299,9 @@ describe("桌面端完整链路：成功、停止、失败、重复提交与会�
     const threadField = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
     fireEvent.change(threadField, { target: { value: "/compact" } });
     fireEvent.keyDown(threadField, { key: "Enter" });
+    await act(async () => {
+      await flushMicrotasks();
+    });
     await act(async () => {
       vi.advanceTimersByTime(2000);
       await flushMicrotasks();

@@ -52,9 +52,11 @@ export function PendingInputsPanel({
         ? `后台任务 · ${truncateLine(item.shellName ?? "", Math.max(1, width - 30), "…")} · 等待送达`
         : item.mode === "subagent"
           ? "子代理结果 · 等待送达"
-          : item.mode === "steer"
-            ? "插话"
-            : "排队";
+          : item.mode === "compact"
+            ? "压缩"
+            : item.mode === "steer"
+              ? "插话"
+              : "排队";
     const attachments = item.attachments > 0 ? `  ${item.attachments} 张图` : "";
     const hint = active ? `  ${item.id === editing ? "编辑中" : ""}` : "";
     const prefix = `${active ? "›" : " "} ${i + 1} ${label} `;
@@ -89,8 +91,10 @@ export function PendingInputsPanel({
   if (used < height) {
     rows.push(
       <Text key="keys" dimColor wrap="truncate">
-        {/* 子代理结果只能撤回（ADR-0073 §3） */}
-        {items[selected]?.mode === "subagent" || items[selected]?.mode === "shell"
+        {/* 子代理结果与压缩只能撤回（ADR-0073 §3、ADR-0123 修订） */}
+        {items[selected]?.mode === "subagent" ||
+        items[selected]?.mode === "shell" ||
+        items[selected]?.mode === "compact"
           ? "Alt+X 撤回"
           : "Alt+E 编辑  Alt+X 撤回  Alt+T 切换插话/排队"}
       </Text>,

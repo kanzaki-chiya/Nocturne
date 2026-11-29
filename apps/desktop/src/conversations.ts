@@ -996,22 +996,29 @@ export class Conversations {
     });
   }
 
+  /**
+   * 手动压缩（ADR-0123 修订）：空闲立即执行；Turn 进行中进入待发列表排队，
+   * 本轮 done 后执行——因此这里不检查会话空闲，只拒绝明显的重复提交。
+   * `busy` 不再横跨整个压缩：排队期间会话照常可交互，压缩真正开始
+   * （runtime status compacting）后才由 runSessionCompaction 驱动在跑计时。
+   */
   startCompact(): { sessionId: string; done: Promise<void> } {
     const entry = this.selected;
     if (entry === undefined) throw new Error("请先打开会话");
     if (entry.dead === true) throw new Error("会话所在的后台已退出，请先重启后台");
-    if (this.compaction.isRunning(entry.session.id) || entry.view.status === "compacting") {
+    if (
+      this.compaction.isRunning(entry.session.id) ||
+      entry.view.status === "compacting" ||
+      entry.pendingInputs.items.some((item) => item.mode === "compact")
+    ) {
       throw new Error("已有压缩在进行中");
     }
-    if (conversationStatus(entry) !== "idle") throw new Error("会话正在运行");
     const sessionId = entry.session.id;
-    entry.busy = true;
     const { done } = runSessionCompaction(
       this.compaction,
       entry.session,
       () => entry.view.entries,
       async () => {
-        entry.busy = false;
         this.changed();
         await this.serial(() => this.closeIfIdle(entry));
       },

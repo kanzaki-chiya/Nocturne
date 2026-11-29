@@ -141,6 +141,8 @@ export function PendingInputs({
         const isEditing = editing === item.id;
         const isSubagent = item.mode === "subagent";
         const isShell = item.mode === "shell";
+        // 压缩条目（ADR-0123 修订）：图标 + /compact，只支持取消
+        const isCompact = item.mode === "compact";
         const unwrappedEnsemble = unwrapEnsemblePostText(item.text);
         const isEnsemblePost = unwrappedEnsemble !== item.text;
         const commentLabel =
@@ -195,6 +197,11 @@ export function PendingInputs({
               />
             ) : (
               <span className="pi-text" title={rowText}>
+                {isCompact && (
+                  <span className="input-label" aria-hidden="true">
+                    <Icon name="file_zip" size={ICON_SM} />
+                  </span>
+                )}
                 {item.workMode && (
                   <>
                     <InputLabel data={workModeLabel(item.workMode)} />{" "}
@@ -251,7 +258,7 @@ export function PendingInputs({
                         <IconSendNow />
                       </IconButton>
                     )}
-                  {!isSubagent && !isShell && !isEnsemblePost && (
+                  {!isSubagent && !isShell && !isEnsemblePost && !isCompact && (
                     <IconButton
                       disabled={disabled || busy}
                       title="编辑"

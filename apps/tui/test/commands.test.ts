@@ -76,6 +76,65 @@ it("TUI /agents 为只读列表，保留来源、停用和重名警告", async (
   }
 });
 
+it("TUI /compact：压缩成功静默；排队中被撤回（compaction_interrupted 且未开始）不当错误显示", async () => {
+  // 成功路径：不输出消息
+  const ok = await runSlash(
+    "/compact",
+    fakeSession({
+      compact: async () => undefined,
+      subscribe: () => () => undefined,
+    }),
+  );
+  expect(ok.kind).toBe("none");
+
+  // 排队中被撤回：压缩从未开始（无 runtime.status compacting）→ 静默，不当错误显示
+  const interrupted = await runSlash(
+    "/compact",
+    fakeSession({
+      compact: async () => {
+        throw new RuntimeCommandError("compaction_interrupted", "压缩被中断");
+      },
+      subscribe: () => () => undefined,
+    }),
+  );
+  expect(interrupted.kind).toBe("none");
+
+  // 压缩已开始后被停止：不是撤回噪声，照常显示原因
+  const stopped = await runSlash(
+    "/compact",
+    fakeSession({
+      compact: async () => {
+        throw new RuntimeCommandError("compaction_interrupted", "压缩被中断");
+      },
+      subscribe: (listener) => {
+        listener({
+          type: "runtime.status",
+          seq: 99,
+          time: "2026-11-30T00:00:00.000Z",
+          sessionId: "s1",
+          payload: { status: "compacting" },
+        } as never);
+        return () => undefined;
+      },
+    }),
+  );
+  expect(stopped.kind).toBe("message");
+  if (stopped.kind === "message") expect(stopped.text).toContain("压缩被中断");
+
+  // 其他错误照常显示
+  const failed = await runSlash(
+    "/compact",
+    fakeSession({
+      compact: async () => {
+        throw new RuntimeCommandError("compaction_failed", "没有可压缩的内容");
+      },
+      subscribe: () => () => undefined,
+    }),
+  );
+  expect(failed.kind).toBe("message");
+  if (failed.kind === "message") expect(failed.text).toContain("没有可压缩的内容");
+});
+
 function fakeSession(overrides: Partial<RuntimeSession> = {}): RuntimeSession {
   return {
     id: "s1",

@@ -150,6 +150,23 @@ describe("待发列表", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("这条待发输入已经发出");
   });
 
+  it("压缩条目（ADR-0123 修订）：图标 + /compact 字样，只有取消按钮", async () => {
+    const { container, onCancel } = setup({
+      items: [item({ id: "c1", mode: "compact", text: "/compact" })],
+      paused: false,
+    });
+    const text = container.querySelector(".pi-text");
+    expect(text?.textContent).toBe("/compact");
+    expect(text?.querySelector(".input-label svg")).not.toBeNull();
+    const row = container.querySelector(".pi-row");
+    expect(
+      Array.from(row?.querySelectorAll("button") ?? []).map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["取消"]);
+    expect(screen.queryByText("（仅图片）")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(onCancel).toHaveBeenCalledWith("c1"));
+  });
+
   it("Ensemble 留言板排队消息解包标签且不显示人工草稿的立即发送、编辑、取消按钮", () => {
     setup({
       items: [

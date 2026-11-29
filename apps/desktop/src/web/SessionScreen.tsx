@@ -13,6 +13,7 @@ import {
 import { RpcError, type RpcRuntime } from "@nocturne/rpc/client";
 
 import type { AttachmentImageSource } from "../attachment-images";
+import { isCompactionInterrupted } from "../compaction-feedback";
 import type { ComposerSubmit } from "../Composer";
 import { validateDraftAttachments } from "../draft-attachments";
 import { localTurnEntries, mergePending } from "../outgoing";
@@ -271,14 +272,27 @@ export function SessionScreen({
       onError(errorText(error));
     });
   };
+  /**
+   * 手动压缩（ADR-0123 修订）：空闲立即执行；Turn 进行中进入待发列表排队，
+   * Promise 挂到压缩实际结算。因此不在 await 期间置 busy——排队等待期间
+   * 输入框照常可用；压缩真正开始由 view.status(compacting) 驱动运行显示。
+   * 排队中被撤回（压缩从未开始）静默吞掉：撤回本身就是用户的取消动作，不是错误。
+   */
   const compact = async () => {
-    setBusy(true);
+    const compactionState = { started: false };
+    const offEvent = session.onEvent((event) => {
+      if (event.type === "runtime.status" && event.payload.status === "compacting")
+        compactionState.started = true;
+    });
     try {
       await session.compact();
+    } catch (reason: unknown) {
+      if (!compactionState.started && isCompactionInterrupted(reason)) return;
+      throw reason;
     } finally {
-      setBusy(false);
+      offEvent();
+      onChanged();
     }
-    onChanged();
   };
   const slash = async (line: string): Promise<string | boolean> => {
     void session.recordInputHistory(line).catch(() => undefined);
@@ -316,7 +330,17 @@ export function SessionScreen({
       return true;
     }
     if (line.trim().toLowerCase().startsWith("/compact")) {
-      await compact();
+      // /compact 的 Promise 挂到压缩实际结算（排队等待可能持续整个慢速轮）：
+      // 不能 await——composer 会因此卡住输入框不清空。立即返回，输入框照常可用；
+      // 结算时的重绘与失败错误（含 compaction_in_progress 去重）经回调兜底。
+      void compact().then(
+        () => {
+          onChanged();
+        },
+        (error: unknown) => {
+          onError(errorText(error));
+        },
+      );
       return true;
     }
     return mcpText(await session.mcpServers());

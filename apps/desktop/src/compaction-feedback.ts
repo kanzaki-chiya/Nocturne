@@ -232,30 +232,53 @@ export class CompactionFeedbackStore {
   }
 }
 
+/**
+ * 发起一次手动压缩并驱动在跑/完成/失败/停止反馈（ADR-0123）。
+ *
+ * ADR-0123 修订：Turn 进行中压缩进入待发列表排队，计时不能从提交时起算——
+ * 真正的开始是 `runtime.status` 变 compacting 的那一刻，这里用 `onEvent`
+ * 等到那一刻才 `begin`。调用方无需关心压缩是立即执行还是排队执行。
+ *
+ * 拒绝的结算（core 保证同一会话同时至多一次压缩，开始事件必先于完成应答到达）：
+ * - 压缩真的开始过 → 就地变更为成功/失败/停止行；
+ * - 从未开始（排队中被撤回，或罕见的会话关闭）→ 静默丢弃：撤回本身就是
+ *   用户的取消动作，失败行无从对应。
+ */
 export function runSessionCompaction(
   store: CompactionFeedbackStore,
-  session: Pick<RpcSession, "id" | "compact">,
+  session: Pick<RpcSession, "id" | "compact" | "onEvent">,
   getEntries: () => readonly ViewEntry[],
   onSettled?: () => void | Promise<void>,
-): { runId: number; done: Promise<void> } {
-  const { id: runId } = store.begin(session.id, getEntries());
+): { done: Promise<void> } {
+  let runId: number | undefined;
+  let offEvent = (): void => undefined;
+  const begin = (): void => {
+    if (runId !== undefined) return;
+    runId = store.begin(session.id, getEntries()).id;
+  };
   const done = (async () => {
     try {
+      offEvent = session.onEvent((event) => {
+        if (event.type === "runtime.status" && event.payload.status === "compacting") begin();
+      });
       await session.compact();
-      store.succeed(session.id, runId, getEntries());
+      if (runId !== undefined) store.succeed(session.id, runId, getEntries());
     } catch (error) {
-      const count = getEntries().length;
-      if (isCompactionInterrupted(error)) {
-        store.stop(session.id, runId, count);
-      } else {
-        const message = error instanceof Error ? error.message : String(error);
-        store.fail(session.id, runId, message, count);
+      if (runId !== undefined) {
+        const count = getEntries().length;
+        if (isCompactionInterrupted(error)) {
+          store.stop(session.id, runId, count);
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          store.fail(session.id, runId, message, count);
+        }
       }
     } finally {
+      offEvent();
       await onSettled?.();
     }
   })();
-  return { runId, done };
+  return { done };
 }
 
 export const CompactionFeedbackContext = createContext<CompactionFeedbackStore | null>(null);
