@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./compact.js";
+export { createHistoryAccess } from "./history-recall.js";
 export {
   attachmentsToLoad,
   attachmentDescriptions,

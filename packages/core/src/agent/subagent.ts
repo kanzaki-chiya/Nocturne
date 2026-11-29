@@ -30,7 +30,11 @@ import type {
   RuntimeEvent,
   Usage,
 } from "../protocol/index.js";
-import type { InstructionSet, EnvironmentInfo } from "../context/index.js";
+import {
+  createHistoryAccess,
+  type InstructionSet,
+  type EnvironmentInfo,
+} from "../context/index.js";
 import { clampReasoningEffort, type ResolvedModel } from "../provider/index.js";
 import {
   newSessionId,
@@ -1027,6 +1031,7 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
           ...(deps.shellEnvStrip !== undefined ? { shellEnvStrip: deps.shellEnvStrip } : {}),
           ...(deps.shell !== undefined ? { shell: deps.shell } : {}),
           notes: () => child?.state().notes ?? [],
+          history: createHistoryAccess(child),
         };
         const executor = createToolExecutor(registry);
 

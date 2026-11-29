@@ -48,6 +48,7 @@ import {
 import {
   buildContext,
   attachmentsToLoad,
+  createHistoryAccess,
   runSummaryWithFallback,
   type BuiltContext,
   type EnvironmentInfo,
@@ -3342,6 +3343,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       schedule: scheduleAccess,
       // ADR-0095：读取当前会话持久化笔记
       notes: () => session.state().notes,
+      history: createHistoryAccess(session),
       // ADR-0109：读取当前会话有效历史页面列表
       pages: () => session.state().pages,
     };

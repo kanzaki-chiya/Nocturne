@@ -28,6 +28,7 @@ export function createExecutionScope(
     askUser: env.askUser,
     schedule: env.schedule,
     notes: env.notes,
+    history: env.history,
     pages: env.pages,
     projectPages: env.projectPages,
     pauseTimeouts: env.pauseTimeouts,

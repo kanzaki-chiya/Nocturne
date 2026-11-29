@@ -14,6 +14,7 @@ import type {
   ToolCompletedArtifact,
   ToolCompletedUi,
 } from "../protocol/index.js";
+import type { HistoryAccess } from "../protocol/history-recall.js";
 /**
  * 工具契约（docs/protocols/tool-api.md）。
  * 内置工具与将来的 MCP / 插件工具走同一接口与同一执行管线（tools.md 第 1 节）。
@@ -292,6 +293,7 @@ export interface ToolContext extends ToolScope {
   schedule?: ScheduleAccess;
   /** 读取当前会话持久化笔记（ADR-0095）；子会话独立 */
   notes?: (() => readonly NoteItem[]) | undefined;
+  history?: HistoryAccess | undefined;
   /** 读取当前会话有效历史中的页面列表（ADR-0109） */
   pages?: (() => readonly SessionPage[]) | undefined;
   /** 访问当前项目的面板页面库（ADR-0114 §5）；仅主会话注入 */
@@ -719,6 +721,7 @@ export interface ExecutionScope extends ToolScope {
   schedule?: ScheduleAccess | undefined;
   /** 读取当前会话持久化笔记（ADR-0095） */
   notes?: (() => readonly NoteItem[]) | undefined;
+  history?: HistoryAccess | undefined;
   /** 读取当前会话有效历史中的页面列表（ADR-0109） */
   pages?: (() => readonly SessionPage[]) | undefined;
   /** 访问当前项目的面板页面库（ADR-0114 §5）；仅主会话注入 */
@@ -778,6 +781,7 @@ export interface ExecutionEnvironment {
   schedule?: ScheduleAccess | undefined;
   /** 读取当前会话持久化笔记（ADR-0095） */
   notes?: (() => readonly NoteItem[]) | undefined;
+  history?: HistoryAccess | undefined;
   /** 读取当前会话有效历史中的页面列表（ADR-0109） */
   pages?: (() => readonly SessionPage[]) | undefined;
   /** 访问当前项目的面板页面库（ADR-0114 §5）；仅主会话注入 */

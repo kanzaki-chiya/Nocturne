@@ -1,13 +1,12 @@
 import path from "node:path";
 
 import type { Platform } from "../platform/index.js";
-import { decodeDurableEvent, unwrapEnsemblePostText, userEntryText } from "../protocol/index.js";
+import { decodeDurableEvent } from "../protocol/index.js";
+import { historySearchSnippet, historySearchText } from "../protocol/history-search-text.js";
 import { effectiveEvents } from "../protocol/rewind.js";
-import type { ContentBlock } from "../protocol/types.js";
 import type { DurableEvent } from "../protocol/events.js";
 import type {
   SessionSearchOptions,
-  SessionSearchRange,
   SessionSearchResult,
   SessionStore,
   SessionSummary,
@@ -15,8 +14,6 @@ import type {
 
 const RESULT_LIMIT = 200;
 const FILE_CONCURRENCY = 4;
-const SNIPPET_BEFORE = 14;
-const SNIPPET_AFTER = 160;
 
 function abortError(): Error {
   const error = new Error("会话搜索已取消");
@@ -30,53 +27,6 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
-}
-
-function matchRanges(text: string, lowerQuery: string): SessionSearchRange[] {
-  const lower = text.toLowerCase();
-  const ranges: SessionSearchRange[] = [];
-  let offset = 0;
-  while (offset <= lower.length - lowerQuery.length) {
-    const start = lower.indexOf(lowerQuery, offset);
-    if (start < 0) break;
-    ranges.push({ start, end: start + lowerQuery.length });
-    offset = start + lowerQuery.length;
-  }
-  return ranges;
-}
-
-function snippet(text: string, query: string): { text: string; ranges: SessionSearchRange[] } {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  const lowerQuery = query.toLowerCase();
-  const first = normalized.toLowerCase().indexOf(lowerQuery);
-  const start = Math.max(0, first - SNIPPET_BEFORE);
-  const end = Math.min(normalized.length, first + query.length + SNIPPET_AFTER);
-  const prefix = start > 0 ? "…" : "";
-  const suffix = end < normalized.length ? "…" : "";
-  const body = normalized.slice(start, end);
-  const ranges = matchRanges(body, lowerQuery).map((range) => ({
-    start: range.start + prefix.length,
-    end: range.end + prefix.length,
-  }));
-  return { text: `${prefix}${body}${suffix}`, ranges };
-}
-
-function textBlocks(content: ContentBlock[]): string {
-  return content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("");
-}
-
-function eventText(event: DurableEvent): string | undefined {
-  if (event.type === "message.user") {
-    if (event.payload.ensembleQuietReminder === true) return undefined;
-    const text = userEntryText(event.payload);
-    return event.payload.ensemble === undefined ? text : unwrapEnsemblePostText(text);
-  }
-  if (event.type === "message.assistant") return textBlocks(event.payload.content);
-  if (event.type === "tool.completed") return event.payload.modelContent;
-  return undefined;
 }
 
 async function searchFile(
@@ -104,7 +54,7 @@ async function searchFile(
         continue;
       }
       if (hit === undefined) {
-        if (eventText(event)?.toLowerCase().includes(lowerQuery) === true) hit = event;
+        if (historySearchText(event)?.toLowerCase().includes(lowerQuery) === true) hit = event;
       } else if (effectiveEvents([hit, event]).at(0) !== hit) {
         hit = undefined;
       }
@@ -114,9 +64,9 @@ async function searchFile(
     // 单个日志无法读取时仍保留可确定的标题命中，不让它拖垮整次搜索。
     return titleMatches ? { sessionId: summary.id, mtimeMs: summary.mtimeMs } : undefined;
   }
-  const text = hit === undefined ? undefined : eventText(hit);
+  const text = hit === undefined ? undefined : historySearchText(hit);
   if (hit !== undefined && text !== undefined) {
-    const excerpt = snippet(text, query);
+    const excerpt = historySearchSnippet(text, query);
     return {
       sessionId: summary.id,
       mtimeMs: summary.mtimeMs,

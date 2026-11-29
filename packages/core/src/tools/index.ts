@@ -105,6 +105,7 @@ import { applyPatchTool } from "./builtin/apply-patch.js";
 import { shellTool } from "./builtin/shell.js";
 import { todoWriteTool } from "./builtin/todo-write.js";
 import { noteWriteTool } from "./builtin/note-write.js";
+import { historyReadTool, historySearchTool } from "./builtin/history.js";
 import { renderHtmlTool } from "./builtin/render-html.js";
 import { askUserTool } from "./builtin/ask-user.js";
 import { scheduleTool } from "./builtin/schedule.js";
@@ -124,6 +125,8 @@ export function builtinTools(): ToolDefinition[] {
     shellTool,
     todoWriteTool,
     noteWriteTool,
+    historyReadTool,
+    historySearchTool,
     renderHtmlTool,
     askUserTool,
     scheduleTool,

@@ -712,6 +712,7 @@ export function createToolExecutor(
           : {}),
         ...(scope.schedule !== undefined ? { schedule: scope.schedule } : {}),
         ...(scope.notes !== undefined ? { notes: scope.notes } : {}),
+        ...(scope.history !== undefined ? { history: scope.history } : {}),
         ...(scope.pages !== undefined ? { pages: scope.pages } : {}),
         ...(scope.projectPages !== undefined ? { projectPages: scope.projectPages } : {}),
         pauseTimeouts,

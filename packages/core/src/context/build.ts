@@ -964,6 +964,7 @@ function historyToMessages(
   loopNotes?: ReadonlyMap<number, string>,
   /** ADR-0028：tool.completed 的 seq → 附在该工具结果末尾的清单提醒（排在循环说明之后） */
   todoNotes?: ReadonlyMap<number, string>,
+  transcript?: { seqs: Map<ModelMessage, number>; uncompressed?: true },
 ): HistoryProjection {
   const messages: ModelMessage[] = [];
   const byChars = emptyBreakdown();
@@ -975,7 +976,9 @@ function historyToMessages(
     ...(images ?? { mode: "estimate", supported: false }),
     descriptions: attachmentDescriptions(history, events),
   };
-  const { summaryThrough, pruneThrough } = compactionCutoffs(history);
+  const { summaryThrough, pruneThrough } = transcript?.uncompressed
+    ? { summaryThrough: 0, pruneThrough: 0 }
+    : compactionCutoffs(history);
   const prunedCalls = new Set(
     history.flatMap((entry) =>
       entry.kind === "tool" &&
@@ -986,12 +989,14 @@ function historyToMessages(
         : [],
     ),
   );
-  const latestSummary = history.find(
-    (entry) =>
-      entry.kind === "compaction" &&
-      entry.compactKind === "summary" &&
-      entry.throughSeq === summaryThrough,
-  );
+  const latestSummary = transcript?.uncompressed
+    ? undefined
+    : history.find(
+        (entry) =>
+          entry.kind === "compaction" &&
+          entry.compactKind === "summary" &&
+          entry.throughSeq === summaryThrough,
+      );
   if (latestSummary?.kind === "compaction" && latestSummary.summary !== undefined) {
     const paths = new Set<string>();
     for (const event of [...(events ?? [])].reverse()) {
@@ -1006,6 +1011,7 @@ function historyToMessages(
       (paths.size > 0 ? `\n\n本会话最近读过或改过的文件：\n${[...paths].join("\n")}` : "");
     byChars.summary += text.length;
     summaryMessage = { role: "user", content: [{ type: "text", text }] };
+    transcript?.seqs.set(summaryMessage, latestSummary.seq);
     messages.push(summaryMessage);
   }
   // 协议邻接约束（OpenAI/Anthropic）：assistant 携带的 toolCalls 必须由对应
@@ -1015,7 +1021,8 @@ function historyToMessages(
   const unsettled = new Set<string>();
   const deferred: ModelMessage[] = [];
   let subdirInstructions: InstructionsLoadedPayload | undefined;
-  const inject = (m: ModelMessage): void => {
+  const inject = (m: ModelMessage, seq: number): void => {
+    transcript?.seqs.set(m, seq);
     if (unsettled.size === 0) messages.push(m);
     else deferred.push(m);
   };
@@ -1054,6 +1061,7 @@ function historyToMessages(
         };
         if (atts.imageGroups.length > 0) imgOpts.imageGroups?.set(msg, atts.imageGroups);
         if (atts.virtualGroups.length > 0) imgOpts.virtualGroups?.set(msg, atts.virtualGroups);
+        transcript?.seqs.set(msg, entry.seq);
         messages.push(msg);
         break;
       }
@@ -1100,7 +1108,9 @@ function historyToMessages(
         // 已在 toolCalls 序列化里，归 tool，不另计。
         byChars.assistant += blockChars(content) + contentOpaqueChars(content);
         byChars.tool += JSON.stringify(toolCalls).length;
-        messages.push({ role: "assistant", content, toolCalls });
+        const msg: ModelMessage = { role: "assistant", content, toolCalls };
+        transcript?.seqs.set(msg, entry.seq);
+        messages.push(msg);
         for (const c of entry.toolCalls) unsettled.add(c.callId);
         break;
       }
@@ -1130,6 +1140,7 @@ function historyToMessages(
         };
         if (atts.imageGroups.length > 0) imgOpts.imageGroups?.set(msg, atts.imageGroups);
         if (atts.virtualGroups.length > 0) imgOpts.virtualGroups?.set(msg, atts.virtualGroups);
+        transcript?.seqs.set(msg, entry.seq);
         messages.push(msg);
         if (!pruned) {
           visibleTools.push({
@@ -1147,15 +1158,28 @@ function historyToMessages(
       }
       case "compaction": {
         // prune 事件不产生消息，只改变其上界之前工具结果的呈现
+        if (
+          transcript?.uncompressed &&
+          entry.compactKind === "summary" &&
+          entry.summary !== undefined
+        ) {
+          inject(
+            { role: "user", content: [{ type: "text", text: `[会话历史摘要]\n${entry.summary}` }] },
+            entry.seq,
+          );
+        }
         break;
       }
       case "note": {
         // ADR-0022：shell 切换说明在该事件位置注入（user 角色，与摘要注入同式）
         byChars.user += entry.text.length;
-        inject({
-          role: "user",
-          content: [{ type: "text", text: entry.text }],
-        });
+        inject(
+          {
+            role: "user",
+            content: [{ type: "text", text: entry.text }],
+          },
+          entry.seq,
+        );
         break;
       }
     }
@@ -1180,26 +1204,40 @@ export function renderTranscript(
   history: readonly HistoryEntry[],
   provider: string,
   protocol?: ModelProtocol,
+  uncompressed?: true,
 ): string {
   // 摘要转录不带图片：附件渲染为 `[image: <label ?? file>]` 文本标记（ADR-0023）
-  const { messages, deferred } = historyToMessages(history, provider, protocol, {
-    mode: "transcript",
-    supported: false,
-  });
+  const seqs = new Map<ModelMessage, number>();
+  const { messages, deferred } = historyToMessages(
+    history,
+    provider,
+    protocol,
+    { mode: "transcript", supported: false },
+    undefined,
+    undefined,
+    undefined,
+    { seqs, ...(uncompressed ? { uncompressed } : {}) },
+  );
   messages.push(...deferred);
   const lines: string[] = [];
-  const blocksText = (blocks: readonly ContentBlock[]) => blocks.map((b) => b.text).join("\n");
+  const blocksText = (blocks: readonly ContentBlock[]) =>
+    blocks
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
   for (const m of messages) {
+    const prefix = `[seq ${seqs.get(m)}] `;
     if (m.role === "user") {
-      lines.push(`[user]\n${blocksText(m.content)}`);
+      lines.push(`${prefix}[user]\n${blocksText(m.content)}`);
     } else if (m.role === "assistant") {
       const parts = [blocksText(m.content)];
       for (const c of m.toolCalls) {
         parts.push(`调用工具 ${c.name}(${JSON.stringify(c.input ?? {})})`);
       }
-      lines.push(`[assistant]\n${parts.filter((p) => p.length > 0).join("\n")}`);
+      if (parts.some((p) => p.length > 0))
+        lines.push(`${prefix}[assistant]\n${parts.filter((p) => p.length > 0).join("\n")}`);
     } else {
-      lines.push(`[tool ${m.name}${m.isError ? " error" : ""}] ${m.content}`);
+      lines.push(`${prefix}[tool ${m.name}${m.isError ? " error" : ""}] ${m.content}`);
     }
   }
   return lines.join("\n\n");
