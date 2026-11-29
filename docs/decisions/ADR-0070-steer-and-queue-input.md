@@ -79,3 +79,9 @@ Turn 以 `aborted`、`error`、`truncated`、`refused`、`max_steps` 结束时�
 ## 修订 2026-11-04
 
 - 开始新一轮 Turn 时，如果待发列表中没有暂停条目，清除上一轮非 `done` 结束时 `pauseAll()` 留下的内部暂停标记，避免列表为空时普通提交不触发 `resume()` 导致新一轮里收束的后台子代理结果被误标为暂停；列表中有暂停条目时行为不变。
+
+## 修订 2026-11-30：待发条目也可以是压缩
+
+- 待发列表除用户输入外还可以承载**排队压缩条目**（`mode: "compact"`，见 [ADR-0123 修订](ADR-0123-desktop-manual-compaction-feedback.md)）：`/compact` 在 Turn 进行中不再以 `session_busy` 拒绝，而是作为压缩条目入队，在本轮 `done` 之后按与其他待发条目相同的顺序执行。
+- 压缩条目**不是输入**：没有内容、不写 `message.user`、被消费时不开启新 Turn，而是就地执行压缩；压缩完成后再按顺序消费后续条目（压缩成功且后面还有未暂停条目时不留 `idle` 间隙）。
+- 压缩条目只能取消，不能编辑或切换插话/排队（`invalid_command`）；`pauseAll()` 不把它转换模式，暂停语义与其他条目一致。压缩执行失败或被停止同样按 §4 暂停列表并截断接续。压缩进行中或待发已有压缩条目时重复 `/compact` 以 `compaction_in_progress` 拒绝。

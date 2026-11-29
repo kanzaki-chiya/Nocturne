@@ -89,7 +89,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `respondPermission` / `respondQuestion` | `{ requestId, reply }` → `null` |
 | `respondSubagentPermission` | `{ childSessionId, requestId, reply }` → `null`；仅路由当前父会话活动转发池中的子代理确认请求（支持嵌套后代冒泡，不打开 child 交互句柄；不匹配、已结束或跨会话树报 `unknown_request`，选项/回复校验失败报 `invalid_reply` 且不清除 pending，见 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)） |
 | `setModel` / `setPermissionPreset` / `setReasoningEffort` / `setShell` | `{ model }` / `{ name }` / `{ level }` / `{ kind }` → `null` |
-| `compact` | → `null` |
+| `compact` | → `null`；空闲立即执行，Turn 进行中进入待发列表排队（ADR-0123 修订），请求挂到压缩实际结算：完成返回，失败/被停止/排队中被撤回按相应错误拒绝 |
 | `rewindTargets` / `rewind` | → `RewindTarget[]`；`rewind { targetSeq, mode }` → 文件回退汇总 |
 | `turnChanges` | → `TurnChanges[]`；只读，忙时也可调用，轮划分与不可用原因见 [sessions.md](../architecture/sessions.md#每轮文件改动)。`TurnChangeFile.restorable` 表示撤销时该文件能否被还原或删除（与 rewind 的 `action !== "untracked"` 同口径） |
 | `turnChangeDiff` | `{ seq, path }` → `TurnChangeDiff`（`{ diff, approximate? }`）；seq 为正整数、path 非空字符串，形状错误 invalid_params；无可用历史差异 invalid_command |
