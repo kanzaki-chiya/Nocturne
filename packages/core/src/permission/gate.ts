@@ -201,6 +201,10 @@ export function createPolicyGate(
   }
 
   function confirmationOptions(subjects: PermissionSubject[]): PermissionOption[] {
+    // 提权会话操作的一次性约束优先于混合主体（包括 unresolved app）的选项。
+    if (subjects.some((s) => s.kind === "session" && s.elevated === true)) {
+      return ["allow_once", "deny", "deny_stop"];
+    }
     if (subjects.some((subject) => subject.appUnresolved)) return ["allow_session", "deny"];
     if (subjects.length > 0 && subjects.every((subject) => subject.kind === "app")) {
       return ["allow_session", "allow_always", "deny"];
@@ -216,7 +220,7 @@ export function createPolicyGate(
     if (once) return ["allow_once", "deny", "deny_stop"];
     // ADR-0064：Grant 只按 target（动作:任务名）精确匹配、不看指令内容；定时任务会留下
     // 以后无人值守执行的东西，所以不提供落盘的项目级授权，只给本次与本会话
-    if (subjects.some((s) => s.kind === "schedule")) {
+    if (subjects.some((s) => s.kind === "schedule" || s.kind === "session")) {
       return ASK_OPTIONS.filter((option) => option !== "allow_project");
     }
     return ASK_OPTIONS;
@@ -426,7 +430,11 @@ export function createPolicyGate(
       );
       if (
         out?.action === "deny" ||
-        (out?.action === "allow" && !evaluation.subjects.some((subject) => subject.kind === "app"))
+        (out?.action === "allow" &&
+          !evaluation.subjects.some(
+            (subject) =>
+              subject.kind === "app" || (subject.kind === "session" && subject.elevated === true),
+          ))
       ) {
         const hookDecision: PermissionDecision = {
           action: out.action,
@@ -787,6 +795,9 @@ export function createPolicyGate(
           {
             kind: request.kind,
             target: request.target,
+            elevated: request.elevated,
+            ownDispatch: request.ownDispatch,
+            replyClass: request.replyClass,
             resolved: request.target,
             shell: request.shell,
             shellRisk: request.shellRisk,

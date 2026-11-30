@@ -17,36 +17,40 @@
 
 ## 2. 概念
 
-| 概念 | 是什么 | 谁产生 | 记录位置 |
-|---|---|---|---|
-| `SubjectRequest` | 工具声明的、未解析的主体：`{ kind, target, detail? }` | 工具的 `permissionSubjects(input)`（纯函数） | — |
-| `PermissionSubject` | 解析后的主体：增加 `resolved`（真实路径）与 `where` | Tool Executor 解析 + 权限层计算 `where` | `tool.started`、`permission.requested` |
-| `PermissionRule` | 一条规则：`{ kind?, pattern, action, where?, label? }`；`kind` 缺省或 `*` 匹配全部类别；`label` 是给人看的短说明，命中时进入解释文本 | 预设、用户配置、项目配置、命令行参数 | 配置文件 |
-| `Grant` | 用户在确认时授予的授权："本会话内允许"、"在此项目中始终允许"或项目级 shell 命令模式规则，形状 `{ kind, target, createdAt, match? }`（5.4） | 客户端回复 | 会话内存 / 用户数据目录 |
-| `PermissionDecision` | 求值结果：`{ action, matchedRule?, source, reason }` | `PermissionPolicy.evaluate` | `tool.started.permission`、`permission.resolved` |
-| `PermissionRequest` | `ask` 时发给客户端的待确认请求，有 `requestId` | `PermissionGate` | `permission.requested` |
-| `PermissionReply` | 客户端的回答：允许 / 拒绝、是否授予 Grant、可选反馈 | 客户端 | `permission.resolved` |
+| 概念                 | 是什么                                                                                                                                     | 谁产生                                               | 记录位置                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | ------------------------------------------------- |
+| `SubjectRequest`     | 工具声明的、未解析的主体：`{ kind, target, detail? }`                                                                                      | 工具的 `permissionSubjects(input)`（纯函数）         | —                                                 |
+| `PermissionSubject`  | 解析后的主体：增加 `resolved`（真实路径）与 `where`                                                                                        | Tool Executor 解析 + 权限层计算 `where`              | `tool.started`、`permission.requested`            |
+| `session` 主体事实   | `elevated?`（目标权限更高）、`ownDispatch?`（由本会话发起）、`replyClass?`（`deny` / `allow` / `persistent`）                              | Runtime 注入的只读会话能力计算，工具透传，权限层判定 | 随主体进入 `tool.started`、`permission.requested` |
+| `PermissionRule`     | 一条规则：`{ kind?, pattern, action, where?, label? }`；`kind` 缺省或 `*` 匹配全部类别；`label` 是给人看的短说明，命中时进入解释文本       | 预设、用户配置、项目配置、命令行参数                 | 配置文件                                          |
+| `Grant`              | 用户在确认时授予的授权："本会话内允许"、"在此项目中始终允许"或项目级 shell 命令模式规则，形状 `{ kind, target, createdAt, match? }`（5.4） | 客户端回复                                           | 会话内存 / 用户数据目录                           |
+| `PermissionDecision` | 求值结果：`{ action, matchedRule?, source, reason }`                                                                                       | `PermissionPolicy.evaluate`                          | `tool.started.permission`、`permission.resolved`  |
+| `PermissionRequest`  | `ask` 时发给客户端的待确认请求，有 `requestId`                                                                                             | `PermissionGate`                                     | `permission.requested`                            |
+| `PermissionReply`    | 客户端的回答：允许 / 拒绝、是否授予 Grant、可选反馈                                                                                        | 客户端                                               | `permission.resolved`                             |
 
 规则是静态配置；Grant 是用户对具体请求的回答，**只能把 `ask` 变成 `allow`，永远不能改变 `deny`**；决定是一次求值的解释；请求是需要等待与取消的运行时对象。把它们分开，才能分别定义排序与信任。
 
 ## 3. 权限类别
 
-| `kind` | `target` | 由哪些工具产生 |
-|---|---|---|
-| `read` | 路径 | read、grep、glob（以搜索根目录为主体，枚举结果另行过滤，见 4.4） |
-| `edit` | 路径 | write、edit |
-| `shell` | 完整命令字符串 | shell |
-| `network` | 小写 hostname；非协议默认端口带 `:端口`，不含协议与路径 | `web_fetch` |
-| `mcp` | `<server>/<tool>`（服务器与工具的**原始名**，不做规范化） | MCP 工具（Phase 5，见 [mcp.md](mcp.md)） |
-| `subagent` | 工具集预设名（`general`/`explore`）、`"custom"`（显式白名单）或 `external:<name>`（外部 agent） | `task` 工具，见 [subagent.md](subagent.md)；`subagent * → deny` 关闭全部委派 |
-| `page` | `<sessionId>/<page>` | `render_html` 页面调用模型。来源为 `PermissionCaller` 的 `{ kind: "page", page }` |
-| `schedule` | `动作:任务名`。`create` 用任务名（如 `create:relay 错误日志巡检`）；`update` / `pause` / `delete` 用任务 id（权限主体是纯函数，那时入参里只有 id） | `schedule` 工具的写入动作；`list` 无主体。见 [tools.md](tools.md) 第 6 节 |
+| `kind`     | `target`                                                                                                                                           | 由哪些工具产生                                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `read`     | 路径                                                                                                                                               | read、grep、glob（以搜索根目录为主体，枚举结果另行过滤，见 4.4）                                                             |
+| `edit`     | 路径                                                                                                                                               | write、edit                                                                                                                  |
+| `shell`    | 完整命令字符串                                                                                                                                     | shell                                                                                                                        |
+| `network`  | 小写 hostname；非协议默认端口带 `:端口`，不含协议与路径                                                                                            | `web_fetch`                                                                                                                  |
+| `mcp`      | `<server>/<tool>`（服务器与工具的**原始名**，不做规范化）                                                                                          | MCP 工具（Phase 5，见 [mcp.md](mcp.md)）                                                                                     |
+| `subagent` | 工具集预设名（`general`/`explore`）、`"custom"`（显式白名单）或 `external:<name>`（外部 agent）                                                    | `task` 工具，见 [subagent.md](subagent.md)；`subagent * → deny` 关闭全部委派                                                 |
+| `page`     | `<sessionId>/<page>`                                                                                                                               | `render_html` 页面调用模型。来源为 `PermissionCaller` 的 `{ kind: "page", page }`                                            |
+| `schedule` | `动作:任务名`。`create` 用任务名（如 `create:relay 错误日志巡检`）；`update` / `pause` / `delete` 用任务 id（权限主体是纯函数，那时入参里只有 id） | `schedule` 工具的写入动作；`list` 无主体。见 [tools.md](tools.md) 第 6 节                                                    |
+| `session`  | `read:<sessionId>`、`start:<cwd>`、`send:<sessionId>`、`interrupt:<sessionId>`、`answer:<sessionId>`、`approve:<sessionId>`                        | 内置会话工具；`session_list`、`model_list` 无主体。见 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md) 第 4、5 节 |
 
 shell 主体另携带可选的 `shell` 字段（执行该命令的 shell 种类，ADR-0022）：`pwsh` / `powershell` / `bash` / `cmd` / `sh`，以及 `shellRisk` 字段——生效 `ShellDescriptor` 上的高风险命令元数据、`shellRiskByDialect` 字段——各方言的高风险表（检查嵌套 shell 调用的命令体用，见第 6 节第 6 项）（第 6 节的按种类表以纯数据形式集中在 platform 层，随主体透传进来；权限层执行匹配判定，platform 不含权限逻辑）。`shell` 只影响方言化判定（5.3 的组合命令拆段），`shellRisk` 只影响第 6 节的高风险匹配，两者都不参与规则 `pattern` 匹配——用户规则始终按命令原文匹配；缺省或未知一律按 POSIX 保守处理。
 
 `SubjectRequest` 与 `PermissionSubject` 可带 `detail?: string`，是只供人阅读的补充说明：执行器保留它，写入 `tool.started` 与 `permission.requested`，但规则匹配、Grant 键与 Hook 判定都不读取它。`PermissionRequest` Hook 的 subjects 会移除 detail；其他工具 Hook 不接收主体。`web_fetch` 的 detail 为完整 URL，授权目标仍是主机，因此「本会话允许」覆盖同主机后续页面；非默认端口有独立授权目标。network 可用 `docs.python.org`、`*.github.com` 等规则匹配。`schedule` 的 detail 是多行纯文本（名称、计划、工作区、模型 · 档位 · 权限、指令全文），确认界面保留换行；长指令可以折叠，但要能展开看全。不新增结构化字段。
 
 localhost 与内网地址同样经过权限求值，不做特殊限制；**guarded 下模型可以访问本机与内网服务**。重定向仅自动访问相同授权主机，跨主机需要重新调用与求值（[tools.md](tools.md) 第 6 节）。
+
+`session` 的 `detail` 同样是多行纯文本，展示目标标题、工作区、权限预设；`start`、`send` 包含消息全文，长消息可折叠并展开。它不参与授权键或代答归属判定；`elevated`、`ownDispatch`、`replyClass` 是独立的结构化事实，经过主体解析、事件解码及权限求值时保留，不能从展示文字推断。
 
 用户的 `@文件` 引用由 Core 在提交时读取，是用户自己的操作，不经过权限层或工具 Hooks，工作区外路径也可引用；读取规则见 [tools.md](tools.md#用户文件引用)。
 
@@ -103,7 +107,7 @@ PermissionPolicy.evaluate()             → 计算 where，匹配规则   纯函
 
 - **路径类**（`read` / `edit`）：glob——`*` 不跨目录分隔符，`**` 跨任意层级，`?` 匹配单个字符。模式先规范化（`/`，大小写规则同平台）；相对模式拼接到 `workspaceRoot` 之下再匹配。同一个规范化模式同时与 `target`（词法路径）和 `resolved`（真实路径）比较，任一命中即算命中（4.2）。
 - **shell**：对完整命令字符串做通配符匹配——`*` 匹配任意字符序列（含换行，无路径段概念；多行命令整条先命中再按 5.3 逐段求值），`?` 匹配单字符；大小写敏感，不做词法变形。
-- **network / mcp / subagent**：与 shell 相同的字符串通配符匹配。
+- **network / mcp / subagent / schedule / session**：与 shell 相同的字符串通配符匹配。
 
 "命令行参数"层为逐条规则预留（Phase 3 的命令行只提供预设名与 `--yes` 提升，不逐条写规则）。
 
@@ -123,6 +127,8 @@ PermissionPolicy.evaluate()             → 计算 where，匹配规则   纯函
 - 主体命中 `<NOCTURNE_HOME>/credentials.json`（含用户显式选择的明文账号记录）或任一生效 `external-file` 鉴权路径的词法路径或真实路径时，`read`/`edit` 直接 `deny`（`source: "rule"`）。任何规则、Grant、`--yes`、预设与 Hook 都不能放开它。
 - 命中凭据后端命令，或凭据文件名所在路径片段指向真实凭据或位置无法静态确定的 shell 命令至少 `ask`，且不交给模型审查器自动批准（细则见[第 6 节第 5 条](#6-预设)）。
 - `oauth-host.json` 与 `locks/oauth-*.lock` 不是机密，不纳入硬拒绝。
+
+`session` 代答的硬限制同样先于规则与授权检查，见第 5.9 节；任何规则、Grant、`--yes` 或 Hook 均不能放开。`elevated` 在 `read-only` 下硬拒绝；其他预设保留规则的 `deny`，否则至少 `ask` 且只由用户确认，跳过既有 Grant 和 `--yes`，Hook 的 `allow` 也不能代批提权。普通 `session` 主体忽略项目 Grant。
 
 目标核对沿用上述凭据分类及第 6 节的授权数据路径。命中任一主体的调用仅提供工具名和状态，详见 [ADR-0119 §3](../decisions/ADR-0119-goal-check.md#3-核对输入由-runtime-组装)。
 
@@ -172,7 +178,7 @@ Hook 的先后关系（Phase 5，完整语义见 5.5 与 hooks.md）：
 - `allow`：放行，`permission.resolved.source` 与 `tool.started.permission.source` 为 `reviewer`。
 - `unsure`（交给你确认）：交互模式询问用户；非交互模式拒绝。内置审查器不再产生 `block`；gate 对自定义审查器返回的 `block` 仍按拒绝处理，旧会话的 `block` 记录照常重放。
 
-**只由用户确认**集合不调用审查器：修改 Nocturne 授权数据、`.nocturne/` 内 edit、可能读取凭据的命令、`schedule` 主体、直接修改定时任务文件、用户/项目/CLI 的显式 ask，以及 `PreToolUse` 强制 ask。Grant、`--yes` 与 PermissionRequest Hook 的原有优先级不变；强制 ask 仍跳过 Grant 与 `--yes`。一次调用中任一 ask 主体在该集合内，整个调用跳过审查。预设中的授权数据、`.nocturne/` 与定时任务规则用结构化 `userOnly` 标记表达该限制，`label` 只用于显示。
+**只由用户确认**集合不调用审查器：修改 Nocturne 授权数据、`.nocturne/` 内 edit、可能读取凭据的命令、`schedule` 主体、`elevated: true` 的 `session` 主体、直接修改定时任务文件、用户/项目/CLI 的显式 ask，以及 `PreToolUse` 强制 ask。除提权会话操作外，Grant、`--yes` 与 PermissionRequest Hook 的原有优先级不变；强制 ask 仍跳过 Grant 与 `--yes`，提权会话操作另拒绝 Hook 的 allow。一次调用中任一 ask 主体在该集合内，整个调用跳过审查。预设中的授权数据、`.nocturne/` 与定时任务规则用结构化 `userOnly` 标记表达该限制，`label` 只用于显示。
 
 **审查输入**（`ReviewInput`，ADR-0057）：ask 主体的类别、授权目标、位置与命中规则，当前 cwd；`userMessages`——全部用户消息按时间顺序给出，单条最多 2000 字，总预算 8000 字，超出时保留第一条和尽量多的最近几条，中间插入「（省略 N 条）」（来自完整会话历史，不受压缩影响，不含 `@` 引用的文件快照）；`projectNotes`——已加载的项目指令文件（AGENTS.md 等，复用 context 模块已加载的结果）拼接后的前 2000 字；`trustedRemotes`——会话创建时读一次 `git remote -v` 的结果（每项 `name url`，拿不到为空列表；smart 会话立即读取，其他预设首次需要时再读）；`facts`——由 runtime 注入的异步函数预先查好、权限层只消费结果：`git reset --hard` / `git clean` / `git checkout -- .` 附 `git status --porcelain` 的行数，推送类命令附目标 remote、分支以及是否在可信列表里，查询失败就不给、不影响审查；`environment`（工作目录与 Nocturne 数据目录）和 `reviewerRules`（用户追加规则）写进提示词环境段。不带原始工具参数、工具输出、agent 自己说的话或文件正文。20 秒超时（含事实查询）、报错或格式无效按 `unsure` 处理；Turn 中止则取消审查。缓存只保存本会话的 allow，使用与 Grant 相同的精确主体键，恢复后清空；缓存命中也记审查事件。
 
@@ -222,6 +228,7 @@ interface Grant {
 Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主体的授权键相等。`kind` 直接复用权限主体的全部类别（含 `subagent`，如 `external:omp`），不再维护第二份枚举，以后新增主体类型不会漏。授权键：路径类取 `resolved`（缺失时取规范化 `target`），shell 取完整命令字符串，`network` / `mcp` / `subagent` / `schedule` 取 `target` 原值。`schedule` 的 target 含动作，所以「本会话允许」只覆盖同一任务的同一动作，不看指令内容；因此确认选项不提供「在此项目中始终允许」（见第 7 节）。当项目 Grant 带有 `match: "pattern"`（仅限 `kind: "shell"`）时，在精确 Grant 未命中且主体满足 5.3 的模式 Grant 参与条件时，按 shell 通配符语义（`*` 匹配含换行的任意字符、`?` 匹配单字符、大小写敏感）匹配命令原文。路径/目录等粗粒度授权仍不在确认选项中提供——需要时由用户显式写规则（配置文件的 `permissions.rules`）；对于满足条件的单条非组合普通 shell 命令，桌面端确认卡片提供「改成规则…」，经用户编辑并校验通过后存为项目级模式 Grant（`match: "pattern"`，详见 [ADR-0106](../decisions/ADR-0106-command-rule-from-confirm.md)）。
 
 - **会话 Grant**：保存在会话内存中，会话关闭即失效，恢复后不保留。其作用域是**会话树**：交互式父会话下的一次性 `task` 子会话（[subagent.md](subagent.md) 第 7 节、[ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)）与 Ensemble 常驻成员（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8）均共享同一会话树 `sessionGrants` 集合——用户在父会话、转发确认或成员会话上确认 `allow_session` 生成的会话 Grant，在同一会话树的父会话与所有子会话（含后续或嵌套子代理）内生效。非交互宿主下的一次性子会话与外部 ACP 子会话仍以只读方式继承父会话 `sessionGrants`，不产生新授权。
+- **会话操作授权**：`session` 的键也取 `target` 原值，保留大小写、路径分隔与动作；不读取 `detail`、不进行路径规范化。「本会话允许」仅覆盖相同动作和目标，不能放行其他目标或动作。项目 Grant 不参与匹配；提权主体跳过全部 Grant，确认只提供一次性允许，不写入 Grant。
 - **项目 Grant**：写入 `<NOCTURNE_HOME>/grants/<workspaceKey>.json`（见 [config.md](config.md) 第 4 节），按会话的 `workspaceRoot` 归属；策略每次判定时实时读取存储（传 store 或 getter，不传快照），同一会话内新增的项目授权（含模式 Grant）下一次匹配调用直接放行；写盘失败时降级为当前目标的会话精确 Grant 并发出 `runtime.warning`。
 - 客户端回复 `PermissionReply.remember = "session" | "project" | "pattern"` 时生成对应 Grant（`"pattern"` 需附带经校验的 `pattern`，仅写入项目级 `shell` 模式 Grant，不产生会话模式 Grant）；`remember` 与 `decision: "deny"` 组合无意义，忽略 `remember`。
 - **坏条目与损坏文件**：加载时逐条校验（含校验 `match` 只能缺省或为 `"pattern"`，且 `"pattern"` 只能配 `kind: "shell"`），跳过无效条目并发一次警告，其余照常生效；只有 JSON 解析失败、版本不符或 `workspaceRoot` 不符时才把整份文件按空处理。这种情况下第一次 `add` 之前先把原文件改名备份为 `<原名>.corrupt-<时间戳>.json`，不得直接覆盖。
@@ -233,7 +240,7 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 `app` 是按应用身份匹配的类别：普通程序使用小写 exe 文件名，打包应用使用包族名；显示名、图标和窗口标题不参与匹配。所有预设的默认动作均为 `ask`，不接受 `--yes` 或 smart 审查代批。用户层明确的 `app *` 与精确身份规则生效；泛类别 allow 不放宽 app。项目层和其他来源的规则仅能收紧，项目 Grant 不能放行 app，PermissionRequest Hook 的 allow 也不能代批。
 
-全体主体均为已解析的 `app` 时，选项为 `allow_session`、`allow_always`、`deny`，混合主体不提供 `allow_always`。任一主体带 `appUnresolved: true` 时只提供 `allow_session`、`deny`；伪造 `remember: "always"` 回复按未提供的选项拒绝，不写用户规则。回复 `remember: "always"` 由权限层调用用户配置存储，在 `<NOCTURNE_HOME>/config.json` 的 `permissions.rules` 写入精确 `app <身份> → allow`。写入串行、原子替换，保留无关配置；成功后所有会话下一次求值读取最新规则，新会话也生效。失败降级为会话 Grant，发出 `runtime.warning(code: "app_permission_save_failed")`，结算的 `remember` 为 `session`。持久授权是用户规则，不伪装为项目 Grant。
+全体主体均为已解析的 `app` 时，选项为 `allow_session`、`allow_always`、`deny`，混合主体不提供 `allow_always`。任一主体带 `appUnresolved: true` 时只提供 `allow_session`、`deny`；但与 `elevated: true` 的 `session` 主体混合时，提权的一次性限制优先，整个请求只提供 `allow_once`、`deny`、`deny_stop`，拒绝 `remember: "session"`，允许一次也不写入任何 Grant。伪造 `remember: "always"` 回复按未提供的选项拒绝，不写用户规则。回复 `remember: "always"` 由权限层调用用户配置存储，在 `<NOCTURNE_HOME>/config.json` 的 `permissions.rules` 写入精确 `app <身份> → allow`。写入串行、原子替换，保留无关配置；成功后所有会话下一次求值读取最新规则，新会话也生效。失败降级为会话 Grant，发出 `runtime.warning(code: "app_permission_save_failed")`，结算的 `remember` 为 `session`。持久授权是用户规则，不伪装为项目 Grant。
 
 ### 5.7 MCP Apps 页面调用（ADR-0101）
 
@@ -247,20 +254,28 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 页面调用以 `page` 主体进入权限层。`bypass` 默认允许，其余预设默认确认。用户规则可允许或拒绝，项目规则只收紧，`--yes` 不批准页面请求。项目 Grant 按 `<sessionId>/<page>` 精确匹配，只有本机客户端可保存。回退使页面失去全部有效版本时，清除该页面的项目 Grant。分叉会生成新的会话 ID，原页面的项目 Grant 只在源会话有效。见 [ADR-0111](../decisions/ADR-0111-page-storage-and-model.md)。
 
+### 5.9 跨会话代答（ADR-0136）
+
+`answer:*`、`approve:*` 在规则求值之前要求 `ownDispatch === true`：目标的 `session.created.client` 必须是 `{ kind: "session", sessionId: <发起方> }`，子代理转发确认按其父目标会话归属计算，不能用被转发子会话的来源代替。缺失或为 false 一律 `permission_denied`。
+
+`session_respond_permission` 的 `replyClass` 由真实回复计算：拒绝（包括 `stop`、`feedback`）为 `deny`，本次允许和 `remember: "session"` 为 `allow`，`remember: "project"` 或 `"always"` 为 `persistent`。`persistent` 一律硬拒绝；`allow` 仅发起方当前预设为 `bypass` 时通过。规则、既有 Grant、`--yes`、Hook 和用户对外层工具调用的确认都不能放开这些边界。
+
+拒绝类回复通过上述边界后，仍按第 6 节的 `approve` 动作常规规则判定：`read-only` 默认 `deny`，`default` / `auto-edit` / `guarded` / `smart` 默认 `ask`，`bypass` 默认 `allow`。所以「任意预设都可以拒绝」指代答边界不因预设硬拒绝，不替代主体的常规权限检查。用户和发起方的回复共享目标请求；先结算的一方生效，之后或并发重复回复返回 `unknown_request`，不重复写入授权或事件。
+
 ## 6. 预设
 
 为本会话已发现技能的真实根目录生成 `read allow <root>/**` 规则，与本会话落盘目录规则一起在宽规则之后求值。技能实现不做权限判定；链接到根目录外的支持文件仍按解析后真实路径求值。写入、shell 与技能目录外读取不放宽，详见 [skills.md](skills.md) 第 3 节。
 
 预设提供一组有序规则；权限层还按第 6 项对命令做保守降级，`bypass` 跳过其中的高风险与编码命令降级。用户可以追加显式规则。预设构造时拿到 `workspaceRoot`、`sessionsDir`、`sessionId` 与 `nocturneHome`（据此生成具体的路径模式）；求值时预设与其他层规则没有任何差别。
 
-| 预设 | read（工作区） | read（外部） | edit（工作区） | edit（外部） | shell | network / mcp | 内置 subagent | `subagent external:*` | `schedule` |
-|---|---|---|---|---|---|---|---|---|---|
-| `read-only` | allow | ask | deny | deny | ask | ask | ask | ask | ask |
-| `default`（默认） | allow | ask | ask | ask | ask | ask | `explore` allow，其余 ask | ask | ask |
-| `auto-edit` | allow | ask | allow | ask | ask | ask | `explore` allow，其余 ask | ask | ask |
-| `guarded` | allow | allow | allow | ask | allow | allow | allow | ask | ask |
-| `smart` | allow | allow | allow | ask | 只读白名单 allow，其余 ask / 送审 | ask / 送审（`readOnlyHint` 的 MCP allow） | allow | ask | ask（不送审） |
-| `bypass` | allow | allow | allow | allow | allow | allow | allow | ask | ask |
+| 预设              | read（工作区） | read（外部） | edit（工作区） | edit（外部） | shell                             | network / mcp                             | 内置 subagent             | `subagent external:*` | `schedule`    | `session`                                  |
+| ----------------- | -------------- | ------------ | -------------- | ------------ | --------------------------------- | ----------------------------------------- | ------------------------- | --------------------- | ------------- | ------------------------------------------ |
+| `read-only`       | allow          | ask          | deny           | deny         | ask                               | ask                                       | ask                       | ask                   | ask           | read allow，其余 / elevated deny           |
+| `default`（默认） | allow          | ask          | ask            | ask          | ask                               | ask                                       | `explore` allow，其余 ask | ask                   | ask           | read allow，其余 ask；elevated 交人        |
+| `auto-edit`       | allow          | ask          | allow          | ask          | ask                               | ask                                       | `explore` allow，其余 ask | ask                   | ask           | read allow，其余 ask；elevated 交人        |
+| `guarded`         | allow          | allow        | allow          | ask          | allow                             | allow                                     | allow                     | ask                   | ask           | read allow，其余 ask；elevated 交人        |
+| `smart`           | allow          | allow        | allow          | ask          | 只读白名单 allow，其余 ask / 送审 | ask / 送审（`readOnlyHint` 的 MCP allow） | allow                     | ask                   | ask（不送审） | read allow，其余 ask / 送审；elevated 交人 |
+| `bypass`          | allow          | allow        | allow          | allow        | allow                             | allow                                     | allow                     | ask                   | ask           | allow；不会产生 elevated                   |
 
 `full-access` 是 `guarded` 的输入别名，配置、命令及旧日志读入时归一化；循环、补全和设置页只显示六个新名称。`smart` 与 `guarded` 的规则序列只在 shell / network / mcp 三条宽规则上不同（ADR-0057）。`bypass` 不降级工作区外 edit、`.git/` edit、高风险命令与 `-EncodedCommand`；保留凭据硬拒绝、授权数据与 `.nocturne/` edit、凭据相关命令和显式 ask/deny。见 [ADR-0036](../decisions/ADR-0036-smart-permissions.md)。
 
@@ -282,7 +297,7 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
    - **后端命令**：命中系统凭据后端调用（macOS `security …-generic-password` 族、Linux `secret-tool`、Windows `ProtectedData`）；
    - **真实凭据路径**：在命令文本中找到每一处凭据文件名（`credentials.json` 或生效 `external-file` 文件名，大小写按平台 `caseSensitive`），向两侧扩到最近的分隔符（空白、引号、反引号、逗号、括号及 `;|&<>=`，保留 `${…}`、`$(…)`），得到绝对路径片段且规范化（支持 `\` 与 `/`；Windows 下 `/c/…`、`/mnt/c/…`、`/cygdrive/c/…` 按盘符路径比对）后等于 `protectedPaths` 或 `externalCredentialPaths` 中的任一项；
    - **位置无法静态确定的片段**：片段本身带变量引用（`$HOME`、`$env:…`、`${…}`、`%…%`、`$name` 等）、以 `~` 开头、是含 Windows 8.3 短名（如 `ADMINI~1`）的绝对路径，或是相对路径 / 裸文件名且满足下列任一条——命令任意位置含变量引用、含切换目录写法（`cd`、`chdir`、`Set-Location`、`sl`、`pushd`、`Push-Location`）、整段匹配真实凭据所在目录名（如 `.nocturne`，不按子串匹配）、按 `shellCwd` 拼接后命中真实凭据路径，或 `shellCwd` 为 `undefined`。
-   **如实说明**：这是基于模式的提示，不是可靠检测——不在真实凭据集合里的非 8.3 绝对路径（如 `<测试目录>/home/credentials.json`）及工作区文本搜索不再提示，即测试目录里的凭据副本不再提示；符号链接、目录联接等指向真实凭据的间接路径识别不了，靠 `read`/`edit` 的硬拒绝兜底；
+     **如实说明**：这是基于模式的提示，不是可靠检测——不在真实凭据集合里的非 8.3 绝对路径（如 `<测试目录>/home/credentials.json`）及工作区文本搜索不再提示，即测试目录里的凭据副本不再提示；符号链接、目录联接等指向真实凭据的间接路径识别不了，靠 `read`/`edit` 的硬拒绝兜底；
 6. **高风险命令**（`guarded`、`smart`）：一组已知高风险命令模式保持 `ask`。按种类表集中在 `platform/shells.ts` 的 `ShellDescriptor.risk`（ADR-0022 第 1 节），经主体 `shellRisk` 字段透传到权限层；主体未携带元数据时按 POSIX 基础表保守处理。基础表各 shell 共用——`rm -rf *`、`rm -fr *`、`sudo *`、`git push --force*`、`git push -f *`、`git reset --hard*`；`cmd` 追加 `rd /s`、`rmdir /s`、`del /s`、`erase /s`、`format`；PowerShell 系追加 `Remove-Item` 及其别名（`rm`/`ri`/`del`/`erase`/`rd`/`rmdir`）同时带递归与强制参数（`-Recurse`+`-Force`，允许 PowerShell 参数前缀缩写与任意顺序）、`Format-Volume`、`Clear-Disk`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression`/`iex`。PowerShell 与 cmd 的内建匹配不区分大小写；用户规则仍按命令原文匹配、大小写敏感（5.1）。嵌套 shell 调用（`pwsh -c "…"`、`powershell -Command …`、`cmd /c "…"`、`bash -c`/`-lc`、`sh -c` 等）的命令体按内层 shell 的方言与表再查一遍（最多三层）：段首词是 shell 时高风险表只看得到 `pwsh`/`cmd`/`bash`，认不出引号里交出去的命令；各方言的表经主体 `shellRiskByDialect` 字段透传，命令体取到整条文本末尾并去掉一层外引号，多取只会多查。元数据只描述"命令词 + 通配符/开关/参数组合"这类纯数据（通配符表达不了"两个标志共存/参数前缀缩写"的匹配语义在权限层执行），只把**预设级宽规则的 allow** 降级为 `ask`——用户/项目/命令行的显式规则照旧覆盖。另外：命令文本中出现 `pwsh`/`powershell` 搭配 `-EncodedCommand`（含 `-ec` 等前缀缩写、含嵌套调用）时，编码负载无法做内容审查，除 `bypass` 外任何 `allow` 都降级为 `ask`（Grant 与 `--yes` 仍可在 `ask` 层批准）。这是基于模式的提示，不是可靠的危险检测。`smart` 下该表不再降级宽规则（宽规则已是 `ask`），而是让这些命令在送审时带上「预设 smart 高风险命令」的命中描述。
 
 工作树子会话在策略上下文中携带隔离根目录和 cwd。权限层先于规则、Grant 和 `--yes` 检查 shell 的解析后工作目录，命令文本中的切换目录（`cd`、`chdir`、`pushd`、`Set-Location`、`sl`、`Push-Location` 的副本外目标、无参数 `cd` 与 `cd ~`），以及 `git -C`、`--git-dir`、`--work-tree`、`GIT_DIR`、`GIT_WORK_TREE` 的外部路径；越界一律 deny，说明为 `This subagent is isolated in its own worktree; commands must stay inside it.`。这是命令文本检查，边界与 [ADR-0075 §3](../decisions/ADR-0075-worktree-isolation.md#3-子会话的工作区与权限) 一致。
@@ -298,16 +313,16 @@ PermissionGate.check(subjects, signal)
 
 `ask` 分支在发出 `permission.requested` 之前先经 `PermissionRequest` Hook（Phase 5，见 [hooks.md](hooks.md) 第 6 节）：Hook 给出 `allow`/`deny` 时直接结算并发出 `permission.resolved{source:"hook"}`，不再询问客户端；无回答时维持上述流程。
 
-| 选项 | `PermissionOption` | 效果 |
-|---|---|---|
-| 允许一次 | `allow_once` | 仅本次调用 |
-| 本会话内允许 | `allow_session` | 生成会话 Grant（5.4 精确目标），保存在内存中，会话关闭即失效 |
-| 在此项目中始终允许 | `allow_project` | 生成项目 Grant，写入**用户数据目录**中按工作区区分的记录（[config.md](config.md) 第 4 节），而不是仓库内的项目配置 |
-| 始终允许软件 | `allow_always` | 仅全体主体为 app 时提供，写用户层精确规则（5.6），回复 `remember: "always"` |
-| 拒绝 | `deny` | 工具结果为拒绝，可附带反馈给模型，Turn 继续 |
-| 拒绝并停止 | `deny_stop` | 工具结果为拒绝，并中止当前 Turn |
+| 选项               | `PermissionOption` | 效果                                                                                                               |
+| ------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| 允许一次           | `allow_once`       | 仅本次调用                                                                                                         |
+| 本会话内允许       | `allow_session`    | 生成会话 Grant（5.4 精确目标），保存在内存中，会话关闭即失效                                                       |
+| 在此项目中始终允许 | `allow_project`    | 生成项目 Grant，写入**用户数据目录**中按工作区区分的记录（[config.md](config.md) 第 4 节），而不是仓库内的项目配置 |
+| 始终允许软件       | `allow_always`     | 仅全体主体为 app 时提供，写用户层精确规则（5.6），回复 `remember: "always"`                                        |
+| 拒绝               | `deny`             | 工具结果为拒绝，可附带反馈给模型，Turn 继续                                                                        |
+| 拒绝并停止         | `deny_stop`        | 工具结果为拒绝，并中止当前 Turn                                                                                    |
 
-选项集由权限层计算：任一主体命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 时不提供 `allow_project`（Grant 只按 `动作:任务名` 精确匹配、不看指令，项目级授权会放行以后同名任务的不同指令），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
+选项集由权限层计算：任一主体为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
 
 **把命令改成规则（`ruleSuggestion` 与 `remember: "pattern"`，[ADR-0106](../decisions/ADR-0106-command-rule-from-confirm.md)）**：不新增 `PermissionOption` 枚举值，改为在 `permission.requested` 附可选 `ruleSuggestion?: { pattern: string }`，旧客户端忽略该字段。仅当以下六个条件**全部满足**时附带 `ruleSuggestion`（预填模式由 `@nocturne/core/protocol` 的 `suggestShellRulePattern(command, dialect)` 生成）：
 

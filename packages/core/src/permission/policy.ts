@@ -468,6 +468,27 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
     }
 
     const skipApprovals = evalOptions?.skipApprovals;
+    // ADR-0136 §5：代答边界先于规则、Grant 与 --yes，不能由既有授权绕过。
+    if (s.kind === "session") {
+      const action = s.target.slice(0, s.target.indexOf(":"));
+      const denial =
+        (action === "answer" || action === "approve") && s.ownDispatch !== true
+          ? "只能代答由本会话发起的目标会话（转发确认按父会话归属）"
+          : s.replyClass === "persistent"
+            ? "会话代答不能写入持久授权"
+            : s.replyClass === "allow" && presetName !== "bypass"
+              ? "只有 bypass 会话可以代为批准权限"
+              : s.elevated === true && presetName === "read-only"
+                ? "read-only 会话不能操作更高权限的会话"
+                : undefined;
+      if (denial !== undefined) {
+        return {
+          action: "deny",
+          errorCode: "permission_denied",
+          hit: { origin: "default", description: denial },
+        };
+      }
+    }
     if (s.kind === "app") {
       const userHit = lastMatch(
         trusted.filter((entry) => entry.origin === "user" && entry.rule.kind === "app"),
@@ -699,6 +720,17 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       note = [note, "包含 PowerShell -EncodedCommand（内容不透明）"].filter(Boolean).join("；");
     }
 
+    // 提权只能由用户当次确认。旧 Grant、显式 allow、--yes 和 Hook 不能代批；
+    // 显式 deny 仍优先。bypass 不会自然产生 elevated，伪造的事实也保守确认。
+    const elevatedSession = s.kind === "session" && s.elevated === true;
+    if (elevatedSession && action !== "deny") {
+      return {
+        action: "ask",
+        userOnly: true,
+        hit: { origin: "default", description: "操作更高权限会话，只由用户确认" },
+      };
+    }
+
     const presetHit = lastMatch(preset, s);
     const userOnly =
       smartDirect ||
@@ -709,7 +741,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
 
     if (action === "ask" && skipApprovals !== true) {
       const sessionGrants = resolveGrants(grantsOpt?.session);
-      const projectGrants = resolveGrants(grantsOpt?.project);
+      const projectGrants = s.kind === "session" ? [] : resolveGrants(grantsOpt?.project);
       const sessionHit =
         grantsOpt?.session !== undefined ? matchGrant(sessionGrants, s, caseSensitive) : undefined;
       const projectHit =

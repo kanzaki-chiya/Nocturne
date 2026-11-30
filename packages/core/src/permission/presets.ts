@@ -162,6 +162,15 @@ type PresetRule = PermissionRule & { exactResolvedPath?: true };
 export function presetRules(name: PermissionPresetName, ctx: PresetContext): PresetRule[] {
   const rules: PresetRule[] = broadRules(name);
   rules.push({ kind: "page", pattern: "*", action: name === "bypass" ? "allow" : "ask" });
+  // ADR-0136：跨会话读取默认放行，其余动作逐项确认；提权与代答硬限制由 policy 收口。
+  rules.push(
+    {
+      kind: "session",
+      pattern: "*",
+      action: name === "read-only" ? "deny" : name === "bypass" ? "allow" : "ask",
+    },
+    { kind: "session", pattern: "read:*", action: "allow" },
+  );
   // ADR-0049：委派入口默认须确认，不继承 guarded/smart/bypass 的宽放行。
   rules.push({
     kind: "subagent",
