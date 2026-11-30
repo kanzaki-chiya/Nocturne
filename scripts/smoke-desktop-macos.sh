@@ -80,36 +80,106 @@ C
 
 check_pid_arch() {
   local label=$1 pid=$2 expected=$3 actual
-  actual=$("$work/pid-arch" "$pid")
+  actual=$("$work/pid-arch" "$pid") || return 1
   printf '%s: pid=%s arch=%s expected=%s\n' "$label" "$pid" "$actual" "$expected"
   [[ "$actual" == "$expected" ]]
 }
 
+process_tree() {
+  local root=$1
+  LC_ALL=C ps -axww -o pid,ppid,lstart,comm | awk -v root="$root" '
+    NR == 1 { print; next }
+    {
+      row[$1] = $0
+      sibling[$1] = child[$2]
+      child[$2] = $1
+    }
+    END {
+      queue[1] = root
+      count = 1
+      for (i = 1; i <= count; i++) {
+        pid = queue[i]
+        if (pid in row) print row[pid]
+        for (id = child[pid]; id != ""; id = sibling[id]) queue[++count] = id
+      }
+    }
+  '
+}
+
+smoke_failure() {
+  local expected=$1 reason=$2 rosetta_status=0 log
+  local isolated_home="$work/home-$expected"
+  {
+    printf '%s\n' "$reason"
+    /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1 || rosetta_status=$?
+    printf 'arch -x86_64 /usr/bin/true exit code: %s\n' "$rosetta_status"
+    printf 'Process tree for shell PID %s:\n' "$shell_pid"
+    process_tree "$shell_pid" || :
+    if [[ -f "$work/tree-before-stop" ]]; then
+      printf 'Process tree before stopping the shell:\n'
+      cat "$work/tree-before-stop"
+    fi
+    printf 'Last 200 lines of shell-%s.log:\n' "$expected"
+    tail -n 200 "$work/shell-$expected.log" || :
+    printf 'Isolated Nocturne home (depth 3):\n'
+    find "$isolated_home" -maxdepth 3 \( -iname '*token*' -o -iname '*oauth*' -o \
+      -iname '*credential*' -o -iname '*auth*' -o -name '.env' -o -name 'providers.json' -o \
+      -name 'remote.json' -o -name 'grants' -o -name 'history.jsonl' -o -name 'magpie.json' \) \
+      -prune -o -print || :
+    if [[ -d "$isolated_home/logs" && ! -L "$isolated_home/logs" ]]; then
+      for log in "$isolated_home"/logs/debug-*.jsonl; do
+        [[ -f "$log" && ! -L "$log" ]] || continue
+        printf 'Last 200 lines of %s:\n' "${log##*/}"
+        tail -n 200 "$log" || :
+      done
+    fi
+  } >&2
+  exit 1
+}
+
 smoke() {
-  local expected=$1 screenshot=$2 pid deadline alive index
+  local expected=$1 screenshot=$2 pid deadline alive index tree started args
   local isolated_home="$work/home-$expected"
   mkdir "$isolated_home"
-  NOCTURNE_HOME="$isolated_home" env -u NOCTURNE_NODE /usr/bin/arch "-$expected" "$binary" &
+  NOCTURNE_HOME="$isolated_home" NOCTURNE_DEBUG=1 env -u NOCTURNE_NODE -u NOCTURNE_DEBUG_FILE \
+    /usr/bin/arch "-$expected" "$binary" >"$work/shell-$expected.log" 2>&1 &
   shell_pid=$!
   shell_started=$(process_start "$shell_pid")
-  sleep 20
-  if ! same_process "$shell_pid" "$shell_started" "$binary"; then
-    echo "No running $expected shell (PID $shell_pid)" >&2
-    exit 1
-  fi
-  while read -r pid; do
-    if [[ "$(ps -p "$pid" -o comm= || :)" == "$node" ]]; then
-      nodes+=("$pid")
-      node_starts+=("$(process_start "$pid")")
+  deadline=$((SECONDS + 180))
+  while :; do
+    if [[ -z "$shell_started" || "$(process_start "$shell_pid")" != "$shell_started" ]]; then
+      smoke_failure "$expected" "No running $expected shell (PID $shell_pid)"
     fi
-  done < <(pgrep -P "$shell_pid" || :)
-  ((${#nodes[@]} > 0)) || { echo "No bundled Node child of $shell_pid" >&2; exit 1; }
-  check_pid_arch shell "$shell_pid" "$expected"
-  for pid in "${nodes[@]}"; do check_pid_arch bundled-node "$pid" "$expected"; done
+    tree=$(process_tree "$shell_pid") || smoke_failure "$expected" "Unable to read the shell process tree"
+    while read -r pid _; do
+      [[ "$pid" == "$shell_pid" || "$pid" == PID ]] && continue
+      started=$(process_start "$pid")
+      same_process "$pid" "$started" "$node" || continue
+      # The WebView first runs this same executable to probe its Node version.
+      args=$(ps -ww -p "$pid" -o args=) || continue
+      [[ "$args" == *' --version' ]] && continue
+      same_process "$pid" "$started" "$node" || continue
+      nodes+=("$pid")
+      node_starts+=("$started")
+    done <<< "$tree"
+    [[ -n "${nodes[0]-}" ]] && break
+    ((SECONDS < deadline)) || smoke_failure "$expected" "No bundled Node descendant of $shell_pid after 180 seconds"
+    sleep 1
+  done
+  same_process "$shell_pid" "$shell_started" "$binary" ||
+    smoke_failure "$expected" "No running $expected shell (PID $shell_pid)"
+  check_pid_arch shell "$shell_pid" "$expected" ||
+    smoke_failure "$expected" "Unexpected shell architecture for PID $shell_pid"
+  for pid in "${nodes[@]}"; do
+    check_pid_arch bundled-node "$pid" "$expected" ||
+      smoke_failure "$expected" "Unexpected bundled Node architecture for PID $pid"
+  done
   screencapture -x "$screenshot" || echo "screencapture unavailable ($expected)"
-  if same_process "$shell_pid" "$shell_started" "$binary"; then kill -9 "$shell_pid"; fi
+  process_tree "$shell_pid" > "$work/tree-before-stop" || :
+  if same_process "$shell_pid" "$shell_started" "$binary"; then
+    kill -9 "$shell_pid" || smoke_failure "$expected" "Unable to stop $expected shell (PID $shell_pid)"
+  fi
   wait "$shell_pid" 2>/dev/null || :
-  shell_pid=''
   deadline=$((SECONDS + 10))
   while :; do
     alive=0
@@ -117,10 +187,12 @@ smoke() {
       if same_process "${nodes[$index]}" "${node_starts[$index]}" "$node"; then alive=1; fi
     done
     ((alive == 0)) && break
-    ((SECONDS < deadline)) || { echo "Bundled Node outlived $expected shell" >&2; exit 1; }
+    ((SECONDS < deadline)) || smoke_failure "$expected" "Bundled Node outlived $expected shell"
     sleep 0.2
   done
   printf 'Bundled Node exited after %s shell stopped\n' "$expected"
+  rm -f -- "$work/tree-before-stop"
+  shell_pid=''
   nodes=()
   node_starts=()
 }
