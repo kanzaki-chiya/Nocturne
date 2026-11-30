@@ -114,10 +114,12 @@ function loadLegacyPageHtml(
   if (cached !== undefined) return Promise.resolve(cached);
   const pending = legacyHtmlInFlight.get(key);
   if (pending !== undefined) return pending;
-  const reader = api?.readSessionAttachment;
-  if (reader === undefined || item.file === "") return Promise.resolve(undefined);
+  if (api?.readSessionAttachment === undefined || item.file === "") {
+    return Promise.resolve(undefined);
+  }
 
-  const task = reader({ sessionId: item.sessionId, file: item.file })
+  const task = api
+    .readSessionAttachment({ sessionId: item.sessionId, file: item.file })
     .then((res) => {
       const html = new TextDecoder().decode(res.data);
       legacyHtmlCache.set(key, html);

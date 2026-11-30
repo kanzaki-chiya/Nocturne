@@ -714,7 +714,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       listPages: vi.fn(async () => ({ projectKey: "k-proj", items })),
       getPage: vi.fn(async () => ({
         page: "p-1",
-        display: "panel",
+        display: "panel" as const,
         title: "指标看板",
         versions: [
           {
@@ -722,13 +722,13 @@ describe("项目页面库桌面端（ADR-0114）", () => {
             title: "指标看板",
             seq: 2,
             file: {
-              type: "file",
+              type: "file" as const,
               file: "v1.html",
               mimeType: "text/html",
               bytes: 64,
               sha256: "h1",
               label: "v1",
-              source: "answer",
+              source: "answer" as const,
             },
           },
           {
@@ -736,13 +736,13 @@ describe("项目页面库桌面端（ADR-0114）", () => {
             title: "指标看板",
             seq: 4,
             file: {
-              type: "file",
+              type: "file" as const,
               file: "v2.html",
               mimeType: "text/html",
               bytes: 64,
               sha256: "h2",
               label: "v2",
-              source: "answer",
+              source: "answer" as const,
             },
           },
         ],
