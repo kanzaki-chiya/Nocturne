@@ -2223,6 +2223,7 @@ it("定时任务页：立即运行先刷新会话列表再打开新会话；历�
 
   fireEvent.click(screen.getByRole("button", { name: /^定时任务/ }));
   const page = await screen.findByRole("region", { name: "定时任务" });
+  fireEvent.click(await within(page).findByRole("button", { name: /每日提交汇总/ }));
   await within(page).findByDisplayValue("每日提交汇总");
 
   // 1) 历史里指向已删除会话：留在定时任务页并提示「这次运行的会话已删除」
