@@ -69,6 +69,8 @@ interface SessionView {
   /** 有效页面及版本（ADR-0109），面板页可含有效评论与讨论串（ADR-0115） */
   pages: SessionPage[];
   backgroundShells: BackgroundShellTask[]; // 包含已结束条目，客户端按结束五分钟后过滤（ADR-0083）
+  /** ADR-0136：尚未收到最终回报的顶层会话派发 */
+  dispatches: { dispatchId: string; targetSessionId: string; action: "start" | "send" }[];
   /** Ensemble 派生视图（ADR-0089）：持久骨架由 ensemble.* 事件归约，成员运行态由临时事件 ensemble.member_updated 更新 */
   ensemble?: EnsembleView;
   /** 组曲（Suite）派生视图（ADR-0097）：持久骨架由 suite.* 事件归约，线程运行态由临时事件 suite.thread_updated 更新 */
@@ -90,6 +92,8 @@ interface SessionView {
 历史面板页面讨论串由持久事件中的 `message.user.pageComments`、历史成功的 `reply_page_comment` 和 `page.comment_resolved` 共同派生。`SessionPage.comments` 的原评论与回复均带 `seq` 和事件时间。按 [ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md) 第一批，不再接受新的页面评论提交与模型回复；历史讨论串继续只读回放，并保留本地解决操作（`page.comment_resolved`）。历史设计见 [ADR-0115](../decisions/ADR-0115-page-comment-threads.md)。
 
 ### 持久条目（entries）
+
+ADR-0136 的 `session.dispatched` 加入 `dispatches`，匹配 `dispatchId` 与 `targetSessionId` 的 `message.user.sessionReport.kind = "final"` 才移除派发；权限或问题通知不结清。创建视图时该列表为空，持久事件重放可重建，回退按有效事件重算，分叉不继承来源会话的在途派发。用户条目保留可选 `dispatch` 与 `sessionReport` 快照，结构见 [events.md](events.md) §3.1。待发输入的 `mode` 新增 `session`，用于自动回报。
 
 时间线条目按**首个支撑持久事件的 seq** 排序，一个实体只占一格：
 

@@ -85,22 +85,6 @@ export function parsePermissionPreset(raw: string): PermissionPresetName | undef
   return isPresetName(normalized) ? normalized : undefined;
 }
 
-export function presetRank(preset: PermissionPresetName): number {
-  const idx = PERMISSION_PRESET_NAMES.indexOf(preset);
-  return idx >= 0 ? idx : 1;
-}
-
-export function isHighestPermissionPreset(preset: PermissionPresetName): boolean {
-  return presetRank(preset) >= presetRank("bypass");
-}
-
-export function lowerPermissionPreset(
-  a: PermissionPresetName,
-  b: PermissionPresetName,
-): PermissionPresetName {
-  return presetRank(a) <= presetRank(b) ? a : b;
-}
-
 export function formatFingerprintHex(bytes: Uint8Array): string {
   const hex = Buffer.from(bytes).toString("hex").slice(0, 16);
   return hex.match(/.{1,4}/g)?.join(":") ?? hex;

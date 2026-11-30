@@ -315,7 +315,7 @@ export class McpBridge {
         await client.call("session.close", { sessionId }).catch(() => undefined);
         throw new SubagentSessionError(sessionId, opened.meta.parent.sessionId);
       }
-      clientId = opened.meta.client?.id;
+      clientId = opened.meta.client?.kind === "agent" ? opened.meta.client.id : undefined;
     } catch (error) {
       if (error instanceof SubagentSessionError) throw error;
       const parentId = await this.resolveSubagentParentId(client, sessionId);
@@ -343,7 +343,8 @@ export class McpBridge {
         throw new SubagentSessionError(sessionId, resumed.opened.meta.parent.sessionId);
       }
       rpcSession = resumed.session;
-      clientId = resumed.opened.meta.client?.id;
+      clientId =
+        resumed.opened.meta.client?.kind === "agent" ? resumed.opened.meta.client.id : undefined;
     } catch (error) {
       if (error instanceof SubagentSessionError) throw error;
       const parentId = await this.resolveSubagentParentId(client, sessionId);
@@ -525,7 +526,11 @@ export class McpBridge {
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
     } as never);
     const rpcSession = client.session(opened.sessionId);
-    const tracked = await this.attachTracker(opened.sessionId, rpcSession, opened.meta.client?.id);
+    const tracked = await this.attachTracker(
+      opened.sessionId,
+      rpcSession,
+      opened.meta.client?.kind === "agent" ? opened.meta.client.id : undefined,
+    );
 
     let renameError: string | undefined;
     if (title !== undefined) {

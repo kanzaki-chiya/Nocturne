@@ -29,6 +29,11 @@ import type { PageCommentsSnapshot } from "./page-comments.js";
 import type { OpenArtifactWakeSnapshot, ToolCompletedArtifact } from "./open-artifact.js";
 import type { MessageQuote } from "./quotes.js";
 import type {
+  SessionDispatch,
+  SessionDispatchSource,
+  SessionReportDelivery,
+} from "./session-dispatch.js";
+import type {
   AgentDelegation,
   AssistantTiming,
   ContentBlock,
@@ -69,7 +74,7 @@ export interface SessionCreatedPayload {
   forkedFrom?: { sessionId: string; seq: number } | undefined;
   /** 定时任务发起的会话的来源（ADR-0064）；旧版本读到时忽略 */
   schedule?: SessionSchedule | undefined;
-  /** 外部 agent（经 MCP 桥）创建的会话来源（ADR-0074 §5）；旧版本读到时忽略 */
+  /** 外部 agent 或顶层会话创建的来源（ADR-0074 §5、ADR-0136 §6）。 */
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097）；旧版本读到时忽略 */
   suite?: SessionSuiteMeta | undefined;
@@ -147,6 +152,10 @@ export interface BackgroundShellResult {
 }
 
 export interface MessageUserPayload {
+  /** 派发消息的发起方与关联 id（ADR-0136 §3）。 */
+  dispatch?: SessionDispatchSource | undefined;
+  /** 顶层会话自动回报；旧只读客户端按普通用户消息显示。 */
+  sessionReport?: SessionReportDelivery | undefined;
   backgroundShell?: BackgroundShellResult | undefined;
   subagent?: SubagentResult | undefined;
   /** Ensemble 留言板帖子投递标记（ADR-0089 §7）；旧版本忽略未知字段，不提升 formatVersion */
@@ -500,6 +509,7 @@ export interface InstructionsLoadedPayload {
 }
 
 export interface DurablePayloadMap {
+  "session.dispatched": SessionDispatch;
   "shell.task_stopped": BackgroundShellResult & { status: "killed"; source: "user" | "model" };
   "shell.result_discarded": BackgroundShellResult;
   "session.rewound": SessionRewoundPayload;
@@ -630,6 +640,7 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "session.rewound",
   "checkpoint.file",
   "session.created",
+  "session.dispatched",
   "session.config_changed",
   "session.titled",
   "page.model_called",

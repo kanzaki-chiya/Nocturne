@@ -51,12 +51,16 @@ import {
   type RuntimeConfig,
   type RuntimeEvent,
   type RuntimeSession,
+  type SessionClient,
   type SettingsPatch,
   type SubagentObservation,
   type SubmitInput,
   type SuiteThreadDefaults,
   type UpdateSetupProviderPatch,
   type UpdateSuiteInput,
+  isHighestPermissionPreset,
+  lowerPermissionPreset,
+  presetRank,
 } from "@nocturne/core";
 
 import {
@@ -85,14 +89,7 @@ import {
   type WireAttachment,
 } from "../shared/methods.js";
 import type { LineTransport } from "../shared/transport.js";
-import {
-  AgentHost,
-  isHighestPermissionPreset,
-  lowerPermissionPreset,
-  parsePermissionPreset,
-  presetRank,
-  type AgentConnectionContext,
-} from "./agent/host.js";
+import { AgentHost, parsePermissionPreset, type AgentConnectionContext } from "./agent/host.js";
 import { MethodNotFoundError, RpcProtocolError, toRpcError } from "./errors.js";
 import { Hub, type HubPeer, type ProviderState, type RpcRuntimeHandle } from "./hub.js";
 import { createDeflateRawCompressor } from "./remote/compression.js";
@@ -839,7 +836,7 @@ class Connection implements HubPeer {
       const p = asParams(params);
       const sessionId = reqString(p, "sessionId");
       const client = await this.resolveSessionClient(sessionId);
-      if (client?.id !== agentDevice.id) {
+      if (client?.kind !== "agent" || client.id !== agentDevice.id) {
         const action =
           method === "runtime.renameSession"
             ? "重命名自己创建的会话"
@@ -857,7 +854,7 @@ class Connection implements HubPeer {
       const sessionId = reqString(p, "sessionId");
       // 子代理审批时 sessionId 即为父会话 ID，按父会话归属判定
       const client = await this.resolveSessionClient(sessionId);
-      if (client?.id !== agentDevice.id) {
+      if (client?.kind !== "agent" || client.id !== agentDevice.id) {
         throw new RpcProtocolError(
           "agent_not_allowed",
           "外部 agent 只能处理自己创建的会话中的权限审批",
@@ -892,9 +889,7 @@ class Connection implements HubPeer {
     }
   }
 
-  private async resolveSessionClient(
-    sessionId: string,
-  ): Promise<{ id?: string | undefined } | undefined> {
+  private async resolveSessionClient(sessionId: string): Promise<SessionClient | undefined> {
     const own = this.sessions.get(sessionId);
     if (own !== undefined) {
       return own.session.state().meta.client;

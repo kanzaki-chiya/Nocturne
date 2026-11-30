@@ -27,13 +27,15 @@ export interface SessionSchedule {
   trigger: ScheduleTrigger;
 }
 
-/** 外部 agent（经 MCP 桥）创建会话的来源（`session.created.client`，ADR-0074 第 5 节） */
-export interface SessionClient {
-  kind: "agent";
-  name: string;
-  deviceId: string;
-  id?: string | undefined;
-}
+/** 会话来源：外部 agent（ADR-0074）或另一个顶层会话（ADR-0136）。 */
+export type SessionClient =
+  | {
+      kind: "agent";
+      name: string;
+      deviceId: string;
+      id?: string | undefined;
+    }
+  | { kind: "session"; sessionId: string };
 
 /** 组曲会话角色（ADR-0097） */
 export type SessionSuiteRole = "coordinator" | "thread";
@@ -352,7 +354,16 @@ export interface AssistantTiming {
 }
 
 export type SubjectKind =
-  "read" | "edit" | "shell" | "network" | "mcp" | "subagent" | "schedule" | "app" | "page";
+  | "read"
+  | "edit"
+  | "shell"
+  | "network"
+  | "mcp"
+  | "subagent"
+  | "schedule"
+  | "session"
+  | "app"
+  | "page";
 
 /**
  * 每 shell 种类的高风险命令元数据（ADR-0022 第 1 节：表集中在 platform 的
@@ -398,6 +409,10 @@ export interface ApplicationTarget {
 
 export interface SubjectRequest {
   kind: SubjectKind;
+  /** session 主体的事实标记；判定只由权限层执行（ADR-0136）。 */
+  elevated?: boolean | undefined;
+  ownDispatch?: boolean | undefined;
+  replyClass?: "deny" | "allow" | "persistent" | undefined;
   app?: ApplicationTarget | undefined;
   appUnresolved?: boolean | undefined;
   /** 词法规范化后的目标（绝对路径、命令字符串、URL） */
@@ -434,6 +449,10 @@ export type SubjectWhere = "workspace" | "outside";
 /** 解析后的权限主体（permissions.md 第 2 节） */
 export interface PermissionSubject {
   kind: SubjectKind;
+  /** session 主体的事实标记，含义同 SubjectRequest（ADR-0136）。 */
+  elevated?: boolean | undefined;
+  ownDispatch?: boolean | undefined;
+  replyClass?: "deny" | "allow" | "persistent" | undefined;
   app?: ApplicationTarget | undefined;
   appUnresolved?: boolean | undefined;
   /** 工具给出的目标（规范化后的路径、命令、URL） */
@@ -789,7 +808,7 @@ export type McpToolSearchMode = "auto" | "always" | "never";
  * 在 done 之后按待发顺序执行压缩；只能取消，不能编辑或转成插话。
  */
 export type PendingInputMode =
-  "steer" | "queue" | "subagent" | "shell" | "ensemble" | "suite" | "compact";
+  "steer" | "queue" | "subagent" | "shell" | "ensemble" | "suite" | "session" | "compact";
 
 /**
  * 一条待发输入的展示快照（ADR-0070 §6）：待发输入是 Runtime 内存中的会话状态，

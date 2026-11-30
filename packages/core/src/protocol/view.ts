@@ -56,6 +56,11 @@ import {
 } from "./open-artifact.js";
 import type { PageCommentsSnapshot } from "./page-comments.js";
 import type { MessageQuote } from "./quotes.js";
+import type {
+  SessionDispatch,
+  SessionDispatchSource,
+  SessionReportDelivery,
+} from "./session-dispatch.js";
 import { effectiveEvents, rewindNotification, firstUserText } from "./rewind.js";
 export { firstUserText } from "./rewind.js";
 import type {
@@ -83,6 +88,8 @@ import type {
 /** 会话标题与恢复列表使用 firstUserText 派生首条用户消息的摘要。 */
 
 export interface SessionView {
+  /** 尚未收到最终回报的顶层会话派发（ADR-0136 §3）。 */
+  dispatches: SessionDispatch[];
   backgroundShells: BackgroundShellTask[];
   currentCwd?: string | undefined;
   title: string | undefined;
@@ -171,6 +178,8 @@ export interface McpServerViewState {
 export type ViewEntry = UserEntry | AssistantEntry | ToolEntry | NoticeEntry;
 
 export interface UserEntry {
+  dispatch?: SessionDispatchSource | undefined;
+  sessionReport?: SessionReportDelivery | undefined;
   kind: "user";
   key: string;
   seq: number;
@@ -460,6 +469,7 @@ function book(view: SessionView): Bookkeeping {
 
 export function createSessionView(): SessionView {
   return {
+    dispatches: [],
     title: undefined,
     firstTitle: undefined,
     generatedTitle: undefined,
@@ -583,6 +593,14 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
   }
   reducePageComments(view.pages, event);
   switch (event.type) {
+    case "session.dispatched": {
+      if (
+        event.seq > forkSeq &&
+        !view.dispatches.some((d) => d.dispatchId === event.payload.dispatchId)
+      )
+        view.dispatches.push({ ...event.payload });
+      break;
+    }
     case "session.rewound": {
       if (!rebuilding && event.payload.mode !== "files") {
         // ponytail: rebuild only on explicit rewind; normal event delivery stays O(1).
@@ -600,6 +618,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
           if (ensemble !== rebuilt.ensemble) rebuilt.ensemble = ensemble;
         }
         view.entries = rebuilt.entries;
+        view.dispatches = rebuilt.dispatches;
         view.backgroundShells = rebuilt.backgroundShells;
         view.currentCwd = rebuilt.currentCwd;
         view.firstTitle = rebuilt.firstTitle;
@@ -680,6 +699,12 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       break;
     }
     case "message.user": {
+      if (event.payload.sessionReport?.kind === "final") {
+        const report = event.payload.sessionReport;
+        view.dispatches = view.dispatches.filter(
+          (d) => d.dispatchId !== report.dispatchId || d.targetSessionId !== report.targetSessionId,
+        );
+      }
       // ADR-0070 §7：任务清单归档只由非插话的用户消息触发
       if (
         event.payload.steer !== true &&
@@ -711,6 +736,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         ...(event.payload.ensemble !== undefined ? { ensemble: event.payload.ensemble } : {}),
         ...(event.payload.suiteReport !== undefined
           ? { suiteReport: event.payload.suiteReport }
+          : {}),
+        ...(event.payload.dispatch !== undefined ? { dispatch: event.payload.dispatch } : {}),
+        ...(event.payload.sessionReport !== undefined
+          ? { sessionReport: event.payload.sessionReport }
           : {}),
         ...(event.payload.workMode !== undefined
           ? { workMode: normalizeWorkModeSnapshot(event.payload.workMode) }

@@ -1,0 +1,63 @@
+{
+  "created": {
+    "type": "session.created",
+    "sessionId": "source",
+    "seq": 1,
+    "time": "2026-11-30T00:00:00.000Z",
+    "payload": {
+      "formatVersion": 1,
+      "nocturneVersion": "0.71.0",
+      "cwd": "/workspace",
+      "workspaceRoot": "/workspace",
+      "model": { "provider": "fake", "model": "fake-model" },
+      "permissionPreset": "default",
+      "client": {
+        "kind": "agent",
+        "name": "fixture-agent",
+        "deviceId": "fixture-device",
+        "id": "fixture-id"
+      }
+    }
+  },
+  "sessionCreated": {
+    "type": "session.created",
+    "sessionId": "target",
+    "seq": 1,
+    "time": "2026-11-30T00:00:00.000Z",
+    "payload": {
+      "formatVersion": 1,
+      "nocturneVersion": "0.71.0",
+      "cwd": "/workspace",
+      "workspaceRoot": "/workspace",
+      "model": { "provider": "fake", "model": "fake-model" },
+      "permissionPreset": "default",
+      "client": { "kind": "session", "sessionId": "source" }
+    }
+  },
+  "dispatched": {
+    "type": "session.dispatched",
+    "sessionId": "source",
+    "seq": 2,
+    "time": "2026-11-30T00:00:01.000Z",
+    "payload": { "dispatchId": "dispatch-1", "targetSessionId": "target", "action": "start" }
+  },
+  "report": {
+    "type": "message.user",
+    "sessionId": "source",
+    "seq": 3,
+    "time": "2026-11-30T00:00:02.000Z",
+    "turnId": "turn-1",
+    "payload": {
+      "messageId": "report-1",
+      "content": [{ "type": "text", "text": "<session-report>fixture result</session-report>" }],
+      "dispatch": { "fromSessionId": "another-source", "dispatchId": "dispatch-incoming" },
+      "sessionReport": {
+        "dispatchId": "dispatch-1",
+        "targetSessionId": "target",
+        "kind": "final",
+        "status": "idle",
+        "turnOutcome": "done"
+      }
+    }
+  }
+}

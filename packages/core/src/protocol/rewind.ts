@@ -36,6 +36,7 @@ const UNTRACKED_KIND_LABELS: Record<UntrackedCallKind, string> = {
   app: "电脑操控",
   subagent: "子代理",
   schedule: "定时任务",
+  session: "会话",
   page: "页面",
   network: "网络请求",
   read: "读取",

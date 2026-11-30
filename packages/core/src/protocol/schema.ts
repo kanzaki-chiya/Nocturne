@@ -61,12 +61,16 @@ export const subjectKindSchema = z.enum([
   "mcp",
   "subagent",
   "schedule",
+  "session",
   "app",
   "page",
 ]);
 
 const permissionSubjectSchema = z.object({
   kind: subjectKindSchema,
+  elevated: z.boolean().optional(),
+  ownDispatch: z.boolean().optional(),
+  replyClass: z.enum(["deny", "allow", "persistent"]).optional(),
   app: z
     .object({
       pid: z.number().optional(),
@@ -210,6 +214,11 @@ const messageQuoteSchema = z.object({
 // ── payload schema ─────────────────────────────────────────
 
 const payloadSchemas = {
+  "session.dispatched": z.object({
+    dispatchId: z.string(),
+    targetSessionId: z.string(),
+    action: z.enum(["start", "send"]),
+  }),
   "session.rewound": z.object({
     targetSeq: z.number().int().positive(),
     mode: z.enum(["both", "conversation", "files"]),
@@ -288,12 +297,15 @@ const payloadSchemas = {
       })
       .optional(),
     client: z
-      .object({
-        kind: z.literal("agent"),
-        name: z.string(),
-        deviceId: z.string(),
-        id: z.string().optional(),
-      })
+      .discriminatedUnion("kind", [
+        z.object({
+          kind: z.literal("agent"),
+          name: z.string(),
+          deviceId: z.string(),
+          id: z.string().optional(),
+        }),
+        z.object({ kind: z.literal("session"), sessionId: z.string() }),
+      ])
       .optional(),
     suite: z
       .object({
@@ -413,6 +425,25 @@ const payloadSchemas = {
         threadId: z.string(),
         turnId: z.string(),
         status: z.enum(["idle", "paused"]),
+      })
+      .optional(),
+    dispatch: z.object({ fromSessionId: z.string(), dispatchId: z.string() }).optional(),
+    sessionReport: z
+      .object({
+        dispatchId: z.string(),
+        targetSessionId: z.string(),
+        kind: z.enum(["final", "permission", "question"]),
+        status: z.enum([
+          "idle",
+          "running",
+          "waiting_for_permission",
+          "waiting_for_answer",
+          "paused",
+          "error",
+        ]),
+        turnOutcome: z
+          .enum(["done", "aborted", "error", "truncated", "refused", "max_steps"])
+          .optional(),
       })
       .optional(),
     // ADR-0070：运行中插话的持久消息；旧版本按普通用户消息读取
@@ -745,6 +776,7 @@ function envelope<T extends DurableType>(type: T, payload: (typeof payloadSchema
 }
 
 export const durableEventSchema = z.discriminatedUnion("type", [
+  envelope("session.dispatched", payloadSchemas["session.dispatched"]),
   envelope("shell.task_stopped", payloadSchemas["shell.task_stopped"]),
   envelope("shell.result_discarded", payloadSchemas["shell.result_discarded"]),
   envelope("session.rewound", payloadSchemas["session.rewound"]),
