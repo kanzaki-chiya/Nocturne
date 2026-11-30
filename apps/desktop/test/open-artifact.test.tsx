@@ -120,14 +120,17 @@ describe("Open Artifact UI & persistence (ADR-0125)", () => {
       expect(screen.getByText("交互设计稿")).toBeTruthy();
       expect(screen.getByText("旧版报表页")).toBeTruthy();
     });
-    expect(screen.getByText("Design")).toBeTruthy();
-    expect(screen.getByText("v3")).toBeTruthy();
 
+    // 点卡片在主区打开查看器，再点「对话」跳回所在会话
     fireEvent.click(screen.getByText("交互设计稿"));
+    expect(screen.getByRole("region", { name: "交互设计稿" })).toBeTruthy();
+    expect(opened).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
     expect(opened[0]?.kind).toBe("artifact");
     expect(opened[0]?.ref).toBe("open-artifact://artifact/design-42");
 
-    // 按类型过滤只显示 design 作品
+    // Esc 返回网格，按类型过滤只显示 design 作品
+    fireEvent.keyDown(window, { key: "Escape" });
     const search = screen.getByRole("searchbox", { name: "搜索" });
     fireEvent.change(search, { target: { value: "design" } });
     expect(screen.getByText("交互设计稿")).toBeTruthy();
