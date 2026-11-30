@@ -171,18 +171,19 @@ jobs:
           node-version: "24"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: rustup target add x86_64-apple-darwin
       - run: pnpm release:build
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - run: bash scripts/smoke-desktop-macos.sh "$PWD/apps/desktop/src-tauri/target/release/bundle/macos/Nocturne.app" "$RUNNER_TEMP/nocturne.png"
+      - run: bash scripts/smoke-desktop-macos.sh "$PWD/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Nocturne.app" "$RUNNER_TEMP/nocturne.png"
       - if: env.ATTACH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           dir="release/${GITHUB_REF_NAME#v}"
           gh release download "$GITHUB_REF_NAME" -p latest.json -D "$RUNNER_TEMP"
-          node scripts/merge-release-platform.mjs "$RUNNER_TEMP/latest.json" "$dir/darwin-aarch64.json"
+          node scripts/merge-release-platform.mjs "$RUNNER_TEMP/latest.json" "$dir/darwin-universal.json"
           gh release upload "$GITHUB_REF_NAME" "$dir"/*.dmg "$dir"/*.app.tar.gz "$dir"/*.sig
           gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" --clobber
       - if: ${{ !cancelled() }}
