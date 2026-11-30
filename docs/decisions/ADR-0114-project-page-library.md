@@ -66,3 +66,7 @@
 ## 修订（2026-11-26）：清退 `list_pages` 与跨会话接着改（ADR-0125 第一批）
 
 按 [ADR-0125](ADR-0125-open-artifact-replaces-cadenza.md) 第一批，移除模型内置工具 `list_pages`、`render_html` 的跨会话 `<sessionId>/<page>` 目标以及同项目跨会话历史面板页面附件的 `read` 自动放行规则。项目页面库、侧栏「页面」只读浏览、置顶与打开历史面板页面继续保留（供用户浏览升级前的旧作品）。
+
+## 修订（2026-11-30）：改名 Artifacts、卡片网格与主区查看器
+
+第 4 节桌面页面库已改名为 `Artifacts`，改为卡片网格（含缩略图与骨架占位）并在主区直接查看作品，详见 [ADR-0134](ADR-0134-artifacts-library.md)。

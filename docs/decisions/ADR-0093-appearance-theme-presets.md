@@ -57,3 +57,7 @@ RPC 新增易失的 `runtime.settingsChanged` 通知，参数为 `{}`，设置�
   - 青瓷浅色：`text` `#102224` → `#0a1415`，`side` `#f0f6f6` → `#f5f7f7`；
   - `deriveTheme` 浅色混合比例：`--a-raised` `0.045` → `0.048`，`--a-border` `0.075` → `0.08`，`--a-border-strong` `0.14` → `0.15`。
 - **松烟强调色改为墨蓝**：此前松烟浅色与深色的 `accent` 与 `text` 同色，导致链接和可交互控件与正文难以区分，现改为墨蓝：浅色 `accent` `#111111` → `#34506e`，深色 `accent` `#f2f2f2` → `#a3b6cc`；`--a-on-accent` 仍由现有推算规则得出。
+
+### 2026-11-30
+
+- 覆盖主区的非设置页面（Artifacts 网格、组曲列表页、定时任务页等）同样跟随内容宽度（`--w-page`：720 / 960 / 不限），修订见 [ADR-0134](ADR-0134-artifacts-library.md)。
