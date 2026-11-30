@@ -128,8 +128,8 @@
                     >Windows<span>x64 installer</span></a
                   >
                   <a
-                    href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_aarch64.dmg"
-                    >macOS<span>Apple silicon dmg</span></a
+                    href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_universal.dmg"
+                    >macOS<span>Apple silicon / Intel dmg</span></a
                   >
                   <a
                     href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/nctrn-{{version}}.tgz"
@@ -805,8 +805,8 @@
               >Windows<span>x64 installer</span></a
             >
             <a
-              href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_aarch64.dmg"
-              >macOS<span>Apple silicon</span></a
+              href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_universal.dmg"
+              >macOS<span>Apple silicon / Intel</span></a
             >
             <a
               href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/nctrn-{{version}}.tgz"
@@ -879,7 +879,7 @@
         var pick = /Android/i.test(ua)
           ? ["Download for Android", "nocturne-{{version}}.apk"]
           : /Mac|iPhone|iPad/i.test(pf + ua)
-            ? ["Download for macOS", "Nocturne_{{version}}_aarch64.dmg"]
+            ? ["Download for macOS", "Nocturne_{{version}}_universal.dmg"]
             : /Linux/i.test(pf)
               ? ["Download terminal nctrn", "nctrn-{{version}}.tgz"]
               : null;

@@ -27,7 +27,8 @@ describe("static homepage", () => {
     for (const html of pages) {
       expect(html).not.toContain("{{");
       expect(html).toContain(`/v${version}/Nocturne_${version}_x64-setup.exe`);
-      expect(html).toContain(`/v${version}/Nocturne_${version}_aarch64.dmg`);
+      expect(html).toContain(`/v${version}/Nocturne_${version}_universal.dmg`);
+      expect(html).not.toContain("_aarch64.dmg");
       expect(html).toContain(`/v${version}/nctrn-${version}.tgz`);
       expect(html).toContain(`/v${version}/nocturne-${version}.apk`);
       expect(html).toContain(`v${version}`);

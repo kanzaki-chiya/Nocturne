@@ -111,8 +111,8 @@
                     >Windows<span>x64 安装包</span></a
                   >
                   <a
-                    href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_aarch64.dmg"
-                    >macOS<span>Apple 芯片 dmg</span></a
+                    href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_universal.dmg"
+                    >macOS<span>Apple 芯片 / Intel dmg</span></a
                   >
                   <a
                     href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/nctrn-{{version}}.tgz"
@@ -748,8 +748,8 @@
               >Windows<span>x64 安装包</span></a
             >
             <a
-              href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_aarch64.dmg"
-              >macOS<span>Apple 芯片</span></a
+              href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/Nocturne_{{version}}_universal.dmg"
+              >macOS<span>Apple 芯片 / Intel</span></a
             >
             <a
               href="https://github.com/kanzaki-chiya/Nocturne/releases/download/v{{version}}/nctrn-{{version}}.tgz"
@@ -822,7 +822,7 @@
         var pick = /Android/i.test(ua)
           ? ["下载安卓版", "nocturne-{{version}}.apk"]
           : /Mac|iPhone|iPad/i.test(pf + ua)
-            ? ["下载 macOS 版", "Nocturne_{{version}}_aarch64.dmg"]
+            ? ["下载 macOS 版", "Nocturne_{{version}}_universal.dmg"]
             : /Linux/i.test(pf)
               ? ["下载终端版 nctrn", "nctrn-{{version}}.tgz"]
               : null;
