@@ -1,5 +1,13 @@
 import { Dropdown } from "./Dropdown";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { RpcError } from "@nocturne/rpc/client";
 import {
   describeSchedulePlan,
@@ -37,14 +45,11 @@ import {
   DetailHeader,
   Field,
   FormFooter,
-  ListGroup,
-  ListItem,
-  MasterDetail,
   PageHeader,
-  SettingsGroup,
-  SettingsRow,
+  ICON_MD,
   ICON_SM,
   Icon,
+  IconButton,
 } from "./ui";
 import "./pages.css";
 import "./mcp.css";
@@ -288,6 +293,7 @@ export function SchedulePage({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | undefined>();
   const [reload, setReload] = useState(0);
+  /** null = 列表；"new" = 新建；其余为打开的任务 id */
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [tab, setTab] = useState<"settings" | "history">("settings");
@@ -295,11 +301,38 @@ export function SchedulePage({
   const [historyError, setHistoryError] = useState<string | undefined>();
   const [models, setModels] = useState<ScheduleModelOption[]>([]);
   const [busy, setBusy] = useState(false);
+  const [toggling, setToggling] = useState<string | undefined>();
+  const [listError, setListError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | undefined>();
   const [field, setField] = useState<string | undefined>();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState<string | undefined>();
   const filledId = useRef<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
+  const restoreScroll = useRef(false);
+
+  const open = (id: string) => {
+    if (selectedId === null) listScroll.current = scrollRef.current?.scrollTop ?? 0;
+    if (id === "new") setDraft(EMPTY_DRAFT);
+    setSelectedId(id);
+    setTab("settings");
+    setConfirmDelete(false);
+    setFormError(undefined);
+    setField(undefined);
+    setNotice(undefined);
+    setListError(undefined);
+  };
+
+  const backToList = () => {
+    restoreScroll.current = true;
+    setSelectedId(null);
+    setConfirmDelete(false);
+    setFormError(undefined);
+    setField(undefined);
+    setNotice(undefined);
+    setHistoryError(undefined);
+  };
 
   useEffect(() => {
     if (target !== undefined) {
@@ -332,11 +365,44 @@ export function SchedulePage({
 
   const tasks = list?.tasks ?? [];
   const selected = tasks.find((task) => task.id === selectedId);
+
+  // 打开的任务已不在列表里（别处删除、跳转目标不存在）：回到列表
   useEffect(() => {
-    if (selectedId === "new" || selected !== undefined) return;
-    const first = tasks.find((task) => task.enabled) ?? tasks[0];
-    if (first !== undefined) setSelectedId(first.id);
-  }, [tasks, selectedId, selected]);
+    if (selectedId === null || selectedId === "new" || list === undefined || loading) return;
+    if (!list.tasks.some((task) => task.id === selectedId)) setSelectedId(null);
+  }, [selectedId, list, loading]);
+
+  // 列表与详情共用一个滚动容器：进详情回到顶部，回列表恢复原来的位置
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller === null) return;
+    if (selectedId !== null) {
+      scroller.scrollTop = 0;
+    } else if (restoreScroll.current) {
+      restoreScroll.current = false;
+      scroller.scrollTop = listScroll.current;
+    }
+  }, [selectedId]);
+
+  // 详情、新建里按 Esc = 返回；下拉、对话框自己处理的 Esc 不算
+  useEffect(() => {
+    if (selectedId === null) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('.scrim, [role="dialog"], [role="alertdialog"]') !== null) return;
+      restoreScroll.current = true;
+      setSelectedId(null);
+      setConfirmDelete(false);
+      setFormError(undefined);
+      setField(undefined);
+      setNotice(undefined);
+      setHistoryError(undefined);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [selectedId]);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -408,6 +474,20 @@ export function SchedulePage({
     onChanged?.();
   };
 
+  /** 保存结果先并进列表，新建后能立刻打开它的详情，开关也不用等重新读取 */
+  const upsert = (saved: ScheduleTaskOverview) => {
+    setList((current) =>
+      current === undefined
+        ? current
+        : {
+            ...current,
+            tasks: current.tasks.some((task) => task.id === saved.id)
+              ? current.tasks.map((task) => (task.id === saved.id ? saved : task))
+              : [...current.tasks, saved],
+          },
+    );
+  };
+
   const save = async (input: ScheduleSaveInput) => {
     if (api === undefined || readOnly) return;
     setBusy(true);
@@ -415,6 +495,7 @@ export function SchedulePage({
     setField(undefined);
     try {
       const saved = await api.saveSchedule(input);
+      upsert(saved);
       filledId.current = null;
       setSelectedId(saved.id);
       setNotice(undefined);
@@ -424,6 +505,21 @@ export function SchedulePage({
       setFormError(message(error));
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** 列表行上的开关：只启停，不进入详情 */
+  const toggle = async (task: ScheduleTaskOverview, next: boolean) => {
+    if (api === undefined || readOnly) return;
+    setToggling(task.id);
+    setListError(undefined);
+    try {
+      upsert(await api.saveSchedule({ ...inputFrom(draftFrom(task), task), enabled: next }));
+      refresh();
+    } catch (error) {
+      setListError(message(error));
+    } finally {
+      setToggling(undefined);
     }
   };
 
@@ -471,498 +567,522 @@ export function SchedulePage({
         : "当前没有在调度：定时任务只在桌面端打开时运行。"
       : undefined;
 
-  return (
-    <section className="page3 schedule-page" aria-label="定时任务" aria-busy={loading || busy}>
-      <div className="spage flush">
-        <PageHeader
-          title={readOnly ? "" : "定时任务"}
-          actions={
-            <>
-              {" "}
-              <Button
-                variant="primary"
-                disabled={readOnly}
-                title={readOnly ? "请在电脑上操作" : undefined}
-                onClick={() => {
-                  setSelectedId("new");
-                  setDraft(EMPTY_DRAFT);
-                  setTab("settings");
-                  setConfirmDelete(false);
-                  setFormError(undefined);
-                }}
-              >
-                <Icon name="add" size={ICON_SM} />
-                新建任务
-              </Button>
-            </>
-          }
+  const isNew = selectedId === "new";
+  const inDetail = selected !== undefined || isNew;
+
+  const header = inDetail ? (
+    <DetailHeader
+      leading={
+        <IconButton aria-label="返回" onClick={backToList}>
+          <Icon name="arrow_left" size={ICON_MD} />
+        </IconButton>
+      }
+      title={selected?.name ?? (draft.name.trim() || "新任务")}
+      extra={
+        <Badge>
+          {workspaceLabel(draft.workspace === "" ? null : draft.workspace, workspaceChoices)}
+        </Badge>
+      }
+      actions={
+        selected !== undefined ? (
+          <>
+            {" "}
+            <Switch
+              aria-label="启用"
+              checked={selected.enabled}
+              disabled={readOnly || busy}
+              title={readOnly ? "请在电脑上操作" : undefined}
+              onChange={(next) => {
+                void save({
+                  ...inputFrom(draftFrom(selected), selected),
+                  enabled: next,
+                });
+              }}
+            />
+            <Button disabled={busy} onClick={() => void runNow()}>
+              <Icon name="play" size={ICON_SM} />
+              立即运行
+            </Button>
+          </>
+        ) : undefined
+      }
+    />
+  ) : (
+    <PageHeader
+      title={readOnly ? "" : "定时任务"}
+      actions={
+        <>
+          {" "}
+          <Button
+            variant="primary"
+            disabled={readOnly}
+            title={readOnly ? "请在电脑上操作" : undefined}
+            onClick={() => {
+              open("new");
+            }}
+          >
+            <Icon name="add" size={ICON_SM} />
+            新建任务
+          </Button>
+        </>
+      }
+    />
+  );
+
+  const listView = (
+    <>
+      {listError !== undefined && (
+        <p className="errt" role="alert">
+          {listError}
+        </p>
+      )}
+      {[
+        { title: "启用", rows: enabled },
+        { title: "已暂停", rows: paused },
+      ].map(
+        (group) =>
+          group.rows.length > 0 && (
+            <div key={group.title} className="sched-group" role="group" aria-label={group.title}>
+              <div className="sched-ghead">{group.title}</div>
+              <ul className="sched-list">
+                {group.rows.map((task) => (
+                  <TaskRow
+                    key={task.id}
+                    task={task}
+                    workspace={workspaceLabel(task.workspace, workspaces)}
+                    readOnly={readOnly}
+                    disabled={readOnly || busy || toggling === task.id}
+                    onOpen={open}
+                    onToggle={(next) => {
+                      void toggle(task, next);
+                    }}
+                  />
+                ))}
+              </ul>
+            </div>
+          ),
+      )}
+    </>
+  );
+
+  const detailView = (
+    <>
+      {selected !== undefined && (
+        <div className="sched-stats" role="group" aria-label="运行状态">
+          <Stat label="下次运行">
+            {selected.schedule.type === "manual"
+              ? "只在点「立即运行」时运行"
+              : selected.enabled
+                ? formatScheduleWhen(selected.nextRunAt)
+                : "已暂停"}
+          </Stat>
+          <Stat
+            label="上次运行"
+            tone={resultClass(selected.lastRun?.result, selected.lastRun?.denied ?? 0)}
+          >
+            {describeLastRun(selected.lastRun)}
+          </Stat>
+          <Stat label="最近 7 天">
+            运行 {selected.stats.last7Days.runs} 次 · 跳过 {selected.stats.last7Days.skipped} 次
+          </Stat>
+          <Stat label="平均用时">{formatDuration(selected.stats.averageDurationMs)}</Stat>
+        </div>
+      )}
+      {selected !== undefined && (
+        <SegmentedControl
+          role="tablist"
+          value={tab}
+          options={[
+            { value: "settings", label: "设置" },
+            { value: "history", label: "历史" },
+          ]}
+          onChange={setTab}
         />
-        {(schedulerNote !== undefined ||
-          (list?.warnings.length ?? 0) > 0 ||
-          loadError !== undefined) && (
-          <p className="hint warnt sched-banner" role="status">
-            {loadError ?? schedulerNote}
-            {list?.warnings.map((warning) => (
-              <span key={warning}> {warning}</span>
-            ))}
-          </p>
-        )}
-        <MasterDetail
-          listLabel="任务"
-          list={
-            <>
-              {enabled.length > 0 && (
-                <ListGroup title="启用" count={enabled.length}>
-                  {" "}
-                  {enabled.map((task) => (
-                    <TaskLink
-                      key={task.id}
-                      task={task}
-                      on={task.id === selectedId}
-                      onSelect={setSelectedId}
-                    />
-                  ))}
-                </ListGroup>
-              )}
-              {paused.length > 0 && (
-                <ListGroup title="已暂停" count={paused.length}>
-                  {" "}
-                  {paused.map((task) => (
-                    <TaskLink
-                      key={task.id}
-                      task={task}
-                      on={task.id === selectedId}
-                      onSelect={setSelectedId}
-                    />
-                  ))}
-                </ListGroup>
-              )}
-            </>
-          }
+      )}
+      {(tab === "settings" || isNew) && (
+        <form
+          className="form sched-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (readOnly) return;
+            void save(inputFrom(draft, selected));
+          }}
         >
-          {(selected !== undefined || selectedId === "new") && (
-            <>
-              <DetailHeader
-                title={selected?.name ?? (draft.name.trim() || "新任务")}
-                extra={
-                  <Badge>
-                    {workspaceLabel(
-                      draft.workspace === "" ? null : draft.workspace,
-                      workspaceChoices,
-                    )}
-                  </Badge>
-                }
-                actions={
-                  selected !== undefined ? (
-                    <>
-                      {" "}
-                      <Switch
-                        aria-label="启用"
-                        checked={selected.enabled}
-                        disabled={readOnly || busy}
-                        title={readOnly ? "请在电脑上操作" : undefined}
-                        onChange={(next) => {
-                          void save({
-                            ...inputFrom(draftFrom(selected), selected),
-                            enabled: next,
-                          });
-                        }}
-                      />
-                      <Button disabled={busy} onClick={() => void runNow()}>
-                        <Icon name="play" size={ICON_SM} />
-                        立即运行
-                      </Button>
-                    </>
-                  ) : undefined
-                }
+          <Field label="名称">
+            <input
+              aria-label="名称"
+              className={`input lg${field === "name" ? " err" : ""}`}
+              value={draft.name}
+              disabled={readOnly}
+              onChange={(event) => {
+                setDraft({ ...draft, name: event.target.value });
+              }}
+            />
+          </Field>
+          <Field label="指令">
+            <textarea
+              className={`textarea${field === "prompt" ? " err" : ""}`}
+              aria-label="指令"
+              value={draft.prompt}
+              disabled={readOnly}
+              onChange={(event) => {
+                setDraft({ ...draft, prompt: event.target.value });
+              }}
+            />
+          </Field>
+          <div className="sched-row two">
+            <Field label="工作区">
+              <Dropdown
+                label="工作区"
+                appearance="lg"
+                value={draft.workspace}
+                disabled={readOnly ? "请在电脑上操作" : undefined}
+                options={[
+                  { value: "", label: "普通对话" },
+                  ...workspaceChoices
+                    .filter((item) => item.path !== null)
+                    .map((item) => ({ value: item.path ?? "", label: item.label })),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, workspace: value });
+                }}
               />
-              {readOnly && (
-                <p className="sched-readonly" role="note">
-                  请在电脑上操作
-                </p>
+            </Field>
+            <Field label="模型">
+              <Dropdown
+                label="模型"
+                appearance="lg"
+                value={draft.model}
+                disabled={readOnly ? "请在电脑上操作" : undefined}
+                options={[
+                  { value: "", label: "默认" },
+                  ...(draft.model !== "" &&
+                  !models.some((m) => `${m.ref.provider}/${m.ref.model}` === draft.model)
+                    ? [{ value: draft.model, label: draft.model }]
+                    : []),
+                  ...models.map((m) => ({
+                    value: `${m.ref.provider}/${m.ref.model}`,
+                    label: m.displayName ?? m.ref.model,
+                    description: m.ref.provider,
+                  })),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, model: value });
+                }}
+              />
+            </Field>
+          </div>
+          <Field label="计划">
+            <SegmentedControl
+              aria-label="计划类型"
+              disabled={readOnly}
+              value={draft.planType}
+              options={PLAN_TYPES.map((item) => ({
+                value: item.type,
+                label: item.label,
+              }))}
+              onChange={(planType) => {
+                setDraft({ ...draft, planType });
+              }}
+            />
+            <div className="sched-plan">
+              {draft.planType === "interval" && (
+                <>
+                  <span className="hint">间隔</span>
+                  <input
+                    className="input mono narrow"
+                    aria-label="间隔分钟"
+                    value={draft.minutes}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      setDraft({ ...draft, minutes: event.target.value });
+                    }}
+                  />
+                  <span className="hint">分钟</span>
+                </>
               )}
-              {selected !== undefined && (
-                <SettingsGroup title="运行状态">
-                  <SettingsRow label="下次运行">
-                    <span className="val">
-                      {selected.schedule.type === "manual"
-                        ? "只在点「立即运行」时运行"
-                        : selected.enabled
-                          ? formatScheduleWhen(selected.nextRunAt)
-                          : "已暂停"}
-                    </span>
-                  </SettingsRow>
-                  <SettingsRow label="上次运行">
-                    <span
-                      className={`val ${resultClass(selected.lastRun?.result, selected.lastRun?.denied ?? 0)}`}
-                    >
-                      {describeLastRun(selected.lastRun)}
-                    </span>
-                  </SettingsRow>
-                  <SettingsRow label="最近 7 天">
-                    <span className="val">
-                      运行 {selected.stats.last7Days.runs} 次 · 跳过{" "}
-                      {selected.stats.last7Days.skipped} 次
-                    </span>
-                  </SettingsRow>
-                  <SettingsRow label="平均用时">
-                    <span className="val">{formatDuration(selected.stats.averageDurationMs)}</span>
-                  </SettingsRow>
-                </SettingsGroup>
+              {(draft.planType === "daily" ||
+                draft.planType === "weekdays" ||
+                draft.planType === "weekly") && (
+                <>
+                  {draft.planType === "weekly" && (
+                    <Dropdown
+                      label="星期"
+                      appearance="lg"
+                      value={draft.day}
+                      disabled={readOnly ? "请在电脑上操作" : undefined}
+                      options={SCHEDULE_DAYS.map((day) => ({
+                        value: day,
+                        label: {
+                          mon: "周一",
+                          tue: "周二",
+                          wed: "周三",
+                          thu: "周四",
+                          fri: "周五",
+                          sat: "周六",
+                          sun: "周日",
+                        }[day],
+                      }))}
+                      onChange={(value) => {
+                        setDraft({ ...draft, day: value as ScheduleDay });
+                      }}
+                    />
+                  )}
+                  <span className="hint">时间</span>
+                  <input
+                    className="input mono narrow"
+                    aria-label="时间"
+                    value={draft.time}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      setDraft({ ...draft, time: event.target.value });
+                    }}
+                  />
+                  {draft.planType === "weekdays" && <span className="hint">周一至周五</span>}
+                </>
               )}
-              {selected !== undefined && (
-                <SegmentedControl
-                  role="tablist"
-                  value={tab}
-                  options={[
-                    { value: "settings", label: "设置" },
-                    { value: "history", label: "历史" },
-                  ]}
-                  onChange={setTab}
+              {draft.planType === "hourly" && <span className="hint">每个整点</span>}
+              {draft.planType === "manual" && (
+                <span className="hint">只在点「立即运行」时运行</span>
+              )}
+              {draft.planType === "cron" && (
+                <input
+                  className={`input mono${field === "schedule" ? " err" : ""}`}
+                  aria-label="cron 表达式"
+                  value={draft.cron}
+                  disabled={readOnly}
+                  onChange={(event) => {
+                    setDraft({ ...draft, cron: event.target.value });
+                  }}
                 />
               )}
-              {(tab === "settings" || selectedId === "new") && (
-                <form
-                  className="form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (readOnly) return;
-                    void save(inputFrom(draft, selected));
-                  }}
-                >
-                  <Field label="名称">
-                    <input
-                      aria-label="名称"
-                      className={`input lg${field === "name" ? " err" : ""}`}
-                      value={draft.name}
-                      disabled={readOnly}
-                      onChange={(event) => {
-                        setDraft({ ...draft, name: event.target.value });
-                      }}
-                    />
-                  </Field>
-                  <Field label="指令">
-                    <textarea
-                      className={`textarea${field === "prompt" ? " err" : ""}`}
-                      aria-label="指令"
-                      value={draft.prompt}
-                      disabled={readOnly}
-                      onChange={(event) => {
-                        setDraft({ ...draft, prompt: event.target.value });
-                      }}
-                    />
-                  </Field>
-                  <div className="sched-row">
-                    <Field label="工作区">
-                      <Dropdown
-                        label="工作区"
-                        appearance="lg"
-                        value={draft.workspace}
-                        disabled={readOnly ? "请在电脑上操作" : undefined}
-                        options={[
-                          { value: "", label: "普通对话" },
-                          ...workspaceChoices
-                            .filter((item) => item.path !== null)
-                            .map((item) => ({ value: item.path ?? "", label: item.label })),
-                        ]}
-                        onChange={(value) => {
-                          setDraft({ ...draft, workspace: value });
-                        }}
-                      />
-                    </Field>
-                    <Field label="模型">
-                      <Dropdown
-                        label="模型"
-                        appearance="lg"
-                        value={draft.model}
-                        disabled={readOnly ? "请在电脑上操作" : undefined}
-                        options={[
-                          { value: "", label: "默认" },
-                          ...(draft.model !== "" &&
-                          !models.some((m) => `${m.ref.provider}/${m.ref.model}` === draft.model)
-                            ? [{ value: draft.model, label: draft.model }]
-                            : []),
-                          ...models.map((m) => ({
-                            value: `${m.ref.provider}/${m.ref.model}`,
-                            label: m.displayName ?? m.ref.model,
-                            description: m.ref.provider,
-                          })),
-                        ]}
-                        onChange={(value) => {
-                          setDraft({ ...draft, model: value });
-                        }}
-                      />
-                    </Field>
-                  </div>
-                  <Field label="计划">
-                    <SegmentedControl
-                      aria-label="计划类型"
-                      disabled={readOnly}
-                      value={draft.planType}
-                      options={PLAN_TYPES.map((item) => ({
-                        value: item.type,
-                        label: item.label,
-                      }))}
-                      onChange={(planType) => {
-                        setDraft({ ...draft, planType });
-                      }}
-                    />
-                    <div className="sched-plan">
-                      {draft.planType === "interval" && (
-                        <>
-                          <span className="hint">间隔</span>
-                          <input
-                            className="input mono narrow"
-                            aria-label="间隔分钟"
-                            value={draft.minutes}
-                            disabled={readOnly}
-                            onChange={(event) => {
-                              setDraft({ ...draft, minutes: event.target.value });
-                            }}
-                          />
-                          <span className="hint">分钟</span>
-                        </>
-                      )}
-                      {(draft.planType === "daily" ||
-                        draft.planType === "weekdays" ||
-                        draft.planType === "weekly") && (
-                        <>
-                          {draft.planType === "weekly" && (
-                            <Dropdown
-                              label="星期"
-                              appearance="lg"
-                              value={draft.day}
-                              disabled={readOnly ? "请在电脑上操作" : undefined}
-                              options={SCHEDULE_DAYS.map((day) => ({
-                                value: day,
-                                label: {
-                                  mon: "周一",
-                                  tue: "周二",
-                                  wed: "周三",
-                                  thu: "周四",
-                                  fri: "周五",
-                                  sat: "周六",
-                                  sun: "周日",
-                                }[day],
-                              }))}
-                              onChange={(value) => {
-                                setDraft({ ...draft, day: value as ScheduleDay });
-                              }}
-                            />
-                          )}
-                          <span className="hint">时间</span>
-                          <input
-                            className="input mono narrow"
-                            aria-label="时间"
-                            value={draft.time}
-                            disabled={readOnly}
-                            onChange={(event) => {
-                              setDraft({ ...draft, time: event.target.value });
-                            }}
-                          />
-                          {draft.planType === "weekdays" && (
-                            <span className="hint">周一至周五</span>
-                          )}
-                        </>
-                      )}
-                      {draft.planType === "hourly" && <span className="hint">每个整点</span>}
-                      {draft.planType === "manual" && (
-                        <span className="hint">只在点「立即运行」时运行</span>
-                      )}
-                      {draft.planType === "cron" && (
-                        <input
-                          className={`input mono${field === "schedule" ? " err" : ""}`}
-                          aria-label="cron 表达式"
-                          value={draft.cron}
-                          disabled={readOnly}
-                          onChange={(event) => {
-                            setDraft({ ...draft, cron: event.target.value });
-                          }}
-                        />
-                      )}
-                    </div>
-                    <span className="desc">{describeSchedulePlan(planFrom(draft))}</span>
-                  </Field>
-                  <div className="sched-row">
-                    <Field label="权限">
-                      <Dropdown
-                        label="权限"
-                        appearance="lg"
-                        value={draft.preset}
-                        disabled={readOnly ? "请在电脑上操作" : undefined}
-                        options={[
-                          {
-                            value: "",
-                            label: "默认",
-                            description:
-                              "跟随工作区默认权限预设；无人值守下需要确认的操作会被直接拒绝",
-                          },
-                          ...PERMISSION_PRESET_NAMES.map((name) => {
-                            const info = presetOption(name);
-                            return {
-                              value: name,
-                              label: name,
-                              ...(info.tag !== undefined ? { tag: info.tag } : {}),
-                              description: SCHEDULE_PRESET_DESCRIPTIONS[name],
-                              ...(info.risk ? { risk: true } : {}),
-                            };
-                          }),
-                        ]}
-                        onChange={(value) => {
-                          setDraft({ ...draft, preset: value });
-                        }}
-                      />
-                    </Field>
-                    <Field label="思考档位">
-                      <Dropdown
-                        label="思考档位"
-                        appearance="lg"
-                        value={draft.effort}
-                        disabled={readOnly ? "请在电脑上操作" : undefined}
-                        options={[
-                          { value: "", label: "默认" },
-                          { value: "off", label: effortOption("off").tag ?? "off" },
-                          ...REASONING_EFFORT_LEVELS.map((level) => ({
-                            value: level,
-                            label: effortOption(level).tag ?? level,
-                          })),
-                        ]}
-                        onChange={(value) => {
-                          setDraft({ ...draft, effort: value });
-                        }}
-                      />
-                    </Field>
-                    <Field label="单次时长上限">
-                      <Dropdown
-                        label="单次时长上限"
-                        appearance="lg"
-                        value={draft.maxDuration}
-                        disabled={readOnly ? "请在电脑上操作" : undefined}
-                        options={[
-                          ...(!DURATIONS.map(String).includes(draft.maxDuration)
-                            ? [{ value: draft.maxDuration, label: `${draft.maxDuration} 分钟` }]
-                            : []),
-                          ...DURATIONS.map((minutes) => ({
-                            value: String(minutes),
-                            label: `${minutes} 分钟`,
-                          })),
-                        ]}
-                        onChange={(value) => {
-                          setDraft({ ...draft, maxDuration: value });
-                        }}
-                      />
-                    </Field>
-                  </div>
-                  {formError !== undefined && (
-                    <p className="errt" role="alert">
-                      {formError}
-                    </p>
-                  )}
-                  {notice !== undefined && <p className="hint">{notice}</p>}
-                  <FormFooter
-                    reason={
-                      <>
-                        {" "}
-                        {selected !== undefined &&
-                          (confirmDelete ? (
-                            <Button
-                              variant="danger-solid"
-                              disabled={readOnly || busy}
-                              onClick={() => {
-                                setBusy(true);
-                                void api
-                                  .deleteSchedule({ id: selected.id })
-                                  .then(() => {
-                                    setSelectedId(null);
-                                    setConfirmDelete(false);
-                                    refresh();
-                                  })
-                                  .catch((error: unknown) => {
-                                    setFormError(message(error));
-                                  })
-                                  .finally(() => {
-                                    setBusy(false);
-                                  });
-                              }}
-                            >
-                              确认删除
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="danger"
-                              disabled={readOnly || busy}
-                              title={readOnly ? "请在电脑上操作" : undefined}
-                              onClick={() => {
-                                setConfirmDelete(true);
-                              }}
-                            >
-                              删除任务
-                            </Button>
-                          ))}
-                      </>
-                    }
-                  >
+            </div>
+            <span className="desc">{describeSchedulePlan(planFrom(draft))}</span>
+          </Field>
+          <div className="sched-row three">
+            <Field label="权限">
+              <Dropdown
+                label="权限"
+                appearance="lg"
+                value={draft.preset}
+                disabled={readOnly ? "请在电脑上操作" : undefined}
+                options={[
+                  {
+                    value: "",
+                    label: "默认",
+                    description: "跟随工作区默认权限预设；无人值守下需要确认的操作会被直接拒绝",
+                  },
+                  ...PERMISSION_PRESET_NAMES.map((name) => {
+                    const info = presetOption(name);
+                    return {
+                      value: name,
+                      label: name,
+                      ...(info.tag !== undefined ? { tag: info.tag } : {}),
+                      description: SCHEDULE_PRESET_DESCRIPTIONS[name],
+                      ...(info.risk ? { risk: true } : {}),
+                    };
+                  }),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, preset: value });
+                }}
+              />
+            </Field>
+            <Field label="思考档位">
+              <Dropdown
+                label="思考档位"
+                appearance="lg"
+                value={draft.effort}
+                disabled={readOnly ? "请在电脑上操作" : undefined}
+                options={[
+                  { value: "", label: "默认" },
+                  { value: "off", label: effortOption("off").tag ?? "off" },
+                  ...REASONING_EFFORT_LEVELS.map((level) => ({
+                    value: level,
+                    label: effortOption(level).tag ?? level,
+                  })),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, effort: value });
+                }}
+              />
+            </Field>
+            <Field label="单次时长上限">
+              <Dropdown
+                label="单次时长上限"
+                appearance="lg"
+                value={draft.maxDuration}
+                disabled={readOnly ? "请在电脑上操作" : undefined}
+                options={[
+                  ...(!DURATIONS.map(String).includes(draft.maxDuration)
+                    ? [{ value: draft.maxDuration, label: `${draft.maxDuration} 分钟` }]
+                    : []),
+                  ...DURATIONS.map((minutes) => ({
+                    value: String(minutes),
+                    label: `${minutes} 分钟`,
+                  })),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, maxDuration: value });
+                }}
+              />
+            </Field>
+          </div>
+          {formError !== undefined && (
+            <p className="errt" role="alert">
+              {formError}
+            </p>
+          )}
+          {notice !== undefined && <p className="hint">{notice}</p>}
+          <FormFooter
+            reason={
+              <>
+                {" "}
+                {selected !== undefined &&
+                  (confirmDelete ? (
                     <Button
+                      variant="danger-solid"
                       disabled={readOnly || busy}
                       onClick={() => {
-                        if (selected !== undefined) setDraft(draftFrom(selected));
-                        else {
-                          setSelectedId(tasks[0]?.id ?? null);
-                          setDraft(EMPTY_DRAFT);
-                        }
-                        setFormError(undefined);
+                        setBusy(true);
+                        void api
+                          .deleteSchedule({ id: selected.id })
+                          .then(() => {
+                            backToList();
+                            refresh();
+                          })
+                          .catch((error: unknown) => {
+                            setFormError(message(error));
+                          })
+                          .finally(() => {
+                            setBusy(false);
+                          });
                       }}
                     >
-                      取消
+                      确认删除
                     </Button>
+                  ) : (
+                    <Button
+                      variant="danger"
+                      disabled={readOnly || busy}
+                      title={readOnly ? "请在电脑上操作" : undefined}
+                      onClick={() => {
+                        setConfirmDelete(true);
+                      }}
+                    >
+                      删除任务
+                    </Button>
+                  ))}
+              </>
+            }
+          >
+            <Button
+              disabled={readOnly || busy}
+              onClick={() => {
+                if (selected !== undefined) {
+                  setDraft(draftFrom(selected));
+                  setFormError(undefined);
+                } else {
+                  setDraft(EMPTY_DRAFT);
+                  backToList();
+                }
+              }}
+            >
+              取消
+            </Button>
 
-                    <Button type="submit" variant="primary" disabled={readOnly || busy}>
-                      保存
-                    </Button>
-                  </FormFooter>
-                </form>
-              )}
-              {tab === "history" && selected !== undefined && (
-                <div className="sched-history">
-                  {historyError !== undefined && (
-                    <p className="errt" role="alert">
-                      {historyError}
-                    </p>
-                  )}
-                  {history !== undefined && history.length > 0 && (
-                    <DataTable
-                      aria-label="运行历史"
-                      rows={history}
-                      rowKey={(entry) => `${entry.id}:${entry.result}`}
-                      columns={SCHED_HIST_COLUMNS.map((col) => ({
-                        key: col.key,
-                        header: col.label,
-                        numeric: col.align === "right",
-                        render: (entry: ScheduleHistoryEntry) =>
-                          col.render(entry, (id) => {
-                            void openSession(id);
-                          }),
-                      }))}
-                    />
-                  )}
-                </div>
-              )}
-            </>
+            <Button type="submit" variant="primary" disabled={readOnly || busy}>
+              保存
+            </Button>
+          </FormFooter>
+        </form>
+      )}
+      {tab === "history" && selected !== undefined && (
+        <div className="sched-history">
+          {historyError !== undefined && (
+            <p className="errt" role="alert">
+              {historyError}
+            </p>
           )}
-        </MasterDetail>
+          {history !== undefined && history.length > 0 && (
+            <DataTable
+              aria-label="运行历史"
+              rows={history}
+              rowKey={(entry) => `${entry.id}:${entry.result}`}
+              columns={SCHED_HIST_COLUMNS.map((col) => ({
+                key: col.key,
+                header: col.label,
+                numeric: col.align === "right",
+                render: (entry: ScheduleHistoryEntry) =>
+                  col.render(entry, (id) => {
+                    void openSession(id);
+                  }),
+              }))}
+            />
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <section className="page3 schedule-page" aria-label="定时任务" aria-busy={loading || busy}>
+      <div className="spage sched-scroll" ref={scrollRef}>
+        <div className="sched-col">
+          {header}
+          {(schedulerNote !== undefined ||
+            (list?.warnings.length ?? 0) > 0 ||
+            loadError !== undefined) && (
+            <p className="hint warnt sched-banner" role="status">
+              {loadError ?? schedulerNote}
+              {list?.warnings.map((warning) => (
+                <span key={warning}> {warning}</span>
+              ))}
+            </p>
+          )}
+          {readOnly && (
+            <p className="sched-readonly" role="note">
+              请在电脑上操作
+            </p>
+          )}
+          {inDetail ? detailView : listView}
+        </div>
       </div>
     </section>
   );
 }
 
-function TaskLink({
+function Stat({
+  label,
+  tone,
+  children,
+}: {
+  label: string;
+  tone?: string | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <div className="sched-stat" role="group" aria-label={label}>
+      <span className="k">{label}</span>
+      <span className={tone === undefined ? "val" : `val ${tone}`}>{children}</span>
+    </div>
+  );
+}
+
+function TaskRow({
   task,
-  on,
-  onSelect,
+  workspace,
+  readOnly,
+  disabled,
+  onOpen,
+  onToggle,
 }: {
   task: ScheduleTaskOverview;
-  on: boolean;
-  onSelect: (id: string) => void;
+  workspace: string;
+  readOnly: boolean;
+  disabled: boolean;
+  onOpen: (id: string) => void;
+  onToggle: (next: boolean) => void;
 }) {
   const result =
     !task.enabled && task.schedule.type === "manual"
@@ -974,20 +1094,45 @@ function TaskLink({
           : task.lastRun !== undefined
             ? scheduleResultLabel(task.lastRun.result)
             : "—";
-  const subtitle =
+  const plan =
     task.schedule.type === "manual"
       ? "只在点「立即运行」时运行"
       : `${describeSchedulePlan(task.schedule)}${task.enabled && task.nextRunAt !== undefined ? ` · 下次 ${formatScheduleWhen(task.nextRunAt)}` : ""}`;
   return (
-    <ListItem
-      label={task.name}
-      selected={on}
-      dot={task.running ? "run" : task.enabled ? "ok" : "hollow"}
-      meta={result}
-      title={subtitle}
-      onClick={() => {
-        onSelect(task.id);
-      }}
-    />
+    <li className="sched-item">
+      <button
+        type="button"
+        className="sched-open"
+        onClick={() => {
+          onOpen(task.id);
+        }}
+        onKeyDown={(event: ReactKeyboardEvent<HTMLButtonElement>) => {
+          // 行上按空格 = 切换开关；Enter 仍是进入详情
+          if (event.key !== " ") return;
+          event.preventDefault();
+          if (!disabled) onToggle(!task.enabled);
+        }}
+        onKeyUp={(event: ReactKeyboardEvent<HTMLButtonElement>) => {
+          if (event.key === " ") event.preventDefault();
+        }}
+      >
+        <span
+          className={`dot ${task.running ? "run" : task.enabled ? "ok" : "hollow"}`}
+          aria-hidden="true"
+        />
+        <span className="sched-text">
+          <span className="sched-name">{task.name}</span>
+          <span className="sched-sub">{`${plan} · ${workspace}`}</span>
+        </span>
+        <span className="sched-meta">{result}</span>
+      </button>
+      <Switch
+        aria-label={task.name}
+        checked={task.enabled}
+        disabled={disabled}
+        title={readOnly ? "请在电脑上操作" : undefined}
+        onChange={onToggle}
+      />
+    </li>
   );
 }
