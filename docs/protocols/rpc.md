@@ -44,6 +44,8 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `usageStats` | `{ days?: number }`（正整数，缺省全部）→ protocol 的 `UsageStats`（含按模型的 `requests`、`latency`、`performance`、`cacheSavings`、首末使用时间，范围内逐日的 `requests` 与 `models` 拆分，以及 `performanceGranularity`）；只读，不打开会话或取锁，见 [usage.md](../architecture/usage.md) |
 | `listPages` | `{ projectKey?: string, workspaceRoot?: string }` → `PageLibraryListResult`（`{ projectKey, items: PageLibraryItem[] }`）；按共用项目键列出顶层会话（含已归档）中的历史面板页面（`kind: "page"`）与 Open Artifact 作品（`kind: "artifact"`，`ref` 为稳定 `open-artifact://artifact/<id>`），按来源合并为最近副本、按最近更新倒序；不含本机绝对路径与回环地址，只读、不取锁，见 [ADR-0114](../decisions/ADR-0114-project-page-library.md)、[ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md) |
 | `listPageProjects` | `{ workspaceRoot?: string }` → `PageLibraryProjectsResult`（`{ currentProjectKey, currentProjectName, currentProjectIsDefault, projects: PageLibraryProject[] }`）；列出有面板页面或 Open Artifact 作品的项目（含默认工作区「对话」）以及 `workspaceRoot` 对应的当前项目键；不含本机绝对路径，只读、不取锁 |
+| `getPage` | `{ sessionId: string, page: string }` → `{ page: SessionPage \| null }`；**仅本机连接开放**（不进远程白名单，[ADR-0134](../decisions/ADR-0134-artifacts-library.md)）：只读读取顶层会话中某个旧面板页面的全部版本元信息，供桌面端 Artifacts 主区查看器展示与切换版本，不打开会话、不取锁 |
+| `getArtifactThumbnail` / `saveArtifactThumbnail` | `{ artifactId: string, updatedAt: string }` → `{ data?: string }`（base64 PNG）/ `{ artifactId: string, updatedAt: string, data: string }` → `{ ok: true }`；**仅本机连接开放**（不进远程白名单，[ADR-0134](../decisions/ADR-0134-artifacts-library.md)）：按 `artifactId + updatedAt` 读写 `<nocturneHome>/cache/artifact-thumbs/` 下的 Open Artifact 缩略图缓存，保存新版本时自动清理同一作品旧版本缓存 |
 | `openArtifact.openView` / `resolveLocalUrl` / `embedOrigins` / `setTheme` / `closeView` | **仅本机连接开放**（不进远程与外部 agent 白名单，[ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md)）：分别为打开作品视图返回短期票据与精确允许来源（`{ url, theme? } → OpenArtifactViewTicket`）、解析本机浏览器打开地址（`{ url } → { url, viewUrl, title?, type? }`）、读取 daemon 声明的允许加载源（`{} → { origins }`）、同步桌面主题到活动视图（`{ theme } → null`）与关闭视图通道（`{ view } → null`）。宿主事件通过服务端通知 `openArtifact.event` 仅推送给 `origin === "local"` 的已握手连接，绝不向远程设备发送回环地址或票据 |
 | `listModels` / `defaultModel` / `listRecentModels` | 模型列表 / `ModelRef \| null` / `ModelRef[]`；前两者可带 `workspaceRoot`；`listModels` 另可带 `includeDisabled`（[ADR-0054](../decisions/ADR-0054-provider-model-toggle.md)：true 时含停用模型并带 `disabled`，默认滤除；停用模型也带 `unavailable`） |
 | `describeSettings` / `updateSettings` | `SettingItem[]`；均可带 `workspaceRoot`，`updateSettings { patch, reviewerKey?, decisionModelKey? }`；`describeSettings` 的 `decisionModel` 项带结构化 `decisionModel: { effective, saved }`，模型设置项可带 `disabled: "provider" \| "model"`，由注册表解析派生，供设置值显示停用状态，模型选择列表仍用默认 `listModels()` |
@@ -632,6 +634,9 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 | `RuntimeSession.listAppSurfaces()` | `session.listAppSurfaces({ sessionId })` | `SessionAppSurface[]`（仅本机） |
 | `Runtime.listPages(input?)` | `runtime.listPages({ projectKey?, workspaceRoot? })` | `PageLibraryListResult` |
 | `Runtime.listPageProjects(input?)` | `runtime.listPageProjects({ workspaceRoot? })` | `PageLibraryProjectsResult` |
+| `Runtime.getPage(input)` | `runtime.getPage({ sessionId, page })` | `{ page: SessionPage \| null }`（仅本机） |
+| `Runtime.getArtifactThumbnail(input)` | `runtime.getArtifactThumbnail({ artifactId, updatedAt })` | `{ data?: string }`（仅本机） |
+| `Runtime.saveArtifactThumbnail(input)` | `runtime.saveArtifactThumbnail({ artifactId, updatedAt, data })` | `{ ok: true }`（仅本机） |
 
 ## 9. 服务端进程
 

@@ -40,9 +40,9 @@
 ### 5. 主区查看器与「对话」按钮
 
 - 点击卡片不再切换会话，而在 Artifacts 覆盖区域内直接打开主区查看器，左侧栏保持不变。
-- 顶栏左侧显示作品标题（旧页面标题后紧跟版本切换 `‹ n / m ›`），右侧依次为「对话」按钮、下载按钮（仅旧页面，沿用面板下载菜单）和关闭按钮。
+- 顶栏左侧显示作品标题，右侧依次为（旧页面多版本时的）版本切换 `‹ vN / M ›`、「对话」按钮、下载按钮（仅旧页面，导出独立 HTML 文件）和关闭按钮。
 - 点击「对话」按钮切到所在会话并在该会话右侧面板打开同一作品（等同原有点击行为）。
-- 旧页面复用面板页面渲染能力，经只读 RPC（`runtime.getPage`、`runtime.readPageAttachment`，不加入远程白名单）读取版本列表、评论（只读显示）与 HTML 附件，不打开会话。
+- 旧页面复用沙箱 iframe 渲染能力，经只读 RPC（`runtime.getPage` 与既有 `session.observeAttachment`，均不放开远程白名单）读取版本列表与 HTML 附件，不打开会话；缩略图缓存经桌面端本地 RPC `runtime.getArtifactThumbnail` / `runtime.saveArtifactThumbnail` 读写。
 - Open Artifact 复用 `ArtifactPane` 的短期视图票据、隔离子 webview、遮挡截图占位、来源白名单和导出处理，布局跟随主区尺寸；编辑器内评论照常送回所属会话。每次 `openView` 分配独立 `view` 票据与子 webview，支持同一作品在查看器与会话面板并存。
 - 关闭按钮或 `Esc` 返回网格，网格滚动位置与筛选条件保持不变。
 - 点击侧栏会话、新会话、设置、定时任务或组曲时，查看器随覆盖页关闭并销毁子 webview。
