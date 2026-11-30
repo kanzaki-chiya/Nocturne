@@ -14,8 +14,8 @@
  *
  * 签名由 tauri build 通过环境变量完成：
  *   TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD
- * 没有签名私钥时构建照常进行，但 bundle 目录里没有 .sig，本脚本在
- * 生成 latest.json 时失败并说明。
+ * 没有签名私钥时 macOS 仍收集安装包与更新包，Windows 在生成
+ * latest.json 时报告缺少签名。
  */
 import {
   copyFileSync,
@@ -37,6 +37,7 @@ import { run } from "./lib/proc.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const tauriDir = join(root, "apps", "desktop", "src-tauri");
 const REPO_RELEASES = "https://github.com/kanzaki-chiya/Nocturne/releases/download";
+const MAC_TARGET = "universal-apple-darwin";
 
 function argValue(flag) {
   const index = process.argv.indexOf(flag);
@@ -94,6 +95,17 @@ export function buildLatestManifest({
   };
 }
 
+export function macReleaseNames(productName, version) {
+  const base = `${productName}_${version}_universal`;
+  return { app: `${productName}.app`, dmg: `${base}.dmg`, archive: `${base}.app.tar.gz` };
+}
+
+export function buildMacReleasePlatforms(version, archive, signature) {
+  if (!signature) throw new Error("更新签名为空");
+  const entry = { signature, url: `${REPO_RELEASES}/v${version}/${archive}` };
+  return { version, platforms: { "darwin-aarch64": entry, "darwin-x86_64": entry } };
+}
+
 function main() {
   const overridePath = argValue("--config");
   const notesOverride = argValue("--notes");
@@ -138,6 +150,7 @@ function main() {
 
   console.log("== 7/7 tauri build");
   const args = ["--dir", join(root, "apps", "desktop"), "exec", "tauri", "build"];
+  if (mac) args.push("--target", MAC_TARGET);
   if (overridePath !== undefined) args.push("--config", overridePath);
   const signed = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY);
   if (mac && !signed) args.push("--config", '{"bundle":{"createUpdaterArtifacts":false}}');
@@ -146,14 +159,12 @@ function main() {
   if (mac) {
     const bundle = join(
       process.env.CARGO_TARGET_DIR ?? join(tauriDir, "target"),
+      MAC_TARGET,
       "release",
       "bundle",
     );
-    const base = `${config.productName}_${version}_aarch64`;
-    const dmg = `${base}.dmg`;
+    const { app, dmg, archive } = macReleaseNames(config.productName, version);
     copyFileSync(join(bundle, "dmg", dmg), join(releaseDir, dmg));
-    const app = `${config.productName}.app`;
-    const archive = `${base}.app.tar.gz`;
     const macDir = join(bundle, "macos");
     if (!signed) {
       // --no-sign would bypass ad-hoc app signing too. Archive the signed app instead.
@@ -165,15 +176,9 @@ function main() {
     copyFileSync(source, join(releaseDir, archive));
     copyFileSync(`${source}.sig`, join(releaseDir, `${archive}.sig`));
     const signature = readFileSync(`${source}.sig`, "utf8").trim();
-    if (!signature) throw new Error("更新签名为空");
     writeFileSync(
-      join(releaseDir, "darwin-aarch64.json"),
-      JSON.stringify({
-        version,
-        platform: "darwin-aarch64",
-        signature,
-        url: `${REPO_RELEASES}/v${version}/${archive}`,
-      }),
+      join(releaseDir, "darwin-universal.json"),
+      JSON.stringify(buildMacReleasePlatforms(version, archive, signature)),
     );
     return;
   }

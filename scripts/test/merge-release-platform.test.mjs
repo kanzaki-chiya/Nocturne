@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mergeReleasePlatform } from "../merge-release-platform.mjs";
+import { mergeReleasePlatforms } from "../merge-release-platform.mjs";
 
 const latest = {
   version: "1.2.3",
@@ -8,16 +8,33 @@ const latest = {
   pub_date: "date",
   platforms: { "windows-x86_64": { url: "setup.exe", signature: "win" } },
 };
-const entry = { version: "1.2.3", platform: "darwin-aarch64", url: "app.tar.gz", signature: "mac" };
+const mac = { url: "app.tar.gz", signature: "mac" };
+const addition = { version: "1.2.3", platforms: { "darwin-aarch64": mac, "darwin-x86_64": mac } };
 
-it("preserves release metadata and other platforms", () => {
-  expect(mergeReleasePlatform(latest, entry)).toEqual({
+it("merges both macOS entries while preserving Windows and release metadata", () => {
+  expect(mergeReleasePlatforms(latest, addition)).toEqual({
     ...latest,
-    platforms: { ...latest.platforms, "darwin-aarch64": { url: "app.tar.gz", signature: "mac" } },
+    platforms: { ...latest.platforms, "darwin-aarch64": mac, "darwin-x86_64": mac },
   });
-  expect(latest.platforms).not.toHaveProperty("darwin-aarch64");
+  expect(Object.keys(latest.platforms)).toEqual(["windows-x86_64"]);
 });
 
-it("rejects a platform entry for another version", () => {
-  expect(() => mergeReleasePlatform(latest, { ...entry, version: "1.2.2" })).toThrow("版本");
+it("rejects platform entries for another version", () => {
+  expect(() => mergeReleasePlatforms(latest, { ...addition, version: "1.2.2" })).toThrow("版本");
+});
+
+it("rejects an empty platform map or a missing field in either entry", () => {
+  expect(() => mergeReleasePlatforms(latest, { ...addition, platforms: {} })).toThrow("条目不完整");
+  expect(() =>
+    mergeReleasePlatforms(latest, {
+      ...addition,
+      platforms: { ...addition.platforms, "darwin-x86_64": { url: mac.url } },
+    }),
+  ).toThrow("条目不完整：darwin-x86_64");
+  expect(() =>
+    mergeReleasePlatforms(latest, {
+      ...addition,
+      platforms: { ...addition.platforms, "darwin-aarch64": { signature: mac.signature } },
+    }),
+  ).toThrow("条目不完整：darwin-aarch64");
 });
