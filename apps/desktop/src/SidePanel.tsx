@@ -17,6 +17,7 @@ import type { LocalFileContent, TurnChangeDiff, TurnChanges } from "@nocturne/co
 import type {
   ApplicationTarget,
   PermissionReply,
+  SessionArtifact,
   SessionPage,
   SubagentPendingPermission,
   SubagentSummary,
@@ -213,6 +214,8 @@ export interface SidePanelProps {
 export interface PanelArtifacts {
   host: ArtifactViewHost | undefined;
   api: ArtifactPaneApi | undefined;
+  records?: readonly SessionArtifact[] | undefined;
+  thumbnailApi?: RpcClient["runtime"] | undefined;
   latestOrigins?: readonly string[] | undefined;
   originsVersion?: number | undefined;
   onMetaChange: (tabId: string, meta: { title?: string; artifactType?: string }) => void;
@@ -1857,6 +1860,8 @@ export function SidePanel(props: SidePanelProps) {
                     openExternal={props.openExternalUrl ?? (() => Promise.resolve())}
                     latestOrigins={props.artifacts?.latestOrigins}
                     originsVersion={props.artifacts?.originsVersion}
+                    thumbnailApi={props.artifacts?.thumbnailApi}
+                    thumbnail={props.artifacts?.records?.find((record) => record.url === tab.url)}
                     onMetaChange={(meta) => {
                       props.artifacts?.onMetaChange(tab.id, meta);
                     }}

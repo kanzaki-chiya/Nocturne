@@ -21,11 +21,37 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 type CmdResult<T> = Result<T, CommandError>;
 
+const ESCAPE_PATH: &str = "/.nocturne-artifact-view/escape";
+const ESCAPE_SCRIPT: &str = r#"
+(() => {
+    const signal = 'nocturne:artifact-view:escape';
+    const close = () => {
+        if (!document.fullscreenElement && /^https?:$/.test(location.protocol)) {
+            location.assign('/.nocturne-artifact-view/escape');
+        }
+    };
+    if (window === window.top) {
+        window.addEventListener('message', (event) => {
+            if (event.data === signal && event.source !== window) close();
+        });
+    }
+    window.addEventListener('keydown', (event) => {
+        if (!event.isTrusted || event.key !== 'Escape' || event.repeat || event.isComposing) return;
+        setTimeout(() => {
+            if (event.defaultPrevented || document.fullscreenElement) return;
+            if (window === window.top) close();
+            else window.top.postMessage(signal, '*');
+        }, 0);
+    });
+})();
+"#;
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ArtifactViewMessage {
     Loading { loading: bool },
     Title { title: String },
+    Escape,
     NewWindow { url: String },
     Blocked { url: String, reason: &'static str, message: String },
     Download { state: &'static str, name: String },
@@ -130,6 +156,7 @@ pub async fn artifact_view_create(
     allowed_origins: Vec<String>,
     bounds: Option<Bounds>,
     channel: Channel<ArtifactViewMessage>,
+    close_on_escape: bool,
 ) -> CmdResult<u32> {
     let dev = browser::dev_url_for(&app);
     let target = Url::parse(embed_url.trim())
@@ -163,6 +190,11 @@ pub async fn artifact_view_create(
         &view.label,
         WebviewUrl::External("about:blank".parse().map_err(native_error)?),
     );
+    let builder = if close_on_escape {
+        builder.initialization_script_for_all_frames(ESCAPE_SCRIPT)
+    } else {
+        builder
+    };
     #[cfg(target_os = "macos")]
     let builder = builder.data_store_identifier(browser_policy::artifact_data_store_id(
         state.data_override.as_deref(),
@@ -175,6 +207,11 @@ pub async fn artifact_view_create(
             let allowed = lock(&nav_view.allowed_origins).clone();
             match browser_policy::allow_artifact_navigation(url, &allowed, dev.as_ref()) {
                 Ok(()) => {
+                    // 消费查看器自己的关闭信号，不向子视图开放 IPC，也不发出网络请求。
+                    if close_on_escape && url.path() == ESCAPE_PATH {
+                        nav_view.send(ArtifactViewMessage::Escape);
+                        return false;
+                    }
                     if url.as_str() != "about:blank" {
                         nav_view.send(ArtifactViewMessage::Loading { loading: true });
                     }

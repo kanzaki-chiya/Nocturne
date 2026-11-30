@@ -88,7 +88,7 @@ export function createTauriHost(): DesktopHost {
         invoke<{ defaultDir: string | null }>("browser_downloads_set", { ask, dir }),
     },
     artifactViews: {
-      create(embedUrl, allowedOrigins, bounds, onMessage) {
+      create(embedUrl, allowedOrigins, bounds, onMessage, closeOnEscape = false) {
         const channel = new Channel<ArtifactViewMessage>();
         channel.onmessage = onMessage;
         return invoke<number>("artifact_view_create", {
@@ -96,6 +96,7 @@ export function createTauriHost(): DesktopHost {
           allowedOrigins,
           bounds,
           channel,
+          closeOnEscape,
         });
       },
       navigate: (id, embedUrl, allowedOrigins) =>

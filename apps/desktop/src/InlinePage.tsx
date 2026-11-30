@@ -926,6 +926,14 @@ export interface PagePaneProps {
   onSelectVersion: (version: number | undefined) => void;
   /** 历史面板页面讨论串的只读操作（如本地标记解决）；不提供新建或回复评论 */
   comments?: PagePaneCommentsController | undefined;
+  viewer?:
+    | {
+        title: string;
+        conversationButton: ReactNode;
+        closeButton: ReactNode;
+        onClose: () => void;
+      }
+    | undefined;
 }
 
 export function PagePane({
@@ -934,6 +942,7 @@ export function PagePane({
   session,
   onSelectVersion,
   comments,
+  viewer,
 }: PagePaneProps) {
   const saveFile = useSaveFile();
   const instanceId = useId();
@@ -1002,11 +1011,14 @@ export function PagePane({
     setOpenThread((open) => (open?.pinId === click.pinId ? null : click));
   }, []);
 
+  const closeViewer = viewer?.onClose;
   const handleFrameEscape = useCallback(() => {
     if (openThread !== null) {
       setOpenThread(null);
+    } else {
+      closeViewer?.();
     }
-  }, [openThread]);
+  }, [openThread, closeViewer]);
 
   const commentPins: SandboxCommentPin[] = visibleThreads.map(({ key, number, thread }) => ({
     id: key,
@@ -1032,7 +1044,7 @@ export function PagePane({
     onCaptured: handleCaptured,
   });
 
-  if (page === undefined || activeVer === undefined) {
+  if (activeVer === undefined && viewer === undefined) {
     return <div className="page-pane" />;
   }
 
@@ -1049,7 +1061,7 @@ export function PagePane({
 
   const handleDownload = () => {
     setMenuOpen(false);
-    if (!loaded) return;
+    if (!loaded || activeVer === undefined) return;
     setDownloadError(undefined);
     triggerBytesDownload({
       filename: activeVer.file.label,
@@ -1062,9 +1074,17 @@ export function PagePane({
 
   return (
     <div className="page-pane">
-      <div className="page-pane-bar">
-        <PageVersionNav index={activeIdx} total={versions.length} onChange={handleSelectIndex} />
-        <div className="page-pane-actions">
+      <div className={viewer === undefined ? "page-pane-bar" : "plib-viewer-bar"}>
+        {viewer !== undefined && (
+          <div className="plib-viewer-title" title={viewer.title}>
+            {viewer.title}
+          </div>
+        )}
+        {(viewer === undefined || versions.length > 1) && (
+          <PageVersionNav index={activeIdx} total={versions.length} onChange={handleSelectIndex} />
+        )}
+        <div className={viewer === undefined ? "page-pane-actions" : "plib-viewer-actions"}>
+          {viewer?.conversationButton}
           <PageModelStop bridge={bridge} className="page-pane-action-btn" />
           <IconButton
             ref={downloadBtnRef}
@@ -1101,11 +1121,12 @@ export function PagePane({
               />
             </Menu>
           )}
+          {viewer?.closeButton}
         </div>
       </div>
       <PageModelPermission bridge={bridge} />
       <div className="page-pane-body">
-        {loaded !== undefined && (
+        {loaded !== undefined && activeVer !== undefined && (
           <iframe
             key={activeVer.file.file}
             ref={iframeRef}
@@ -1358,11 +1379,11 @@ export function InlinePage({
 }
 
 const THUMB_FRAME_WIDTH = 960;
-const THUMB_FRAME_HEIGHT = 600;
+const THUMB_FRAME_HEIGHT = 672;
 
 /**
  * Artifacts 卡片网格旧页面缩略图：复用与 InlinePage / PagePane 相同的隔离沙箱协议，
- * 以 960×600 视口渲染并等比缩放至卡片缩略图区域，禁止内部交互。
+ * 以固定视口渲染并等比缩放至卡片缩略图区域，禁止内部交互。
  */
 export function PageThumbnailFrame({ html }: { html: string }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);

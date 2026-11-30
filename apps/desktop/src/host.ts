@@ -225,6 +225,7 @@ export interface AgentBrowserStatus {
 export type ArtifactViewMessage =
   | { kind: "loading"; loading: boolean }
   | { kind: "title"; title: string }
+  | { kind: "escape" }
   | { kind: "newWindow"; url: string }
   | { kind: "blocked"; url: string; reason: string; message: string }
   | { kind: "download"; state: "started" | "finished" | "failed"; name: string };
@@ -239,6 +240,7 @@ export interface ArtifactViewHost {
     allowedOrigins: string[],
     bounds: BrowserBounds | null,
     onMessage: (message: ArtifactViewMessage) => void,
+    closeOnEscape?: boolean,
   ) => Promise<number>;
   navigate: (id: number, embedUrl: string, allowedOrigins: string[]) => Promise<void>;
   setOrigins: (id: number, allowedOrigins: string[]) => Promise<void>;

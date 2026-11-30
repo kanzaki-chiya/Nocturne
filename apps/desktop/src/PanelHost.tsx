@@ -2359,6 +2359,8 @@ export function useSidePanel({
       artifacts={{
         host: host.artifactViews,
         api: artifactApi,
+        records: active?.view.artifacts,
+        thumbnailApi: client?.runtime,
         latestOrigins: artifactOriginsState.origins,
         originsVersion: artifactOriginsState.version,
         onMetaChange: updateArtifactTabMeta,

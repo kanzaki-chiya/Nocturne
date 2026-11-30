@@ -2119,7 +2119,7 @@ export function App({ host }: { host: DesktopHost }) {
     void selectSession(summary.id, summary.cwd);
   };
 
-  /** 点页面库一行：切到对应会话并打开面板页面或 Open Artifact 编辑器（ADR-0114、ADR-0125） */
+  /** Artifacts 的「对话」入口：切到对应会话并在面板打开同一作品。 */
   const openLibraryPage = (item: PageLibraryItem): void => {
     const summary = sessions.find((session) => session.id === item.sessionId);
     setPage(null);

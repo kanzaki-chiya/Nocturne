@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { OpenArtifactTheme, OpenArtifactViewTicket } from "@nocturne/core/protocol";
 
+import { storeArtifactThumbnail, type ArtifactThumbnailApi } from "./artifact-thumbnails";
 import {
   CAPTURE_TIMEOUT_MS,
   coverStep,
@@ -95,8 +96,10 @@ export interface ArtifactPaneProps {
   latestOrigins?: readonly string[] | undefined;
   originsVersion?: number | undefined;
   onMetaChange?: ((meta: { title?: string; artifactType?: string }) => void) | undefined;
+  onEscape?: (() => void) | undefined;
   /** 加载完成后自动截取一次 PNG 供 Artifacts 卡片网格缓存使用（ADR-0134） */
-  onCaptureThumbnail?: ((png: Uint8Array) => void) | undefined;
+  thumbnail?: { id: string; updatedAt: string } | undefined;
+  thumbnailApi?: ArtifactThumbnailApi | undefined;
   /** 主区查看器自有顶栏时隐藏内部工具条 */
   hideHeader?: boolean | undefined;
 }
@@ -111,7 +114,9 @@ export function ArtifactPane({
   latestOrigins,
   originsVersion = 0,
   onMetaChange,
-  onCaptureThumbnail,
+  onEscape,
+  thumbnail,
+  thumbnailApi,
   hideHeader = false,
 }: ArtifactPaneProps) {
   const root = useRef<HTMLDivElement>(null);
@@ -123,7 +128,10 @@ export function ArtifactPane({
   const coverState = useRef<CoverState>("live");
   const openExternalRef = useRef(openExternal);
   const onMetaChangeRef = useRef(onMetaChange);
-  const onCaptureThumbnailRef = useRef(onCaptureThumbnail);
+  const onEscapeRef = useRef(onEscape);
+  const closeOnEscape = onEscape !== undefined;
+  const thumbnailId = thumbnail?.id;
+  const thumbnailUpdatedAt = thumbnail?.updatedAt;
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -135,7 +143,7 @@ export function ArtifactPane({
   movingRef.current = moving;
   openExternalRef.current = openExternal;
   onMetaChangeRef.current = onMetaChange;
-  onCaptureThumbnailRef.current = onCaptureThumbnail;
+  onEscapeRef.current = onEscape;
 
   const pushNotice = useCallback((text: string) => {
     setNotice((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
@@ -191,7 +199,7 @@ export function ArtifactPane({
     setError(null);
 
     const onMessage = (message: ArtifactViewMessage) => {
-      if (isCancelled()) return;
+      if (root.current === null) return;
       if (message.kind === "loading") {
         setLoading(message.loading);
       } else if (message.kind === "title") {
@@ -203,6 +211,8 @@ export function ArtifactPane({
         void openExternalRef.current(message.url).catch(() => undefined);
       } else if (message.kind === "blocked") {
         pushNotice(message.message);
+      } else if (message.kind === "escape") {
+        if (visibleRef.current) onEscapeRef.current?.();
       } else {
         if (message.state === "finished") pushNotice(`已导出 ${message.name}`);
         else if (message.state === "failed") pushNotice(`导出失败：${message.name}`);
@@ -239,6 +249,7 @@ export function ArtifactPane({
           ticket.allowedOrigins,
           currentBounds(),
           onMessage,
+          closeOnEscape,
         );
         if (isCancelled()) {
           void host.destroy(createdId).catch(() => undefined);
@@ -256,7 +267,7 @@ export function ArtifactPane({
     return () => {
       status.cancelled = true;
     };
-  }, [api, host, tab.url, reloadNonce, currentBounds, syncLayout, pushNotice]);
+  }, [api, host, tab.url, reloadNonce, currentBounds, syncLayout, pushNotice, closeOnEscape]);
 
   // ── 卸载时销毁子 WebView 并关闭视图票据通道 ──
   useEffect(() => {
@@ -443,21 +454,23 @@ export function ArtifactPane({
       error !== null ||
       !visible ||
       moving ||
+      cover !== undefined ||
       host === undefined ||
-      onCaptureThumbnailRef.current === undefined
+      thumbnailApi === undefined ||
+      thumbnailId === undefined ||
+      thumbnailUpdatedAt === undefined
     ) {
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
       const id = viewIdRef.current;
-      const cb = onCaptureThumbnailRef.current;
-      if (cancelled || id === null || cb === undefined || coverState.current !== "live") return;
+      if (cancelled || id === null || coverState.current !== "live") return;
       void host
         .capture(id)
         .then((png) => {
           if (!cancelled && png.byteLength > 0) {
-            cb(png);
+            storeArtifactThumbnail(thumbnailApi, thumbnailId, thumbnailUpdatedAt, png);
           }
         })
         .catch(() => undefined);
@@ -466,7 +479,19 @@ export function ArtifactPane({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [loading, error, visible, moving, host, tab.url, reloadNonce]);
+  }, [
+    loading,
+    error,
+    visible,
+    moving,
+    cover,
+    host,
+    tab.url,
+    reloadNonce,
+    thumbnailApi,
+    thumbnailId,
+    thumbnailUpdatedAt,
+  ]);
 
   const handleOpenExternal = () => {
     if (api === undefined) return;
