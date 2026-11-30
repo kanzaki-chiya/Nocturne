@@ -681,4 +681,144 @@ describe("项目页面库（ADR-0114）", () => {
     expect(renderHtmlTool.description).not.toContain("list_pages");
     expect(renderHtmlTool.description).not.toContain("/cadenza");
   });
+
+  it("getPage 只读返回面板页全部版本；Open Artifact 缩略图缓存按 updatedAt 失效并清理旧文件", async () => {
+    const root = makeTmp("nct-plib-thumb-");
+    const home = path.join(root, "home");
+    const sessionsDir = path.join(home, "sessions");
+    const ws = path.join(root, "proj");
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(sessionsDir, { recursive: true });
+
+    const sessId = "sess-readonly-page";
+    const events: DurableEvent[] = [
+      {
+        type: "session.created",
+        sessionId: sessId,
+        seq: 1,
+        time: "2026-11-28T10:00:00.000Z",
+        payload: {
+          formatVersion: 1,
+          nocturneVersion: "0.70.0",
+          cwd: ws,
+          workspaceRoot: ws,
+          model: { provider: "fake", model: "fake-model" },
+          permissionPreset: "default",
+        },
+      },
+      {
+        type: "tool.completed",
+        sessionId: sessId,
+        seq: 2,
+        turnId: "t1",
+        time: "2026-11-28T10:00:01.000Z",
+        payload: {
+          callId: "c1",
+          name: "render_html",
+          status: "ok",
+          modelContent: "ok",
+          durationMs: 5,
+          files: [
+            {
+              type: "file",
+              file: "v1.html",
+              sha256: "a".repeat(64),
+              bytes: 16,
+              mimeType: "text/html",
+              label: "v1.html",
+              source: "answer",
+              inline: { title: "周报", page: "report", version: 1, display: "panel" },
+            },
+          ],
+        },
+      },
+      {
+        type: "tool.completed",
+        sessionId: sessId,
+        seq: 3,
+        turnId: "t2",
+        time: "2026-11-28T10:05:00.000Z",
+        payload: {
+          callId: "c2",
+          name: "render_html",
+          status: "ok",
+          modelContent: "ok",
+          durationMs: 5,
+          files: [
+            {
+              type: "file",
+              file: "v2.html",
+              sha256: "b".repeat(64),
+              bytes: 18,
+              mimeType: "text/html",
+              label: "v2.html",
+              source: "answer",
+              inline: { title: "周报", page: "report", version: 2, display: "panel" },
+            },
+          ],
+        },
+      },
+    ];
+    writeFileSync(
+      path.join(sessionsDir, `${sessId}.jsonl`),
+      `${events.map((e) => encodeDurableEvent(e)).join("\n")}\n`,
+    );
+
+    const prevHome = process.env.NOCTURNE_HOME;
+    process.env.NOCTURNE_HOME = home;
+    const runtime = await createRuntime({
+      cwd: ws,
+      workspaceRoot: ws,
+      sessionsDir,
+      providers: [new FakeProvider({ handler: () => [{ type: "finish", reason: "stop" }] })],
+    });
+
+    try {
+      const page = await runtime.getPage({ sessionId: sessId, page: "report" });
+      expect(page?.title).toBe("周报");
+      expect(page?.versions.map((v) => v.version)).toEqual([1, 2]);
+      expect(await runtime.getPage({ sessionId: sessId, page: "missing" })).toBeUndefined();
+
+      const pngV1 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
+      const pngV2 = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2]);
+      await runtime.saveArtifactThumbnail({
+        artifactId: "art-xyz",
+        updatedAt: "2026-11-29T10:00:00.000Z",
+        data: pngV1,
+      });
+      const hit1 = await runtime.getArtifactThumbnail({
+        artifactId: "art-xyz",
+        updatedAt: "2026-11-29T10:00:00.000Z",
+      });
+      expect(hit1 ? Array.from(hit1) : undefined).toEqual(Array.from(pngV1));
+
+      // updatedAt 变化时旧缓存未命中；写入新版本后自动清理旧版本文件
+      expect(
+        await runtime.getArtifactThumbnail({
+          artifactId: "art-xyz",
+          updatedAt: "2026-11-30T10:00:00.000Z",
+        }),
+      ).toBeUndefined();
+      await runtime.saveArtifactThumbnail({
+        artifactId: "art-xyz",
+        updatedAt: "2026-11-30T10:00:00.000Z",
+        data: pngV2,
+      });
+      const hit2 = await runtime.getArtifactThumbnail({
+        artifactId: "art-xyz",
+        updatedAt: "2026-11-30T10:00:00.000Z",
+      });
+      expect(hit2 ? Array.from(hit2) : undefined).toEqual(Array.from(pngV2));
+      expect(
+        await runtime.getArtifactThumbnail({
+          artifactId: "art-xyz",
+          updatedAt: "2026-11-29T10:00:00.000Z",
+        }),
+      ).toBeUndefined();
+    } finally {
+      await runtime.close();
+      if (prevHome === undefined) delete process.env.NOCTURNE_HOME;
+      else process.env.NOCTURNE_HOME = prevHome;
+    }
+  });
 });
