@@ -141,6 +141,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0131](ADR-0131-ensemble-overview-board.md) | 合奏概览、常驻搜索与留言筛选（指挥维护的目标/检查点/工作线/任务、`ensemble_overview` 增量工具、留言板常驻搜索与来自/发给筛选） | 已接受 |
 | [ADR-0132](ADR-0132-external-agents-batch1.md) | 外部 Agent 第一批配方（Codex、opencode、Pi、Oh My Pi、Antigravity；原生/适配器两类声明式区分、名称冲突保留规则、认证引导原文引用） | 已接受 |
 | [ADR-0133](ADR-0133-context-recall.md) | 压缩后回读原文与摘要规则 | 已接受 |
+| [ADR-0134](ADR-0134-artifacts-library.md) | Artifacts 卡片网格、缩略图与缓存、主区查看器及覆盖主区页面内容宽度（`--w-page`），修订 ADR-0114 第 4 节、ADR-0125 与 ADR-0093 | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 
