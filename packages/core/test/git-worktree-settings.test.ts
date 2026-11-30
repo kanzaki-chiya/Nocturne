@@ -38,7 +38,9 @@ import {
 const FAKE_MODEL = { provider: "fake", model: "fake-1" } as const;
 
 const roots: string[] = [];
-afterEach(() => {
+const recentModelWrites: Promise<void>[] = [];
+afterEach(async () => {
+  await Promise.allSettled(recentModelWrites.splice(0));
   for (const dir of roots.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -471,6 +473,13 @@ describe("工作树根目录、创建前 fetch、托管注册聚合、保留清�
       const platform = createPlatform();
       const cfg = await loadConfig(platform, { nocturneHome: home, env: () => undefined });
       await cfg.updateSettings({ "worktree.fetchBeforeCreate": true });
+      const recordRecentModel = cfg.recordRecentModel.bind(cfg);
+      cfg.recordRecentModel = (model) => {
+        // 会话创建在后台保存最近使用的模型，测试清理 home 前需等写入完成。
+        const write = recordRecentModel(model);
+        recentModelWrites.push(write);
+        return write;
+      };
 
       const rt = await createRuntime({
         cwd: repo,
