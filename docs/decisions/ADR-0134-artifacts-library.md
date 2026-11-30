@@ -34,7 +34,7 @@
 ### 4. 缩略图与缓存
 
 - **旧面板页面**：使用懒加载的沙箱 iframe（`nct-sandbox`，沿用现有沙箱策略与来源，不放宽），以 `IntersectionObserver` 仅在进入视口时挂载并按比例缩小显示，`pointer-events: none`，离开视口后卸载。页面 HTML 经桌面端只读 RPC 直接读取，不打开会话。
-- **Open Artifact**：上游 `@open-artifact/harness-kit` 仅提供 `saveThumbnail(url, jpeg)` 上传接口与 `HarnessArtifact.thumbnail` 字段，不自动生成缩略图。因此桌面端在作品于主区查看器或会话面板加载完成后，调用 `artifact_view_capture` 截取子 webview PNG，按 `artifact id + updatedAt` 缓存到桌面端缓存目录（`<NOCTURNE_HOME>/cache/artifact-thumbs/`）；`updatedAt` 变更时旧缓存键自然失效并覆盖清理。
+- **Open Artifact**：上游 `@open-artifact/harness-kit` 提供 `saveThumbnail(url, jpeg)`、已捕获图片的 `HarnessArtifact.thumbnail` 地址，以及依赖宿主提供 `capture()` 的 `embedArtifact` 回调。Nocturne 由原生子 WebView 提供像素，作品在主区查看器或会话面板加载完成后，通过 `artifact_view_capture` 截图，按 `artifact id + updatedAt` 缓存 PNG 到 `<NOCTURNE_HOME>/cache/artifact-thumbs/`。`updatedAt` 变更时旧缓存键失效，保存新图后清理旧文件。
 - **无缩略图占位**：尚未生成或读取到缩略图时显示无文字的灰色骨架占位块。
 
 ### 5. 主区查看器与「对话」按钮
