@@ -28,6 +28,13 @@
 :root[data-content-width="full"] .mainpane {
   --w-thread: none;
 }
+/* ADR-0134：Artifacts、组曲、定时任务等覆盖主区的页面同样跟随内容宽度。 */
+:root[data-content-width="wide"] {
+  --w-page: 960px;
+}
+:root[data-content-width="full"] {
+  --w-page: none;
+}
 .conversation-transcript {
   width: 100%;
   max-width: var(--w-thread);

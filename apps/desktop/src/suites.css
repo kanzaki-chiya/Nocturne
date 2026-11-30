@@ -1,4 +1,8 @@
-/* 组曲列表页（ADR-0097 §3.7）：复用 .page3 / .spage / .readable 与 .slist-row */
+/* 组曲列表页（ADR-0097 §3.7、ADR-0134）：复用 .page3 / .spage / .readable 与 .slist-row，栏宽跟随 --w-page */
+
+.suites-page .readable {
+  max-width: var(--w-page);
+}
 
 .suites-page .suites-attn {
   display: inline-flex;
