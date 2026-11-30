@@ -2117,6 +2117,10 @@ button.fcard:hover {
   flex: none;
   width: var(--dot);
   height: var(--dot);
+  /* 色调类名 ask 与确认卡片 .conversation .ask 同名：清掉卡片的边距、边框与内边距 */
+  margin: 0;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: var(--a-border-strong);
 }
@@ -2147,6 +2151,10 @@ button.fcard:hover {
 
 .conversation .suite-report-row .suite-dot.retired {
   background: var(--a-faint);
+}
+
+.conversation .suite-report-row .suite-dot.err {
+  background: var(--a-error);
 }
 
 .conversation-virtual-list {

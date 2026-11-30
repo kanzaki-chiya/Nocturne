@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+/**
+ * ADR-0136 §6、§7 一期界面：派发回报行、手机端兼容显示、session 主体确认卡片、工具标签。
+ * 期望值取自 ADR：回报行 = 状态点 + 目标标题 + 正文首行，点击跳目标，不显示 <session-report> 原文；
+ * 手机端一期按普通用户消息显示；session 主体 detail 多行纯文本、可折叠展开；
+ * 卡片只列权限层下发的选项（elevated 只有一次性选项）。
+ */
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createSessionView,
+  replaySessionView,
+  type DurableEvent,
+  type PendingPermission,
+  type SessionReportDelivery,
+  type SessionView,
+  type ToolEntry,
+} from "@nocturne/core/protocol";
+import type { RpcSession } from "@nocturne/rpc/client";
+
+import { Conversation } from "../src/Conversation";
+import { createAttachmentImageSource } from "../src/attachment-images";
+import { operationForSubjectKind } from "../src/notify";
+import { parseSessionReport, sessionReportDotTone } from "../src/session-report-ui";
+import { toolMeta } from "../src/tool-meta";
+import { isSearchableUserEntry } from "../src/conversation-find";
+import { isTurnStartEntry } from "../src/turn-rail";
+
+afterEach(cleanup);
+
+function reportText(attrs: Record<string, string>, body: string): string {
+  const head = Object.entries(attrs)
+    .map(([k, v]) => ` ${k}="${v}"`)
+    .join("");
+  return `<session-report${head}>\n${body}\n</session-report>`;
+}
+
+function reportView(text: string, report: SessionReportDelivery): SessionView {
+  const events: DurableEvent[] = [
+    {
+      seq: 1,
+      sessionId: "from",
+      time: "2026-12-01T00:00:00.000Z",
+      type: "session.created",
+      payload: {
+        cwd: "Z:/repo",
+        workspaceRoot: "Z:/repo",
+        model: { provider: "anthropic", model: "claude-opus-5.5" },
+        permissionPreset: "default",
+        formatVersion: 1,
+        nocturneVersion: "test",
+      },
+    },
+    {
+      seq: 2,
+      sessionId: "from",
+      time: "2026-12-01T00:00:01.000Z",
+      type: "session.dispatched",
+      payload: {
+        dispatchId: report.dispatchId,
+        targetSessionId: report.targetSessionId,
+        action: "start",
+      },
+    },
+    {
+      seq: 3,
+      sessionId: "from",
+      time: "2026-12-01T00:01:00.000Z",
+      type: "message.user",
+      payload: { messageId: "m1", content: [{ type: "text", text }], sessionReport: report },
+    },
+  ];
+  return replaySessionView(events);
+}
+
+function fakeSession(extra: Record<string, unknown> = {}): RpcSession {
+  return {
+    id: "from",
+    readAttachment: vi.fn(),
+    resolveFiles: vi.fn(async () => []),
+    respondPermission: vi.fn(async () => undefined),
+    ...extra,
+  } as unknown as RpcSession;
+}
+
+function mount(view: SessionView, onOpenSession?: (id: string) => void, session = fakeSession()) {
+  return render(
+    <Conversation
+      session={session}
+      view={view}
+      openUrl={vi.fn()}
+      cwd="Z:/repo"
+      subscribeEvents={() => () => undefined}
+      images={createAttachmentImageSource()}
+      busy={false}
+      {...(onOpenSession !== undefined ? { onOpenSession } : {})}
+    />,
+  );
+}
+
+const finalText = reportText(
+  { session: "target-1", title: "实现表单校验", status: "idle", outcome: "done" },
+  "已提交 3f2a91c，测试 42 项通过\n\n细节第二行",
+);
+const finalReport: SessionReportDelivery = {
+  dispatchId: "d1",
+  targetSessionId: "target-1",
+  kind: "final",
+  status: "idle",
+  turnOutcome: "done",
+};
+
+describe("派发回报行（桌面端）", () => {
+  it("最终回报渲染成单行：成功状态点、加粗目标标题、正文首行；不显示原文，点击跳到目标会话", () => {
+    const onOpenSession = vi.fn();
+    const { container } = mount(reportView(finalText, finalReport), onOpenSession);
+    expect(container.querySelector(".msg.user")).toBeNull();
+    const row = container.querySelector<HTMLButtonElement>(".session-report-row");
+    if (row === null) throw new Error("未找到回报行");
+    expect(row.querySelector(".suite-report-title")?.textContent).toBe("实现表单校验");
+    expect(row.querySelector(".suite-report-line")?.textContent).toBe(
+      "已提交 3f2a91c，测试 42 项通过",
+    );
+    expect(row.querySelector(".suite-dot.ok")).not.toBeNull();
+    expect(row.textContent).not.toContain("<session-report");
+    expect(row.textContent).not.toContain("细节第二行");
+    expect(container.textContent).not.toContain("session-report");
+    fireEvent.click(row);
+    expect(onOpenSession).toHaveBeenCalledWith("target-1");
+  });
+
+  it("中途回报（停在权限确认）用等待色，确认卡片不搬进发起方", () => {
+    const text = reportText(
+      { session: "target-1", title: "实现表单校验", status: "waiting_for_permission" },
+      "requestId: perm-7\n工具：shell\n目标：pnpm test",
+    );
+    const view = reportView(text, {
+      dispatchId: "d1",
+      targetSessionId: "target-1",
+      kind: "permission",
+      status: "waiting_for_permission",
+    });
+    expect(view.dispatches).toHaveLength(1);
+    const { container } = mount(view, vi.fn());
+    const row = container.querySelector(".session-report-row");
+    expect(row?.querySelector(".suite-dot.ask")).not.toBeNull();
+    expect(row?.querySelector(".suite-report-line")?.textContent).toBe("requestId: perm-7");
+    expect(screen.queryByRole("region", { name: "权限确认" })).toBeNull();
+  });
+
+  it("没有 title 属性时退回目标会话 id", () => {
+    const text = reportText({ session: "target-9" }, "完成");
+    const { container } = mount(
+      reportView(text, { ...finalReport, targetSessionId: "target-9" }),
+      vi.fn(),
+    );
+    expect(container.querySelector(".suite-report-title")?.textContent).toBe("target-9");
+  });
+
+  it("回报不参与会话内搜索，也不算新一轮的用户起点", () => {
+    const view = reportView(finalText, finalReport);
+    const entry = view.entries.find((e) => e.kind === "user");
+    if (entry?.kind !== "user") throw new Error("缺少用户条目");
+    expect(isSearchableUserEntry(entry)).toBe(false);
+    expect(isTurnStartEntry(entry)).toBe(false);
+  });
+});
+
+describe("手机端与只读端一期兼容", () => {
+  it("没有跳转回调时按普通用户消息显示原文，不报错", () => {
+    const { container } = mount(reportView(finalText, finalReport));
+    expect(container.querySelector(".session-report-row")).toBeNull();
+    expect(container.textContent).toContain("已提交 3f2a91c，测试 42 项通过");
+  });
+});
+
+describe("回报解析与状态点", () => {
+  it("解析属性与首个非空行，反转义属性值", () => {
+    expect(
+      parseSessionReport(
+        '<session-report session="s" title="A &amp; &quot;B&quot;" status="error" outcome="error">\n\n  出错了\n更多\n</session-report>',
+      ),
+    ).toEqual({
+      sessionId: "s",
+      title: 'A & "B"',
+      status: "error",
+      outcome: "error",
+      line: "出错了",
+    });
+    expect(parseSessionReport("普通消息")).toBeUndefined();
+  });
+
+  it.each([
+    [{ kind: "permission", status: "waiting_for_permission" }, "ask"],
+    [{ kind: "question", status: "waiting_for_answer" }, "ask"],
+    [{ kind: "final", status: "idle", turnOutcome: "done" }, "ok"],
+    [{ kind: "final", status: "error", turnOutcome: "error" }, "err"],
+    [{ kind: "final", status: "error" }, "err"],
+    [{ kind: "final", status: "idle", turnOutcome: "aborted" }, "pause"],
+    [{ kind: "final", status: "paused" }, "pause"],
+  ] as const)("%o → %s", (report, tone) => {
+    expect(sessionReportDotTone(report)).toBe(tone);
+  });
+});
+
+describe("session 主体确认卡片", () => {
+  const message = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 行要求`).join("\n");
+  const detail = [
+    "目标：实现表单校验",
+    "工作区：Z:/repo",
+    "权限：auto-edit",
+    "消息：",
+    message,
+  ].join("\n");
+
+  function sessionPermission(
+    options: PendingPermission["options"],
+    elevated = false,
+  ): PendingPermission {
+    return {
+      requestId: "permission-s",
+      callId: "call-s",
+      toolName: "session_send",
+      subjects: [
+        { kind: "session", target: "send:target-1", detail, ...(elevated ? { elevated } : {}) },
+      ],
+      reason: "需要确认",
+      options,
+    };
+  }
+
+  it("沿用现有卡片：target 原样显示，detail 多行纯文本，消息全文默认折叠、可展开收起", () => {
+    const view = createSessionView();
+    view.pendingPermission = sessionPermission([
+      "allow_once",
+      "allow_session",
+      "deny",
+      "deny_stop",
+    ]);
+    mount(view);
+    const card = screen.getByRole("region", { name: "权限确认" });
+    expect(card.querySelector(".ask-op")?.textContent).toBe("会话");
+    expect(card.textContent).toContain("send:target-1");
+    const pre = () => card.querySelector(".subject-detail pre")?.textContent ?? "";
+    expect(pre()).toContain("目标：实现表单校验\n工作区：Z:/repo");
+    expect(pre()).not.toContain("第 14 行要求");
+    fireEvent.click(within(card).getByRole("button", { name: /展开其余/ }));
+    expect(pre()).toContain("第 14 行要求");
+    fireEvent.click(within(card).getByRole("button", { name: "收起" }));
+    expect(pre()).not.toContain("第 14 行要求");
+    expect(within(card).getByRole("button", { name: "本会话允许" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "本项目允许" })).toBeNull();
+  });
+
+  it("elevated：只显示权限层下发的一次性选项，不出现本会话允许，回复不带 remember", () => {
+    const respondPermission = vi.fn(async () => undefined);
+    const view = createSessionView();
+    view.pendingPermission = sessionPermission(["allow_once", "deny", "deny_stop"], true);
+    mount(view, undefined, fakeSession({ respondPermission }));
+    const card = screen.getByRole("region", { name: "权限确认" });
+    const labels = within(card)
+      .getAllByRole("button")
+      .map((b) => b.textContent?.trim())
+      .filter((t) => t === "允许一次" || t === "本会话允许" || t === "拒绝" || t === "拒绝并停止");
+    expect(labels).toEqual(["允许一次", "拒绝", "拒绝并停止"]);
+    fireEvent.click(within(card).getByRole("button", { name: "允许一次" }));
+    expect(respondPermission).toHaveBeenCalledWith("permission-s", { decision: "allow" });
+  });
+
+  it("工具行里的 session detail 不拼进元信息一行，单独成块", () => {
+    const view = createSessionView();
+    const entry: ToolEntry = {
+      kind: "tool",
+      key: "tool-s",
+      seq: 3,
+      turnId: "turn-1",
+      callId: "call-s",
+      name: "session_send",
+      status: "ok",
+      input: { sessionId: "target-1", prompt: "继续" },
+      subjects: [{ kind: "session", target: "send:target-1", detail }],
+      permission: undefined,
+      resolution: undefined,
+      liveOutput: "",
+      result: {
+        status: "ok",
+        modelContent: "已发送",
+        output: {},
+        error: undefined,
+        truncated: false,
+        spillPath: undefined,
+        durationMs: 5,
+      },
+    };
+    view.entries = [entry];
+    const { container } = mount(view);
+    fireEvent.click(screen.getByLabelText("工具详细信息"));
+    expect(container.querySelector(".tool-info")?.textContent).not.toContain("工作区：");
+    expect(container.querySelector(".subject-detail pre")?.textContent).toContain(
+      "目标：实现表单校验",
+    );
+  });
+});
+
+describe("工具标签与主体名称", () => {
+  it("八个会话工具都有中文标签", () => {
+    expect(
+      [
+        "session_list",
+        "session_read",
+        "model_list",
+        "session_start",
+        "session_send",
+        "session_interrupt",
+        "session_answer",
+        "session_respond_permission",
+      ].map((name) => toolMeta(name).label),
+    ).toEqual(["列出会话", "读取会话", "列出模型", "新建会话", "发送", "中断", "回答", "回复确认"]);
+  });
+
+  it("session 主体的操作名", () => {
+    expect(operationForSubjectKind("session")).toBe("会话");
+  });
+});

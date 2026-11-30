@@ -4,6 +4,7 @@
  * 与分隔符差异），显示用第一次见到的原始路径（docs/apps/desktop.md）。
  * 归档会话只参与项目存在判定，不进入行、计数、排序与置顶（ADR-0080）。
  */
+import type { SessionClient } from "@nocturne/core/protocol";
 import type { RpcRuntime } from "@nocturne/rpc/client";
 
 export type SessionSummary = Awaited<ReturnType<RpcRuntime["listSessions"]>>[number];
@@ -86,8 +87,10 @@ export interface SessionRow {
   status: SessionStatus;
   /** 出错 / 已完成标记；没有时缺省 */
   mark?: SessionMark | undefined;
-  /** 外部 agent（经 MCP 桥）创建的会话来源（ADR-0074 §5） */
-  client?: { kind: "agent"; name: string; deviceId: string; id?: string | undefined } | undefined;
+  /** 会话来源：外部 agent（ADR-0074 §5）或另一个顶层会话（ADR-0136 §6） */
+  client?: SessionClient | undefined;
+  /** 来源是顶层会话时，发起会话的标题（悬停显示；发起会话不在列表里时缺省） */
+  sourceTitle?: string | undefined;
 }
 
 export interface PinnedRow extends SessionRow {
@@ -166,6 +169,8 @@ export interface TreeOptions {
   statuses?: Readonly<Record<string, SessionStatus>>;
   /** 出错 / 已完成留痕（会话 id → 标记，ADR-0056） */
   marks?: Readonly<Record<string, SessionMark>>;
+  /** 不在会话列表里的发起方标题（组曲指挥会话 id → 组曲名），供来源图标悬停（ADR-0136 §6） */
+  sourceTitles?: ReadonlyMap<string, string>;
 }
 
 export const DEFAULT_LIMIT = 5;
@@ -190,8 +195,11 @@ function toRow(
   session: TreeSessionSummary,
   now: number,
   status: SessionStatus,
-  mark?: SessionMark,
+  mark: SessionMark | undefined,
+  titles: ReadonlyMap<string, string>,
 ): SessionRow {
+  const source = session.client?.kind === "session" ? session.client.sessionId : undefined;
+  const sourceTitle = source !== undefined ? titles.get(source) : undefined;
   let meta = status === "pending" ? "待确认" : formatRelative(session.mtimeMs, now);
   const locked = session.locked === true && session.openHere !== true;
   if (locked) meta = `🔒 ${meta}`;
@@ -203,6 +211,7 @@ function toRow(
     status,
     ...(mark !== undefined ? { mark } : {}),
     ...(session.client !== undefined ? { client: session.client } : {}),
+    ...(sourceTitle !== undefined ? { sourceTitle } : {}),
   };
 }
 
@@ -250,6 +259,9 @@ export function buildSessionTree(
   const limit = options.limit ?? DEFAULT_LIMIT;
   const hidden = new Set(prefs.hidden.map(projectKey));
   const pinnedIds = new Set(prefs.pinned);
+  // 来源图标悬停显示发起会话标题（ADR-0136 §6）；归档的发起会话也能取到标题
+  const titles = new Map(options.sourceTitles);
+  for (const s of sessions) titles.set(s.id, s.firstText ?? "未命名会话");
   const compareGroupSessions = (a: TreeSessionSummary, b: TreeSessionSummary): number => {
     const activeA = isActiveStatus(options.statuses?.[a.id]);
     const activeB = isActiveStatus(options.statuses?.[b.id]);
@@ -276,7 +288,7 @@ export function buildSessionTree(
   const chatsShown = Number.isFinite(chatsLimit) ? chatRows.slice(0, chatsLimit) : chatRows;
   const chats: ChatsSection = {
     rows: chatsShown.map((s) =>
-      toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id]),
+      toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id], titles),
     ),
     moreCount: chatRows.length - chatsShown.length,
   };
@@ -290,7 +302,7 @@ export function buildSessionTree(
     : scheduledRows;
   const scheduled: ChatsSection = {
     rows: scheduledShown.map((s) =>
-      toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id]),
+      toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id], titles),
     ),
     moreCount: scheduledRows.length - scheduledShown.length,
   };
@@ -345,7 +357,13 @@ export function buildSessionTree(
     if (session === undefined) continue;
     const isChat = chatKeys.has(projectKey(session.cwd));
     pinned.push({
-      ...toRow(session, now, options.statuses?.[session.id] ?? "idle", options.marks?.[session.id]),
+      ...toRow(
+        session,
+        now,
+        options.statuses?.[session.id] ?? "idle",
+        options.marks?.[session.id],
+        titles,
+      ),
       project:
         session.schedule !== undefined ? "定时任务" : isChat ? "对话" : projectName(session.cwd),
     });
@@ -416,7 +434,7 @@ export function buildSessionTree(
       path: group.path,
       count: group.sessions.length,
       sessions: shown.map((s) =>
-        toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id]),
+        toRow(s, now, options.statuses?.[s.id] ?? "idle", options.marks?.[s.id], titles),
       ),
       moreCount: unpinned.length - shown.length,
       manual: manualOrder.includes(key),
@@ -460,4 +478,19 @@ export function moveProjectKey(
     full.splice(full.indexOf(last) + 1, 0, key);
   }
   return full;
+}
+
+/** 来源图标、派发回报行按会话 id 跳转的去向（ADR-0136 §6、§7）：组曲指挥不进会话列表，走组曲导航 */
+export type OpenTarget =
+  { kind: "suite"; suiteId: string } | { kind: "session"; id: string; cwd: string };
+
+export function resolveOpenTarget(
+  id: string,
+  suites: readonly { id: string; coordinatorSessionId: string }[],
+  sessions: readonly { id: string; cwd: string }[],
+): OpenTarget | undefined {
+  const suite = suites.find((item) => item.coordinatorSessionId === id);
+  if (suite !== undefined) return { kind: "suite", suiteId: suite.id };
+  const summary = sessions.find((s) => s.id === id);
+  return summary !== undefined ? { kind: "session", id: summary.id, cwd: summary.cwd } : undefined;
 }

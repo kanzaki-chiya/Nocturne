@@ -27,6 +27,7 @@ export const grantKind = (kind: Grant["kind"], match?: Grant["match"]): string =
         mcp: "MCP",
         subagent: "子代理",
         schedule: "定时任务",
+        session: "会话",
         app: "电脑操控",
         page: "页面",
       }[kind];

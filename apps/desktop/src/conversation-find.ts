@@ -15,14 +15,15 @@ export const HIGHLIGHT_CURRENT = "conv-find-current";
 
 /**
  * 判断一条 UserEntry 是否为用户消息正文（参与会话内搜索）。
- * 排除子代理结果、后台任务结果、合奏帖子送达与组曲汇报，保留普通用户消息与插话（steer）。
+ * 排除子代理结果、后台任务结果、合奏帖子送达、组曲汇报与派发回报，保留普通用户消息与插话（steer）。
  */
 export function isSearchableUserEntry(entry: UserEntry): boolean {
   return (
     entry.subagent === undefined &&
     entry.backgroundShell === undefined &&
     entry.ensemble === undefined &&
-    entry.suiteReport === undefined
+    entry.suiteReport === undefined &&
+    entry.sessionReport === undefined
   );
 }
 

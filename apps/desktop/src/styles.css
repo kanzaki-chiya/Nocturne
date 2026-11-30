@@ -597,7 +597,9 @@ details[open] > summary:not(.tool-line) > .fold-arrow {
   color: var(--a-text);
   opacity: 1;
 }
-.irow[data-client-name]:hover::after {
+.irow[data-client-name]:hover::after,
+.irow[data-source-title]:has(.session-client-icon.link:hover)::after,
+.irow[data-source-title]:has(.session-client-icon.link:focus-visible)::after {
   content: attr(data-client-name);
   position: absolute;
   left: 26px;
@@ -613,6 +615,54 @@ details[open] > summary:not(.tool-line) > .fold-arrow {
   pointer-events: none;
   z-index: 30;
   box-shadow: var(--shadow-popover);
+}
+/* 会话标题比 agent 名长：限在行宽内折行，至多三行，不撑出侧栏横向滚动 */
+.irow[data-source-title]:has(.session-client-icon.link:hover)::after,
+.irow[data-source-title]:has(.session-client-icon.link:focus-visible)::after {
+  content: attr(data-source-title);
+  right: 8px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  /* 在内容框处裁切：hidden 只裁到内边距外缘，第四行会露在下内边距里 */
+  overflow: clip;
+  overflow-clip-margin: content-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.session-client-icon.link {
+  cursor: pointer;
+}
+/* 来源按钮在行按钮之外，盖住行内同尺寸的占位图标（左距与 .item 的左内边距一致） */
+.irow > .session-client-icon.link {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-1);
+  background: none;
+  font: inherit;
+}
+.nav.sub .irow > .session-client-icon.link {
+  left: 46px;
+}
+.irow > .session-client-icon.link:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+  opacity: 1;
+}
+.irow:has(.item.on) > .session-client-icon.link {
+  color: var(--a-text);
+  opacity: 1;
+}
+.nav .item .session-client-icon.slot {
+  visibility: hidden;
+}
+.session-client-icon.link:hover {
+  color: var(--a-text);
+  opacity: 1;
 }
 
 /* 主区 */

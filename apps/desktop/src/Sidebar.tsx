@@ -256,6 +256,38 @@ function rowTag(row: SessionRow): { text: string; cls: string } | null {
   return null;
 }
 
+/**
+ * 由另一个顶层会话开出的会话（ADR-0136 §6）：标题旁的来源图标，悬停显示发起会话标题，
+ * 点击跳到发起会话。图标在行按钮里，点击不冒泡成「选中这一行」。
+ * 发起会话不在列表里（已删除）时只显示图标，不可点。
+ */
+function SourceSessionIcon({
+  sessionId,
+  title,
+  onOpen,
+}: {
+  sessionId: string;
+  title: string | undefined;
+  onOpen: (id: string) => void;
+}) {
+  if (title === undefined) return null;
+  // 行按钮的兄弟元素（按钮不能嵌套），盖在行内占位图标上：可 Tab 聚焦，Enter/空格原生激活
+  return (
+    <button
+      type="button"
+      className="session-client-icon source link"
+      title={title}
+      aria-label={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(sessionId);
+      }}
+    >
+      <Icon name="corner_down_right" size={ICON_SM} />
+    </button>
+  );
+}
+
 function RowButton({
   row,
   pinned,
@@ -267,6 +299,7 @@ function RowButton({
   editing,
   onCommit,
   onCancel,
+  onOpenSource,
   error,
 }: {
   row: SessionRow;
@@ -280,6 +313,8 @@ function RowButton({
   editing: boolean;
   onCommit: (title: string) => void;
   onCancel: () => void;
+  /** 点来源图标跳到发起会话（ADR-0136 §6） */
+  onOpenSource: (id: string) => void;
   error?: string | undefined;
 }) {
   const tag = rowTag(row);
@@ -287,7 +322,11 @@ function RowButton({
   const cancelled = useRef(false);
   return (
     /* .irow 是容器 div：按钮不能嵌套按钮（悬停的「…」是兄弟元素） */
-    <div className="irow" data-client-name={row.client?.name}>
+    <div
+      className="irow"
+      data-client-name={row.client?.kind === "agent" ? row.client.name : undefined}
+      data-source-title={row.client?.kind === "session" ? row.sourceTitle : undefined}
+    >
       {editing ? (
         <input
           className="rename-input"
@@ -333,13 +372,22 @@ function RowButton({
           onClick={onSelect}
           onContextMenu={onContext}
         >
-          {row.client !== undefined && (
+          {row.client?.kind === "agent" && (
             <span
               className="session-client-icon"
               title={row.client.name}
               aria-label={row.client.name}
             >
               <Icon name="terminal" size={ICON_SM} />
+            </span>
+          )}
+          {row.client?.kind === "session" && (
+            /* 占位：来源可跳转时由行外的按钮盖住；发起会话已删除时就是这枚不可点的图标 */
+            <span
+              className={`session-client-icon source${row.sourceTitle !== undefined ? " slot" : ""}`}
+              aria-hidden="true"
+            >
+              <Icon name="corner_down_right" size={ICON_SM} />
             </span>
           )}
           <span className="t">{row.title}</span>
@@ -350,6 +398,13 @@ function RowButton({
             row.status === "running" && <span className="row-spin" role="img" aria-label="运行中" />
           )}
         </button>
+      )}
+      {!editing && row.client?.kind === "session" && (
+        <SourceSessionIcon
+          sessionId={row.client.sessionId}
+          title={row.sourceTitle}
+          onOpen={onOpenSource}
+        />
       )}
       <button
         type="button"
@@ -673,6 +728,9 @@ export function Sidebar(props: SidebarProps) {
       onContext={(e) => {
         e.preventDefault();
         openRowMenu(e.clientX, e.clientY, row.id);
+      }}
+      onOpenSource={(id) => {
+        props.onSelectSession(id);
       }}
       onMenu={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();

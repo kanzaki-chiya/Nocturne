@@ -7,6 +7,7 @@ import {
   buildSessionTree,
   DEFAULT_LIMIT,
   EXPAND_STEP,
+  resolveOpenTarget,
   type SessionSummary,
   type SessionTree,
 } from "../src/session-tree";
@@ -616,6 +617,182 @@ describe("Sidebar", () => {
     const row = container.querySelector(".irow");
     expect(row?.getAttribute("data-client-name")).toBe("Claude Code");
     expect(row?.textContent).not.toContain("Claude Code");
+  });
+
+  it("顶层会话开出的会话：来源图标与外部 agent 不同，悬停为发起会话标题，点图标跳到发起会话而不选中本行（ADR-0136 §6）", () => {
+    const tree = buildSessionTree(
+      [
+        {
+          id: "origin",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 1,
+          firstText: "拆分登录页任务",
+        },
+        {
+          id: "child",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 3,
+          firstText: "实现表单校验",
+          client: { kind: "session", sessionId: "origin" },
+        },
+        {
+          id: "agent",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 2,
+          firstText: "外部任务",
+          client: { kind: "agent", deviceId: "d", name: "Claude Code" },
+        },
+      ] as SessionSummary[],
+      { pinned: [], projects: [], hidden: [] },
+      { plainWorkspace: "C:/plain", collapsed: new Set(), now: 10 },
+    );
+    const child = tree.chats.rows.find((row) => row.id === "child");
+    expect(child?.sourceTitle).toBe("拆分登录页任务");
+    const onSelectSession = vi.fn();
+    const { container } = render(<Sidebar {...props({ tree, onSelectSession })} />);
+    const rows = [...container.querySelectorAll(".irow")];
+    const childRow = rows.find((row) => row.textContent?.includes("实现表单校验"));
+    const agentRow = rows.find((row) => row.textContent?.includes("外部任务"));
+    const sourceIcon = childRow?.querySelector(":scope > .session-client-icon.link");
+    const agentIcon = agentRow?.querySelector(".session-client-icon");
+    expect(sourceIcon?.getAttribute("title")).toBe("拆分登录页任务");
+    expect(sourceIcon?.getAttribute("aria-label")).toBe("拆分登录页任务");
+    expect(childRow?.getAttribute("data-source-title")).toBe("拆分登录页任务");
+    expect(childRow?.hasAttribute("data-client-name")).toBe(false);
+    // 图标与外部 agent 不同，且不加文字标签
+    expect(sourceIcon?.querySelector("path")?.getAttribute("d")).not.toBe(
+      agentIcon?.querySelector("path")?.getAttribute("d"),
+    );
+    expect(childRow?.querySelector(".item")?.textContent).toBe("实现表单校验");
+    fireEvent.click(sourceIcon as Element);
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("origin");
+    // 点行本身仍选中这一行
+    fireEvent.click(childRow?.querySelector(".item .t") as Element);
+    expect(onSelectSession).toHaveBeenLastCalledWith("child");
+  });
+
+  it("来源图标是行按钮之外的原生按钮：可聚焦，Tab 顺序为行 → 来源 → 菜单，键盘激活只跳发起会话", () => {
+    const tree = buildSessionTree(
+      [
+        {
+          id: "origin",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 1,
+          firstText: "拆分登录页任务",
+        },
+        {
+          id: "child",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 3,
+          firstText: "实现表单校验",
+          client: { kind: "session", sessionId: "origin" },
+        },
+      ] as SessionSummary[],
+      { pinned: [], projects: [], hidden: [] },
+      { plainWorkspace: "C:/plain", collapsed: new Set(), now: 10 },
+    );
+    const onSelectSession = vi.fn();
+    const { container } = render(<Sidebar {...props({ tree, onSelectSession })} />);
+    const childRow = [...container.querySelectorAll(".irow")].find((row) =>
+      row.textContent?.includes("实现表单校验"),
+    ) as HTMLElement;
+    const source = within(childRow).getByRole("button", { name: "拆分登录页任务" });
+    // 原生 button、不在行按钮里（按钮不能嵌套，嵌套时键盘无法单独聚焦）
+    expect(source.tagName).toBe("BUTTON");
+    expect(source.closest(".item")).toBeNull();
+    expect(source.tabIndex).toBe(0);
+    source.focus();
+    expect(document.activeElement).toBe(source);
+    // DOM 顺序即 Tab 顺序：行按钮、来源按钮、「…」
+    const focusables = [...childRow.querySelectorAll("button")];
+    expect(focusables.map((b) => b.className.split(" ")[0])).toEqual([
+      "item",
+      "session-client-icon",
+      "imenu",
+    ]);
+    // 键盘在来源按钮上按 Enter/空格：原生按钮触发 click；行按钮收不到事件
+    fireEvent.keyDown(source, { key: "Enter" });
+    fireEvent.click(source);
+    expect(onSelectSession).toHaveBeenCalledTimes(1);
+    expect(onSelectSession).toHaveBeenCalledWith("origin");
+    // 行内只留一枚不可交互的占位图标
+    expect(childRow.querySelector(".item .session-client-icon")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+  });
+
+  it("组曲指挥开出的会话：来源悬停为组曲名，点击把指挥会话 id 交给跳转", () => {
+    const tree = buildSessionTree(
+      [
+        {
+          id: "child",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 3,
+          firstText: "迁移设置页表单",
+          client: { kind: "session", sessionId: "coord-1" },
+        },
+      ] as SessionSummary[],
+      { pinned: [], projects: [], hidden: [] },
+      {
+        plainWorkspace: "C:/plain",
+        collapsed: new Set(),
+        now: 10,
+        sourceTitles: new Map([["coord-1", "设置页改版"]]),
+      },
+    );
+    expect(tree.chats.rows[0]?.sourceTitle).toBe("设置页改版");
+    const onSelectSession = vi.fn();
+    render(<Sidebar {...props({ tree, onSelectSession })} />);
+    fireEvent.click(screen.getByRole("button", { name: "设置页改版" }));
+    expect(onSelectSession).toHaveBeenCalledWith("coord-1");
+  });
+
+  it("跳转去向：组曲指挥走组曲导航，列表会话按 id 与工作区打开，已删除的会话不跳", () => {
+    const suites = [{ id: "suite-1", coordinatorSessionId: "coord-1" }];
+    const sessions = [{ id: "s1", cwd: "C:/ws" }];
+    // 回报行目标或来源图标发起方是组曲指挥：两个方向都走同一个去向
+    expect(resolveOpenTarget("coord-1", suites, sessions)).toEqual({
+      kind: "suite",
+      suiteId: "suite-1",
+    });
+    expect(resolveOpenTarget("s1", suites, sessions)).toEqual({
+      kind: "session",
+      id: "s1",
+      cwd: "C:/ws",
+    });
+    expect(resolveOpenTarget("gone", suites, sessions)).toBeUndefined();
+  });
+
+  it("发起会话不在列表里时，来源图标只显示、不可点、无悬停标题", () => {
+    const tree = buildSessionTree(
+      [
+        {
+          id: "child",
+          cwd: "C:/plain",
+          createdAt: "2026-01-01T00:00:00Z",
+          mtimeMs: 3,
+          firstText: "孤儿会话",
+          client: { kind: "session", sessionId: "gone" },
+        },
+      ] as SessionSummary[],
+      { pinned: [], projects: [], hidden: [] },
+      { plainWorkspace: "C:/plain", collapsed: new Set(), now: 10 },
+    );
+    const onSelectSession = vi.fn();
+    const { container } = render(<Sidebar {...props({ tree, onSelectSession })} />);
+    const icon = container.querySelector(".session-client-icon");
+    expect(icon).not.toBeNull();
+    expect(icon?.hasAttribute("title")).toBe(false);
+    expect(icon?.classList.contains("link")).toBe(false);
+    expect(container.querySelector(".irow > button.session-client-icon")).toBeNull();
+    expect(container.querySelector(".irow")?.hasAttribute("data-source-title")).toBe(false);
   });
 
   it("不渲染侧栏品牌头，会话行不显示状态点与时间，仅保留待确认/出错/已完成标签", () => {

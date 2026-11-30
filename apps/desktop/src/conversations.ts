@@ -1111,6 +1111,8 @@ export class Conversations {
       // ADR-0089：活动 Ensemble 的指挥不随切走关掉，否则成员会话与整个 Ensemble 一起被收掉；
       // 结束（status === "ended"）后照常按空闲规则关闭
       entry.view.ensemble?.status === "active" ||
+      // ADR-0136 §3：有未结派发的发起方不随切走关掉，否则回报无处送达
+      entry.view.dispatches.length > 0 ||
       (entry.view.suite?.threads.some(
         (t) => t.status === "working" || t.pendingPermissions.length > 0 || t.hasPendingQuestion,
       ) ??

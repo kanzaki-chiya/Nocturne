@@ -143,6 +143,7 @@ import {
   moveProjectKey,
   projectKey,
   projectName,
+  resolveOpenTarget,
   resolveSidebarStatuses,
   type SessionMark,
   type SessionSummary,
@@ -1737,6 +1738,19 @@ export function App({ host }: { host: DesktopHost }) {
     return merged;
   }, [sessions, conversationVersion, suites]);
   const displayedSessions = listed ? treeSessions : (cachedSessions ?? treeSessions);
+  /** 按 id 打开列表里的会话：侧栏点选、来源图标与派发回报行共用（ADR-0136 §6、§7） */
+  const openListedSession = (id: string) => {
+    const target = resolveOpenTarget(id, suites, displayedSessions);
+    if (target?.kind === "suite") {
+      void selectSuite(target.suiteId);
+    } else if (target !== undefined) {
+      setPage(null);
+      setSchedulesOpen(false);
+      setSuitesOpen(false);
+      setPagesOpen(false);
+      void selectSession(target.id, target.cwd);
+    }
+  };
   const tree = useMemo(
     () =>
       buildSessionTree(displayedSessions, p, {
@@ -1755,6 +1769,7 @@ export function App({ host }: { host: DesktopHost }) {
             )
           : {},
         marks: listed ? sessionMarks : {},
+        sourceTitles: new Map(suites.map((suite) => [suite.coordinatorSessionId, suite.name])),
       }),
     // prefs 快照经 prefsVersion 驱动重算
     [
@@ -1768,6 +1783,7 @@ export function App({ host }: { host: DesktopHost }) {
       collapsed,
       conversationVersion,
       sessionMarks,
+      suites,
     ],
   );
   treeRef.current = listed ? tree : null;
@@ -2282,16 +2298,7 @@ export function App({ host }: { host: DesktopHost }) {
             onCollapseScheduled={() => {
               setScheduledLimit(DEFAULT_LIMIT);
             }}
-            onSelectSession={(id) => {
-              const summary = displayedSessions.find((s) => s.id === id);
-              if (summary !== undefined) {
-                setPage(null);
-                setSchedulesOpen(false);
-                setSuitesOpen(false);
-                setPagesOpen(false);
-                void selectSession(summary.id, summary.cwd);
-              }
-            }}
+            onSelectSession={openListedSession}
             onToggleCollapse={(key) => {
               setCollapsed((s) => toggleIn(s, key));
             }}
@@ -2987,6 +2994,7 @@ export function App({ host }: { host: DesktopHost }) {
                     onOpenSuiteThread={(thread) => {
                       sidePanel.openSuiteThread(thread);
                     }}
+                    onOpenSession={openListedSession}
                     onOpenPage={sidePanel.openPage}
                     activePage={sidePanel.activePage}
                     onOpenArtifact={sidePanel.openArtifact}
@@ -3379,6 +3387,7 @@ interface SessionPaneProps {
   onOpenEnsembleMember?: ((member: { name: string; childSessionId: string }) => void) | undefined;
   onOpenSuiteThread?:
     ((thread: { threadId: string; childSessionId: string; title: string }) => void) | undefined;
+  onOpenSession?: ((sessionId: string) => void) | undefined;
   onOpenPage?: ((page: string, version?: number) => void) | undefined;
   activePage?: { page: string; version: number } | undefined;
   onOpenArtifact?:
@@ -3464,6 +3473,7 @@ function SessionPane({
   onOpenEnsemble,
   onOpenEnsembleMember,
   onOpenSuiteThread,
+  onOpenSession,
   onOpenPage,
   activePage,
   onOpenArtifact,
@@ -3587,6 +3597,7 @@ function SessionPane({
         activePage={activePage}
         onOpenArtifact={onOpenArtifact}
         activeArtifactUrl={activeArtifactUrl}
+        onOpenSession={onOpenSession}
         onOpenSuiteThread={
           view.suite !== undefined && onOpenSuiteThread !== undefined
             ? (threadId) => {

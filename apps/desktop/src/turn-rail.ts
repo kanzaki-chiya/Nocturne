@@ -26,7 +26,7 @@ const DEFAULT_RAIL_CONTAINER_HEIGHT = 600;
 
 /**
  * 判断条目是否为开启新 Turn 的用户消息。
- * 排除插话（steer）、子代理结果、后台任务结果、合奏帖子送达、组曲汇报与 Runtime 写入的模式消息。
+ * 排除插话（steer）、子代理结果、后台任务结果、合奏帖子送达、组曲汇报、派发回报与 Runtime 写入的模式消息。
  */
 export function isTurnStartEntry(entry: ViewEntry): entry is UserEntry {
   return (
@@ -36,6 +36,7 @@ export function isTurnStartEntry(entry: ViewEntry): entry is UserEntry {
     entry.backgroundShell === undefined &&
     entry.ensemble === undefined &&
     entry.suiteReport === undefined &&
+    entry.sessionReport === undefined &&
     !isRuntimeWorkMode(entry.workMode)
   );
 }

@@ -195,6 +195,7 @@ import {
   splitHighlight,
 } from "./ensemble-ui";
 import { parseSuiteThreadReport, suiteReportDotTone } from "./suite-ui";
+import { parseSessionReport, sessionReportDotTone } from "./session-report-ui";
 import { mcpToolLabel, noteItemsFromEntry, noteWriteSummary, toolMeta } from "./tool-meta";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { TodoList, TodoProgress, todoSummary } from "./TodoList";
@@ -381,6 +382,8 @@ export interface ConversationProps {
   onOpenEnsembleMember?: ((member: { name: string; childSessionId: string }) => void) | undefined;
   /** 点击组曲汇报行在右侧面板打开对应线程 */
   onOpenSuiteThread?: ((threadId: string) => void) | undefined;
+  /** 点击派发回报行跳到目标会话（ADR-0136 §7，仅桌面端传入） */
+  onOpenSession?: ((sessionId: string) => void) | undefined;
   /** 点击面板页面入口行或内嵌页面「在面板打开」在右侧面板打开对应页面与版本（仅桌面端传入） */
   onOpenPage?: ((page: string, version?: number) => void) | undefined;
   /** 当前右侧面板正在显示的页面与版本号（仅桌面端传入，供入口行高亮选中态） */
@@ -3412,8 +3415,8 @@ function ToolDetails({
           </span>
         )}
         {entry.subjects.map((subject, index) => {
-          // schedule 的 detail 是多行任务说明，不塞进这一行；下面单独成块
-          if (subject.kind === "schedule") return null;
+          // schedule / session 的 detail 是多行说明（session 含消息全文），不塞进这一行；下面单独成块
+          if (subject.kind === "schedule" || subject.kind === "session") return null;
           return (subject.resolved && subject.resolved !== subject.target) || subject.detail ? (
             <span key={index}>
               {subject.resolved && subject.resolved !== subject.target
@@ -3442,8 +3445,10 @@ function ToolDetails({
         )}
       </div>
       {entry.subjects.map((subject, index) =>
-        subject.kind === "schedule" && subject.detail !== undefined && subject.detail !== "" ? (
-          <FoldedPlainText key={`schedule-detail:${index}`} text={subject.detail} />
+        (subject.kind === "schedule" || subject.kind === "session") &&
+        subject.detail !== undefined &&
+        subject.detail !== "" ? (
+          <FoldedPlainText key={`${subject.kind}-detail:${index}`} text={subject.detail} />
         ) : null,
       )}
       {detailsOpen && hasDetails && (
@@ -4252,6 +4257,7 @@ function EntryView({
   ensembleRecipientLabel,
   viewSuite,
   onOpenSuiteThread,
+  onOpenSession,
   quoteFlash = false,
   quoteFlashMode,
   availableSeqs,
@@ -4292,6 +4298,7 @@ function EntryView({
   ensembleRecipientLabel?: string | undefined;
   viewSuite?: SuiteView | undefined;
   onOpenSuiteThread?: ((threadId: string) => void) | undefined;
+  onOpenSession?: ((sessionId: string) => void) | undefined;
   quoteFlash?: boolean;
   quoteFlashMode?: "message" | "text" | undefined;
   availableSeqs?: ReadonlySet<number> | undefined;
@@ -4305,6 +4312,29 @@ function EntryView({
   const backgroundView = useContext(BackgroundViewContext);
   switch (entry.kind) {
     case "user":
+      // 手机端一期按普通用户消息显示（ADR-0136 §7），只有传入跳转的桌面端渲染单行回报
+      if (entry.sessionReport !== undefined && onOpenSession !== undefined) {
+        const report = entry.sessionReport;
+        const parsed = parseSessionReport(userText(entry));
+        return (
+          <button
+            type="button"
+            className={`suite-report-row session-report-row${searchHit ? " search-hit" : ""}`}
+            data-session-seq={entry.seq}
+            onClick={() => {
+              onOpenSession(report.targetSessionId);
+            }}
+          >
+            <span
+              className={`ensemble-dot suite-dot ${sessionReportDotTone(report)}`}
+              aria-hidden="true"
+            />
+            <span className="suite-report-title">{parsed?.title ?? report.targetSessionId}</span>
+            <span className="suite-report-line">{parsed?.line ?? ""}</span>
+            <Icon name="right_small" size={ICON_SM} className="suite-report-arrow" />
+          </button>
+        );
+      }
       if (entry.suiteReport !== undefined) {
         const report = entry.suiteReport;
         const parsed = parseSuiteThreadReport(userText(entry));
@@ -4983,7 +5013,7 @@ export function PermissionCard({
                 </li>
               );
             }
-            if (subject.kind === "schedule") {
+            if (subject.kind === "schedule" || subject.kind === "session") {
               return (
                 <li key={index} className="ask-schedule">
                   <span className="ask-target">{subject.target}</span>
@@ -5877,6 +5907,7 @@ function ConversationContent({
   entryKey,
   onOpenEnsembleMember,
   onOpenSuiteThread,
+  onOpenSession,
   virtualize = false,
   enableFind = false,
   enableTurnNav = false,
@@ -7093,6 +7124,7 @@ function ConversationContent({
                     ensembleRecipientLabel={ensembleRecipientLabel}
                     viewSuite={view.suite}
                     onOpenSuiteThread={onOpenSuiteThread}
+                    onOpenSession={onOpenSession}
                     onResubmit={onResubmit}
                     pickImages={pickImages}
                     onFork={onFork}

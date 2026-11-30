@@ -652,6 +652,63 @@ describe("desktop conversation lifecycle", () => {
     expect(f.failures).toEqual([]);
   });
 
+  it("有未结派发的发起方切走且空闲也不关；中途回报不放行，最终回报结清后照常释放", async () => {
+    const f = fixture();
+    await f.controller.open("from", "project");
+    f.event("from", "session.dispatched", {
+      dispatchId: "d1",
+      targetSessionId: "target",
+      action: "start",
+    });
+    await vi.waitFor(() =>
+      expect(f.controller.opened.get("from")?.view.dispatches).toEqual([
+        { dispatchId: "d1", targetSessionId: "target", action: "start" },
+      ]),
+    );
+    await f.controller.open("other", "project");
+    expect(f.controller.selectedId).toBe("other");
+    const closes = () =>
+      f.calls.filter((c) => c.method === "session.close" && c.params.sessionId === "from");
+    expect(f.opened.has("from")).toBe(true);
+    expect(closes()).toHaveLength(0);
+    // 目标停在确认上：中途回报不结清派发，仍不关
+    f.event("from", "message.user", {
+      content: [
+        { type: "text", text: '<session-report session="target">\n等待确认\n</session-report>' },
+      ],
+      sessionReport: {
+        dispatchId: "d1",
+        targetSessionId: "target",
+        kind: "permission",
+        status: "waiting_for_permission",
+      },
+    });
+    await vi.waitFor(() =>
+      expect(f.controller.opened.get("from")?.view.entries.some((e) => e.kind === "user")).toBe(
+        true,
+      ),
+    );
+    expect(f.controller.opened.get("from")?.view.dispatches).toHaveLength(1);
+    expect(f.opened.has("from")).toBe(true);
+    expect(closes()).toHaveLength(0);
+    // 最终回报：dispatches 清空，空闲且没被选中，照常关闭
+    f.event("from", "message.user", {
+      content: [
+        { type: "text", text: '<session-report session="target">\n完成\n</session-report>' },
+      ],
+      sessionReport: {
+        dispatchId: "d1",
+        targetSessionId: "target",
+        kind: "final",
+        status: "idle",
+        turnOutcome: "done",
+      },
+    });
+    await vi.waitFor(() => expect(f.opened.has("from")).toBe(false));
+    expect(closes()).toHaveLength(1);
+    expect(f.failures).toEqual([]);
+  });
+
   it("锁定目标打开失败：选中留在目标会话并显示错误，显式 force 才能接管", async () => {
     const f = fixture("locked");
     await f.controller.open("old", "plain");

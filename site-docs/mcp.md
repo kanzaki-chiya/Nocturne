@@ -41,6 +41,8 @@ MCP 服务器在工具定义中声明 `readOnlyHint: true` 的工具，可进入
 
 运行 `nctrn mcp`（可加 `--name` 指定显示名称）会通过标准输入输出（`stdio`）启动对外 MCP 桥，并通过本机命名管道连接正在运行的 Nocturne 桌面端。
 
+这座桥面向 Claude Code、Codex 这类外部工具。Nocturne 自己的会话要开新会话、给别的会话发消息，不必再把 `nctrn mcp` 加回 Nocturne：顶层会话内置了 `session_start`、`session_send` 等会话工具，派完活就结束本轮，目标那一轮结束时结果会自动回报给发起的会话，桌面端在对话里显示成一行，点开即进入目标会话。
+
 ### 在其他客户端中配置
 
 在 Claude Code、Cursor 等支持 MCP 的宿主中添加 `stdio` 服务器：

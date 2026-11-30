@@ -371,6 +371,8 @@ export class PhoneSessions {
       entry.view.ensemble?.status === "active" ||
       // ADR-0097：组曲有线程运行或等确认时不随切走关掉指挥会话
       hasActiveSuiteThreads(entry) ||
+      // ADR-0136 §3：有未结派发的发起方不随切走关掉
+      entry.view.dispatches.length > 0 ||
       this.opened.get(id) !== entry
     )
       return;

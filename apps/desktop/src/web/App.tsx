@@ -1059,6 +1059,9 @@ export function PhoneApp({
             const summary = byId.get(row.id);
             const heading = opened?.view.title ?? row.title;
             const status = statuses[row.id] ?? "idle";
+            // 手机端一期只标外部 agent；顶层会话来源的图标放二期（ADR-0136 §7）
+            const client = row.client ?? summary?.client;
+            const agentClient = client?.kind === "agent" ? client : undefined;
             return (
               <button
                 className="phone-row session"
@@ -1071,11 +1074,11 @@ export function PhoneApp({
               >
                 <span className="phone-row-main">
                   <b>
-                    {(row.client ?? summary?.client) !== undefined && (
+                    {agentClient !== undefined && (
                       <span
                         className="phone-session-client"
-                        title={(row.client ?? summary?.client)?.name}
-                        aria-label={(row.client ?? summary?.client)?.name}
+                        title={agentClient.name}
+                        aria-label={agentClient.name}
                       >
                         <IconTerminal />
                       </span>

@@ -161,6 +161,8 @@ export function operationForSubjectKind(kind: SubjectKind | undefined, fallback 
       return "启动子代理";
     case "schedule":
       return "定时任务";
+    case "session":
+      return "会话";
     case "app":
       return "操作软件";
     default:
@@ -175,7 +177,10 @@ export const permissionOperation = operationForSubjectKind;
 function subjectTarget(subject: PermissionSubject | undefined): string | undefined {
   if (subject === undefined) return undefined;
   // schedule 的 detail 是多行任务说明，通知只用短 target（动作:任务名）
-  const raw = subject.kind === "schedule" ? subject.target : (subject.detail ?? subject.target);
+  const raw =
+    subject.kind === "schedule" || subject.kind === "session"
+      ? subject.target
+      : (subject.detail ?? subject.target);
   const target = raw.trim();
   return target === "" ? undefined : ellipsize(target);
 }

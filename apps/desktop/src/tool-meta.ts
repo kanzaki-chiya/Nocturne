@@ -44,6 +44,14 @@ export const TOOL_META: Record<string, string> = {
   ensemble_remove_member: "移除",
   ensemble_end: "结束",
   ensemble_checkout: "检出",
+  session_list: "列出会话",
+  session_read: "读取会话",
+  model_list: "列出模型",
+  session_start: "新建会话",
+  session_send: "发送",
+  session_interrupt: "中断",
+  session_answer: "回答",
+  session_respond_permission: "回复确认",
 };
 
 const MCP_NAME_PREFIX = "mcp__";

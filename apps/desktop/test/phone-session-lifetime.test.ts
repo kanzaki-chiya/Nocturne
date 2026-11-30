@@ -209,3 +209,55 @@ it("活动 Ensemble 的指挥会话在切走且空闲时不随 closeIfIdle 关�
   });
   h.client.close();
 });
+
+it("有未结派发的发起方切走且空闲时不关；最终回报结清后照常关闭", async () => {
+  const h = harness();
+  await h.sessions.connected(h.client);
+  const entry = await h.sessions.open("from");
+  const send = (seq: number, type: string, payload: unknown) =>
+    h.listeners.get("from")?.({
+      type,
+      sessionId: "from",
+      seq,
+      time: new Date().toISOString(),
+      payload,
+    } as RuntimeEvent);
+  send(1, "session.dispatched", { dispatchId: "d1", targetSessionId: "t", action: "send" });
+  expect(entry.view.dispatches).toEqual([
+    { dispatchId: "d1", targetSessionId: "t", action: "send" },
+  ]);
+
+  h.sessions.setSelected(undefined);
+  await Promise.resolve();
+  expect(h.closes.get("from")).not.toHaveBeenCalled();
+
+  // 中途回报不结清派发
+  send(2, "message.user", {
+    content: [{ type: "text", text: "<session-report>\nq\n</session-report>" }],
+    sessionReport: {
+      dispatchId: "d1",
+      targetSessionId: "t",
+      kind: "question",
+      status: "waiting_for_answer",
+    },
+  });
+  await Promise.resolve();
+  expect(entry.view.dispatches).toHaveLength(1);
+  expect(h.closes.get("from")).not.toHaveBeenCalled();
+
+  send(3, "message.user", {
+    content: [{ type: "text", text: "<session-report>\nok\n</session-report>" }],
+    sessionReport: {
+      dispatchId: "d1",
+      targetSessionId: "t",
+      kind: "final",
+      status: "idle",
+      turnOutcome: "done",
+    },
+  });
+  await vi.waitFor(() => {
+    expect(h.closes.get("from")).toHaveBeenCalledOnce();
+    expect(h.sessions.opened.has("from")).toBe(false);
+  });
+  h.client.close();
+});
