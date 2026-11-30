@@ -160,13 +160,9 @@ function CardThumbnail({
       setInView(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const hit = entries.some((entry) => entry.isIntersecting);
-        setInView(hit);
-      },
-      { rootMargin: "120px" },
-    );
+    const observer = new IntersectionObserver((entries) => {
+      setInView(entries.some((entry) => entry.isIntersecting));
+    });
     observer.observe(node);
     return () => {
       observer.disconnect();
@@ -222,11 +218,9 @@ function CardThumbnail({
 
   const showLegacyFrame = !isArtifact && inView && legacyHtml !== undefined;
   const showArtifactImg = isArtifact && thumbUrl !== undefined;
-  const hasLiveThumb = showLegacyFrame || showArtifactImg;
-
   return (
     <div className="plib-thumb" ref={hostRef}>
-      <div className={`plib-paper${hasLiveThumb ? " plib-paper-live" : ""}`}>
+      <div className="plib-paper">
         {showLegacyFrame ? (
           <PageThumbnailFrame html={legacyHtml} />
         ) : showArtifactImg ? (
@@ -262,15 +256,17 @@ export function PageLibraryPage({
   const [viewerItem, setViewerItem] = useState<PageLibraryItem | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const viewerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const savedScrollTopRef = useRef(0);
   const userSelectedRef = useRef<string | undefined>(undefined);
   const reqGenRef = useRef(0);
 
-  const openViewer = useCallback((item: PageLibraryItem) => {
+  const openViewer = (item: PageLibraryItem, trigger: HTMLButtonElement) => {
     savedScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
+    viewerTriggerRef.current = trigger;
     setMenu(null);
     setViewerItem(item);
-  }, []);
+  };
 
   const closeViewer = useCallback(() => {
     setViewerItem(null);
@@ -279,6 +275,8 @@ export function PageLibraryPage({
   useLayoutEffect(() => {
     if (viewerItem === null && scrollRef.current !== null) {
       scrollRef.current.scrollTop = savedScrollTopRef.current;
+      viewerTriggerRef.current?.focus({ preventScroll: true });
+      viewerTriggerRef.current = null;
     }
   }, [viewerItem]);
 
@@ -399,14 +397,14 @@ export function PageLibraryPage({
       key={item.originKey}
       type="button"
       className="plib-card"
-      onClick={() => {
-        openViewer(item);
+      onClick={(event) => {
+        openViewer(item, event.currentTarget);
       }}
       onContextMenu={(event) => {
         openContextMenu(event, item);
       }}
     >
-      <CardThumbnail item={item} api={api} />
+      <CardThumbnail key={legacyHtmlCacheKey(item)} item={item} api={api} />
       <div className="plib-meta">
         <span className="plib-card-title">
           {pinned && <Icon name="pin" size={ICON_SM} className="plib-pin-icon" />}

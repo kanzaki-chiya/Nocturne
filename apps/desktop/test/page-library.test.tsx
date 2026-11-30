@@ -122,7 +122,7 @@ function sidebarProps(overrides: Partial<SidebarProps> = {}): SidebarProps {
 }
 
 describe("项目页面库桌面端（ADR-0114）", () => {
-  it("侧栏「页面」入口位于「组曲」下方，点击切换主区且高亮状态互斥", () => {
+  it("侧栏 Artifacts 入口位于「组曲」下方，点击切换主区且高亮状态互斥", () => {
     const onOpenPages = vi.fn();
     const tree: SessionTree = {
       ...emptyTree,
@@ -350,7 +350,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     expect(onOpenPage).toHaveBeenCalledWith(chatItems[0]);
   });
 
-  it("点击一行切到目标会话并打开面板页面标签到最新版", async () => {
+  it("「对话」切到目标会话并打开面板页面标签到最新版", async () => {
     const makeView = (sessionId: string, title: string, version: number) => {
       const created: DurableEvent = {
         type: "session.created",
@@ -662,7 +662,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     }
   });
 
-  it("右键「打开所在对话」直接切回会话；点卡片开查看器、Esc 返回保持滚动位置与筛选条件", async () => {
+  it("右键回到所在对话，卡片打开只读查看器，Esc 恢复网格滚动、筛选与焦点", async () => {
     const items: PageLibraryItem[] = [
       {
         origin: { sessionId: "s-1", page: "p-1" },
@@ -746,7 +746,22 @@ describe("项目页面库桌面端（ADR-0114）", () => {
             },
           },
         ],
-        comments: [],
+        comments: [
+          {
+            id: "c1",
+            version: 1,
+            seq: 3,
+            time: "2026-11-29T10:00:00.000Z",
+            path: "#heading",
+            text: "指标看板",
+            x: 48,
+            y: 32,
+            note: "保留表格标题",
+            replies: [],
+            pending: true,
+            resolved: false,
+          },
+        ],
       })),
       readSessionAttachment: readAttachment,
     };
@@ -783,19 +798,43 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     const scroller = container.querySelector(".plib-scroll") as HTMLDivElement;
     scroller.scrollTop = 240;
 
-    fireEvent.click(screen.getByRole("button", { name: /指标看板/ }));
+    const trigger = screen.getByRole("button", { name: /指标看板/ });
+    fireEvent.click(trigger);
 
     // 不触发 onOpenPage；打开主区查看器并展示多版本切换和沙箱 iframe
     expect(onOpenPage).toHaveBeenCalledTimes(1);
-    await waitFor(() => {
-      expect(screen.getByText("v2 / 2")).toBeTruthy();
-      const viewerIframe = container.querySelector("iframe.plib-viewer-frame");
+    const frame = await waitFor(() => {
+      expect(screen.getByText("2 / 2")).toBeTruthy();
+      const viewerIframe = container.querySelector<HTMLIFrameElement>("iframe.page-pane-frame");
       expect(viewerIframe?.getAttribute("sandbox")).toBe("allow-scripts");
+      if (!viewerIframe) throw new Error("页面沙箱未挂载");
+      return viewerIframe;
     });
+    const frameWindow = frame.contentWindow!;
+    const post = vi.spyOn(frameWindow, "postMessage").mockImplementation(() => undefined);
+    const send = (data: object) =>
+      fireEvent(window, new MessageEvent("message", { source: frameWindow, data }));
+    send({ type: "nocturne:inline-html:ready" });
+    const pins = post.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.type === "nocturne:inline-html:comment-pins");
+    expect(pins?.pins).toMatchObject([{ id: "c1", relocate: true }]);
+    send({
+      type: "nocturne:inline-html:comment-pin-click",
+      id: pins?.id,
+      pinId: "c1",
+      viewportX: 48,
+      viewportY: 32,
+    });
+    const thread = within(await screen.findByRole("dialog", { name: "评论" }));
+    expect(thread.getByText("保留表格标题")).toBeTruthy();
+    expect(thread.queryByRole("button", { name: "解决" })).toBeNull();
+    expect(thread.queryByLabelText("回复")).toBeNull();
+    post.mockRestore();
 
     // 切到上一版本
     fireEvent.click(screen.getByRole("button", { name: "上一版本" }));
-    expect(screen.getByText("v1 / 2")).toBeTruthy();
+    expect(screen.getByText("1 / 2")).toBeTruthy();
 
     // Esc 返回网格，滚动位置与搜索条件保持不变
     fireEvent.keyDown(window, { key: "Escape" });
@@ -804,6 +843,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       "指标",
     );
     expect(scroller.scrollTop).toBe(240);
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("Open Artifact 缩略图缓存按 artifactId + updatedAt 失效并落盘更新", async () => {
