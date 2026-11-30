@@ -3070,8 +3070,8 @@ it("打开设置与同类覆盖页时关闭轮次列表并隐藏刻度，返回�
   expect(container.querySelector(".turn-list")).toBeNull();
   expect(stream.scrollTop).toBe(140);
 
-  // 2) 打开定时任务、组曲、页面库等同类覆盖页：同样关闭列表并隐藏刻度
-  for (const label of [/^定时任务/, /^组曲/, /^页面/]) {
+  // 2) 打开定时任务、组曲、Artifacts 等同类覆盖页：同样关闭列表并隐藏刻度
+  for (const label of [/^定时任务/, /^组曲/, /^Artifacts/]) {
     const reopenedNav = screen.getByRole("navigation", { name: "轮次" });
     fireEvent.mouseEnter(reopenedNav);
     expect(screen.getByRole("button", { name: "第一轮问题" })).toBeTruthy();
