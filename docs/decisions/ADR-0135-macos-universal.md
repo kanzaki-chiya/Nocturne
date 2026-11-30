@@ -19,4 +19,4 @@
 
 最低系统版本为 macOS 14.0。Intel Mac 需要是可升级到 macOS 14 Sonoma 的机型，具体机型以 Apple 官方兼容列表为准。[Apple macOS Sonoma 兼容列表](https://support.apple.com/en-us/105113)
 
-每轮启动后最多等待 180 秒，在外壳的后代进程中查找随附 Node，跳过前端启动时的 `node --version` 探测。运行检查失败时，CI 输出 Rosetta 探测退出码、外壳进程树、外壳输出末尾和隔离目录内的诊断信息。
+两轮都在启动外壳前以对应架构运行随附 Node 的 `--version`，在 Apple 芯片上为 x86_64 冒烟预热 Rosetta，因为首次翻译可能超过外壳探测 Node 版本的 5 秒时限。每轮启动后最多等待 180 秒，在外壳的后代进程中查找随附 Node，跳过前端启动时的 `node --version` 探测。运行检查失败时，CI 输出 Rosetta 探测退出码、外壳进程树、外壳输出末尾和隔离目录内的诊断信息。

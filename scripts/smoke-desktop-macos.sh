@@ -113,8 +113,10 @@ smoke_failure() {
     printf '%s\n' "$reason"
     /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1 || rosetta_status=$?
     printf 'arch -x86_64 /usr/bin/true exit code: %s\n' "$rosetta_status"
-    printf 'Process tree for shell PID %s:\n' "$shell_pid"
-    process_tree "$shell_pid" || :
+    if [[ -n "$shell_pid" ]]; then
+      printf 'Process tree for shell PID %s:\n' "$shell_pid"
+      process_tree "$shell_pid" || :
+    fi
     if [[ -f "$work/tree-before-stop" ]]; then
       printf 'Process tree before stopping the shell:\n'
       cat "$work/tree-before-stop"
@@ -138,11 +140,17 @@ smoke_failure() {
 }
 
 smoke() {
-  local expected=$1 screenshot=$2 pid deadline alive index tree started args
+  local expected=$1 screenshot=$2 pid deadline alive index tree started args version warm_up_started
   local isolated_home="$work/home-$expected"
+  local shell_log="$work/shell-$expected.log"
   mkdir "$isolated_home"
+  # The shell's Node probe times out after 5 seconds, which Rosetta may exceed on first translation.
+  warm_up_started=$SECONDS
+  version=$(/usr/bin/arch "-$expected" "$node" --version 2>"$shell_log") ||
+    smoke_failure "$expected" "Bundled Node --version failed under $expected"
+  printf 'bundled-node warm-up (%s): %s in %ss\n' "$expected" "$version" "$((SECONDS - warm_up_started))"
   NOCTURNE_HOME="$isolated_home" NOCTURNE_DEBUG=1 env -u NOCTURNE_NODE -u NOCTURNE_DEBUG_FILE \
-    /usr/bin/arch "-$expected" "$binary" >"$work/shell-$expected.log" 2>&1 &
+    /usr/bin/arch "-$expected" "$binary" >>"$shell_log" 2>&1 &
   shell_pid=$!
   shell_started=$(process_start "$shell_pid")
   deadline=$((SECONDS + 180))
