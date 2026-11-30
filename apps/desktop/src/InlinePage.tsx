@@ -249,7 +249,7 @@ function usePageOverlay(session: PageSession | undefined) {
   };
 }
 
-function useSandboxedHtmlFrame(opts: {
+export function useSandboxedHtmlFrame(opts: {
   html: string | undefined;
   instanceId: string;
   fullscreen: boolean;

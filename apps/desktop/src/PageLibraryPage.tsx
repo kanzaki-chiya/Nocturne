@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   PageLibraryItem,
   PageLibraryListResult,
   PageLibraryProject,
   PageLibraryProjectsResult,
+  SessionPage,
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
+import type { ArtifactPaneApi } from "./ArtifactPane";
 import {
   artifactThumbnailCacheKey,
   getCachedArtifactThumbnailUrl,
@@ -14,7 +16,9 @@ import {
   subscribeArtifactThumbnails,
   type ArtifactThumbnailApi,
 } from "./artifact-thumbnails";
+import { ArtifactViewer } from "./ArtifactViewer";
 import { Dropdown } from "./Dropdown";
+import type { ArtifactViewHost } from "./host";
 import { PageThumbnailFrame } from "./InlinePage";
 import { ICON_MD, ICON_SM, Icon } from "./ui";
 import "./pages.css";
@@ -29,6 +33,7 @@ export interface PageLibraryApi extends ArtifactThumbnailApi {
   listPageProjects(input?: {
     workspaceRoot?: string | undefined;
   }): Promise<PageLibraryProjectsResult>;
+  getPage?: (input: { sessionId: string; page: string }) => Promise<SessionPage | null | undefined>;
   readSessionAttachment?: (input: {
     sessionId: string;
     file: string;
@@ -47,6 +52,12 @@ export interface PageLibraryPageProps {
   onUnpin: (originKey: string) => void;
   /** 跳转到所在会话并在面板里打开该作品（右键「打开所在对话」与查看器「对话」按钮） */
   onOpenPage: (item: PageLibraryItem) => void;
+  /** Open Artifact 主区查看器所需的宿主与接口（ADR-0134） */
+  artifactHost?: ArtifactViewHost | undefined;
+  artifactApi?: ArtifactPaneApi | undefined;
+  openExternal?: ((url: string) => Promise<void>) | undefined;
+  latestOrigins?: readonly string[] | undefined;
+  originsVersion?: number | undefined;
 }
 
 interface CardContextMenu {
@@ -234,6 +245,11 @@ export function PageLibraryPage({
   onPin,
   onUnpin,
   onOpenPage,
+  artifactHost,
+  artifactApi,
+  openExternal,
+  latestOrigins,
+  originsVersion,
 }: PageLibraryPageProps) {
   const [projects, setProjects] = useState<PageLibraryProject[]>([]);
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | undefined>(undefined);
@@ -241,9 +257,28 @@ export function PageLibraryPage({
   const [items, setItems] = useState<PageLibraryItem[]>([]);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<CardContextMenu | null>(null);
+  const [viewerItem, setViewerItem] = useState<PageLibraryItem | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const savedScrollTopRef = useRef(0);
   const userSelectedRef = useRef<string | undefined>(undefined);
   const reqGenRef = useRef(0);
+
+  const openViewer = useCallback((item: PageLibraryItem) => {
+    savedScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
+    setMenu(null);
+    setViewerItem(item);
+  }, []);
+
+  const closeViewer = useCallback(() => {
+    setViewerItem(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (viewerItem === null && scrollRef.current !== null) {
+      scrollRef.current.scrollTop = savedScrollTopRef.current;
+    }
+  }, [viewerItem]);
 
   const load = useCallback(
     async (explicitProjectKey?: string) => {
@@ -363,7 +398,7 @@ export function PageLibraryPage({
       type="button"
       className="plib-card"
       onClick={() => {
-        onOpenPage(item);
+        openViewer(item);
       }}
       onContextMenu={(event) => {
         openContextMenu(event, item);
@@ -384,8 +419,21 @@ export function PageLibraryPage({
 
   return (
     <div className="page3 plib-page">
-      <div className="spage flush">
-        <div className="plib-scroll">
+      {viewerItem !== null && (
+        <ArtifactViewer
+          item={viewerItem}
+          api={api}
+          artifactHost={artifactHost}
+          artifactApi={artifactApi}
+          openExternal={openExternal}
+          latestOrigins={latestOrigins}
+          originsVersion={originsVersion}
+          onClose={closeViewer}
+          onOpenConversation={onOpenPage}
+        />
+      )}
+      <div className="spage flush" hidden={viewerItem !== null}>
+        <div className="plib-scroll" ref={scrollRef}>
           <div className="plib-col">
             <header className="plib-head">
               <h1>Artifacts</h1>

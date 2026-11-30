@@ -16,6 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import type { ArtifactPaneApi } from "./ArtifactPane";
 import type {
   ApplicationTarget,
   BackgroundShellTask,
@@ -205,6 +206,10 @@ export interface SidePanelController {
   ) => void;
   /** daemon 重连或更新 origins 时同步所有存活的隔离视图来源白名单 */
   updateArtifactOrigins: (origins: string[]) => void;
+  /** 供 Artifacts 库主区查看器复用的 Open Artifact 接口与最新来源白名单（ADR-0134） */
+  artifactApi: ArtifactPaneApi | undefined;
+  artifactOrigins: readonly string[] | undefined;
+  artifactOriginsVersion: number;
   /** 实时收到带 ui 的 tool.completed 时打开/切换对应会话的插件标签并投递参数与结果 */
   onToolCompletedUi: (
     targetSessionId: string,
@@ -2475,6 +2480,9 @@ export function useSidePanel({
     closeArtifactByUrl,
     updateArtifactMetaByUrl,
     updateArtifactOrigins,
+    artifactApi,
+    artifactOrigins: artifactOriginsState.origins,
+    artifactOriginsVersion: artifactOriginsState.version,
     onToolCompletedUi,
     subagentLinks,
     bodyClass: maximized ? " panel-maximized" : docked ? " panel-docked" : "",
