@@ -409,6 +409,16 @@ export interface RpcRuntime {
   listPageProjects(
     input?: RpcParams<"runtime.listPageProjects">,
   ): Promise<RpcResult<"runtime.listPageProjects">>;
+  getPage(input: RpcParams<"runtime.getPage">): Promise<RpcResult<"runtime.getPage">["page"]>;
+  getArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+  }): Promise<Uint8Array | undefined>;
+  saveArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+    data: Uint8Array;
+  }): Promise<void>;
   openArtifactView(
     input: RpcParams<"openArtifact.openView">,
   ): Promise<RpcResult<"openArtifact.openView">>;
@@ -1247,6 +1257,21 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     searchSessions: (input) => call("runtime.searchSessions", input),
     listPages: (input) => call("runtime.listPages", input ?? {}),
     listPageProjects: (input) => call("runtime.listPageProjects", input ?? {}),
+    async getPage(input) {
+      const result = await call("runtime.getPage", input);
+      return result.page;
+    },
+    async getArtifactThumbnail(input) {
+      const result = await call("runtime.getArtifactThumbnail", input);
+      return result.data !== undefined ? decodeBase64(result.data) : undefined;
+    },
+    async saveArtifactThumbnail(input) {
+      await call("runtime.saveArtifactThumbnail", {
+        artifactId: input.artifactId,
+        updatedAt: input.updatedAt,
+        data: encodeBase64(input.data),
+      });
+    },
     openArtifactView: (input) => call("openArtifact.openView", input),
     resolveLocalArtifactUrl: (input) => call("openArtifact.resolveLocalUrl", input),
     openArtifactEmbedOrigins: () => call("openArtifact.embedOrigins", {}),

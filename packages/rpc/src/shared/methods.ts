@@ -24,6 +24,7 @@ import type {
   PageLibraryListResult,
   PageLibraryProjectsResult,
   PageModelInput,
+  SessionPage,
   PagePermissionReply,
 } from "@nocturne/core/protocol";
 /**
@@ -573,6 +574,21 @@ export interface RpcMethods {
   "runtime.listPageProjects": {
     params: { workspaceRoot?: string | undefined };
     result: PageLibraryProjectsResult;
+  };
+  /** 只读读取顶层会话中某个面板页面的完整版本信息，不打开会话（ADR-0134；仅本机连接） */
+  "runtime.getPage": {
+    params: { sessionId: string; page: string };
+    result: { page: SessionPage | null };
+  };
+  /** 读取 Open Artifact 缩略图缓存（base64 PNG，按 artifactId + updatedAt 键控，ADR-0134；仅本机连接） */
+  "runtime.getArtifactThumbnail": {
+    params: { artifactId: string; updatedAt: string };
+    result: { data?: string | undefined };
+  };
+  /** 写入 Open Artifact 缩略图缓存（base64 PNG，ADR-0134；仅本机连接） */
+  "runtime.saveArtifactThumbnail": {
+    params: { artifactId: string; updatedAt: string; data: string };
+    result: { ok: true };
   };
   /** Open Artifact 本机视图打开（ADR-0125；仅本机连接，绝不开放远程） */
   "openArtifact.openView": {
@@ -1257,6 +1273,9 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "runtime.searchSessions": true,
   "runtime.listPages": true,
   "runtime.listPageProjects": true,
+  "runtime.getPage": true,
+  "runtime.getArtifactThumbnail": true,
+  "runtime.saveArtifactThumbnail": true,
   "openArtifact.openView": true,
   "openArtifact.resolveLocalUrl": true,
   "openArtifact.embedOrigins": true,

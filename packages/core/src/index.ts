@@ -378,6 +378,7 @@ import {
   type PageCommentsInput,
   type PageLibraryListResult,
   type PageLibraryProjectsResult,
+  type SessionPage,
   type PlanConfig,
   type WorkModeName,
   type WorkModeSnapshot,
@@ -1234,6 +1235,19 @@ export interface Runtime {
   listPageProjects(input?: {
     workspaceRoot?: string | undefined;
   }): Promise<PageLibraryProjectsResult>;
+  /** 只读读取顶层会话中某个面板页面的完整版本信息，不打开会话（ADR-0134）。 */
+  getPage(input: { sessionId: string; page: string }): Promise<SessionPage | undefined>;
+  /** 读取 Open Artifact 缩略图缓存（PNG 字节，按 artifactId + updatedAt 键控，ADR-0134）。 */
+  getArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+  }): Promise<Uint8Array | undefined>;
+  /** 写入 Open Artifact 缩略图缓存（PNG 字节，ADR-0134）。 */
+  saveArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+    data: Uint8Array;
+  }): Promise<void>;
   /** Open Artifact 本机视图打开（ADR-0125；仅限本机客户端调用，不发往远程设备） */
   openArtifactView(
     url: string,
@@ -8950,6 +8964,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       searchSessions(platform, store, sessionsDir, query, options),
     listPages: (input) => pageLibrary.listPages(input),
     listPageProjects: (input) => pageLibrary.listProjects(input),
+    getPage: (input) => pageLibrary.getPage(input),
+    getArtifactThumbnail: (input) => pageLibrary.getArtifactThumbnail(input),
+    saveArtifactThumbnail: (input) => pageLibrary.saveArtifactThumbnail(input),
     openArtifactView(url, opts) {
       if (openArtifactConnector === undefined) {
         return Promise.reject(

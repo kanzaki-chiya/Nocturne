@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -1352,6 +1353,63 @@ export function InlinePage({
           </IconButton>
         </div>
       )}
+    </div>
+  );
+}
+
+const THUMB_FRAME_WIDTH = 960;
+const THUMB_FRAME_HEIGHT = 600;
+
+/**
+ * Artifacts 卡片网格旧页面缩略图：复用与 InlinePage / PagePane 相同的隔离沙箱协议，
+ * 以 960×600 视口渲染并等比缩放至卡片缩略图区域，禁止内部交互。
+ */
+export function PageThumbnailFrame({ html }: { html: string }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(0.28);
+  const instanceId = useId();
+  const sandboxSrc = useMemo(() => resolveSandboxFrameSrc(), []);
+
+  useEffect(() => {
+    const node = wrapRef.current;
+    if (!node) return;
+    const update = () => {
+      const width = node.clientWidth;
+      if (width > 0) {
+        setScale(width / THUMB_FRAME_WIDTH);
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const { iframeRef, handleLoad } = useSandboxedHtmlFrame({
+    html,
+    instanceId,
+    fullscreen: true,
+  });
+
+  return (
+    <div ref={wrapRef} className="plib-iframe-wrap" aria-hidden="true">
+      <iframe
+        ref={iframeRef}
+        className="plib-iframe"
+        style={{
+          width: `${THUMB_FRAME_WIDTH}px`,
+          height: `${THUMB_FRAME_HEIGHT}px`,
+          transform: `scale(${scale})`,
+        }}
+        sandbox="allow-scripts"
+        src={sandboxSrc}
+        title=""
+        tabIndex={-1}
+        onLoad={handleLoad}
+      />
     </div>
   );
 }

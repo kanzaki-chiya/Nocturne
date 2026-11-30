@@ -1668,6 +1668,25 @@ class Connection implements HubPeer {
           ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
         });
       },
+      "runtime.getPage": async (p) => {
+        const sessionId = reqString(p, "sessionId");
+        const page = reqString(p, "page");
+        const found = await this.runtime().getPage({ sessionId, page });
+        return { page: found ?? null };
+      },
+      "runtime.getArtifactThumbnail": async (p) => {
+        const artifactId = reqString(p, "artifactId");
+        const updatedAt = reqString(p, "updatedAt");
+        const bytes = await this.runtime().getArtifactThumbnail({ artifactId, updatedAt });
+        return bytes === undefined ? {} : { data: Buffer.from(bytes).toString("base64") };
+      },
+      "runtime.saveArtifactThumbnail": async (p) => {
+        const artifactId = reqString(p, "artifactId");
+        const updatedAt = reqString(p, "updatedAt");
+        const data = Buffer.from(reqString(p, "data"), "base64");
+        await this.runtime().saveArtifactThumbnail({ artifactId, updatedAt, data });
+        return { ok: true };
+      },
       "openArtifact.openView": async (p) => {
         const url = reqString(p, "url");
         const rawTheme = p.theme;

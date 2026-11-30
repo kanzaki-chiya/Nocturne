@@ -2,7 +2,7 @@
  * 项目页面库（ADR-0114）：按共用项目键聚合顶层会话的面板页面、按来源去重取最近副本，
  * 并维护按日志 mtimeMs + size 校验的可重建旁路缓存 `<sessionsDir>/<id>.pages.json`。
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   fsErrorCode,
   resolveWorkspaceProject,
@@ -25,6 +25,7 @@ import {
   type PageLibraryProjectsResult,
   type PageOrigin,
   type SessionArtifact,
+  type SessionPage,
   type SessionPanelPageSummary,
 } from "../protocol/index.js";
 import { isSafeAttachmentFilename, readSessionAttachment } from "./attachment-read.js";
@@ -107,6 +108,16 @@ export interface PageLibrary {
     workspaceRoot: string;
     ref: string;
   }): Promise<ResolvedProjectPage | undefined>;
+  getPage(input: { sessionId: string; page: string }): Promise<SessionPage | undefined>;
+  getArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+  }): Promise<Uint8Array | undefined>;
+  saveArtifactThumbnail(input: {
+    artifactId: string;
+    updatedAt: string;
+    data: Uint8Array;
+  }): Promise<void>;
 }
 
 function isValidOrigin(value: unknown): value is PageOrigin {
@@ -687,6 +698,93 @@ export function createPageLibrary(deps: PageLibraryDeps): PageLibrary {
           );
         },
       };
+    },
+
+    async getPage(input) {
+      const targetSessionId = input.sessionId.trim();
+      const targetPageId = input.page.trim();
+      if (!targetSessionId || !targetPageId) return undefined;
+      try {
+        assertSafeSessionId(targetSessionId);
+      } catch {
+        return undefined;
+      }
+
+      let events: readonly DurableEvent[];
+      const openEvents = deps.getOpenSessionEvents?.(targetSessionId);
+      if (openEvents !== undefined) {
+        events = openEvents;
+      } else {
+        try {
+          events = (await readLogReadonly(fs, logPath(targetSessionId), targetSessionId)).events;
+        } catch {
+          return undefined;
+        }
+      }
+
+      const head = events[0];
+      if (head?.type !== "session.created") return undefined;
+      if (head.payload.parent !== undefined || head.payload.suite !== undefined) return undefined;
+
+      const pages = deriveSessionPages(events);
+      return pages.find((p) => p.page === targetPageId && p.display === "panel");
+    },
+
+    async getArtifactThumbnail(input) {
+      const id = input.artifactId.trim();
+      const updatedAt = input.updatedAt.trim();
+      if (!id || !updatedAt) return undefined;
+      const thumbDir = paths.join(nocturneHome, "cache", "artifact-thumbs");
+      const idHash = createHash("sha256").update(id).digest("hex").slice(0, 16);
+      const verHash = createHash("sha256").update(updatedAt).digest("hex").slice(0, 16);
+      const filePath = paths.join(thumbDir, `${idHash}-${verHash}.png`);
+      try {
+        return await fs.readFile(filePath);
+      } catch {
+        return undefined;
+      }
+    },
+
+    async saveArtifactThumbnail(input) {
+      const id = input.artifactId.trim();
+      const updatedAt = input.updatedAt.trim();
+      if (!id || !updatedAt || input.data.byteLength === 0) return;
+      const MAX_THUMB_BYTES = 8 * 1024 * 1024;
+      if (input.data.byteLength > MAX_THUMB_BYTES) return;
+      const thumbDir = paths.join(nocturneHome, "cache", "artifact-thumbs");
+      const idHash = createHash("sha256").update(id).digest("hex").slice(0, 16);
+      const verHash = createHash("sha256").update(updatedAt).digest("hex").slice(0, 16);
+      const prefix = `${idHash}-`;
+      const fileName = `${prefix}${verHash}.png`;
+      const targetPath = paths.join(thumbDir, fileName);
+      const tmpPath = `${targetPath}.${randomBytes(4).toString("hex")}.tmp`;
+      await fs.mkdir(thumbDir);
+      await fs.writeFile(tmpPath, input.data);
+      try {
+        await fs.rename(tmpPath, targetPath);
+      } catch {
+        try {
+          await fs.rm(tmpPath, { force: true });
+        } catch {
+          // 忽略临时文件清理失败
+        }
+        return;
+      }
+      // 清理同一作品旧版本的缓存缩略图
+      try {
+        const entries = await fs.readdir(thumbDir);
+        for (const entry of entries) {
+          if (
+            entry.name.startsWith(prefix) &&
+            entry.name !== fileName &&
+            entry.name.endsWith(".png")
+          ) {
+            await fs.rm(paths.join(thumbDir, entry.name), { force: true }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // 忽略清理失败
+      }
     },
   };
 }
