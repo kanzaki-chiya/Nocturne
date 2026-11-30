@@ -2526,6 +2526,11 @@ export function App({ host }: { host: DesktopHost }) {
                       bumpPrefs();
                     }}
                     onOpenPage={openLibraryPage}
+                    artifactHost={host.artifactViews}
+                    artifactApi={sidePanel.artifactApi}
+                    openExternal={(url) => host.openUrl(url)}
+                    latestOrigins={sidePanel.artifactOrigins}
+                    originsVersion={sidePanel.artifactOriginsVersion}
                   />
                 </PaneErrorBoundary>
               </div>
