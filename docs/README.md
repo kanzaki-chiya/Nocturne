@@ -77,6 +77,8 @@
 
 [decisions/README.md](decisions/README.md) 列出全部 ADR 及其状态。
 
+macOS 通用桌面包的构建与发布见 [ADR-0135](decisions/ADR-0135-macos-universal.md)。
+
 子目录 `AGENTS.md` 按需加载与摘要保留见 [ADR-0118](decisions/ADR-0118-subdir-instructions.md)。
 
 `edit` 未命中诊断与 diff 显示方案见 [ADR-0027](decisions/ADR-0027-edit-diagnostics-diff-display.md)。

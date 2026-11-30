@@ -172,3 +172,5 @@ Tauri 自带的通知插件在桌面端没有点击回调（见 `notify.rs` 文�
 - 关窗留在 Dock、菜单栏图标、Touch Bar。
 - 面板浏览器、电脑操控（二期）。
 - Linux 桌面包。
+
+2026-11-30 修订：通用桌面包覆盖 Apple Silicon 和 Intel，发布资产、更新清单和冒烟验收见 [ADR-0135](ADR-0135-macos-universal.md)。
