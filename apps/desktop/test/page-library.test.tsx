@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -18,6 +18,12 @@ import {
 } from "@nocturne/core/protocol";
 import type { RpcClient, RpcSession } from "@nocturne/rpc/client";
 
+import {
+  artifactThumbnailCacheKey,
+  clearArtifactThumbnailMemoryCache,
+  loadArtifactThumbnail,
+  storeArtifactThumbnail,
+} from "../src/artifact-thumbnails";
 import type { OpenConversation } from "../src/conversations";
 import type { DesktopHost } from "../src/host";
 import { formatPageUpdatedAt, PageLibraryPage, type PageLibraryApi } from "../src/PageLibraryPage";
@@ -139,7 +145,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     const topButtons = [...container.querySelectorAll(".side > .nav .item")];
     const labels = topButtons.map((b) => b.textContent?.trim() ?? "");
     const suitesIdx = labels.findIndex((l) => l.includes("组曲"));
-    const pagesIdx = labels.findIndex((l) => l === "页面");
+    const pagesIdx = labels.findIndex((l) => l === "Artifacts");
     expect(suitesIdx).toBeGreaterThanOrEqual(0);
     expect(pagesIdx).toBe(suitesIdx + 1);
 
@@ -278,14 +284,20 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       expect(screen.getByText("延迟分布图")).toBeTruthy();
     });
 
-    expect(screen.getByText("订单看板").nextElementSibling?.className).toBe("plib-comment-dot");
-    expect(screen.getByText("延迟分布图").nextElementSibling).toBeNull();
+    // 卡片网格：页面标题为 Artifacts，卡片不显示徽章、版本号或评论圆点，无缩略图时骨架块零文字
+    expect(container.querySelector("h1")?.textContent).toBe("Artifacts");
+    expect(container.querySelector(".plib-comment-dot")).toBeNull();
+    expect(screen.queryByText("v3")).toBeNull();
+    const skeletons = container.querySelectorAll(".plib-skeleton");
+    expect(skeletons.length).toBeGreaterThan(0);
+    for (const sk of skeletons) {
+      expect(sk.textContent).toBe("");
+    }
 
     // 初始全部在「最近」组，没有「置顶」组
     expect(screen.queryByLabelText("置顶")).toBeNull();
     const recentSec = screen.getByLabelText("最近");
     expect(within(recentSec).getAllByRole("button")).toHaveLength(2);
-    expect(screen.getByText("v3")).toBeTruthy();
     expect(screen.getByText("10:52")).toBeTruthy();
     expect(screen.getByText("10-15")).toBeTruthy();
 
@@ -294,6 +306,7 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       clientX: 120,
       clientY: 160,
     });
+    expect(screen.getByRole("menuitem", { name: "打开所在对话" })).toBeTruthy();
     const pinMenuItem = screen.getByRole("menuitem", { name: "置顶" });
     fireEvent.click(pinMenuItem);
 
@@ -329,8 +342,11 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     });
     expect(screen.queryByText("订单看板")).toBeNull();
 
-    // 点击一行回调该项
+    // 点击卡片打开主区查看器而不直接切会话，点击顶栏「对话」才回调该项（ADR-0134）
     fireEvent.click(screen.getByRole("button", { name: /日常记账/ }));
+    expect(onOpenPage).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "日常记账" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
     expect(onOpenPage).toHaveBeenCalledWith(chatItems[0]);
   });
 
@@ -502,11 +518,22 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     }
 
     render(<Integrated />);
-    const row = await screen.findByRole("button", { name: /目标面板图/ });
+    const card = await screen.findByRole("button", { name: /目标面板图/ });
     await act(async () => {
-      fireEvent.click(row);
+      fireEvent.click(card);
     });
 
+    // 点卡片直接在主区打开查看器，不切换当前会话（ADR-0134）
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "目标面板图" })).toBeTruthy();
+    });
+    expect(screen.getByTestId("selected-session").textContent).toBe("sess-a");
+    expect(screen.getByTestId("active-page").textContent).toBe("none");
+
+    // 点击查看器顶栏「对话」按钮后才切到目标会话并在面板打开最新版
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    });
     await waitFor(() => {
       expect(screen.getByTestId("selected-session").textContent).toBe("sess-b");
       expect(screen.getByTestId("active-page").textContent).toBe("page-1@v2");
@@ -633,5 +660,216 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       if (prevHome === undefined) delete process.env.NOCTURNE_HOME;
       else process.env.NOCTURNE_HOME = prevHome;
     }
+  });
+
+  it("右键「打开所在对话」直接切回会话；点卡片开查看器、Esc 返回保持滚动位置与筛选条件", async () => {
+    const items: PageLibraryItem[] = [
+      {
+        origin: { sessionId: "s-1", page: "p-1" },
+        originKey: "s-1/p-1",
+        sessionId: "s-1",
+        sessionTitle: "架构评审",
+        page: "p-1",
+        ref: "s-1/p-1",
+        title: "指标看板",
+        version: 2,
+        file: "v2.html",
+        updatedAt: "2026-11-29T10:00:00.000Z",
+        projectKey: "k-proj",
+      },
+      {
+        origin: { sessionId: "s-2", page: "p-2" },
+        originKey: "s-2/p-2",
+        sessionId: "s-2",
+        sessionTitle: "性能分析",
+        page: "p-2",
+        ref: "s-2/p-2",
+        title: "火焰图",
+        version: 1,
+        file: "v1.html",
+        updatedAt: "2026-11-28T10:00:00.000Z",
+        projectKey: "k-proj",
+      },
+    ];
+    const readAttachment = vi.fn(async ({ file }: { sessionId: string; file: string }) => ({
+      data: new TextEncoder().encode(`<!doctype html><html><body><h1>${file}</h1></body></html>`),
+      mimeType: "text/html",
+      bytes: 64,
+    }));
+    const api: PageLibraryApi = {
+      listPageProjects: vi.fn(async () => ({
+        currentProjectKey: "k-proj",
+        currentProjectName: "demo",
+        currentProjectIsDefault: false,
+        projects: [
+          {
+            key: "k-proj",
+            name: "demo",
+            isDefault: false,
+            pageCount: 2,
+            updatedAt: "2026-11-29T10:00:00.000Z",
+          },
+        ],
+      })),
+      listPages: vi.fn(async () => ({ projectKey: "k-proj", items })),
+      getPage: vi.fn(async () => ({
+        page: "p-1",
+        display: "panel",
+        title: "指标看板",
+        versions: [
+          {
+            version: 1,
+            title: "指标看板",
+            seq: 2,
+            file: {
+              type: "file",
+              file: "v1.html",
+              mimeType: "text/html",
+              bytes: 64,
+              sha256: "h1",
+              label: "v1",
+              source: "answer",
+            },
+          },
+          {
+            version: 2,
+            title: "指标看板",
+            seq: 4,
+            file: {
+              type: "file",
+              file: "v2.html",
+              mimeType: "text/html",
+              bytes: 64,
+              sha256: "h2",
+              label: "v2",
+              source: "answer",
+            },
+          },
+        ],
+        comments: [],
+      })),
+      readSessionAttachment: readAttachment,
+    };
+
+    const onOpenPage = vi.fn();
+    const { container } = render(
+      <PageLibraryPage
+        api={api}
+        currentWorkspaceRoot="Z:\\demo"
+        pinnedOriginKeys={new Set()}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        onOpenPage={onOpenPage}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("指标看板")).toBeTruthy();
+    });
+
+    // 右键「打开所在对话」走原切会话路径
+    fireEvent.contextMenu(screen.getByRole("button", { name: /指标看板/ }), {
+      clientX: 100,
+      clientY: 120,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开所在对话" }));
+    expect(onOpenPage).toHaveBeenCalledTimes(1);
+    expect(onOpenPage).toHaveBeenCalledWith(items[0]);
+
+    // 设置搜索条件与滚动位置，再点卡片打开主区查看器
+    const searchInput = screen.getByRole("searchbox", { name: "搜索" });
+    fireEvent.change(searchInput, { target: { value: "指标" } });
+    expect(screen.queryByText("火焰图")).toBeNull();
+    const scroller = container.querySelector(".plib-scroll") as HTMLDivElement;
+    scroller.scrollTop = 240;
+
+    fireEvent.click(screen.getByRole("button", { name: /指标看板/ }));
+
+    // 不触发 onOpenPage；打开主区查看器并展示多版本切换和沙箱 iframe
+    expect(onOpenPage).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.getByText("v2 / 2")).toBeTruthy();
+      const viewerIframe = container.querySelector("iframe.plib-viewer-frame");
+      expect(viewerIframe?.getAttribute("sandbox")).toBe("allow-scripts");
+    });
+
+    // 切到上一版本
+    fireEvent.click(screen.getByRole("button", { name: "上一版本" }));
+    expect(screen.getByText("v1 / 2")).toBeTruthy();
+
+    // Esc 返回网格，滚动位置与搜索条件保持不变
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "指标看板" })).toBeNull();
+    expect((screen.getByRole("searchbox", { name: "搜索" }) as HTMLInputElement).value).toBe(
+      "指标",
+    );
+    expect(scroller.scrollTop).toBe(240);
+  });
+
+  it("Open Artifact 缩略图缓存按 artifactId + updatedAt 失效并落盘更新", async () => {
+    clearArtifactThumbnailMemoryCache();
+    const createObjectURL = vi.fn(() => `blob:thumb-${createObjectURL.mock.calls.length}`);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
+
+    try {
+      expect(artifactThumbnailCacheKey("art-1", "2026-11-29T10:00:00Z")).not.toBe(
+        artifactThumbnailCacheKey("art-1", "2026-11-30T10:00:00Z"),
+      );
+
+      const store = new Map<string, Uint8Array>();
+      const thumbApi = {
+        getArtifactThumbnail: vi.fn(
+          async ({ artifactId, updatedAt }: { artifactId: string; updatedAt: string }) =>
+            store.get(`${artifactId}@${updatedAt}`),
+        ),
+        saveArtifactThumbnail: vi.fn(
+          async ({
+            artifactId,
+            updatedAt,
+            data,
+          }: {
+            artifactId: string;
+            updatedAt: string;
+            data: Uint8Array;
+          }) => {
+            store.set(`${artifactId}@${updatedAt}`, data);
+          },
+        ),
+      };
+
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      const urlV1 = storeArtifactThumbnail(thumbApi, "art-1", "2026-11-29T10:00:00Z", png);
+      expect(urlV1).toBeTruthy();
+      expect(thumbApi.saveArtifactThumbnail).toHaveBeenCalledTimes(1);
+
+      // 相同 updatedAt 命中内存缓存
+      expect(await loadArtifactThumbnail(thumbApi, "art-1", "2026-11-29T10:00:00Z")).toBe(urlV1);
+      expect(thumbApi.getArtifactThumbnail).not.toHaveBeenCalled();
+
+      // updatedAt 变化后自然失效，向后端查询并未命中
+      expect(await loadArtifactThumbnail(thumbApi, "art-1", "2026-11-30T10:00:00Z")).toBeUndefined();
+      expect(thumbApi.getArtifactThumbnail).toHaveBeenCalledWith({
+        artifactId: "art-1",
+        updatedAt: "2026-11-30T10:00:00Z",
+      });
+    } finally {
+      clearArtifactThumbnailMemoryCache();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("内容宽度 --w-page 在标准 / 宽 / 满宽三档生效并作用于 Artifacts 与组曲页", () => {
+    const srcDir = path.resolve(import.meta.dirname, "../src");
+    const tokensCss = readFileSync(path.join(srcDir, "tokens.css"), "utf8");
+    const conversationCss = readFileSync(path.join(srcDir, "conversation.css"), "utf8");
+    const pageLibraryCss = readFileSync(path.join(srcDir, "page-library.css"), "utf8");
+    const suitesCss = readFileSync(path.join(srcDir, "suites.css"), "utf8");
+
+    expect(tokensCss).toContain("--w-page: 720px;");
+    expect(conversationCss).toMatch(/:root\[data-content-width="wide"\]\s*\{[^}]*--w-page:\s*960px;/);
+    expect(conversationCss).toMatch(/:root\[data-content-width="full"\]\s*\{[^}]*--w-page:\s*none;/);
+    expect(pageLibraryCss).toMatch(/\.plib-col\s*\{[^}]*max-width:\s*var\(--w-page\);/);
+    expect(suitesCss).toMatch(/\.suites-page\s+\.readable\s*\{[^}]*max-width:\s*var\(--w-page\);/);
   });
 });
