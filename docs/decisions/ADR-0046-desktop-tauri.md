@@ -299,4 +299,4 @@ Shell 行不再仅只读：无会话时也经运行时级 listShells / setShellS
 
 桌面端和手机网页的输入框占位统一改为「输入消息」，不再写「@ 引用文件」或斜杠命令提示。原因：用户确认界面不写说明文字。
 
-2026-11-22 修订：Apple Silicon 桌面包及发布门槛见 [ADR-0110](ADR-0110-macos-desktop.md)。
+macOS 桌面包的发布门槛见 [ADR-0110](ADR-0110-macos-desktop.md)。覆盖 Apple Silicon 和 Intel 的通用包见 [ADR-0135](ADR-0135-macos-universal.md)。

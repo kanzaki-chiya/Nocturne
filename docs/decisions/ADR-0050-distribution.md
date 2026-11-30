@@ -137,4 +137,4 @@ Node 24.15.0 在 Windows 上大量建立出站连接时，libuv 的 TCP 连接�
 - `nctrn` 包名、`pack-npm` 产物、tgz 冒烟与 `publish-npm.yml` 保持不变。账号就绪后按 [workflow.md](../development/workflow.md) 第 8 节补做首发与受信发布绑定，届时再恢复 README 的 npm 安装方式。
 - 桌面端分发与自动更新不受影响。
 
-2026-11-22 修订：Apple Silicon 桌面包及发布门槛见 [ADR-0110](ADR-0110-macos-desktop.md)。
+macOS 桌面包的发布门槛见 [ADR-0110](ADR-0110-macos-desktop.md)。覆盖 Apple Silicon 和 Intel 的通用包见 [ADR-0135](ADR-0135-macos-universal.md)。

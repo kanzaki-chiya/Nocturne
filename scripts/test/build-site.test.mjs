@@ -138,6 +138,13 @@ describe("static homepage", () => {
 });
 
 describe("user docs", () => {
+  it("links the universal macOS installer from the installation guide", async () => {
+    const html = await readFile(join(out, "docs/index.html"), "utf8");
+    expect(html).toContain("支持 Apple Silicon 和 Intel");
+    expect(html).toContain(`/v${version}/Nocturne_${version}_universal.dmg`);
+    expect(html).not.toContain("_aarch64.dmg");
+  });
+
   it("renders every page in nav.json with matching h1, active nav, valid TOC anchors, and no scripts or placeholders", async () => {
     const nav = JSON.parse(await readFile(join(ROOT, "site-docs/nav.json"), "utf8"));
     const flat = nav.flatMap((group) => group.pages);
