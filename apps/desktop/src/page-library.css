@@ -325,8 +325,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: var(--ctl-md);
-  padding: 0 var(--space-2-5);
+  height: 28px;
+  padding: 0 var(--space-2);
   border: 1px solid var(--a-border-strong);
   border-radius: var(--radius-2);
   background: transparent;
@@ -337,7 +337,7 @@
 }
 
 .plib-page .plib-viewer-conv:hover {
-  background: var(--a-hover);
+  background: var(--a-sel);
 }
 
 .plib-page .plib-viewer-conv:focus-visible {
