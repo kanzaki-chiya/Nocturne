@@ -7,13 +7,12 @@ import type {
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
-import { formatArtifactTypeLabel } from "./ArtifactPane";
 import { Dropdown } from "./Dropdown";
 import { ICON_MD, ICON_SM, Icon } from "./ui";
 import "./pages.css";
 import "./page-library.css";
 
-/** 页面库只用到的运行时方法，方便单测注入 */
+/** Artifacts 库只用到的运行时方法，方便单测注入 */
 export interface PageLibraryApi {
   listPages(input?: {
     workspaceRoot?: string | undefined;
@@ -28,19 +27,20 @@ export interface PageLibraryPageProps {
   api: PageLibraryApi | RpcClient["runtime"] | undefined;
   /** 当前会话或默认工作区路径，用于确定默认选中的项目 */
   currentWorkspaceRoot?: string | undefined;
-  /** 外部状态变化时递增，驱动页面库静默刷新 */
+  /** 外部状态变化时递增，驱动列表静默刷新 */
   version?: number | undefined;
-  /** 已置顶的页面来源键（originKey） */
+  /** 已置顶的来源键（originKey） */
   pinnedOriginKeys: ReadonlySet<string>;
   onPin: (originKey: string) => void;
   onUnpin: (originKey: string) => void;
+  /** 跳转到所在会话并在面板里打开该作品（右键「打开所在对话」与查看器「对话」按钮） */
   onOpenPage: (item: PageLibraryItem) => void;
 }
 
-interface RowContextMenu {
+interface CardContextMenu {
   x: number;
   y: number;
-  originKey: string;
+  item: PageLibraryItem;
   pinned: boolean;
 }
 
@@ -48,7 +48,7 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-/** 今天显示 HH:mm，否则显示 MM-DD（ADR-0114 第 4 节） */
+/** 今天显示 HH:mm，否则显示 MM-DD（ADR-0114 第 4 节、ADR-0134） */
 export function formatPageUpdatedAt(iso: string, now: Date = new Date()): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -60,6 +60,19 @@ export function formatPageUpdatedAt(iso: string, now: Date = new Date()): string
     return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   }
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function ThumbnailSkeleton() {
+  return (
+    <div className="plib-skeleton" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+    </div>
+  );
 }
 
 export function PageLibraryPage({
@@ -76,7 +89,7 @@ export function PageLibraryPage({
   const [fallbackProjectName, setFallbackProjectName] = useState<string>("");
   const [items, setItems] = useState<PageLibraryItem[]>([]);
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<RowContextMenu | null>(null);
+  const [menu, setMenu] = useState<CardContextMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const userSelectedRef = useRef<string | undefined>(undefined);
   const reqGenRef = useRef(0);
@@ -181,23 +194,23 @@ export function PageLibraryPage({
 
   const openContextMenu = (event: React.MouseEvent<HTMLButtonElement>, item: PageLibraryItem) => {
     event.preventDefault();
-    const menuWidth = 148;
-    const menuHeight = 40;
+    const menuWidth = 220;
+    const menuHeight = 76;
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8));
     setMenu({
       x,
       y,
-      originKey: item.originKey,
+      item,
       pinned: pinnedOriginKeys.has(item.originKey),
     });
   };
 
-  const renderRow = (item: PageLibraryItem, pinned: boolean) => (
+  const renderCard = (item: PageLibraryItem, pinned: boolean) => (
     <button
       key={item.originKey}
       type="button"
-      className="plib-row"
+      className="plib-card"
       onClick={() => {
         onOpenPage(item);
       }}
@@ -205,88 +218,110 @@ export function PageLibraryPage({
         openContextMenu(event, item);
       }}
     >
-      <Icon
-        name={pinned ? "pin" : item.kind === "artifact" ? "layout_right" : "file"}
-        size={ICON_MD}
-        className="plib-icon"
-      />
-      <span className="plib-title">
-        <span>{item.title}</span>
-        {item.hasUnresolvedComments && <span className="plib-comment-dot" aria-hidden="true" />}
-      </span>
-      <span className="plib-session">{item.sessionTitle}</span>
-      <span className="plib-ver">
-        {item.kind === "artifact"
-          ? formatArtifactTypeLabel(item.artifact?.type ?? "artifact")
-          : `v${item.version}`}
-      </span>
-      <span className="plib-time">{formatPageUpdatedAt(item.updatedAt)}</span>
+      <div className="plib-thumb">
+        <div className="plib-paper">
+          <ThumbnailSkeleton />
+        </div>
+      </div>
+      <div className="plib-meta">
+        <span className="plib-card-title">
+          {pinned && <Icon name="pin" size={ICON_SM} className="plib-pin-icon" />}
+          <span className="plib-card-title-text">{item.title}</span>
+        </span>
+        <span className="plib-card-date">{formatPageUpdatedAt(item.updatedAt)}</span>
+      </div>
     </button>
   );
 
-  const hasRows = pinnedItems.length > 0 || recentItems.length > 0;
+  const hasCards = pinnedItems.length > 0 || recentItems.length > 0;
 
   return (
     <div className="page3 plib-page">
       <div className="spage flush">
-        <header className="plib-head">
-          <h1>页面</h1>
-          <div className="plib-controls">
-            <div className="plib-proj">
-              <Dropdown
-                label="项目"
-                value={selectedProjectKey}
-                options={projectOptions}
-                placeholder={fallbackProjectName}
-                emptyText={null}
-                disabled={projectOptions.length === 0 ? "" : undefined}
-                onChange={handleSelectProject}
-              />
-            </div>
-            <label className="plib-search">
-              <Icon name="search" size={ICON_SM} className="plib-search-icon" />
-              <input
-                type="search"
-                aria-label="搜索"
-                placeholder="搜索"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                }}
-              />
-            </label>
-          </div>
-        </header>
-        {hasRows && (
-          <div className="plib-body">
-            {pinnedItems.length > 0 && (
-              <section className="plib-section" aria-label="置顶">
-                <div className="plib-group">置顶</div>
-                <div className="plib-list">{pinnedItems.map((item) => renderRow(item, true))}</div>
-              </section>
+        <div className="plib-scroll">
+          <div className="plib-col">
+            <header className="plib-head">
+              <h1>Artifacts</h1>
+              <div className="plib-controls">
+                <div className="plib-proj">
+                  <Dropdown
+                    label="项目"
+                    value={selectedProjectKey}
+                    options={projectOptions}
+                    placeholder={fallbackProjectName}
+                    emptyText={null}
+                    disabled={projectOptions.length === 0 ? "" : undefined}
+                    onChange={handleSelectProject}
+                  />
+                </div>
+                <label className="plib-search">
+                  <Icon name="search" size={ICON_SM} className="plib-search-icon" />
+                  <input
+                    type="search"
+                    aria-label="搜索"
+                    placeholder="搜索"
+                    value={query}
+                    onChange={(event) => {
+                      setQuery(event.target.value);
+                    }}
+                  />
+                </label>
+              </div>
+            </header>
+            {hasCards && (
+              <div className="plib-body">
+                {pinnedItems.length > 0 && (
+                  <section className="plib-section" aria-label="置顶">
+                    <div className="plib-group">置顶</div>
+                    <div className="plib-grid">
+                      {pinnedItems.map((item) => renderCard(item, true))}
+                    </div>
+                  </section>
+                )}
+                {recentItems.length > 0 && (
+                  <section className="plib-section" aria-label="最近">
+                    <div className="plib-group">最近</div>
+                    <div className="plib-grid">
+                      {recentItems.map((item) => renderCard(item, false))}
+                    </div>
+                  </section>
+                )}
+              </div>
             )}
-            {recentItems.length > 0 && (
-              <section className="plib-section" aria-label="最近">
-                <div className="plib-group">最近</div>
-                <div className="plib-list">{recentItems.map((item) => renderRow(item, false))}</div>
-              </section>
-            )}
           </div>
-        )}
+        </div>
       </div>
       {menu !== null && (
-        <div className="ctxmenu" role="menu" ref={menuRef} style={{ left: menu.x, top: menu.y }}>
+        <div
+          className="ctxmenu plib-ctxmenu"
+          role="menu"
+          ref={menuRef}
+          style={{ left: menu.x, top: menu.y }}
+        >
           <button
             type="button"
             role="menuitem"
             autoFocus
             onClick={() => {
-              if (menu.pinned) onUnpin(menu.originKey);
-              else onPin(menu.originKey);
+              if (menu.pinned) onUnpin(menu.item.originKey);
+              else onPin(menu.item.originKey);
               setMenu(null);
             }}
           >
+            <Icon name="pin" size={ICON_MD} />
             {menu.pinned ? "取消置顶" : "置顶"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = menu.item;
+              setMenu(null);
+              onOpenPage(target);
+            }}
+          >
+            <Icon name="chat_1" size={ICON_MD} />
+            打开所在对话
           </button>
         </div>
       )}

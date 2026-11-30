@@ -1,4 +1,17 @@
-/* 项目页面库（ADR-0114，参照 phase12.html 第 ① 节） */
+/* Artifacts 卡片网格与主区查看器（ADR-0114、ADR-0134） */
+
+.plib-page .plib-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3) var(--page-px) var(--space-6);
+}
+
+.plib-page .plib-col {
+  width: 100%;
+  max-width: var(--w-page);
+  margin: 0 auto;
+}
 
 .plib-page .plib-head {
   height: var(--h-page-head);
@@ -7,8 +20,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: 0 var(--page-px);
-  border-bottom: 1px solid var(--a-border);
+  margin-bottom: var(--space-2);
 }
 
 .plib-page .plib-head h1 {
@@ -33,8 +45,8 @@
 }
 
 .plib-page .plib-proj .dd {
-  height: 28px;
-  min-height: 28px;
+  height: var(--ctl-h-md);
+  min-height: var(--ctl-h-md);
   padding: 0 var(--space-2);
   gap: var(--space-1);
   border-color: var(--a-border-strong);
@@ -53,7 +65,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 28px;
+  height: var(--ctl-h-md);
   width: 200px;
   padding: 0 var(--space-2);
   border: 1px solid var(--a-border-strong);
@@ -93,118 +105,145 @@
 }
 
 .plib-page .plib-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-3) var(--page-px) var(--space-8);
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
 }
 
 .plib-page .plib-section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
 }
 
 .plib-page .plib-group {
-  padding: var(--space-1) var(--space-3);
+  margin: var(--space-1) 0 var(--space-2);
   font-size: var(--fs-1);
   color: var(--a-muted);
   user-select: none;
 }
 
-.plib-page .plib-list {
+.plib-page .plib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-5);
+  margin-bottom: var(--space-6);
+}
+
+.plib-page .plib-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
-}
-
-.plib-page .plib-row {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) minmax(0, 200px) 44px 64px;
-  align-items: center;
-  gap: var(--space-3);
-  height: 40px;
   width: 100%;
-  padding: 0 var(--space-3);
-  border: 0;
-  border-radius: var(--radius-2);
-  background: transparent;
+  padding: 0;
+  border: 1px solid var(--a-border-strong);
+  border-radius: var(--radius-3);
+  overflow: hidden;
+  background: var(--a-bg);
   color: var(--a-text);
-  font: var(--fs-2) / 1.4 var(--sans);
+  font-family: var(--sans);
   text-align: left;
   cursor: pointer;
+  position: relative;
 }
 
-.plib-page .plib-row:hover {
-  background: var(--a-sel);
+.plib-page .plib-card:hover {
+  border-color: var(--a-faint);
 }
 
-.plib-page .plib-row:focus-visible {
+.plib-page .plib-card:focus-visible {
   outline: none;
   box-shadow: var(--shadow-focus);
 }
 
-.plib-page .plib-icon {
-  color: var(--a-secondary);
-  flex: none;
+.plib-page .plib-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--a-raised);
+  border-bottom: 1px solid var(--a-border);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
 }
 
-.plib-page .plib-title {
+.plib-page .plib-paper {
+  width: 76%;
+  height: 84%;
+  background: var(--a-bg);
+  border: 1px solid var(--a-border-strong);
+  border-bottom: 0;
+  border-radius: var(--radius-2) var(--radius-2) 0 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.plib-page .plib-skeleton {
+  position: absolute;
+  inset: 12% 8% 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.plib-page .plib-skeleton i {
+  display: block;
+  background: var(--a-sel-strong);
+  border-radius: var(--radius-2);
+}
+
+.plib-page .plib-skeleton i:nth-child(n + 4) {
+  height: 40%;
+}
+
+.plib-page .plib-meta {
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  width: 100%;
+}
+
+.plib-page .plib-card-title {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   min-width: 0;
+  font-size: var(--fs-3);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-tight);
   color: var(--a-text);
 }
 
-.plib-page .plib-title > :first-child {
+.plib-page .plib-card-title-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
-.plib-page .plib-comment-dot {
+.plib-page .plib-pin-icon {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--a-accent);
-}
-
-.plib-page .plib-session {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--a-muted);
 }
 
-.plib-page .plib-ver {
-  font: var(--fs-1) / 1 var(--mono);
-  color: var(--a-faint);
-}
-
-.plib-page .plib-time {
+.plib-page .plib-card-date {
   font-size: var(--fs-1);
-  color: var(--a-faint);
-  text-align: right;
+  line-height: var(--lh-tight);
+  color: var(--a-muted);
   font-variant-numeric: tabular-nums;
 }
 
+.plib-page .plib-ctxmenu button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 @media (max-width: 720px) {
-  .plib-page .plib-head {
-    padding: 0 var(--space-4);
-  }
-  .plib-page .plib-body {
+  .plib-page .plib-scroll {
     padding: var(--space-3) var(--space-4) var(--space-6);
   }
   .plib-page .plib-search {
     width: 150px;
-  }
-  .plib-page .plib-row {
-    grid-template-columns: 20px minmax(0, 1fr) minmax(0, 120px) 38px 52px;
-    gap: var(--space-2);
   }
 }

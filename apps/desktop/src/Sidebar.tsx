@@ -857,7 +857,7 @@ export function Sidebar(props: SidebarProps) {
           }}
         >
           <Icon name="file" size={ICON_MD} className="glyph" />
-          <span className="t">页面</span>
+          <span className="t">Artifacts</span>
         </button>
       </nav>
       <div className="tree">
