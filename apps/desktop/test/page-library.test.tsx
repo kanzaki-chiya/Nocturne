@@ -810,7 +810,8 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       if (!viewerIframe) throw new Error("页面沙箱未挂载");
       return viewerIframe;
     });
-    const frameWindow = frame.contentWindow!;
+    const frameWindow = frame.contentWindow;
+    if (!frameWindow) throw new Error("页面沙箱窗口不可读");
     const post = vi.spyOn(frameWindow, "postMessage").mockImplementation(() => undefined);
     const send = (data: object) =>
       fireEvent(window, new MessageEvent("message", { source: frameWindow, data }));

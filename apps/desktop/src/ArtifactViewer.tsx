@@ -32,7 +32,7 @@ function LegacyViewer({
   api,
   onClose,
   onOpenConversation,
-}: Pick<ArtifactViewerProps, "item" | "api" | "onClose" | "onOpenConversation">) {
+}: Pick<ArtifactViewerProps, "item" | "api" | "onClose"> & { onOpenConversation: () => void }) {
   const [page, setPage] = useState<SessionPage>();
   const [selectedVersion, setSelectedVersion] = useState<number>();
   const { sessionId, page: pageId } = item;
@@ -64,7 +64,7 @@ function LegacyViewer({
       viewer={{
         title: item.title,
         onClose,
-        conversationButton: <ConversationButton onClick={() => onOpenConversation(item)} />,
+        conversationButton: <ConversationButton onClick={onOpenConversation} />,
         closeButton: <CloseButton onClick={onClose} />,
       }}
     />
@@ -101,6 +101,9 @@ export function ArtifactViewer({
 }: ArtifactViewerProps) {
   const artifact = item.kind === "artifact" ? item.artifact : undefined;
   const [title, setTitle] = useState(item.title);
+  const openConversation = () => {
+    onOpenConversation(item);
+  };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -121,7 +124,7 @@ export function ArtifactViewer({
           item={item}
           api={api}
           onClose={onClose}
-          onOpenConversation={onOpenConversation}
+          onOpenConversation={openConversation}
         />
       ) : (
         <>
@@ -130,7 +133,7 @@ export function ArtifactViewer({
               {title}
             </div>
             <div className="plib-viewer-actions">
-              <ConversationButton onClick={() => onOpenConversation(item)} />
+              <ConversationButton onClick={openConversation} />
               <CloseButton onClick={onClose} />
             </div>
           </header>
