@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 下载桌面端随附的 Node.js（Windows x64），校验 SHA-256，只解出
- * node.exe 与 LICENSE 到 apps/desktop/src-tauri/resources/node/。
+ * 校验并提取桌面端随附的 Node.js。Windows 使用 x64，macOS 合并
+ * arm64 和 x86_64，二进制与 LICENSE 写入 src-tauri/resources/node/。
  *
  * 版本与哈希固定在 scripts/node-version.json，SHA-256 来自
- * nodejs.org 对应版本的 SHASUMS256.txt。已下载且 node.exe 哈希
- * 与记录一致时跳过下载。校验失败直接中止，不提供跳过选项。
+ * nodejs.org 对应版本的 SHASUMS256.txt。缓存命中时跳过下载，
+ * macOS 还会检查两个架构切片。归档校验失败直接中止。
  *
  * 用法：node scripts/fetch-node.mjs
  */
@@ -23,7 +23,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { run } from "./lib/proc.mjs";
@@ -34,6 +34,20 @@ const targetDir = join(root, "apps", "desktop", "src-tauri", "resources", "node"
 
 export function sha256File(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+export function nodePackagePlatforms(platform, arch) {
+  const platforms =
+    platform === "darwin" ? ["darwin-arm64", "darwin-x64"] : [`${platform}-${arch}`];
+  if (!platforms.every((key) => Object.hasOwn(manifest, key))) {
+    throw new Error(`不支持随附 Node 的平台：${platform}-${arch}`);
+  }
+  return platforms;
+}
+
+export function hasUniversalMacArchitectures(output) {
+  const archs = output.trim().split(/\s+/);
+  return archs.includes("arm64") && archs.includes("x86_64");
 }
 
 async function download(url, dest) {
@@ -55,17 +69,37 @@ function extract(zipFile, dest) {
   }
 }
 
-async function main() {
-  const platform = `${process.platform}-${process.arch}`;
+async function fetchPackage(platform, work) {
   const spec = manifest[platform];
-  if (!spec) throw new Error(`不支持随附 Node 的平台：${platform}`);
-  const mac = platform === "darwin-arm64";
+  const archiveName = spec.url.split("/").at(-1);
+  const archive = join(work, archiveName);
+  console.log(`下载 ${spec.url}`);
+  await download(spec.url, archive);
+  const actual = sha256File(archive);
+  if (actual !== spec.sha256) {
+    throw new Error(`SHA-256 校验失败 ${archiveName}：期望 ${spec.sha256}，实际 ${actual}`);
+  }
+  extract(archive, work);
+  return join(work, `node-v${manifest.version}-${platform.replace(/^win32-/, "win-")}`);
+}
+
+function macArchitectures(binary) {
+  return run("lipo", ["-archs", binary], { capture: true }).trim();
+}
+
+async function main() {
+  const platforms = nodePackagePlatforms(process.platform, process.arch);
+  const mac = process.platform === "darwin";
   const binary = mac ? "node" : "node.exe";
-  const marker = join(targetDir, `${binary}.sha256`);
+  const marker = join(targetDir, mac ? "node.universal.sha256" : "node.exe.sha256");
   const nodeExe = join(targetDir, binary);
+  const cachePrefix = mac ? `${manifest.version} ` : "";
   if (existsSync(nodeExe) && existsSync(marker)) {
     const recorded = readFileSync(marker, "utf8").trim();
-    if (recorded !== "" && sha256File(nodeExe) === recorded) {
+    if (
+      recorded === `${cachePrefix}${sha256File(nodeExe)}` &&
+      (!mac || hasUniversalMacArchitectures(macArchitectures(nodeExe)))
+    ) {
       if (mac) accessSync(nodeExe, constants.X_OK);
       console.log(`随附 Node 已就绪（${binary} 哈希与记录一致），跳过下载`);
       return;
@@ -74,31 +108,36 @@ async function main() {
 
   const work = mkdtempSync(join(tmpdir(), "nctrn-node-"));
   try {
-    const zip = join(work, mac ? "node.tar.gz" : "node.zip");
-    console.log(`下载 ${spec.url}`);
-    await download(spec.url, zip);
-    const actual = sha256File(zip);
-    if (actual !== spec.sha256) {
-      throw new Error(`SHA-256 校验失败：期望 ${spec.sha256}，实际 ${actual}`);
-    }
-
-    extract(zip, work);
-    const dir = join(work, `node-v${manifest.version}-${mac ? "darwin-arm64" : "win-x64"}`);
-    mkdirSync(targetDir, { recursive: true });
-    copyFileSync(mac ? join(dir, "bin", "node") : join(dir, "node.exe"), nodeExe);
+    const dir = await fetchPackage(platforms[0], work);
+    let source = join(dir, "node.exe");
     if (mac) {
-      chmodSync(nodeExe, 0o755);
-      accessSync(nodeExe, constants.X_OK);
+      const intelDir = await fetchPackage(platforms[1], work);
+      source = join(work, "node-universal");
+      run("lipo", [
+        "-create",
+        join(dir, "bin", "node"),
+        join(intelDir, "bin", "node"),
+        "-output",
+        source,
+      ]);
+      const archs = macArchitectures(source);
+      if (!hasUniversalMacArchitectures(archs)) {
+        throw new Error(`随附 Node 需要 arm64 和 x86_64 切片，实际为：${archs}`);
+      }
+      chmodSync(source, 0o755);
     }
+    mkdirSync(targetDir, { recursive: true });
+    copyFileSync(source, nodeExe);
+    if (mac) accessSync(nodeExe, constants.X_OK);
     copyFileSync(join(dir, "LICENSE"), join(targetDir, "LICENSE"));
-    writeFileSync(marker, `${sha256File(nodeExe)}\n`);
+    writeFileSync(marker, `${cachePrefix}${sha256File(nodeExe)}\n`);
     console.log(`随附 Node v${manifest.version} 已写入 ${targetDir}`);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
