@@ -848,7 +848,9 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       expect(thumbApi.getArtifactThumbnail).not.toHaveBeenCalled();
 
       // updatedAt 变化后自然失效，向后端查询并未命中
-      expect(await loadArtifactThumbnail(thumbApi, "art-1", "2026-11-30T10:00:00Z")).toBeUndefined();
+      expect(
+        await loadArtifactThumbnail(thumbApi, "art-1", "2026-11-30T10:00:00Z"),
+      ).toBeUndefined();
       expect(thumbApi.getArtifactThumbnail).toHaveBeenCalledWith({
         artifactId: "art-1",
         updatedAt: "2026-11-30T10:00:00Z",
@@ -867,8 +869,12 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     const suitesCss = readFileSync(path.join(srcDir, "suites.css"), "utf8");
 
     expect(tokensCss).toContain("--w-page: 720px;");
-    expect(conversationCss).toMatch(/:root\[data-content-width="wide"\]\s*\{[^}]*--w-page:\s*960px;/);
-    expect(conversationCss).toMatch(/:root\[data-content-width="full"\]\s*\{[^}]*--w-page:\s*none;/);
+    expect(conversationCss).toMatch(
+      /:root\[data-content-width="wide"\]\s*\{[^}]*--w-page:\s*960px;/,
+    );
+    expect(conversationCss).toMatch(
+      /:root\[data-content-width="full"\]\s*\{[^}]*--w-page:\s*none;/,
+    );
     expect(pageLibraryCss).toMatch(/\.plib-col\s*\{[^}]*max-width:\s*var\(--w-page\);/);
     expect(suitesCss).toMatch(/\.suites-page\s+\.readable\s*\{[^}]*max-width:\s*var\(--w-page\);/);
   });

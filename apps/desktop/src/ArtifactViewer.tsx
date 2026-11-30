@@ -117,7 +117,16 @@ function LegacyViewerBody({
     return () => {
       cancelled = true;
     };
-  }, [api, item.file, item.page, item.sessionId, item.title, item.updatedAt, item.version, onVersionsReady]);
+  }, [
+    api,
+    item.file,
+    item.page,
+    item.sessionId,
+    item.title,
+    item.updatedAt,
+    item.version,
+    onVersionsReady,
+  ]);
 
   const currentVersion =
     versions.length > 0
