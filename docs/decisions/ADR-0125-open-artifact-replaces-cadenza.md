@@ -24,3 +24,7 @@
 第一批在独立分支接受主审；第二批工作树从第一批验收的完整提交创建。两批可分别测试和回退；用户安装的数据不作为迁移、改写或清理对象。
 
 依据：[Nocturne 执行方式](ADR-0076-work-modes.md)、[上游接入指南](https://github.com/JimLiu/open-artifact/blob/main/docs/integrating.md)、[上游已知限制](https://github.com/JimLiu/open-artifact/blob/main/docs/integrating/limits.md)。
+
+## 修订（2026-11-30）：从 Artifacts 打开作品
+
+项目页面库改名为 Artifacts。卡片在主区打开编辑器，查看器顶栏的「对话」可回到作品所属会话并在右侧面板打开同一作品。详见 [ADR-0134](ADR-0134-artifacts-library.md)。
