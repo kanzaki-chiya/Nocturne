@@ -164,7 +164,7 @@
 .sched-col > .seg {
   align-self: flex-start;
 }
-.sched-form {
+.sched-col .sched-form {
   max-width: none;
   padding: 0;
 }
@@ -184,8 +184,10 @@
   align-items: center;
   gap: var(--space-2);
 }
-.sched-plan .input.narrow {
+.sched-plan .input.narrow,
+.sched-plan .ddw-lg {
   width: var(--w-field-sm);
+  flex: none;
 }
 .sched-form .form-foot {
   margin-top: var(--space-1);
