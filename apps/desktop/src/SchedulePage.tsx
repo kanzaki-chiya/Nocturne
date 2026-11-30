@@ -35,7 +35,6 @@ import {
   Switch,
   DataTable,
   DetailHeader,
-  EmptyState,
   Field,
   FormFooter,
   ListGroup,
@@ -512,10 +511,6 @@ export function SchedulePage({
           listLabel="任务"
           list={
             <>
-              {loading && tasks.length === 0 ? <p className="desc">正在读取…</p> : null}
-              {!loading && tasks.length === 0 ? (
-                <EmptyState inline>还没有定时任务。</EmptyState>
-              ) : null}
               {enabled.length > 0 && (
                 <ListGroup title="启用" count={enabled.length}>
                   {" "}
@@ -928,16 +923,12 @@ export function SchedulePage({
                 </form>
               )}
               {tab === "history" && selected !== undefined && (
-                <div>
+                <div className="sched-history">
                   {historyError !== undefined && (
                     <p className="errt" role="alert">
                       {historyError}
                     </p>
                   )}
-                  {history === undefined && historyError === undefined && (
-                    <p className="hint">正在读取历史…</p>
-                  )}
-                  {history?.length === 0 && <p className="hint">还没有运行记录。</p>}
                   {history !== undefined && history.length > 0 && (
                     <DataTable
                       aria-label="运行历史"

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RpcError } from "@nocturne/rpc/client";
 import type { ScheduleListResult, ScheduleTaskOverview } from "@nocturne/core/protocol";
@@ -282,6 +282,64 @@ describe("定时任务页", () => {
     expect(screen.getByRole("button", { name: "立即运行" })).toHaveProperty("disabled", false);
     fireEvent.click(screen.getByRole("button", { name: "立即运行" }));
     await vi.waitFor(() => expect(client.runSchedule).toHaveBeenCalledWith({ id: "daily" }));
+  });
+
+  it("没有任务时只剩标题和新建按钮，不写说明文字", async () => {
+    const client = api({
+      listSchedules: vi.fn(async () => ({
+        tasks: [],
+        scheduler: { running: true },
+        warnings: [],
+      })),
+    });
+    render(<SchedulePage api={client} workspaces={[]} onOpenSession={vi.fn()} />);
+    const page = screen.getByRole("region", { name: "定时任务" });
+    await vi.waitFor(() => {
+      expect(page.getAttribute("aria-busy")).toBe("false");
+    });
+    expect(page.textContent.replace(/\s+/g, "")).toBe("定时任务新建任务");
+    expect(screen.queryByText("还没有定时任务。")).toBeNull();
+    expect(screen.queryByText("正在读取…")).toBeNull();
+  });
+
+  it("列表读取中时留白，不写「正在读取…」", () => {
+    const client = api({ listSchedules: vi.fn(() => new Promise<never>(() => undefined)) });
+    render(<SchedulePage api={client} workspaces={[]} onOpenSession={vi.fn()} />);
+    const page = screen.getByRole("region", { name: "定时任务" });
+    expect(page.getAttribute("aria-busy")).toBe("true");
+    expect(page.textContent.replace(/\s+/g, "")).toBe("定时任务新建任务");
+    expect(screen.queryByText("正在读取…")).toBeNull();
+    expect(screen.queryByText("还没有定时任务。")).toBeNull();
+  });
+
+  it("历史读取中和为空时都留白", async () => {
+    let finish: (rows: []) => void = () => undefined;
+    const client = api({
+      scheduleHistory: vi.fn(
+        () =>
+          new Promise<[]>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    });
+    const { container } = render(
+      <SchedulePage api={client} workspaces={[]} onOpenSession={vi.fn()} />,
+    );
+    await screen.findByDisplayValue("每日提交汇总");
+    fireEvent.click(screen.getByRole("tab", { name: "历史" }));
+    await vi.waitFor(() => {
+      expect(client.scheduleHistory).toHaveBeenCalledWith({ id: "daily" });
+    });
+    const panel = () => container.querySelector(".sched-history");
+    expect(screen.queryByText("正在读取历史…")).toBeNull();
+    expect(panel()?.textContent).toBe("");
+    await act(async () => {
+      finish([]);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("还没有运行记录。")).toBeNull();
+    expect(screen.queryByRole("table", { name: "运行历史" })).toBeNull();
+    expect(panel()?.textContent).toBe("");
   });
 
   it("调度器没开时说明原因", async () => {
