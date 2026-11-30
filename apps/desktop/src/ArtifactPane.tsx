@@ -95,6 +95,10 @@ export interface ArtifactPaneProps {
   latestOrigins?: readonly string[] | undefined;
   originsVersion?: number | undefined;
   onMetaChange?: ((meta: { title?: string; artifactType?: string }) => void) | undefined;
+  /** 加载完成后自动截取一次 PNG 供 Artifacts 卡片网格缓存使用（ADR-0134） */
+  onCaptureThumbnail?: ((png: Uint8Array) => void) | undefined;
+  /** 主区查看器自有顶栏时隐藏内部工具条 */
+  hideHeader?: boolean | undefined;
 }
 
 export function ArtifactPane({
@@ -107,6 +111,8 @@ export function ArtifactPane({
   latestOrigins,
   originsVersion = 0,
   onMetaChange,
+  onCaptureThumbnail,
+  hideHeader = false,
 }: ArtifactPaneProps) {
   const root = useRef<HTMLDivElement>(null);
   const slot = useRef<HTMLDivElement>(null);
@@ -117,6 +123,7 @@ export function ArtifactPane({
   const coverState = useRef<CoverState>("live");
   const openExternalRef = useRef(openExternal);
   const onMetaChangeRef = useRef(onMetaChange);
+  const onCaptureThumbnailRef = useRef(onCaptureThumbnail);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -128,6 +135,7 @@ export function ArtifactPane({
   movingRef.current = moving;
   openExternalRef.current = openExternal;
   onMetaChangeRef.current = onMetaChange;
+  onCaptureThumbnailRef.current = onCaptureThumbnail;
 
   const pushNotice = useCallback((text: string) => {
     setNotice((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
@@ -428,6 +436,38 @@ export function ArtifactPane({
     };
   }, [visible, moving, host, syncLayout]);
 
+  // ── 首次加载稳定后截取缩略图供 Artifacts 卡片网格缓存（ADR-0134） ──
+  useEffect(() => {
+    if (
+      loading ||
+      error !== null ||
+      !visible ||
+      moving ||
+      host === undefined ||
+      onCaptureThumbnailRef.current === undefined
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const id = viewIdRef.current;
+      const cb = onCaptureThumbnailRef.current;
+      if (cancelled || id === null || cb === undefined || coverState.current !== "live") return;
+      void host
+        .capture(id)
+        .then((png) => {
+          if (!cancelled && png.byteLength > 0) {
+            cb(png);
+          }
+        })
+        .catch(() => undefined);
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [loading, error, visible, moving, host, tab.url, reloadNonce]);
+
   const handleOpenExternal = () => {
     if (api === undefined) return;
     void api
@@ -440,30 +480,32 @@ export function ArtifactPane({
 
   return (
     <div className="sp-artifact" ref={root} data-artifact-url={tab.url}>
-      <div className="sp-artifact-bar">
-        <span className="sp-artifact-badge">{formatArtifactTypeLabel(tab.artifactType)}</span>
-        <span className="sp-artifact-title" title={tab.title}>
-          {tab.title}
-        </span>
-        <div className="sp-artifact-actions">
-          <IconButton
-            aria-label="重新加载作品"
-            title="重新加载"
-            onClick={() => {
-              setReloadNonce((n) => n + 1);
-            }}
-          >
-            <Icon name="refresh_2" size={ICON_MD} className="sp-glyph" />
-          </IconButton>
-          <IconButton
-            aria-label="在系统浏览器打开"
-            title="在系统浏览器打开"
-            onClick={handleOpenExternal}
-          >
-            <Icon name="external_link" size={ICON_MD} className="sp-glyph" />
-          </IconButton>
+      {!hideHeader && (
+        <div className="sp-artifact-bar">
+          <span className="sp-artifact-badge">{formatArtifactTypeLabel(tab.artifactType)}</span>
+          <span className="sp-artifact-title" title={tab.title}>
+            {tab.title}
+          </span>
+          <div className="sp-artifact-actions">
+            <IconButton
+              aria-label="重新加载作品"
+              title="重新加载"
+              onClick={() => {
+                setReloadNonce((n) => n + 1);
+              }}
+            >
+              <Icon name="refresh_2" size={ICON_MD} className="sp-glyph" />
+            </IconButton>
+            <IconButton
+              aria-label="在系统浏览器打开"
+              title="在系统浏览器打开"
+              onClick={handleOpenExternal}
+            >
+              <Icon name="external_link" size={ICON_MD} className="sp-glyph" />
+            </IconButton>
+          </div>
         </div>
-      </div>
+      )}
       {notice !== null && (
         <div className="sp-artifact-notice" role="status">
           {notice.text}

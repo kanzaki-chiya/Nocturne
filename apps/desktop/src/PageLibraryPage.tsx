@@ -7,13 +7,21 @@ import type {
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
+import {
+  artifactThumbnailCacheKey,
+  getCachedArtifactThumbnailUrl,
+  loadArtifactThumbnail,
+  subscribeArtifactThumbnails,
+  type ArtifactThumbnailApi,
+} from "./artifact-thumbnails";
 import { Dropdown } from "./Dropdown";
+import { PageThumbnailFrame } from "./InlinePage";
 import { ICON_MD, ICON_SM, Icon } from "./ui";
 import "./pages.css";
 import "./page-library.css";
 
 /** Artifacts 库只用到的运行时方法，方便单测注入 */
-export interface PageLibraryApi {
+export interface PageLibraryApi extends ArtifactThumbnailApi {
   listPages(input?: {
     workspaceRoot?: string | undefined;
     projectKey?: string | undefined;
@@ -21,6 +29,10 @@ export interface PageLibraryApi {
   listPageProjects(input?: {
     workspaceRoot?: string | undefined;
   }): Promise<PageLibraryProjectsResult>;
+  readSessionAttachment?: (input: {
+    sessionId: string;
+    file: string;
+  }) => Promise<{ data: Uint8Array; mimeType: string; bytes: number }>;
 }
 
 export interface PageLibraryPageProps {
@@ -71,6 +83,145 @@ function ThumbnailSkeleton() {
       <i />
       <i />
       <i />
+    </div>
+  );
+}
+
+const legacyHtmlCache = new Map<string, string>();
+const legacyHtmlInFlight = new Map<string, Promise<string | undefined>>();
+
+function legacyHtmlCacheKey(item: PageLibraryItem): string {
+  return `${item.sessionId}:${item.file}:${item.version}:${item.updatedAt}`;
+}
+
+function loadLegacyPageHtml(
+  api: PageLibraryApi | RpcClient["runtime"] | undefined,
+  item: PageLibraryItem,
+): Promise<string | undefined> {
+  const key = legacyHtmlCacheKey(item);
+  const cached = legacyHtmlCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const pending = legacyHtmlInFlight.get(key);
+  if (pending !== undefined) return pending;
+  const reader = api?.readSessionAttachment;
+  if (reader === undefined || item.file === "") return Promise.resolve(undefined);
+
+  const task = reader({ sessionId: item.sessionId, file: item.file })
+    .then((res) => {
+      const html = new TextDecoder().decode(res.data);
+      legacyHtmlCache.set(key, html);
+      return html;
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      legacyHtmlInFlight.delete(key);
+    });
+  legacyHtmlInFlight.set(key, task);
+  return task;
+}
+
+function CardThumbnail({
+  item,
+  api,
+}: {
+  item: PageLibraryItem;
+  api: PageLibraryApi | RpcClient["runtime"] | undefined;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+  const isArtifact = item.kind === "artifact" && item.artifact !== undefined;
+  const artifactId = item.artifact?.id;
+  const [legacyHtml, setLegacyHtml] = useState<string | undefined>(() =>
+    isArtifact ? undefined : legacyHtmlCache.get(legacyHtmlCacheKey(item)),
+  );
+  const [thumbUrl, setThumbUrl] = useState<string | undefined>(() =>
+    isArtifact && artifactId !== undefined
+      ? getCachedArtifactThumbnailUrl(artifactId, item.updatedAt)
+      : undefined,
+  );
+
+  // 懒加载：滚入视口时挂载缩略图，滚出视口时卸载 iframe
+  useEffect(() => {
+    const node = hostRef.current;
+    if (node === null || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const hit = entries.some((entry) => entry.isIntersecting);
+        setInView(hit);
+      },
+      { rootMargin: "120px" },
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  // 旧页面：进入视口后再读取附件 HTML
+  useEffect(() => {
+    if (isArtifact || !inView) return;
+    const key = legacyHtmlCacheKey(item);
+    const cached = legacyHtmlCache.get(key);
+    if (cached !== undefined) {
+      setLegacyHtml(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadLegacyPageHtml(api, item).then((html) => {
+      if (!cancelled && html !== undefined) {
+        setLegacyHtml(html);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, inView, isArtifact, item]);
+
+  // Open Artifact：读取按 artifactId + updatedAt 键控的本地缓存截图，并订阅新截图事件
+  useEffect(() => {
+    if (!isArtifact || artifactId === undefined) return;
+    const cacheKey = artifactThumbnailCacheKey(artifactId, item.updatedAt);
+    const cached = getCachedArtifactThumbnailUrl(artifactId, item.updatedAt);
+    setThumbUrl(cached);
+
+    const unsubscribe = subscribeArtifactThumbnails((key, url) => {
+      if (key === cacheKey) {
+        setThumbUrl(url);
+      }
+    });
+
+    let cancelled = false;
+    if (inView && cached === undefined) {
+      void loadArtifactThumbnail(api, artifactId, item.updatedAt).then((url) => {
+        if (!cancelled && url !== undefined) {
+          setThumbUrl(url);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [api, artifactId, inView, isArtifact, item.updatedAt]);
+
+  const showLegacyFrame = !isArtifact && inView && legacyHtml !== undefined;
+  const showArtifactImg = isArtifact && thumbUrl !== undefined;
+  const hasLiveThumb = showLegacyFrame || showArtifactImg;
+
+  return (
+    <div className="plib-thumb" ref={hostRef}>
+      <div className={`plib-paper${hasLiveThumb ? " plib-paper-live" : ""}`}>
+        {showLegacyFrame ? (
+          <PageThumbnailFrame html={legacyHtml} />
+        ) : showArtifactImg ? (
+          <img className="plib-thumb-img" src={thumbUrl} alt="" draggable={false} />
+        ) : (
+          <ThumbnailSkeleton />
+        )}
+      </div>
     </div>
   );
 }
@@ -218,11 +369,7 @@ export function PageLibraryPage({
         openContextMenu(event, item);
       }}
     >
-      <div className="plib-thumb">
-        <div className="plib-paper">
-          <ThumbnailSkeleton />
-        </div>
-      </div>
+      <CardThumbnail item={item} api={api} />
       <div className="plib-meta">
         <span className="plib-card-title">
           {pinned && <Icon name="pin" size={ICON_SM} className="plib-pin-icon" />}
