@@ -26,7 +26,7 @@
 
 - 顶栏左侧为标题 `Artifacts`，右侧保留项目下拉与搜索框，筛选逻辑不变。
 - 分组保留「置顶」「最近」，组内按 `updatedAt` 倒序。
-- 卡片上半为缩略图区域，下半为标题（置顶项带图钉图标）与日期（今天 `HH:mm`，否则 `MM-DD`）。列数随栏宽自适应（`repeat(auto-fill, minmax(260px, 1fr))`：「宽」960px 一排 3 张，「标准」720px 一排 2 张）。
+- 卡片上半为缩略图区域，下半为标题（置顶项带图钉图标）与日期（今天 `HH:mm`，否则 `MM-DD`）。列数随栏宽自适应：「宽」960px 一排 3 张，「标准」720px 一排 2 张。栏宽不足 260px 时，单列卡片继续缩窄。
 - 右键菜单保留「置顶 / 取消置顶」，新增「打开所在对话」（切到所在会话并在面板打开同一作品）。
 - 卡片支持键盘 `Tab` 聚焦与 `Enter` 打开。
 - 不新增标签筛选（全部 / 我的 / 共享）、新建入口行、视图切换按钮或任何说明/空状态文字。
@@ -40,9 +40,9 @@
 ### 5. 主区查看器与「对话」按钮
 
 - 点击卡片不再切换会话，而在 Artifacts 覆盖区域内直接打开主区查看器，左侧栏保持不变。
-- 顶栏左侧显示作品标题，右侧依次为（旧页面多版本时的）版本切换 `‹ vN / M ›`、「对话」按钮、下载按钮（仅旧页面，导出独立 HTML 文件）和关闭按钮。
+- 顶栏左侧显示作品标题与旧页面的版本切换 `‹ vN / M ›`（多版本时）。右侧依次为「对话」、下载（仅旧页面，支持 HTML 和图片）和关闭。
 - 点击「对话」按钮切到所在会话并在该会话右侧面板打开同一作品（等同原有点击行为）。
-- 旧页面复用沙箱 iframe 渲染能力，经只读 RPC（`runtime.getPage` 与既有 `session.observeAttachment`，均不放开远程白名单）读取版本列表与 HTML 附件，不打开会话；缩略图缓存经桌面端本地 RPC `runtime.getArtifactThumbnail` / `runtime.saveArtifactThumbnail` 读写。
+- 旧页面复用 `PagePane`，经只读 RPC（`runtime.getPage` 与既有 `session.observeAttachment`）读取版本、评论与 HTML 附件，无需打开会话。评论沿用面板的圆点和讨论串，查看器只提供阅读。缩略图缓存经桌面端本地 RPC `runtime.getArtifactThumbnail` / `runtime.saveArtifactThumbnail` 读写。
 - Open Artifact 复用 `ArtifactPane` 的短期视图票据、隔离子 webview、遮挡截图占位、来源白名单和导出处理，布局跟随主区尺寸；编辑器内评论照常送回所属会话。每次 `openView` 分配独立 `view` 票据与子 webview，支持同一作品在查看器与会话面板并存。
 - 关闭按钮或 `Esc` 返回网格，网格滚动位置与筛选条件保持不变。
 - 点击侧栏会话、新会话、设置、定时任务或组曲时，查看器随覆盖页关闭并销毁子 webview。
@@ -51,7 +51,7 @@
 
 - 用户可在 Artifacts 网格里直接浏览、预览与打开作品，不再被迫跳出当前上下文；需要继续围绕作品对话时再通过「对话」或右键「打开所在对话」回到原会话。
 - 查看历史页面不触发 `session.open`，保持既有会话打开与锁规则不变。
-- 新增桌面端只读 RPC 方法与 `<NOCTURNE_HOME>/cache/artifact-thumbs/` 本地缓存，不修改持久事件格式，不提升 `formatVersion`，也不放开远程白名单。
+- 桌面端通过本机 RPC 读取历史页面和读写 `<NOCTURNE_HOME>/cache/artifact-thumbs/`。现有持久事件格式和 `formatVersion` 可直接使用，远程客户端沿用原白名单。
 
 ## 备选方案
 
