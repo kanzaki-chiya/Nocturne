@@ -174,7 +174,10 @@ export function createExternalPermissionGate(
 
       const requestId = newRequestId(input.toolCallId);
       const reason = input.title ?? input.name ?? "外部 agent 请求确认";
-      const { promise, resolve } = Promise.withResolvers<ExternalPermissionOutcome>();
+      let resolve: (outcome: ExternalPermissionOutcome) => void = () => undefined;
+      const promise = new Promise<ExternalPermissionOutcome>((settle) => {
+        resolve = settle;
+      });
       let settled = false;
       const finish = (outcome: ExternalPermissionOutcome) => {
         if (settled) return;
