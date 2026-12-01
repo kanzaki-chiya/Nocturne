@@ -102,11 +102,12 @@ describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
       }
     }
     expect(REMOTE_METHODS as readonly string[]).toContain("remote.lanEndpoints");
-    // 会话方法只有 setShell 与三个 MCP Apps 本地方法留在本机；session.readFile 与子会话观察已开放
+    // 会话类型、shell 与 MCP Apps 管理只允许本机；session.readFile 与子会话观察已开放
     expect(denied.filter((name) => name.startsWith("session.")).sort()).toEqual([
       "session.callAppTool",
       "session.listAppSurfaces",
       "session.readAppResource",
+      "session.setAgent",
       "session.setShell",
     ]);
     for (const allowed of [
