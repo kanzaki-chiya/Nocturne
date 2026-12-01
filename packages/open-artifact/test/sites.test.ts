@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -244,7 +244,7 @@ it.each(["idle", "pending", "rejected"])(
   20_000,
 );
 
-it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布", async () => {
+it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布", async ({ onTestFinished }) => {
   const require = createRequire(import.meta.url);
   const installed = require.resolve("@open-artifact/cli/package.json");
   const bundled = resolveBundledOpenArtifactRuntime(dirname(installed));
@@ -252,6 +252,20 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
   for (const name of ["cli", "harness-kit", "protocol"]) {
     const manifest = require(`@open-artifact/${name}/package.json`) as { version: string };
     expect(manifest.version).toBe("0.19.2");
+  }
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  // Upstream agent-session.ts detects both fields from the shipped harness profiles.
+  const profiles = join(bundled.dir, "vendor", "harnesses");
+  for (const file of await readdir(profiles)) {
+    if (!file.endsWith(".json")) continue;
+    const profile = JSON.parse(await readFile(join(profiles, file), "utf8")) as {
+      markers?: string[];
+      sessionEnv?: string;
+    };
+    for (const marker of profile.markers ?? []) vi.stubEnv(marker, undefined);
+    if (profile.sessionEnv) vi.stubEnv(profile.sessionEnv, undefined);
   }
   const root = await mkdtemp(join(tmpdir(), "nct-oa-shell-"));
   const home = join(root, "oa-home");
@@ -323,8 +337,13 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
           const completed = session
             .durableEvents()
             .find((event) => event.type === "tool.completed" && event.payload.name === "shell");
-          expect(JSON.stringify(completed)).toContain("Publishing an artifact to a site");
-          expect(JSON.stringify(completed)).toContain("nocturne");
+          expect(completed).toMatchObject({
+            payload: {
+              modelContent: expect.stringMatching(
+                /Publishing an artifact to a site[^\n]*agent session \(nocturne: NOCTURNE_SESSION_ID is set\)/,
+              ),
+            },
+          });
         },
         { timeout: 10_000 },
       );
@@ -343,7 +362,6 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
         await exited;
       }),
     );
-    vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }, 30_000);
