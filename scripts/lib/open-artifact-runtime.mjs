@@ -17,6 +17,12 @@ export function copyOpenArtifactRuntimeToDir(openArtifactPkgJsonPath, destRuntim
     throw new Error(`找不到 @open-artifact/cli 入口脚本：${entry}`);
   }
 
+  for (const file of ["LICENSE", "NOTICE"]) {
+    if (!existsSync(join(cliDir, file))) {
+      throw new Error(`@open-artifact/cli 缺少 ${file}`);
+    }
+  }
+
   rmSync(destRuntimeDir, { recursive: true, force: true });
   mkdirSync(destRuntimeDir, { recursive: true });
   cpSync(cliDir, destRuntimeDir, {
@@ -33,18 +39,11 @@ export function copyOpenArtifactRuntimeToDir(openArtifactPkgJsonPath, destRuntim
     ["protocol", "@open-artifact/protocol/package.json"],
   ];
   for (const [label, spec] of extraPkgs) {
-    try {
-      const pkgDir = dirname(req.resolve(spec));
-      const targetDir = join(destRuntimeDir, "LICENSES", label);
-      mkdirSync(targetDir, { recursive: true });
-      for (const file of ["LICENSE", "NOTICE"]) {
-        const src = join(pkgDir, file);
-        if (existsSync(src)) {
-          copyFileSync(src, join(targetDir, file));
-        }
-      }
-    } catch {
-      // ignore if optional package unavailable
+    const pkgDir = dirname(req.resolve(spec));
+    const targetDir = join(destRuntimeDir, "LICENSES", label);
+    mkdirSync(targetDir, { recursive: true });
+    for (const file of ["LICENSE", "NOTICE"]) {
+      copyFileSync(join(pkgDir, file), join(targetDir, file));
     }
   }
 }

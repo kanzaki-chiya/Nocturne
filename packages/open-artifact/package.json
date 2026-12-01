@@ -24,8 +24,8 @@
   },
   "dependencies": {
     "@nocturne/core": "workspace:*",
-    "@open-artifact/cli": "0.16.3",
-    "@open-artifact/harness-kit": "0.16.3",
-    "@open-artifact/protocol": "0.16.3"
+    "@open-artifact/cli": "0.19.2",
+    "@open-artifact/harness-kit": "0.19.2",
+    "@open-artifact/protocol": "0.19.2"
   }
 }
