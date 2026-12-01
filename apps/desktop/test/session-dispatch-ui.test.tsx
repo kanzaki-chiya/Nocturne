@@ -83,7 +83,12 @@ function fakeSession(extra: Record<string, unknown> = {}): RpcSession {
   } as unknown as RpcSession;
 }
 
-function mount(view: SessionView, onOpenSession?: (id: string) => void, session = fakeSession()) {
+function mount(
+  view: SessionView,
+  onOpenSession?: (id: string) => void,
+  session = fakeSession(),
+  sessionTitles?: ReadonlyMap<string, string>,
+) {
   return render(
     <Conversation
       session={session}
@@ -94,8 +99,41 @@ function mount(view: SessionView, onOpenSession?: (id: string) => void, session 
       images={createAttachmentImageSource()}
       busy={false}
       {...(onOpenSession !== undefined ? { onOpenSession } : {})}
+      {...(sessionTitles !== undefined ? { sessionTitles } : {})}
     />,
   );
+}
+
+const titles = new Map([["target-1", "实现表单校验"]]);
+
+function sessionToolEntry(
+  name: string,
+  input: Record<string, unknown>,
+  subjects: ToolEntry["subjects"],
+): ToolEntry {
+  return {
+    kind: "tool",
+    key: `tool-${name}`,
+    seq: 3,
+    turnId: "turn-1",
+    callId: `call-${name}`,
+    name,
+    status: "ok",
+    input,
+    subjects,
+    permission: undefined,
+    resolution: undefined,
+    liveOutput: "",
+    result: {
+      status: "ok",
+      modelContent: "",
+      output: {},
+      error: undefined,
+      truncated: false,
+      spillPath: undefined,
+      durationMs: 5,
+    },
+  };
 }
 
 const finalText = reportText(
@@ -132,7 +170,7 @@ describe("派发回报行（桌面端）", () => {
   it("中途回报（停在权限确认）用等待色，确认卡片不搬进发起方", () => {
     const text = reportText(
       { session: "target-1", title: "实现表单校验", status: "waiting_for_permission" },
-      "requestId: perm-7\n工具：shell\n目标：pnpm test",
+      "命令 pnpm test\n工具：shell\nrequestId: perm-7",
     );
     const view = reportView(text, {
       dispatchId: "d1",
@@ -144,7 +182,8 @@ describe("派发回报行（桌面端）", () => {
     const { container } = mount(view, vi.fn());
     const row = container.querySelector(".session-report-row");
     expect(row?.querySelector(".suite-dot.ask")).not.toBeNull();
-    expect(row?.querySelector(".suite-report-line")?.textContent).toBe("requestId: perm-7");
+    expect(row?.querySelector(".suite-report-line")?.textContent).toBe("命令 pnpm test");
+    expect(row?.textContent).not.toContain("requestId");
     expect(screen.queryByRole("region", { name: "权限确认" })).toBeNull();
   });
 
@@ -229,7 +268,7 @@ describe("session 主体确认卡片", () => {
     };
   }
 
-  it("沿用现有卡片：target 原样显示，detail 多行纯文本，消息全文默认折叠、可展开收起", () => {
+  it("沿用现有卡片：顶行显示目标会话标题，detail 多行纯文本，消息全文默认折叠、可展开收起", () => {
     const view = createSessionView();
     view.pendingPermission = sessionPermission([
       "allow_once",
@@ -237,10 +276,11 @@ describe("session 主体确认卡片", () => {
       "deny",
       "deny_stop",
     ]);
-    mount(view);
+    mount(view, undefined, fakeSession(), titles);
     const card = screen.getByRole("region", { name: "权限确认" });
     expect(card.querySelector(".ask-op")?.textContent).toBe("会话");
-    expect(card.textContent).toContain("send:target-1");
+    expect(card.querySelector(".ask-target")?.textContent).toBe("实现表单校验");
+    expect(card.textContent).not.toContain("send:");
     const pre = () => card.querySelector(".subject-detail pre")?.textContent ?? "";
     expect(pre()).toContain("目标：实现表单校验\n工作区：Z:/repo");
     expect(pre()).not.toContain("第 14 行要求");
@@ -299,6 +339,106 @@ describe("session 主体确认卡片", () => {
     expect(container.querySelector(".subject-detail pre")?.textContent).toContain(
       "目标：实现表单校验",
     );
+  });
+});
+
+describe("会话工具行显示目标会话，不露出权限主体 target", () => {
+  const prefixes = /\b(start|read|send|interrupt|answer|approve):/;
+
+  function rowArg(entry: ToolEntry, sessionTitles = titles): string {
+    const view = createSessionView();
+    view.entries = [entry];
+    const { container } = mount(view, undefined, fakeSession(), sessionTitles);
+    const line = container.querySelector(".tool-line");
+    if (line === null) throw new Error("未找到工具行");
+    expect(line.textContent ?? "").not.toMatch(prefixes);
+    const text = line.querySelector(".tool-arg")?.textContent ?? "";
+    cleanup();
+    return text;
+  }
+
+  it.each([
+    ["session_read", "read", {}],
+    ["session_send", "send", { prompt: "继续" }],
+    ["session_interrupt", "interrupt", {}],
+    ["session_answer", "answer", { requestId: "q-1", answer: "是" }],
+    ["session_respond_permission", "approve", { requestId: "perm-1", reply: { decision: "deny" } }],
+  ] as const)("%s 显示目标会话标题", (name, action, extra) => {
+    const entry = sessionToolEntry(name, { sessionId: "target-1", ...extra }, [
+      { kind: "session", target: `${action}:target-1` },
+    ]);
+    expect(rowArg(entry)).toBe("实现表单校验");
+  });
+
+  it("侧栏列表里查不到标题时退回会话 id", () => {
+    const entry = sessionToolEntry("session_send", { sessionId: "target-9", prompt: "继续" }, [
+      { kind: "session", target: "send:target-9" },
+    ]);
+    expect(rowArg(entry, new Map())).toBe("target-9");
+  });
+
+  it("session_start 显示任务正文的首个非空行", () => {
+    const entry = sessionToolEntry(
+      "session_start",
+      { cwd: "Z:/repo/web", prompt: "\n  为登录表单加上校验\n第二行细节" },
+      [{ kind: "session", target: "start:Z:/repo/web" }],
+    );
+    expect(rowArg(entry)).toBe("为登录表单加上校验");
+  });
+
+  // 视图层在 tool.started 才写入 input；等待确认（及其后被中断）的行只有权限主体
+  function awaitingEntry(name: string, subject: ToolEntry["subjects"][number]): ToolEntry {
+    return {
+      ...sessionToolEntry(name, {}, [subject]),
+      status: "awaiting_permission",
+      input: undefined,
+      result: undefined,
+    };
+  }
+
+  it("等待确认、尚无入参的 session_send 行显示目标会话标题", () => {
+    const entry = awaitingEntry("session_send", {
+      kind: "session",
+      target: "send:target-1",
+      detail: "实现表单校验\n工作区：Z:/repo/web\n权限预设：bypass\n\n继续收尾",
+      elevated: true,
+    });
+    expect(rowArg(entry)).toBe("实现表单校验");
+  });
+
+  it("等待确认、尚无入参的 session_start 行显示任务首行", () => {
+    const entry = awaitingEntry("session_start", {
+      kind: "session",
+      target: "start:Z:/repo/web",
+      detail: "新会话\n工作区：Z:/repo/web\n权限预设：default\n\n为登录表单加上校验\n第二行",
+    });
+    expect(rowArg(entry)).toBe("为登录表单加上校验");
+  });
+
+  it.each(["session_list", "model_list"])("%s 不显示 target", (name) => {
+    expect(rowArg(sessionToolEntry(name, {}, []))).toBe("");
+  });
+
+  it("session_start 的确认卡片顶行显示任务首行", () => {
+    const view = createSessionView();
+    view.pendingPermission = {
+      requestId: "permission-start",
+      callId: "call-start",
+      toolName: "session_start",
+      subjects: [
+        {
+          kind: "session",
+          target: "start:Z:/repo/web",
+          detail: "新会话\n工作区：Z:/repo/web\n权限预设：default\n\n为登录表单加上校验\n第二行",
+        },
+      ],
+      reason: "需要确认",
+      options: ["allow_once", "deny", "deny_stop"],
+    };
+    mount(view, undefined, fakeSession(), titles);
+    const card = screen.getByRole("region", { name: "权限确认" });
+    expect(card.querySelector(".ask-target")?.textContent).toBe("为登录表单加上校验");
+    expect(card.textContent).not.toMatch(prefixes);
   });
 });
 

@@ -196,7 +196,14 @@ import {
 } from "./ensemble-ui";
 import { parseSuiteThreadReport, suiteReportDotTone } from "./suite-ui";
 import { parseSessionReport, sessionReportDotTone } from "./session-report-ui";
-import { mcpToolLabel, noteItemsFromEntry, noteWriteSummary, toolMeta } from "./tool-meta";
+import {
+  mcpToolLabel,
+  noteItemsFromEntry,
+  noteWriteSummary,
+  sessionSubjectLabel,
+  sessionToolSummary,
+  toolMeta,
+} from "./tool-meta";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { TodoList, TodoProgress, todoSummary } from "./TodoList";
 import { useReasoning, type ReasoningMap } from "./reasoning";
@@ -384,6 +391,8 @@ export interface ConversationProps {
   onOpenSuiteThread?: ((threadId: string) => void) | undefined;
   /** 点击派发回报行跳到目标会话（ADR-0136 §7，仅桌面端传入） */
   onOpenSession?: ((sessionId: string) => void) | undefined;
+  /** 侧栏会话列表的 id → 标题：会话工具行与确认卡片按此显示目标会话，缺省时退回 id（ADR-0136 §7） */
+  sessionTitles?: ReadonlyMap<string, string> | undefined;
   /** 点击面板页面入口行或内嵌页面「在面板打开」在右侧面板打开对应页面与版本（仅桌面端传入） */
   onOpenPage?: ((page: string, version?: number) => void) | undefined;
   /** 当前右侧面板正在显示的页面与版本号（仅桌面端传入，供入口行高亮选中态） */
@@ -1348,6 +1357,8 @@ const ThinkScrollContext = createContext<ThinkScroll>({
 /** 只读且日志未收束：工具行停止转圈与计时（ReadOnlyMode.frozen） */
 const FrozenContext = createContext(false);
 const MessageSkillsContext = createContext<readonly SkillOverview[] | undefined>(undefined);
+/** 侧栏会话列表的 id → 标题，供会话工具行与确认卡片显示目标会话（ADR-0136 §7） */
+const SessionTitlesContext = createContext<ReadonlyMap<string, string> | undefined>(undefined);
 const ShellSessionContext = createContext<ShellSession | undefined>(undefined);
 const BackgroundViewContext = createContext<
   Pick<SessionView, "entries" | "backgroundShells" | "pendingSubagentPermissions" | "pages">
@@ -2737,20 +2748,37 @@ function UserMessage({
 
 // ── 工具行 ──
 
-export function toolArgument(entry: ToolEntry, cwd: string): string {
-  return toolArgumentValue(entry, cwd).text;
+export function toolArgument(
+  entry: ToolEntry,
+  cwd: string,
+  sessionTitles?: ReadonlyMap<string, string>,
+): string {
+  return toolArgumentValue(entry, cwd, sessionTitles).text;
 }
 
 /** 参数位原文；path 为真时行头按「文件名 + 淡色目录」拆开显示，mono 仅用于代码/路径/命令等机器值。 */
 function toolArgumentValue(
   entry: ToolEntry,
   cwd: string,
+  sessionTitles?: ReadonlyMap<string, string>,
 ): { text: string; path: boolean; mono: boolean } {
   const plain = (value: string, mono = false) => ({ text: value, path: false, mono });
   const input = inputOf(entry);
   const name = effectiveToolName(entry);
   const ensembleArg = ensembleToolSummary(name, input);
   if (ensembleArg !== undefined) return plain(ensembleArg, false);
+  const sessionArg = sessionToolSummary(name, input, sessionTitles);
+  if (sessionArg !== undefined) {
+    // 等待确认（及其后被中断）的行尚无入参，按权限主体取同样的显示名
+    const subject =
+      input === undefined ? entry.subjects.find((s) => s.kind === "session") : undefined;
+    return plain(
+      subject !== undefined
+        ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)
+        : sessionArg,
+      false,
+    );
+  }
   switch (name) {
     case "note_write":
       return plain(noteWriteSummary(entry)?.text ?? "", false);
@@ -2999,7 +3027,11 @@ function toolErrorSummary(entry: ToolEntry, cwd: string): string {
 }
 
 /** 被拒绝的工具：一行红字，feedback 放 title。 */
-export function deniedLine(entry: ToolEntry, cwd: string): string {
+export function deniedLine(
+  entry: ToolEntry,
+  cwd: string,
+  sessionTitles?: ReadonlyMap<string, string>,
+): string {
   const input = inputOf(entry);
   const name = effectiveToolName(entry);
   const target = (value: unknown): string =>
@@ -3019,7 +3051,7 @@ export function deniedLine(entry: ToolEntry, cwd: string): string {
     case "web_fetch":
       return `✕ 已拒绝访问 ${text(input?.url)}`;
     default:
-      return `✕ 已拒绝${toolMeta(name, entry.subjects).label} ${toolArgument(entry, cwd)}`.trim();
+      return `✕ 已拒绝${toolMeta(name, entry.subjects).label} ${toolArgument(entry, cwd, sessionTitles)}`.trim();
   }
 }
 
@@ -3663,7 +3695,8 @@ function ToolRow({
     shownName === "ensemble_read" && entry.status === "ok"
       ? ensembleReadPostsFromOutput(entry.result?.output)
       : undefined;
-  const argument = toolArgumentValue(entry, cwd);
+  const sessionTitles = useContext(SessionTitlesContext);
+  const argument = toolArgumentValue(entry, cwd, sessionTitles);
   const arg: ArgParts =
     summary !== undefined
       ? { name: summary.count, dir: summary.note, title: summary.text }
@@ -4092,6 +4125,7 @@ function ToolEntryView({
   const ensembleRow = useContext(EnsembleRowContext);
   const backgroundView = useContext(BackgroundViewContext);
   const pageRow = useContext(PageRowContext);
+  const sessionTitles = useContext(SessionTitlesContext);
   if (entry.status === "denied") {
     const shownName = effectiveToolName(entry);
     return (
@@ -4100,7 +4134,7 @@ function ToolEntryView({
         title={entry.resolution?.feedback ?? undefined}
         aria-label={`工具 ${shownName || entry.callId} 被拒绝`}
       >
-        {deniedLine(entry, cwd)}
+        {deniedLine(entry, cwd, sessionTitles)}
       </div>
     );
   }
@@ -4734,6 +4768,7 @@ export function PermissionCard({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [rulePattern, setRulePattern] = useState<string | null>(null);
   const [inPhone, setInPhone] = useState(false);
+  const sessionTitles = useContext(SessionTitlesContext);
   const [icons, setIcons] = useState<ReadonlyMap<string, string>>(() => new Map(appIconCache));
   useEffect(() => {
     setFeedback(null);
@@ -5016,7 +5051,11 @@ export function PermissionCard({
             if (subject.kind === "schedule" || subject.kind === "session") {
               return (
                 <li key={index} className="ask-schedule">
-                  <span className="ask-target">{subject.target}</span>
+                  <span className="ask-target">
+                    {subject.kind === "session"
+                      ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)
+                      : subject.target}
+                  </span>
                   {subject.detail !== undefined && subject.detail !== "" ? (
                     <FoldedPlainText text={subject.detail} />
                   ) : null}
@@ -7509,6 +7548,7 @@ export function Conversation(props: ConversationProps | ReadOnlyConversationProp
   const activePage = "activePage" in props ? props.activePage : undefined;
   const onOpenArtifact = "onOpenArtifact" in props ? props.onOpenArtifact : undefined;
   const activeArtifactUrl = "activeArtifactUrl" in props ? props.activeArtifactUrl : undefined;
+  const sessionTitles = "sessionTitles" in props ? props.sessionTitles : undefined;
   const pageRow: PageRowContextValue | null =
     readOnly === undefined
       ? { onOpenPage, activePage, onOpenArtifact, activeArtifactUrl, remote: props.remote }
@@ -7536,7 +7576,9 @@ export function Conversation(props: ConversationProps | ReadOnlyConversationProp
                   }
                 >
                   <MessageSkillsContext.Provider value={props.skills}>
-                    <ConversationContent key={props.session.id} {...props} />
+                    <SessionTitlesContext.Provider value={sessionTitles}>
+                      <ConversationContent key={props.session.id} {...props} />
+                    </SessionTitlesContext.Provider>
                   </MessageSkillsContext.Provider>
                 </ShellSessionContext.Provider>
               </BackgroundViewContext.Provider>

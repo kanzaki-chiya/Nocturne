@@ -72,6 +72,74 @@ export function mcpToolLabel(name: string, subjects?: ToolEntry["subjects"]): st
   return rest === "" ? undefined : rest;
 }
 
+/** 首个非空行（去首尾空白）；没有则为空串。 */
+function firstNonEmptyLine(value: unknown): string {
+  if (typeof value !== "string") return "";
+  for (const line of value.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed !== "") return trimmed;
+  }
+  return "";
+}
+
+/** 按 id 取会话标题（侧栏会话列表），查不到退回 id。 */
+function sessionTitle(id: string, titles: ReadonlyMap<string, string> | undefined): string {
+  return titles?.get(id) ?? id;
+}
+
+/**
+ * 会话工具（ADR-0136）行头参数位，与 `task`、`ensemble_*` 一样取入参：带目标的工具显示目标会话
+ * 标题，`session_start` 显示任务首行，`session_list`、`model_list` 不显示。非会话工具返回 `undefined`。
+ */
+export function sessionToolSummary(
+  name: string,
+  input: unknown,
+  titles?: ReadonlyMap<string, string>,
+): string | undefined {
+  const rec =
+    input !== null && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {};
+  switch (name) {
+    case "session_list":
+    case "model_list":
+      return "";
+    case "session_start":
+      return firstNonEmptyLine(rec.prompt);
+    case "session_read":
+    case "session_send":
+    case "session_interrupt":
+    case "session_answer":
+    case "session_respond_permission": {
+      const id = typeof rec.sessionId === "string" ? rec.sessionId : "";
+      return id === "" ? "" : sessionTitle(id, titles);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * session 权限主体在确认卡片上的显示名。target 是权限层的 `<动作>:<值>`：`start` 取 detail 里
+ * 任务正文（空行之后）的首行，其余取目标会话标题；都取不到时退回去掉动作前缀的值。
+ */
+export function sessionSubjectLabel(
+  target: string,
+  detail: string | undefined,
+  titles?: ReadonlyMap<string, string>,
+): string {
+  const sep = target.indexOf(":");
+  const action = sep > 0 ? target.slice(0, sep) : "";
+  const value = sep > 0 ? target.slice(sep + 1) : target;
+  if (action === "start") {
+    const text = detail ?? "";
+    const at = text.indexOf("\n\n");
+    const first = at >= 0 ? firstNonEmptyLine(text.slice(at + 2)) : "";
+    return first === "" ? value : first;
+  }
+  return sessionTitle(value, titles);
+}
+
 export function toolMeta(name: string, subjects?: ToolEntry["subjects"]): { label: string } {
   const known = TOOL_META[name];
   if (known !== undefined) return { label: known };

@@ -1738,6 +1738,12 @@ export function App({ host }: { host: DesktopHost }) {
     return merged;
   }, [sessions, conversationVersion, suites]);
   const displayedSessions = listed ? treeSessions : (cachedSessions ?? treeSessions);
+  /** 会话工具行与确认卡片的目标标题，与侧栏同源（ADR-0136 §7） */
+  const sessionTitles = useMemo(() => {
+    const titles = new Map(suites.map((suite) => [suite.coordinatorSessionId, suite.name]));
+    for (const s of displayedSessions) titles.set(s.id, s.firstText ?? "未命名会话");
+    return titles;
+  }, [displayedSessions, suites]);
   /** 按 id 打开列表里的会话：侧栏点选、来源图标与派发回报行共用（ADR-0136 §6、§7） */
   const openListedSession = (id: string) => {
     const target = resolveOpenTarget(id, suites, displayedSessions);
@@ -2995,6 +3001,7 @@ export function App({ host }: { host: DesktopHost }) {
                       sidePanel.openSuiteThread(thread);
                     }}
                     onOpenSession={openListedSession}
+                    sessionTitles={sessionTitles}
                     onOpenPage={sidePanel.openPage}
                     activePage={sidePanel.activePage}
                     onOpenArtifact={sidePanel.openArtifact}
@@ -3388,6 +3395,7 @@ interface SessionPaneProps {
   onOpenSuiteThread?:
     ((thread: { threadId: string; childSessionId: string; title: string }) => void) | undefined;
   onOpenSession?: ((sessionId: string) => void) | undefined;
+  sessionTitles?: ReadonlyMap<string, string> | undefined;
   onOpenPage?: ((page: string, version?: number) => void) | undefined;
   activePage?: { page: string; version: number } | undefined;
   onOpenArtifact?:
@@ -3474,6 +3482,7 @@ function SessionPane({
   onOpenEnsembleMember,
   onOpenSuiteThread,
   onOpenSession,
+  sessionTitles,
   onOpenPage,
   activePage,
   onOpenArtifact,
@@ -3598,6 +3607,7 @@ function SessionPane({
         onOpenArtifact={onOpenArtifact}
         activeArtifactUrl={activeArtifactUrl}
         onOpenSession={onOpenSession}
+        sessionTitles={sessionTitles}
         onOpenSuiteThread={
           view.suite !== undefined && onOpenSuiteThread !== undefined
             ? (threadId) => {
