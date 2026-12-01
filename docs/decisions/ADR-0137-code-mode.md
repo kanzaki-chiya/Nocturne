@@ -84,7 +84,7 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 - 新增一个 WebAssembly 依赖和一个 worker 文件（`code-worker.mjs`），每次 `execute` 起一个 worker 并实例化引擎。
 - 所有 `tool.*` 事件消费者都要理解 `parentCallId`；漏处理的模块会把嵌套调用当成模型调用。这是本 ADR 实现的主要风险，靠逐模块清单和测试兜住。新增消费者时同样要判断。
 - 降级到旧版 Runtime 后，开过 Code Mode 的会话无法恢复（`session_log_newer`）。
-- 引擎实测覆盖 Windows（本地）与 macOS（CI 的 core 测试）；Linux 的 CI 只跑中继冒烟，尚未实测。单文件变体是纯 WebAssembly 加 JavaScript，不含原生二进制。
+- 本次实现已在 Windows 实测。现有 macOS CI 会运行 Core 测试，但本分支未运行该流水线，Linux 也尚未实测。单文件变体是纯 WebAssembly 加 JavaScript，不含原生二进制。
 
 ## 不做（一期）
 
@@ -99,4 +99,4 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 3. 依赖由「`quickjs-emscripten`」具体为 `quickjs-emscripten-core` + 单文件同步变体（第 5 节），理由见该节。
 4. 增加「等待永不结算的 Promise」的失败结算（第 2 节）。运行环境没有定时器与事件，这种代码永远无法推进；不结算就要靠用户中断。
 5. 明确嵌套调用的 `callId` 格式、Turn 收尾与恢复修复的结算顺序、目录在 Turn 内 MCP 边界后重新生成（第 3、4 节）。
-6. 三平台实测要求只完成了 Windows 与 macOS（见「后果」）。
+6. 三平台实测要求已完成 Windows，macOS 和 Linux 验证尚未完成（见「后果」）。
