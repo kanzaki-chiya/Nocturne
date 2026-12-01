@@ -666,11 +666,11 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
     handle(id: string) {
       return handles.get(id);
     },
-    claim(id: string) {
-      if (!opening.has(id)) {
-        owned.delete(id);
-        deferredClose.delete(id);
-      }
+    claim(id: string): boolean {
+      if (opening.has(id) || (!owned.has(id) && !deferredClose.has(id))) return false;
+      owned.delete(id);
+      deferredClose.delete(id);
+      return true;
     },
     deferClose(id: string): boolean {
       if (!shuttingDown && (refs.get(id)?.size ?? 0) > 0) {

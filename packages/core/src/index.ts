@@ -9191,8 +9191,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     async resumeSession(id, resumeOpts) {
       const dispatchOpened = dispatchSessions.get(id);
-      if (dispatchOpened?.usable() && resumeOpts?.validate === undefined) {
-        dispatchManager.claim(id);
+      if (
+        dispatchOpened?.usable() &&
+        resumeOpts?.validate === undefined &&
+        dispatchManager.claim(id)
+      ) {
         return dispatchOpened.runtime;
       }
       // 携带 validate 的恢复要求独占并校验目标：从进入 Core 起只走取锁、校验、

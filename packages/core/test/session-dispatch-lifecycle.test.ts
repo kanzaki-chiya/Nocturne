@@ -107,6 +107,37 @@ async function setup(script: FakeScript = [{ type: "wait", ms: 600 }, ...done]) 
 }
 
 describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
+  it.each([false, true])("用户持有的会话不能再次恢复（曾从磁盘恢复=$0）", async (resumed) => {
+    const f = await setup();
+    if (resumed) {
+      await f.target.close();
+      sessions.push(await f.runtime.resumeSession(f.target.id));
+    }
+    await expect(f.runtime.resumeSession(f.target.id)).rejects.toMatchObject({
+      code: "session_locked",
+    });
+  });
+
+  it.each([false, true])("用户接管派发目标后保持打开（承接延迟关闭=$0）", async (deferred) => {
+    const f = await setup([{ type: "wait" }]);
+    if (!deferred) await f.target.close();
+    await f.invoke("session_send", { sessionId: f.target.id, prompt: "等待用户接管" });
+    await vi.waitFor(() => expect(f.targetProvider.waitState.waiting).toBe(1));
+    if (deferred) await f.target.close();
+    const target = await f.runtime.resumeSession(f.target.id);
+    sessions.push(target);
+    try {
+      await expect(f.runtime.resumeSession(target.id)).rejects.toMatchObject({
+        code: "session_locked",
+      });
+    } finally {
+      target.interrupt();
+    }
+    await vi.waitFor(() => expect(finalReports(f.source)).toHaveLength(1));
+    await vi.waitFor(() => expect(target.isIdle()).toBe(true));
+    expect(await target.submit({ text: "接管后继续使用" })).toBe("done");
+  });
+
   it.each([false, true])(
     "来源在目标仍活动时恢复，等待最终回报并释放引用（排队=$0）",
     async (queued) => {
