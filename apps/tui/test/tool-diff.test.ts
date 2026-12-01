@@ -53,7 +53,7 @@ describe("清单快照窗口", () => {
     tool.status = "error";
     if (!tool.result) throw new Error("fixture missing tool result");
     tool.result.status = "error";
-    tool.result.error = { code: "invalid_input", message: "technical admission reason" };
+    tool.result.error = { code: "subagent_concurrency", message: "technical admission reason" };
     const frame = render(
       createElement(
         TuiEnvContext.Provider,

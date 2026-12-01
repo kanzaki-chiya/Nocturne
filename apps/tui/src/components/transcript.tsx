@@ -16,6 +16,7 @@ import type { LaidLine } from "../viewport.js";
 import { ToolRow } from "./tool-row.js";
 
 import {
+  isHiddenToolResult,
   subagentResultLine,
   unwrapEnsemblePostText,
   workModeDisplayText,
@@ -295,6 +296,7 @@ export function EntryRow({
     case "assistant":
       return <AssistantRow entry={entry} width={width} reasoning={reasoning} now={now} />;
     case "tool":
+      if (isHiddenToolResult(entry.status, entry.result?.error?.code)) return <></>;
       return (
         <Box flexDirection="column">
           <ToolRow entry={entry} width={width} entries={entries} />

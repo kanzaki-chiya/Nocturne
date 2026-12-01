@@ -21,7 +21,7 @@ describe("本地提示行定位", () => {
       result: {
         status: "error",
         modelContent: "technical admission reason",
-        error: { code: "invalid_input", message: "technical admission reason" },
+        error: { code: "subagent_concurrency", message: "technical admission reason" },
       },
     } as unknown as ToolEntry;
     const collapsed = layoutEntry(entry, 120, false)

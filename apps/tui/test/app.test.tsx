@@ -14,6 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntime, FakeProvider, type Runtime, type RuntimeSession } from "@nocturne/core";
 import {
   createSessionView,
+  reduceSessionView,
+  type DurableEvent,
+  type ToolCompletedPayload,
   type PendingPermission,
   type ToolEntry,
   type ViewEntry,
@@ -547,35 +550,66 @@ describe("TUI", () => {
     unmount();
   });
 
-  it("not_read 的工具行不渲染，stale_file 照常显示", () => {
-    const hidden = toolEntry("c-not-read", "error");
-    hidden.name = "edit";
-    hidden.input = { path: "src/a.ts", old_string: "old", new_string: "new" };
-    hidden.result = {
-      status: "error",
-      modelContent: "拒绝覆盖未读取的文件：src/a.ts。请先用 read 读取该文件",
-      output: undefined,
-      error: { code: "not_read", message: "拒绝覆盖未读取的文件：src/a.ts" },
-      truncated: false,
-      spillPath: undefined,
-      durationMs: 2,
-    };
-    const screen = render(inEnv(createElement(ToolRow, { entry: hidden, width: 80 })));
-    expect(screen.lastFrame() ?? "").not.toContain("edit");
-    expect(screen.lastFrame() ?? "").not.toContain("请先用 read 读取该文件");
-    screen.unmount();
-
-    const shown = toolEntry("c-stale", "error");
-    shown.name = "edit";
-    shown.input = { path: "src/a.ts", old_string: "old", new_string: "new" };
-    shown.result = {
-      ...hidden.result,
-      error: { code: "stale_file", message: "文件自上次读取后已被外部修改" },
-    };
-    const shownScreen = render(inEnv(createElement(ToolRow, { entry: shown, width: 80 })));
-    expect(shownScreen.lastFrame()).toContain("edit");
-    expect(shownScreen.lastFrame()).toContain("文件自上次读取后已被外部修改");
-    shownScreen.unmount();
+  it("全屏和 inline 回放均隐藏可纠正报错及工作树拒绝", () => {
+    const view = createSessionView();
+    let seq = 0;
+    const envelope = () => ({ seq: ++seq, time: "", sessionId: "replay" });
+    const calls = [
+      ["note_write", "error", "invalid_input", "hidden-input"],
+      ["edit", "error", "no_match", "hidden-match"],
+      ["write", "denied", "other_worktree", "hidden-sibling"],
+      ["write", "denied", "permission_denied", "用户拒绝"],
+      ["shell", "error", "timeout", "等待超时"],
+      ["read", "ok", undefined, "summary.txt"],
+    ] as const;
+    for (const [name, status, code, message] of calls) {
+      if (status === "denied") {
+        const event: DurableEvent = {
+          ...envelope(),
+          type: "permission.resolved",
+          payload: {
+            callId: message,
+            action: "deny",
+            source: code === "other_worktree" ? "rule" : "user",
+            code: code === "other_worktree" ? code : undefined,
+            rule: message,
+          },
+        };
+        reduceSessionView(view, event);
+      } else {
+        reduceSessionView(view, {
+          ...envelope(),
+          type: "tool.started",
+          payload: {
+            callId: message,
+            name,
+            input: { path: message },
+            subjects: [],
+            permission: { action: "allow", source: "rule" },
+          },
+        });
+      }
+      const payload: ToolCompletedPayload = {
+        callId: message,
+        name,
+        status,
+        modelContent: message,
+        error: code ? { code, message } : undefined,
+      };
+      reduceSessionView(view, { ...envelope(), type: "tool.completed", payload });
+    }
+    const full = view.entries
+      .flatMap((entry) => layoutEntry(entry, 100, false))
+      .map((line) => line.text)
+      .join("\n");
+    const inline = render(inEnv(createElement(Transcript, { entries: view.entries, width: 100 })));
+    for (const text of [full, inline.frames.join("\n")]) {
+      for (const hidden of ["note_write", "hidden-input", "hidden-match", "hidden-sibling"]) {
+        expect(text).not.toContain(hidden);
+      }
+      for (const shown of ["用户拒绝", "等待超时", "summary.txt"]) expect(text).toContain(shown);
+    }
+    inline.unmount();
   });
 
   it("全屏接管的 console 输出显示为对话区提示行，不压进输入行", async () => {
