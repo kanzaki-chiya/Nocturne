@@ -861,3 +861,43 @@ describe("回退与关闭后的历史（ADR-0137 §6）", { timeout: 30_000 }, (
     });
   });
 });
+
+it("嵌套权限选择拒绝并停止时结算当前调用、中断代码和 Turn", { timeout: 30_000 }, async () => {
+  const env = await setup({
+    handler: (req) =>
+      hasToolResult(req)
+        ? stop()
+        : execute(
+            "x1",
+            [
+              'await tools.edit({ path: "a.txt", old: "before", new: "after" });',
+              'await tools.grep({ pattern: "before" });',
+            ].join("\n"),
+          ),
+  });
+  const file = path.join(env.ws, "a.txt");
+  writeFileSync(file, "before\n");
+  const session = await open(env);
+  session.subscribe((event: RuntimeEvent) => {
+    if (event.type === "permission.requested") {
+      void session.respondPermission(event.payload.requestId, { decision: "deny", stop: true });
+    }
+  });
+  await session.submit({ text: "edit a.txt" });
+
+  const events = session.durableEvents();
+  const exec = executeCallId(events);
+  expect(toolTrace(events)).toEqual([
+    `started execute ${exec} parent=-`,
+    `requested edit ${exec}-n1 parent=${exec}`,
+    `resolved ${exec}-n1 deny`,
+    `completed edit ${exec}-n1 denied parent=${exec}`,
+    `completed execute ${exec} cancelled parent=-`,
+  ]);
+  expect(events.findLast((event) => event.type === "turn.completed")?.payload).toMatchObject({
+    reason: "aborted",
+  });
+  expect(env.requests).toHaveLength(1);
+  expect(session.state().unsettledCalls.size).toBe(0);
+  expect(readFileSync(file, "utf8")).toBe("before\n");
+});

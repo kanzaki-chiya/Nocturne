@@ -2981,7 +2981,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      * ADR-0137：Turn 开始时读取开关，装配本 Turn 交给 Agent Loop 的工具视图与执行器，本 Turn 内
      * 不变；模式与该会话上次记录的不同时（首次开启也算）先写 session.code_mode。
      */
-    const prepareTurnTools = async (): Promise<{
+    const prepareTurnTools = async (
+      turn: AbortController,
+    ): Promise<{
       tools: ToolRegistry;
       executor: ToolExecutor;
       /** 目录随工具池在 Turn 边界重新生成（MCP 装卸应用之后） */
@@ -3015,6 +3017,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             { callId: call.callId, name: call.name, input: call.input },
             { ...scope, parentCallId: ctx.callId },
           );
+          if (execution.stopTurn) turn.abort();
           // 与 Agent Loop 一致：嵌套调用读写到子目录时同样补读子目录指令
           if (execution.approvedSubjects?.length) {
             const state = session.state();
@@ -5837,7 +5840,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   ? { skill: prepared.skillInvocation }
                   : {}),
               };
-          const turnTools = await prepareTurnTools();
+          const turnTools = await prepareTurnTools(ac);
           const deps: TurnDeps = {
             userPrompt,
             deferIdle: (turnId) => {
