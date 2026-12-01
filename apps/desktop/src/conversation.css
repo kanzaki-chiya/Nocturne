@@ -1,4 +1,5 @@
 .conversation {
+  --tool-row-indent: 17px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -910,14 +911,10 @@
 /* Code Mode 嵌套调用（ADR-0137 §7）：普通工具行，缩进到运行代码行的图标列下方 */
 .conversation .tool.nested,
 .conversation .note.deny.nested {
-  margin-left: 17px;
+  margin-left: var(--tool-row-indent);
 }
 .conversation .tool-code-run > .subject-detail {
   margin: 0;
-}
-.conversation .tool-code-run > .subject-detail:not(:last-child) {
-  padding-bottom: 7px;
-  border-bottom: 1px dashed var(--a-border);
 }
 /* 同一工具调用的多文件行之间与连续工具行保持一致的 6px 间距，仅作用于桌面端 */
 .conversation:not(.phone *) .tool > .tool-details + .tool-details {
@@ -926,7 +923,7 @@
 /* 展开不改行头：行头不加框、不加内边距，展开内容缩进到图标列下方；
    diff 与命令/参数/结果 payload 各自是带框区域（--a-panel / --a-input） */
 .conversation .tool-body {
-  margin: 2px 0 8px 17px;
+  margin: 2px 0 8px var(--tool-row-indent);
 }
 .conversation .tool-diff {
   border: 1px solid var(--a-border);
@@ -940,7 +937,8 @@
   border-radius: var(--radius-2);
   padding: 7px 9px;
 }
-.conversation .tool-shell .tool-command {
+.conversation .tool-shell .tool-command,
+.conversation .tool-code-run > .subject-detail:not(:last-child) {
   margin: 0;
   padding-bottom: 7px;
   border-bottom: 1px dashed var(--a-border);
