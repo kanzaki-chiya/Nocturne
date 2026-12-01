@@ -11,6 +11,12 @@
 
 分离的收益：恢复会话只需加载日志；同一个 Agent 实现可以驱动任何会话；子会话（Subagent，Phase 6）只是另一条日志——它复用同一套日志、锁与恢复语义，仅在 `session.created` 里多记一个 `parent` 关联字段（[subagent.md](subagent.md) 第 5 节）。
 
+### 外部 agent 会话
+
+外部 agent 会话由 `meta.agent.recipe` 标识。只可在新建或空的顶层会话上设定，设定后该会话的配方固定，子代理、合奏成员和组曲线程均不能采用这种会话类型。每个会话在首次发送时启动一个原生 ACP 进程，用 `session/new` 建立会话并记录返回的 `externalSessionId`。关闭时清理进程树。重开、进程退出或切换进程级权限时，用 `session/resume` 接回原会话，恢复失败原样结算。中断先发 `session/cancel`，超过宽限期后清理进程树。
+
+外部会话跳过 Nocturne 的上下文构建、压缩、修剪与循环提醒。Nocturne 使用自身工具执行器承载通过 `session/new` 注入的会话级 MCP 服务。细节见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)，投影见 [派生视图](../protocols/view.md#外部-agent-会话)。
+
 ## 2. 事件日志
 
 - 每个会话一个 JSONL 文件，每行一个**持久化事件**，以换行符结束。第一行永远是 `session.created`。

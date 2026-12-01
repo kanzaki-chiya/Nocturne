@@ -238,6 +238,8 @@ describeToggleImpact({ provider, models? }): ToggleImpact
 
 ### 外部 agent 配置
 
+受管配方可声明 `session` 段，包含 `modelConfigId`、`reasoningEffortConfigId`、`presetMap`、`mcpServerName`、`mcpToolPrefixTemplate`、`todoTool` 与 `modelDiscovery`。`presetMap` 的条目可配置 ACP 选项或追加进程启动参数。当前仅 Antigravity 声明会话配方。启用对应受管配方后才开放会话入口，手写同名配置继续作为自定义条目。会话行为见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
+
 外部 agent 可以在用户手写的 `<NOCTURNE_HOME>/config.json` 的 `externalAgents` 数组中声明，也可以通过管理界面写入 `<NOCTURNE_HOME>/external-agents.json`：
 
 ```ts

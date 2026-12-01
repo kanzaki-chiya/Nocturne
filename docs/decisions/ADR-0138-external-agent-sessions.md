@@ -1,0 +1,141 @@
+# ADR-0138：外部 agent 会话（一期：Antigravity）
+
+> 状态：已接受 ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+
+## 背景
+
+用户希望在模型选择器里直接选 Antigravity 的模型。对话由原版 `agy acp` 自己的循环完成，Nocturne 负责显示，并把自己特有的工具经 MCP 提供给 agy。
+
+ADR-0049 当时没有把外部 agent 包成 Provider，原因是两层循环叠在一起，思考强度、token 计数和工具调用都无法如实映射。本 ADR 也不把它当 Provider：这是一种**新的会话类型**，Nocturne 不跑 Agent Loop，也不组装模型请求。界面上入口放在模型选择器里，选中后整个会话都交给 agy。
+
+### Antigravity 条款边界
+
+Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
+
+- **禁止**：(a) 在官方运行时之外直接使用它的凭据（如 OAuth token）；(b) 修改或绕过运行时，或者把 harness 当作外部 agent loop 或推理后端的 raw model proxy；(c) 多人共享、拼号或转售额度。
+- **允许**：经支持的接口运行未修改的 harness，包括用第三方界面经 ACP 包装、作为工具或子代理调用、headless CLI，以及用 MCP servers、skills、rules、hooks、plugins 等受支持机制配置它。
+
+本 ADR 的每一项设计都必须留在「允许」一侧，见第 8 节的硬性约束。
+
+### 实测依据（2026-12-02，agy 1.5.18，临时目录工作区）
+
+- `session/new` 传入的 stdio `mcpServers` 会被加载并调用。工具在 agy 里显示为 `mcp_<server>_<tool>`，调用前 agy 会先发一次 `session/request_permission`。
+- `session/new` 返回的 `configOptions` 中有 `model`（8 个，含 Gemini 4 系列与 Claude Opus/Sonnet 5.5）、`thought_level`（low/medium/high/xhigh）和 `mode`（default/accept-edits/plan）。`session/set_config_option` 可用，设置后会推送 `config_option_update`。
+- `session/prompt` 的结果里带 `usage`（input/output/cachedRead/thought tokens）。过程中还会推 `usage_update`（上下文已用量和窗口大小）和 `session_info_update`（标题）。
+- 清单不走 ACP 的 `plan` 更新，而是 agy 自带的 `update_steps` 工具，入参是 `steps: [{ status: pending | in_progress | done, title }]`。
+- 原生编辑在 `tool_call_update.content` 里带 `diff`：新建文件只有 `newText`，修改时有 `oldText` 和 `newText`。default 模式下原生编辑没有请求确认。
+- `session/resume` 可以跨进程接回历史。`session/cancel` 返回 `stopReason: "cancelled"`。
+- `available_commands_update` 中有 `/compact`、`/goal`、`/schedule`、`/plan` 等命令和用户技能。
+- 启动参数 `--dangerously-skip-permissions` 会自动批准全部工具权限请求，`--process-per-session` 让每个会话使用独立进程。
+
+## 决定
+
+### 1. 会话类型与入口
+
+- 新增会话类型「外部 agent 会话」：`meta.agent = { recipe: string }`，一期只开放 `antigravity`。是否可用、能力和映射全部写在受管配方数据里（第 9 节），Core 不按 agent 名写分支。
+- 只有「设置 › 外部 Agent」里已启用的配方才出现在模型选择器中，作为一个分组（如「Antigravity」），列出 agy 自己报告的模型，并配合思考档位选择。模型列表通过 ACP `initialize` 加 `session/new` 取得，按启动配置和报告的 agent 版本缓存。探测使用临时工作区，不发送 `session/prompt`。
+- 只能在**空会话**上选 agy 模型，选定后会话类型固定。普通会话的选择器里不列 agy 分组；agy 会话的选择器里只列 agy 的模型。在 agy 自己的模型之间切换、调整思考档位，用 `session/set_config_option`，随时可以。
+- 外部 agent 会话只能是顶层会话。不能作为 `task` 子代理（那是 ADR-0049 的路径）、合奏成员或组曲线程。
+
+### 2. 生命周期
+
+- 每个外部 agent 会话对应一个 agy 进程，进程常驻到会话被关闭或应用退出。不使用进程池，也不让多个会话共用进程。
+- 第一次发消息时启动进程，依次执行 `initialize`、`session/new`（cwd 为会话工作区，`mcpServers` 见第 4 节），然后发 `session/prompt`。agy 返回的 `sessionId` 记进会话元数据。
+- 重新打开会话或进程退出后，用 `session/resume` 接回。接不回时如实报错，不把历史重放给新会话。
+- 中断用 `session/cancel`，宽限期过后结束进程树，下次发消息时再 resume。
+- 本机没有登录时，不在 Nocturne 里代为登录，沿用 ADR-0132 的认证引导。
+
+### 3. 权限
+
+| Nocturne 预设 | agy |
+|---|---|
+| read-only | `mode = plan` |
+| default | `mode = default` |
+| auto-edit | `mode = accept-edits` |
+| bypass | 进程启动参数 `--dangerously-skip-permissions` |
+
+- guarded 和 smart 没有对应项，外部 agent 会话的预设选择器里不列这两档。
+- bypass 是进程级参数。切进或切出 bypass 时重启 agy 进程，再 `session/resume` 接回；其他三档用 `set_config_option` 即时切换。
+- agy 发来的 `session/request_permission`：
+  - 调用的是 Nocturne 自己经 MCP 提供的工具（按配方声明的前缀识别）时，Nocturne 直接答复允许，因为这些工具执行时还会经过 Nocturne 自己的权限层（第 4 节）。
+  - 其他请求显示为 Nocturne 的确认卡片，按钮只列 agy 提供的选项。用户的选择原样回给 agy，不写入 Nocturne 的 Grant 或规则。
+- agy 原生工具做的改动不经过 Nocturne 权限层，是否询问由 agy 的模式和它自己的设置决定。这一点写进 `permissions.md`。
+
+### 4. 经 MCP 提供给 agy 的 Nocturne 工具
+
+- Nocturne 提供一个 stdio MCP 服务（由 `nctrn` 的子命令启动），通过 `session/new` 的 `mcpServers` 交给 agy。它经本机 RPC 连回 Runtime，只服务这一个会话，用一次性令牌鉴权；令牌经环境变量传递，不写进日志。恢复时 `session/resume` 只携带空的 `mcpServers`。Nocturne 工具能否在恢复后继续使用取决于 agy 能否复用原始注册；不从客户端重新注入。
+- 暴露的工具按特性选取：新增特性 `traits.externalAgentExposed: true`，由工具自己声明，不按名字判断。一期应声明的有：
+  - `ask_user`
+  - 记忆工具组
+  - `note_write`
+  - `schedule`
+  - 会话派发组（`session_*`、`model_list`）
+  - Artifact 相关工具
+  - `render_html`
+- 文件读写、shell、grep、glob、`web_fetch`、`task`、`skill` 等 agy 自带同类能力的工具不暴露。
+- 这些工具在 Nocturne 侧照常走完整执行管线：权限、Hooks、`tool.started` / `tool.completed`（见第 5 节）。
+- **不能**用 hook、PATH 替换或 `--ide-mcp-port` 劫持来接入。
+
+### 5. 事件与持久化
+
+- ADR-0049 §5 的理由仍然成立：不把 agy 的消息和工具调用伪造成 `message.assistant` 和 `tool.started` / `tool.completed`。
+- 新增持久事件 `external.update`，原样记录 agy 发来的 `session/update`。`session/prompt` 的结果（`stopReason`、`usage`）记为 `external.turn_completed`。用户消息仍用 `message.user`。界面显示、搜索、会话标题等都从这些事件派生（`view.md`）。
+- 第 4 节 MCP 工具的执行走 Nocturne 执行器，照常写 `tool.started` / `tool.completed`，并带上对应的 agy `toolCallId`，界面据此合并成一行，不重复显示。
+- 外部 agent 会话从不经过上下文构建、压缩、修剪和循环提醒。所有消费事件的模块都要确认，遇到外部 agent 会话时不会误把它当普通会话处理。
+- 降级：旧版 Runtime 遇到 `external.update` 返回 `session_log_newer`。不提升 `formatVersion`。
+
+### 6. 功能对照
+
+| 功能 | 一期 |
+|---|---|
+| 消息、思考、工具调用、diff 显示 | 做，由 `external.update` 渲染 |
+| 确认卡片、中断、图片、@文件、重开后继续 | 做 |
+| 切换 agy 模型、思考档位、权限预设 | 做（第 1、3 节） |
+| 清单面板 | 做。配方声明清单工具名与入参映射（agy 为 `update_steps`） |
+| 会话标题 | 做，取 `session_info_update` |
+| 用量 | 每轮 token 记入用量统计，费用记 0；上下文条用 `usage_update`。订阅额度用 `agy -p /usage` 读取，放二期 |
+| 斜杠命令 | 输入框列出 agy 报告的 `available_commands`，原样发给 agy；`/compact`、`/goal` 等由 agy 自己执行 |
+| 会话间派发 | 可以作为派发目标；也可以经第 4 节的工具派发出去 |
+| 回退、分叉、编辑重发 | 不做，相关入口在外部 agent 会话里隐藏 |
+| Code Mode、`task`、合奏、组曲、目标模式、Hooks 对原生工具 | 不适用 |
+
+### 7. 客户端
+
+- 桌面端：模型选择器分组、预设选择器的四档、对话渲染、清单面板、输入框斜杠命令。界面上不写任何说明文字。
+- 手机端：由同一套事件派生视图，能查看、发消息、回复确认；一期不支持新建。
+- TUI、CLI：一期能列出、查看这类会话；不支持新建，也不能在里面发消息。
+
+### 8. 硬性约束（条款边界）
+
+1. 运行未修改的 agy。不拒绝或关闭它的原生工具，不替换它调用的外部程序，不改它的系统提示。系统提示只能通过 agy 声明的 `systemPrompt.append` 追加。一期什么都不追加，项目说明由 agy 自己读取。
+2. 遥测、自动更新等保持 agy 的默认设置，不加 `--disable-telemetry`。
+3. 只用 agy 当前登录的那一个账号。不读 agy 的凭据文件，不直连 Google 接口，不轮换账号。
+4. 不把其他会话或其他模型的历史灌给 agy（第 1、2 节）。
+5. `initialize` 的 `clientInfo` 如实写 Nocturne 自己的名字和版本，不冒充其他客户端。
+6. MCP 只经 `session/new` 的 `mcpServers` 接入（第 4 节）。
+
+### 9. 配方数据
+
+ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能作为外部 agent 会话。字段包括：
+
+- 模型和思考档位对应的 config option id；
+- 预设映射表（第 3 节）；
+- bypass 启动参数；
+- MCP 工具名前缀格式；
+- 清单工具名和入参映射；
+- 模型列表的获取方式。
+
+一期只给 `antigravity` 配方写这一段。
+
+## 后果
+
+- Antigravity 的订阅模型可以在 Nocturne 里合规使用。代价是这类会话不在 Nocturne 循环的掌控范围内，回退、Hooks、权限预设对原生工具都不起作用。
+- 新增一种会话类型、两种事件和一个 MCP 子命令。将来 Codex、Claude Code 等配方补上 `session` 段即可接入，不改 Core。
+- 降级到旧版 Runtime 后，外部 agent 会话无法打开。
+
+## 不做（一期）
+
+- 回退、分叉、编辑重发。
+- 订阅额度显示。
+- TUI、CLI、手机端新建会话。
+- 其他配方。

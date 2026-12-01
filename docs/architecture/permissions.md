@@ -17,6 +17,10 @@
 
 ## 2. 概念
 
+### 外部 agent 会话
+
+外部 agent 会话中，agy 原生工具的改动不经过 Nocturne 权限层。agy 使用自身设置决定是否确认。Nocturne 将 `read-only`、`default`、`auto-edit` 分别映射为 agy 的 `plan`、`default`、`accept-edits`，`bypass` 通过启动参数生效，进出该档重启进程并恢复会话。`guarded` 和 `smart` 不可选。agy 原生确认卡使用 agy 提供的选项，选择原样回传且不写 Nocturne Grant。由 Nocturne 注入的 MCP 工具在 agy 侧自动允许，执行时仍经过 Nocturne 的权限与 Hook 管线。见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
+
 | 概念                 | 是什么                                                                                                                                     | 谁产生                                               | 记录位置                                          |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | ------------------------------------------------- |
 | `SubjectRequest`     | 工具声明的、未解析的主体：`{ kind, target, detail? }`                                                                                      | 工具的 `permissionSubjects(input)`（纯函数）         | —                                                 |

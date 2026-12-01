@@ -170,6 +170,8 @@ Windows 主窗口保留系统窗口标题「Nocturne」（任务栏与 Alt+Tab�
 
 ### 5.1 会话打开、创建与关闭
 
+启用 Antigravity 受管配方后，空会话的模型菜单按配方显示 `Antigravity` 分组。已选定的会话仅列该配方的模型，已有对话的普通会话沿用普通模型。外部会话复用对话、思考、diff、确认及清单组件，输入框按 agy 报告的命令补全并原样提交，隐藏回退、分叉和编辑重发入口。预设映射见 [权限](../architecture/permissions.md#外部-agent-会话)。手机端可查看、发送和回复确认，创建入口在桌面端。
+
 `src/conversations.ts` 管理打开的会话与订阅。**切换立即生效（ADR-0051）**：点击会话先切换选中项，主区显示「正在打开…」占位（`openingId`），再在常驻后台 `resumeSession`、通过 `trackSessionView` 订阅并回放历史；连续快速点击时以 `openToken` 与串行打开队列保证只采用最后一次点击的结果——先发出的请求晚返回时，若该会话已不再选中则按空闲路径关闭、不覆盖界面。打开失败不解释退回上个会话：错误按会话存进 `openErrors`（消息、工作区、RPC 错误的 `data.code` 与本次携带的替代模型），主区在该会话的占位区按错误码显示，不匹配文案；打开失败的会话也不会被发送路径误当草稿新建。一般错误显示「打开会话失败」、原始信息与「重试」。遇到 `session_locked` 先显示「正在别处使用」，只有用户选择「强制打开」后才以 `force: true` 重试（带着替代模型时一并带上，锁的判定不变）。
 
 **换模型**：错误码为 `invalid_model`（会话记录的模型所属服务商已删除或改名）时，占位区换成 `src/ModelRecoveryCard.tsx` 的卡片，不给「重试」：标题「这个会话用的模型已不可用」，一句说明原模型已不可用（或已停用）、选一个继续、之前的记录不变；Core 原始信息以次要样式列在下方。模型清单用 `listModels` / `listRecentModels` / `defaultModel`（`listModels` 与 `defaultModel` 带会话工作区 `workspaceRoot`），分组复用输入框模型菜单的 `modelGroups` + `ChoiceMenu`（最近使用在前，其余按服务商分组，`unavailable` 的模型置灰并悬停说明原因）；默认选中上次尝试的替代模型，其次当前生效的默认模型，再次第一个可用模型。主按钮「用这个模型继续」经 `open(id, workspace, force, model)` 以 `resumeSession(id, { model })` 重新打开，Core 先写 `session.config_changed { model }` 再开放（[sessions.md](../architecture/sessions.md) 第 4 节），以后再打开不会再进这张卡片；次按钮「去配置服务商」进入 设置 › 服务商，配置变化后卡片重新拉清单。清单为空时只有「去配置服务商」。换模型后仍失败（替代模型同样不可用等）留在卡片上并显示新的错误。

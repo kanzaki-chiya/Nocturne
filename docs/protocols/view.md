@@ -6,6 +6,10 @@
 
 文件附件（[ADR-0072](../decisions/ADR-0072-file-attachments.md)）在 `UserEntry.files?` 与工具历史 `files?` 中投影；缺省保持旧日志形状。`userEntryText` 按 `files` 是否非空隐藏尾部一个引用说明文本块。
 
+### 外部 agent 会话
+
+`meta.agent` 来自会话元数据。`external.update` 将文本和思考块追加到助手行，将原生工具更新按 `toolCallId` 折叠成工具行，diff 沿用工具结果的文件列表。`tool.started.externalToolCallId` 将对应的 Nocturne MCP 调用并入同一行。`session_info_update` 更新生成标题，`usage_update` 投影为 `externalContextUsage`，`available_commands_update` 投影为 `externalCommands`。清单更新按配方声明的工具和字段映射写入 `todos`。`external.turn_completed` 结算助手行、运行状态和用量。
+
 ## 1. 定位与边界
 
 - **纯函数、无 I/O**：只依赖 `protocol` 的类型；不触碰文件系统、网络、时钟。遵守 protocol 的全部依赖红线（modules.md §6）。
