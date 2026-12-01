@@ -213,6 +213,8 @@ export const CONFIG_NOT_MAPPED = {
   appPermissions: "用户层软件规则存储，由权限层持久授权使用，不直接暴露存储对象",
   memoryConfig:
     "记忆开关由 memory.describeMemory 与 runtime.describeSettings 返回，经 runtime.updateSettings 修改",
+  codeModeEnabled:
+    "Code Mode 开关（ADR-0137）由 runtime.describeSettings 返回，经 runtime.updateSettings 修改",
   skillConfig: "用户级技能来源设置由 skills.describeSkills 使用",
   disabledSkills: "技能开关由 skills.describeSkills 返回",
   setSkillEnabled: "Runtime 统一写入并更新会话，映射 skills.setSkillEnabled",

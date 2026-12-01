@@ -41,6 +41,8 @@ export interface SettingsStore {
   /** ADR-0098：全局 settings.json 的 memory.{global,project} 已保存原文与生效值（缺省皆 true） */
   memoryFields(): { global?: boolean | undefined; project?: boolean | undefined } | undefined;
   memorySettings(): MemorySettings;
+  /** ADR-0137：全局 settings.json 的 experimental.codeMode 已保存值（缺省 undefined，生效值 false） */
+  codeModeField(): boolean | undefined;
   fields(): ConfigFile;
   update(patch: SettingsPatch): Promise<void>;
   setDefaultModel(model: string, effort: ReasoningEffort | null): Promise<void>;
@@ -70,6 +72,7 @@ const reservedFields = new Set([
   "notifications",
   "appearance",
   "memory",
+  "experimental",
   "git",
   "worktree",
   "disabledProviders",
@@ -113,17 +116,18 @@ export function validateSettingsPatch(input: unknown): asserts input is Settings
         key !== "appearance.customThemes" &&
         key !== "memory.global" &&
         key !== "memory.project" &&
+        key !== "experimental.codeMode" &&
         !(GIT_SETTING_KEYS as readonly string[]).includes(key) &&
         !(WORKTREE_SETTING_KEYS as readonly string[]).includes(key) &&
         !NOTIFY_KEYS.includes(key),
     )
   ) {
     throw new TypeError(
-      "仅支持 decisionModel、goalCheck、permissions.preset、permission.reviewer、permission.reviewerRules、compaction.threshold、compaction.pruneLimit、mcp.toolSearch、modelRoles.*、notifications.*、subagents.profiles.*、appearance.themePreset、appearance.customThemes、memory.global、memory.project、git.* 与 worktree.*；默认档位随默认模型经 setDefaultModel 保存",
+      "仅支持 decisionModel、goalCheck、permissions.preset、permission.reviewer、permission.reviewerRules、compaction.threshold、compaction.pruneLimit、mcp.toolSearch、modelRoles.*、notifications.*、subagents.profiles.*、appearance.themePreset、appearance.customThemes、memory.global、memory.project、experimental.codeMode、git.* 与 worktree.*；默认档位随默认模型经 setDefaultModel 保存",
     );
   }
   const patch = input as SettingsPatch;
-  for (const key of ["memory.global", "memory.project"] as const) {
+  for (const key of ["memory.global", "memory.project", "experimental.codeMode"] as const) {
     const v = patch[key];
     if (v !== undefined && v !== null && typeof v !== "boolean") {
       throw new TypeError(`${key} 必须是布尔值或 null`);
@@ -640,6 +644,26 @@ function readMemoryFields(
   return out.global !== undefined || out.project !== undefined ? out : undefined;
 }
 
+/** ADR-0137：settings.json 的 experimental.codeMode 已保存值；非法类型警告并忽略 */
+function readCodeModeField(
+  data: SettingsData,
+  warn?: (message: string) => void,
+): boolean | undefined {
+  if (!Object.hasOwn(data, "experimental")) return undefined;
+  const experimental = data.experimental;
+  if (typeof experimental !== "object" || experimental === null || Array.isArray(experimental)) {
+    warn?.("settings.json 的 experimental 无效，已忽略");
+    return undefined;
+  }
+  const record = experimental as Record<string, unknown>;
+  if (!Object.hasOwn(record, "codeMode") || record.codeMode === undefined) return undefined;
+  if (typeof record.codeMode !== "boolean") {
+    warn?.("settings.json 的 experimental.codeMode 无效，已忽略");
+    return undefined;
+  }
+  return record.codeMode;
+}
+
 function readMemorySettings(data: SettingsData): MemorySettings {
   const fields = readMemoryFields(data);
   return {
@@ -680,6 +704,7 @@ export async function loadSettingsStore(
     readAppearanceCustomThemes(data, appendWarning);
   }
   readMemoryFields(data, appendWarning);
+  readCodeModeField(data, appendWarning);
   const fields = readShellFields(data);
   if (
     fields?.shell !== undefined &&
@@ -787,6 +812,7 @@ export async function loadSettingsStore(
       customThemes: () => readAppearanceCustomThemes(data),
       memoryFields: () => readMemoryFields(data),
       memorySettings: () => readMemorySettings(data),
+      codeModeField: () => readCodeModeField(data),
       fields: () => configFields(data),
       async update(patch) {
         validateSettingsPatch(patch);
@@ -1000,6 +1026,18 @@ export async function loadSettingsStore(
             else if (memoryProject !== undefined) memory.project = memoryProject;
             if (Object.keys(memory).length > 0) next.memory = memory;
             else delete next.memory;
+          }
+          const codeMode = patch["experimental.codeMode"];
+          if (codeMode !== undefined) {
+            const raw = next.experimental;
+            const experimental: Record<string, unknown> =
+              typeof raw === "object" && raw !== null && !Array.isArray(raw)
+                ? { ...(raw as Record<string, unknown>) }
+                : {};
+            if (codeMode === null) delete experimental.codeMode;
+            else experimental.codeMode = codeMode;
+            if (Object.keys(experimental).length > 0) next.experimental = experimental;
+            else delete next.experimental;
           }
           const gitBranchPrefix = patch["git.branchPrefix"];
           const gitForcePush = patch["git.forcePush"];

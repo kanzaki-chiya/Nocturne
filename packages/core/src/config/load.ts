@@ -359,6 +359,7 @@ export async function loadConfig(
       savedCustomThemes === undefined ? undefined : JSON.stringify(savedCustomThemes);
     const savedMemory = settings.store.memoryFields();
     const effectiveMemory = settings.store.memorySettings();
+    const savedCodeMode = settings.store.codeModeField();
     return (
       [
         [
@@ -531,6 +532,12 @@ export async function loadConfig(
           savedMemory?.project === undefined ? undefined : String(savedMemory.project),
         ],
         [
+          "experimental.codeMode",
+          "experimental.codeMode",
+          String(savedCodeMode ?? false),
+          savedCodeMode === undefined ? undefined : String(savedCodeMode),
+        ],
+        [
           "git.branchPrefix",
           "git.branchPrefix",
           merged.resolved.git?.branchPrefix ?? DEFAULT_GIT_CONFIG.branchPrefix,
@@ -662,9 +669,13 @@ export async function loadConfig(
                 ? savedMemory?.project !== undefined
                   ? "settings"
                   : undefined
-                : key === "shell" && merged.resolved.shellPath !== undefined
-                  ? merged.origins.shellPath
-                  : merged.origins[field];
+                : key === "experimental.codeMode"
+                  ? savedCodeMode !== undefined
+                    ? "settings"
+                    : undefined
+                  : key === "shell" && merged.resolved.shellPath !== undefined
+                    ? merged.origins.shellPath
+                    : merged.origins[field];
       const source =
         origin === "modelsDev" ||
         origin === "app" ||
@@ -927,6 +938,7 @@ export async function loadConfig(
     disabledSkills: () => settings.store.disabledSkills(),
     setSkillEnabled: (name, enabled) => settings.store.setSkillEnabled(name, enabled),
     memoryConfig: () => settings.store.memorySettings(),
+    codeModeEnabled: () => settings.store.codeModeField() ?? false,
     disabledProviders: () => settings.store.disabledProviders(),
     disabledModels: () => settings.store.disabledModels(),
     setProviderEnabled: (provider, enabled) => settings.store.setProviderEnabled(provider, enabled),

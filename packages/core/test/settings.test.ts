@@ -1084,6 +1084,68 @@ describe("ADR-0034 设置层", () => {
     expect(partial.memoryConfig()).toEqual({ global: true, project: false });
   });
 
+  it("experimental.codeMode（ADR-0137）：缺省关闭、专用读写、null 清除、忽略项目与手写 config.json、坏字段降级告警", async () => {
+    const defaults = await load();
+    expect(defaults.codeModeEnabled?.()).toBe(false);
+    expect(
+      defaults.describeSettings().find((item) => item.key === "experimental.codeMode"),
+    ).toEqual({
+      key: "experimental.codeMode",
+      effective: "false",
+      saved: undefined,
+      source: "default",
+      overridden: false,
+    });
+
+    // 用户 config.json 与可信项目 .nocturne/config.json 里的 experimental 一律忽略
+    await json("config.json", { experimental: { codeMode: true } });
+    await mkdir(path.join(workspace, ".nocturne"), { recursive: true });
+    await writeFile(
+      path.join(workspace, ".nocturne", "config.json"),
+      JSON.stringify({ experimental: { codeMode: true } }),
+    );
+    const ignored = await load();
+    await ignored.setWorkspaceTrusted(workspace, true);
+    await ignored.forWorkspace(workspace);
+    expect(ignored.codeModeEnabled?.()).toBe(false);
+    expect(
+      ignored.describeSettings(workspace).find((item) => item.key === "experimental.codeMode"),
+    ).toMatchObject({ effective: "false", saved: undefined, source: "default", overridden: false });
+
+    // updateSettings 写入并保留兄弟未知字段；null 清除保存值并回到缺省
+    await json("settings.json", { experimental: { future: 1 } });
+    const cfg = await load();
+    await cfg.updateSettings({ "experimental.codeMode": true });
+    expect(await readSettings()).toEqual({ experimental: { future: 1, codeMode: true } });
+    expect(cfg.codeModeEnabled?.()).toBe(true);
+    expect(cfg.describeSettings().find((item) => item.key === "experimental.codeMode")).toEqual({
+      key: "experimental.codeMode",
+      effective: "true",
+      saved: "true",
+      source: "settings",
+      overridden: false,
+    });
+    await expect(cfg.updateSettings({ "experimental.codeMode": "yes" as never })).rejects.toThrow(
+      TypeError,
+    );
+    await expect(cfg.setPreference("experimental", "on")).rejects.toThrow(TypeError);
+    await cfg.updateSettings({ "experimental.codeMode": null });
+    expect(await readSettings()).toEqual({ experimental: { future: 1 } });
+    expect(cfg.codeModeEnabled?.()).toBe(false);
+
+    await json("settings.json", { experimental: { codeMode: true } });
+    const only = await load();
+    await only.updateSettings({ "experimental.codeMode": null });
+    expect(await readSettings()).toEqual({});
+
+    // 磁盘上非法类型：单独告警并忽略，其他设置照常生效
+    await json("settings.json", { experimental: { codeMode: "on" }, shell: "cmd" });
+    const partial = await load();
+    expect(partial.base.shell).toBe("cmd");
+    expect(partial.base.warnings.join("\n")).toContain("experimental.codeMode");
+    expect(partial.codeModeEnabled?.()).toBe(false);
+  });
+
   it("goalCheck：缺省 off、settings 读写与校验、高层覆盖、不可信项目忽略、坏配置告警（ADR-0119）", async () => {
     // 1. 缺省为 off
     const defaults = await load();

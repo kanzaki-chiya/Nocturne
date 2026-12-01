@@ -679,6 +679,7 @@ export interface SettingItem {
     | "appearance.customThemes"
     | "memory.global"
     | "memory.project"
+    | "experimental.codeMode"
     | "git.branchPrefix"
     | "git.forcePush"
     | "git.mergeMethod"
@@ -728,6 +729,7 @@ export type SettingsPatch = Partial<{
   "appearance.customThemes": CustomTheme[] | null;
   "memory.global": boolean | null;
   "memory.project": boolean | null;
+  "experimental.codeMode": boolean | null;
   "git.branchPrefix": string | null;
   "git.forcePush": boolean | null;
   "git.mergeMethod": GitMergeMethod | null;
@@ -764,6 +766,11 @@ export interface RuntimeConfig {
   setSkillEnabled(name: string, enabled: boolean): Promise<void>;
   /** ADR-0098：用户级 settings.json 的长期记忆开关（默认皆为 true，不参与项目配置合并） */
   memoryConfig(): MemorySettings;
+  /**
+   * ADR-0137：用户级 settings.json 的 experimental.codeMode（缺省 false，不参与项目配置合并）。
+   * 适用会话在每个 Turn 开始时读取；未实现视为 false。
+   */
+  codeModeEnabled?(): boolean;
   /**
    * ADR-0054：settings.json 顶层的停用集合（用户级专用读写，与技能启停同一
    * 文件同一写队列，不进入 ADR-0034 的白名单通用合并）。指向不存在服务商/
