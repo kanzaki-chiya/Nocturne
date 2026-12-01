@@ -10,7 +10,7 @@
 - `external.update` 的 payload 为 `{ recipe, update }`，`update` 保留 ACP `session/update` 通知的更新对象。初始化阶段可以没有 `turnId`。新事件类型由旧读端以 `session_log_newer` 拒绝，`formatVersion` 沿用原值。
 - `external.turn_completed` 的 payload 为 `{ recipe, stopReason, usage?, rawUsage?, error?, recovered? }`，记录 `session/prompt` 的结束原因、归一化与原始用量，或连接失败及恢复结算。用户输入、轮次起点继续使用 `message.user` 和 `turn.started`。
 - agy 原生工具调用仅在 `external.update` 中出现。Nocturne 的会话级 MCP 工具仍通过正常执行器写入 `tool.started`、`tool.completed`，`tool.started.externalToolCallId` 记录可匹配的 ACP 工具 ID。
-- 外部确认的 `permission.requested` 可带 `externalOptions` 和 `externalTool`。`permission.resolved` 可带 `externalOptionId` 和 `externalOptionName`。
+- 外部确认的 `permission.requested` 可带 `externalOptions` 和 `externalTool`，其中 `externalTool.paths` 来自该请求的 `toolCall.locations[].path`。`permission.resolved` 可带 `externalOptionId` 和 `externalOptionName`。
 
 ## 1. 核心结论
 

@@ -33,7 +33,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 ### 1. 会话类型与入口
 
 - 新增会话类型「外部 agent 会话」：`meta.agent = { recipe: string }`，一期只开放 `antigravity`。是否可用、能力和映射全部写在受管配方数据里（第 9 节），Core 不按 agent 名写分支。
-- 只有「设置 › 外部 Agent」里已启用的配方才出现在模型选择器中，作为一个分组（如「Antigravity」），列出 agy 自己报告的模型，并配合思考档位选择。模型列表通过 ACP `initialize` 加 `session/new` 取得，按启动配置和报告的 agent 版本缓存。探测使用临时工作区，不发送 `session/prompt`。
+- 只有「设置 › 外部 Agent」里已启用的配方才出现在模型选择器中，作为一个分组（如「Antigravity」），列出 agy 自己报告的模型，并配合思考档位选择。模型列表通过 ACP `initialize` 加 `session/new` 取得，按启动配置缓存并记录报告的 agent 版本。探测使用临时工作区，预算 30 秒，不发送 `session/prompt`。探测失败时保留上次成功的列表。无缓存时，下次打开模型选择器重试。
 - 只能在**空会话**上选 agy 模型，选定后会话类型固定。普通会话的选择器里不列 agy 分组；agy 会话的选择器里只列 agy 的模型。在 agy 自己的模型之间切换、调整思考档位，用 `session/set_config_option`，随时可以。
 - 外部 agent 会话只能是顶层会话。不能作为 `task` 子代理（那是 ADR-0049 的路径）、合奏成员或组曲线程。
 
@@ -41,6 +41,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 
 - 每个外部 agent 会话对应一个 agy 进程，进程常驻到会话被关闭或应用退出。不使用进程池，也不让多个会话共用进程。
 - 第一次发消息时启动进程，依次执行 `initialize`、`session/new`（cwd 为会话工作区，`mcpServers` 见第 4 节），然后发 `session/prompt`。agy 返回的 `sessionId` 记进会话元数据。
+- 30 秒的探测预算只用于收集模型列表。真实会话的 `session/new` 和 `session/prompt` 没有时长上限。
 - 重新打开会话或进程退出后，用 `session/resume` 接回。接不回时如实报错，不把历史重放给新会话。
 - 中断用 `session/cancel`，宽限期过后结束进程树，下次发消息时再 resume。
 - 本机没有登录时，不在 Nocturne 里代为登录，沿用 ADR-0132 的认证引导。
@@ -63,7 +64,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 
 ### 4. 经 MCP 提供给 agy 的 Nocturne 工具
 
-- Nocturne 提供一个 stdio MCP 服务（由 `nctrn` 的子命令启动），通过 `session/new` 的 `mcpServers` 交给 agy。它经本机 RPC 连回 Runtime，只服务这一个会话，用一次性令牌鉴权；令牌经环境变量传递，不写进日志。恢复时 `session/resume` 只携带空的 `mcpServers`。Nocturne 工具能否在恢复后继续使用取决于 agy 能否复用原始注册；不从客户端重新注入。
+- Nocturne 提供一个 stdio MCP 服务（由 `nctrn` 的子命令启动），用 ACP 的 `mcpServers` 参数交给 agy。它经本机 RPC 连回 Runtime，只服务这一个会话。每次启动或恢复进程都重新生成鉴权令牌，令牌经环境变量传递，不写进日志。
 - 暴露的工具按特性选取：新增特性 `traits.externalAgentExposed: true`，由工具自己声明，不按名字判断。一期应声明的有：
   - `ask_user`
   - 记忆工具组
@@ -112,7 +113,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 3. 只用 agy 当前登录的那一个账号。不读 agy 的凭据文件，不直连 Google 接口，不轮换账号。
 4. 不把其他会话或其他模型的历史灌给 agy（第 1、2 节）。
 5. `initialize` 的 `clientInfo` 如实写 Nocturne 自己的名字和版本，不冒充其他客户端。
-6. MCP 只经 `session/new` 的 `mcpServers` 接入（第 4 节）。
+6. MCP 只经 ACP `session/new` 和 `session/resume` 的 `mcpServers` 参数接入。
 
 ### 9. 配方数据
 
