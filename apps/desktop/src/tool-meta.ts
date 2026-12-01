@@ -140,6 +140,18 @@ export function sessionSubjectLabel(
   return sessionTitle(value, titles);
 }
 
+/**
+ * session 权限主体卡片的 detail：首行就是顶行的目标会话标题时不再重复显示，从下一行开始。
+ * `start` 的顶行是任务首行，与 detail 首行不同源，原样保留。
+ */
+export function sessionSubjectDetail(target: string, detail: string, label: string): string {
+  if (target.startsWith("start:")) return detail;
+  const normalized = detail.replace(/\r\n?/g, "\n");
+  const at = normalized.indexOf("\n");
+  const first = at >= 0 ? normalized.slice(0, at) : normalized;
+  return first.trim() === label ? (at >= 0 ? normalized.slice(at + 1) : "") : detail;
+}
+
 export function toolMeta(name: string, subjects?: ToolEntry["subjects"]): { label: string } {
   const known = TOOL_META[name];
   if (known !== undefined) return { label: known };

@@ -200,6 +200,7 @@ import {
   mcpToolLabel,
   noteItemsFromEntry,
   noteWriteSummary,
+  sessionSubjectDetail,
   sessionSubjectLabel,
   sessionToolSummary,
   toolMeta,
@@ -5049,16 +5050,18 @@ export function PermissionCard({
               );
             }
             if (subject.kind === "schedule" || subject.kind === "session") {
+              const label =
+                subject.kind === "session"
+                  ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)
+                  : subject.target;
+              const detail =
+                subject.kind === "session" && subject.detail !== undefined
+                  ? sessionSubjectDetail(subject.target, subject.detail, label)
+                  : subject.detail;
               return (
                 <li key={index} className="ask-schedule">
-                  <span className="ask-target">
-                    {subject.kind === "session"
-                      ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)
-                      : subject.target}
-                  </span>
-                  {subject.detail !== undefined && subject.detail !== "" ? (
-                    <FoldedPlainText text={subject.detail} />
-                  ) : null}
+                  <span className="ask-target">{label}</span>
+                  {detail !== undefined && detail !== "" ? <FoldedPlainText text={detail} /> : null}
                 </li>
               );
             }

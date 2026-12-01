@@ -440,6 +440,45 @@ describe("会话工具行显示目标会话，不露出权限主体 target", () 
     expect(card.querySelector(".ask-target")?.textContent).toBe("为登录表单加上校验");
     expect(card.textContent).not.toMatch(prefixes);
   });
+
+  function cardFor(subject: ToolEntry["subjects"][number], toolName: string): HTMLElement {
+    const view = createSessionView();
+    view.pendingPermission = {
+      requestId: `permission-${toolName}`,
+      callId: `call-${toolName}`,
+      toolName,
+      subjects: [subject],
+      reason: "需要确认",
+      options: ["allow_once", "deny", "deny_stop"],
+    };
+    mount(view, undefined, fakeSession(), titles);
+    return screen.getByRole("region", { name: "权限确认" });
+  }
+
+  it("send 卡片里目标会话标题只出现一次，detail 从工作区开始", () => {
+    const card = cardFor(
+      {
+        kind: "session",
+        target: "send:target-1",
+        detail: "实现表单校验\n工作区：Z:/repo/web\n权限预设：bypass\n\n继续收尾\n跑全量测试",
+        elevated: true,
+      },
+      "session_send",
+    );
+    expect(card.querySelector(".ask-target")?.textContent).toBe("实现表单校验");
+    expect(card.textContent?.split("实现表单校验").length).toBe(2);
+    expect(card.querySelector(".subject-detail pre")?.textContent).toBe(
+      "工作区：Z:/repo/web\n权限预设：bypass\n\n继续收尾\n跑全量测试",
+    );
+  });
+
+  it("start 卡片保持原样：detail 首行与任务正文都照旧显示", () => {
+    const detail =
+      "为登录表单加上校验\n工作区：Z:/repo/web\n权限预设：default\n\n为登录表单加上校验\n第二行";
+    const card = cardFor({ kind: "session", target: "start:Z:/repo/web", detail }, "session_start");
+    expect(card.querySelector(".ask-target")?.textContent).toBe("为登录表单加上校验");
+    expect(card.querySelector(".subject-detail pre")?.textContent).toBe(detail);
+  });
 });
 
 describe("工具标签与主体名称", () => {
