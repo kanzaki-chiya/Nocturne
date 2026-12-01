@@ -391,6 +391,15 @@ describe("项目页面库（ADR-0114）", () => {
           version: 1,
           display: "panel",
         },
+        {
+          file: "file-2.html",
+          html: "<h1>订单看板 Beta 副本</h1>",
+          title: "订单看板 Beta 副本",
+          page: "page-2",
+          version: 2,
+          display: "panel",
+          from: { session: "legacy-sess-a", page: "page-1" },
+        },
       ],
     });
     writeLegacySession({
@@ -515,6 +524,22 @@ describe("项目页面库（ADR-0114）", () => {
       expect(merged?.version).toBe(3);
       expect(bItem?.title).toBe("工作树性能图");
       expect(bItem?.sessionArchived).toBe(true);
+
+      expect(await runtime.listPages()).toEqual(alphaList);
+      expect(
+        await runtime.listPages({ projectKey: alphaList.projectKey, allProjects: false }),
+      ).toEqual(alphaList);
+      const all = await runtime.listPages({ allProjects: true, projectKey: alphaList.projectKey });
+      expect(all.projectKey).toBe("");
+      expect(all.items.map(({ title, updatedAt }) => [title, updatedAt])).toEqual([
+        ["订单看板（C 改版）", "2026-11-23T12:00:00.000Z"],
+        ["工作树性能图", "2026-11-23T11:00:00.000Z"],
+        ["日常对话页", "2026-11-23T10:40:00.000Z"],
+        ["Beta 专属页", "2026-11-23T10:30:00.000Z"],
+      ]);
+      expect(all.items.filter(({ originKey }) => originKey === "legacy-sess-a/page-1")).toEqual([
+        merged,
+      ]);
 
       // 旁路缓存损坏时能自动重建
       const cacheFileA = path.join(sessionsDir, "legacy-sess-a.pages.json");

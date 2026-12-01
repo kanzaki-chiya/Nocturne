@@ -95,6 +95,7 @@ export interface PageLibraryItem {
 }
 
 export interface PageLibraryListResult {
+  /** 查询的项目键，跨项目查询时为空字符串。 */
   projectKey: string;
   items: PageLibraryItem[];
 }

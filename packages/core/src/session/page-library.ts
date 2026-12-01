@@ -97,6 +97,7 @@ export interface PageLibrary {
   listPages(input?: {
     projectKey?: string | undefined;
     workspaceRoot?: string | undefined;
+    allProjects?: boolean | undefined;
   }): Promise<PageLibraryListResult>;
   listPagesWithPaths(input: { workspaceRoot: string }): Promise<PageLibraryItemWithPath[]>;
   listProjects(input?: { workspaceRoot?: string | undefined }): Promise<PageLibraryProjectsResult>;
@@ -513,10 +514,10 @@ export function createPageLibrary(deps: PageLibraryDeps): PageLibrary {
 
   return {
     async listPages(input) {
-      const projectKey = await targetProjectKey(input);
+      const projectKey = input?.allProjects === true ? undefined : await targetProjectKey(input);
       const scanned = await scanTopLevelSessions(projectKey);
       return {
-        projectKey,
+        projectKey: projectKey ?? "",
         items: mergeInstancesToLibraryItems(scanned.pages, scanned.artifacts),
       };
     },

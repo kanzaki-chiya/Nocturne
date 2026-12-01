@@ -1277,10 +1277,12 @@ export interface Runtime {
   }): Promise<SessionSummary[]>;
   /** 无索引地搜索本机会话标题与有效正文；默认排除子会话与已归档会话。 */
   searchSessions(query: string, options?: SessionSearchOptions): Promise<SessionSearchResult[]>;
-  /** 按项目列出顶层会话（含已归档）中的面板页面，按来源合并为最近副本（ADR-0114）。 */
+  /** 列出顶层会话（含已归档）中的作品，按来源合并为最近副本（ADR-0114、ADR-0134）。 */
   listPages(input?: {
     projectKey?: string | undefined;
     workspaceRoot?: string | undefined;
+    /** 为 true 时跨项目查询，忽略 projectKey 和 workspaceRoot。 */
+    allProjects?: boolean | undefined;
   }): Promise<PageLibraryListResult>;
   /** 列出包含面板页面的项目，以及当前工作区对应的项目信息（ADR-0114）。 */
   listPageProjects(input?: {
