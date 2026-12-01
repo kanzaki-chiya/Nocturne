@@ -907,6 +907,18 @@
 .conversation .tool-details {
   min-width: 0;
 }
+/* Code Mode 嵌套调用（ADR-0137 §7）：普通工具行，缩进到运行代码行的图标列下方 */
+.conversation .tool.nested,
+.conversation .note.deny.nested {
+  margin-left: 17px;
+}
+.conversation .tool-code-run > .subject-detail {
+  margin: 0;
+}
+.conversation .tool-code-run > .subject-detail:not(:last-child) {
+  padding-bottom: 7px;
+  border-bottom: 1px dashed var(--a-border);
+}
 /* 同一工具调用的多文件行之间与连续工具行保持一致的 6px 间距，仅作用于桌面端 */
 .conversation:not(.phone *) .tool > .tool-details + .tool-details {
   margin-top: 6px;
@@ -1324,6 +1336,9 @@
   background: transparent;
   border: 0;
   padding: 0;
+}
+.subject-detail.mono pre {
+  font: var(--fs-1)/1.55 var(--mono);
 }
 .subject-detail-toggle {
   margin-top: 4px;

@@ -1047,7 +1047,7 @@ describe("SettingsPage", () => {
     const view = render(<SettingsPage {...props(server.client)} />);
     await screen.findByText("默认权限预设");
     const groups = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(groups()).toEqual(["权限", "执行", "普通对话", "通知"]);
+    expect(groups()).toEqual(["权限", "执行", "普通对话", "通知", "实验"]);
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
     expect(screen.queryByText("默认值对新会话生效")).toBeNull();
     expect(screen.queryByText("视觉模型")).toBeNull();
@@ -1443,6 +1443,53 @@ it("常规 › 执行不再有 Agent 浏览器的开关（移到「浏览器」�
   expect(screen.queryByRole("group", { name: "面板浏览器" })).toBeNull();
   expect(screen.queryByRole("group", { name: "模型操作网页" })).toBeNull();
   expect(screen.queryAllByRole("switch", { name: /面板浏览器|模型操作网页/ })).toHaveLength(0);
+  server.close();
+});
+
+it("常规 › 实验：一行 Code Mode 开关读写 experimental.codeMode，分组里没有说明文字（ADR-0137 §7）", async () => {
+  let enabled = false;
+  const codeModeItem = (): SettingItem => ({
+    key: "experimental.codeMode",
+    effective: String(enabled),
+    source: enabled ? "settings" : "default",
+    saved: enabled ? "true" : undefined,
+    overridden: false,
+  });
+  const server = fakeServer(
+    handlers({
+      "runtime.describeSettings": () => [...ITEMS, codeModeItem()],
+      "runtime.updateSettings": (params: Record<string, unknown>) => {
+        const patch = params.patch as { "experimental.codeMode"?: boolean | null };
+        enabled = patch["experimental.codeMode"] === true;
+        return [...ITEMS, codeModeItem()];
+      },
+    }),
+  );
+  await server.initialize();
+  render(<SettingsPage {...props(server.client)} />);
+  const toggle = await screen.findByRole("switch", { name: "Code Mode" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+  // 分组只有标题、一行标签与开关：没有说明、徽标、副标题或悬停说明
+  const group = screen.getByRole("region", { name: "实验" });
+  expect(within(group).getAllByRole("group")).toHaveLength(1);
+  expect(group.textContent).toBe("实验Code Mode");
+  expect(group.querySelectorAll("[title]")).toHaveLength(0);
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+  expect(
+    server.calls.filter((c) => c.method === "runtime.updateSettings").map((c) => c.params),
+  ).toEqual([
+    { patch: { "experimental.codeMode": true } },
+    { patch: { "experimental.codeMode": false } },
+  ]);
   server.close();
 });
 

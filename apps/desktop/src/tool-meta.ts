@@ -35,6 +35,7 @@ export const TOOL_META: Record<string, string> = {
   schedule: "定时任务",
   mcp_search: "搜索 MCP 工具",
   mcp_call: "调用 MCP 工具",
+  execute: "运行代码",
   ensemble_init: "合奏",
   ensemble_add_member: "添加",
   ensemble_post: "发帖",

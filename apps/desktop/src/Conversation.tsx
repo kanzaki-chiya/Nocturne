@@ -2826,6 +2826,17 @@ function toolArgumentValue(
     }
     case "shell":
       return plain(input === undefined ? "" : text(input.command).replace(/\s+/g, " "), true);
+    case "execute":
+      // ADR-0137 §7：行头取代码首个非空行，展开看全文
+      return plain(
+        input === undefined
+          ? ""
+          : (text(input.code)
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .find((line) => line !== "") ?? ""),
+        true,
+      );
     case "web_fetch":
       return plain(input === undefined ? "" : text(input.url), true);
     case "web_search":
@@ -3296,7 +3307,7 @@ const SUBJECT_DETAIL_FOLD_LINES = 10;
  * 多行纯文本：保留换行。超过折叠行数时默认只给前几行，展开后是全文。
  * 桌面确认卡片、手机端同一张卡片、以及工具行展开后的 schedule detail 共用。
  */
-function FoldedPlainText({ text }: { text: string }) {
+function FoldedPlainText({ text, mono = false }: { text: string; mono?: boolean }) {
   const normalized = text.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   const foldable = lines.length > SUBJECT_DETAIL_FOLD_LINES;
@@ -3304,7 +3315,7 @@ function FoldedPlainText({ text }: { text: string }) {
   const shown =
     foldable && !open ? lines.slice(0, SUBJECT_DETAIL_FOLD_LINES).join("\n") : normalized;
   return (
-    <div className="subject-detail">
+    <div className={`subject-detail${mono ? " mono" : ""}`}>
       <pre>{shown}</pre>
       {foldable ? (
         <button
@@ -3361,8 +3372,14 @@ function ToolDetails({
   const value =
     output !== null && typeof output === "object" ? (output as Record<string, unknown>) : undefined;
   const command = typeof input?.command === "string" ? input.command : undefined;
+  // ADR-0137 §7：运行代码行展开先给代码（等宽，超过 10 行折叠），再给输出
+  const code =
+    effectiveToolName(entry) === "execute" && typeof input?.code === "string"
+      ? input.code
+      : undefined;
   const rawInput = rawInputOf(entry);
-  const hasDetails = detailRows(rawInput).length > 0 || detailRows(output).length > 0;
+  const hasDetails =
+    (code === undefined && detailRows(rawInput).length > 0) || detailRows(output).length > 0;
   const goalUnverified = isGoalUnverified(entry);
   const goalFailed = goalUnverified ? goalCheckFailedItems(entry) : [];
   const goalUnavailableReason = goalCheckUnavailableReason(entry);
@@ -3404,6 +3421,15 @@ function ToolDetails({
               </li>
             ))}
           </ul>
+        ) : code !== undefined ? (
+          <div className="tool-payload tool-code-run">
+            <FoldedPlainText text={code} mono />
+            {body === "" ? null : entry.status === "running" ? (
+              <LiveOutput text={body} />
+            ) : (
+              <pre className="conversation-tool-output">{body}</pre>
+            )}
+          </div>
         ) : command !== undefined ? (
           <div className="tool-payload tool-shell">
             <pre className="tool-command">
@@ -3486,7 +3512,7 @@ function ToolDetails({
       )}
       {detailsOpen && hasDetails && (
         <div className="tool-payload tool-fields">
-          <DetailGroup label="参数" value={rawInput} cwd={cwd} />
+          {code === undefined && <DetailGroup label="参数" value={rawInput} cwd={cwd} />}
           <DetailGroup label="结果" value={output} cwd={cwd} />
         </div>
       )}
@@ -3835,7 +3861,7 @@ function ToolRow({
   return (
     <article
       ref={rowElement}
-      className={`tool${animating ? " running" : ""}${shimmer ? " shim" : ""}${preparing ? " preparing" : ""}${searchHit ? " search-hit" : ""}${childAwaitingPermission || selfAwaitingPermission ? " warn" : ""}`}
+      className={`tool${entry.parentCallId !== undefined ? " nested" : ""}${animating ? " running" : ""}${shimmer ? " shim" : ""}${preparing ? " preparing" : ""}${searchHit ? " search-hit" : ""}${childAwaitingPermission || selfAwaitingPermission ? " warn" : ""}`}
       data-session-seq={entry.seq}
       data-completed-seq={entry.completedSeq}
       aria-label={`工具 ${shownName || entry.callId}`}
@@ -4131,7 +4157,7 @@ function ToolEntryView({
     const shownName = effectiveToolName(entry);
     return (
       <div
-        className="note deny"
+        className={`note deny${entry.parentCallId !== undefined ? " nested" : ""}`}
         title={entry.resolution?.feedback ?? undefined}
         aria-label={`工具 ${shownName || entry.callId} 被拒绝`}
       >

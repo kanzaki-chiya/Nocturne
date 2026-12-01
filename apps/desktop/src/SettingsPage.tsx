@@ -1175,6 +1175,22 @@ export function SettingsPage({
               </SettingsGroup>
             )}
 
+            {section === "general" && items !== null && (
+              <SettingsGroup title="实验">
+                <SettingsRow label="Code Mode" error={errs("experimental.codeMode")}>
+                  <Switch
+                    checked={item("experimental.codeMode")?.effective === "true"}
+                    aria-label="Code Mode"
+                    onChange={(next) => {
+                      void save("experimental.codeMode", "Code Mode", {
+                        "experimental.codeMode": next,
+                      });
+                    }}
+                  />
+                </SettingsRow>
+              </SettingsGroup>
+            )}
+
             {section === "models" && items !== null && (
               <>
                 <SettingsGroup title="默认">

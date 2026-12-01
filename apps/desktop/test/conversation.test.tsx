@@ -4583,3 +4583,152 @@ describe("Conversation 原位编辑框：尺寸、附件与 0 轮提示", () => 
     expect(box.style.overflowY).toBe("auto");
   });
 });
+
+describe("Code Mode：运行代码行与嵌套工具行（ADR-0137 §7）", () => {
+  const CODE = [
+    'const g = await tools.grep({ pattern: "hello" });',
+    'const files = g.content.split("\\n");',
+    "for (const f of files) {",
+    "  console.log(f);",
+    "}",
+    'const e = await tools.edit({ path: "a.txt", old: "hello", new: "bye" });',
+    "const summary = {",
+    "  grep: g.status,",
+    "  edit: e.status,",
+    "};",
+    "console.log(JSON.stringify(summary));",
+    "return summary;",
+  ].join("\n");
+  const ev = (seq: number, type: string, payload: Record<string, unknown>): RuntimeEvent =>
+    ({
+      type,
+      seq,
+      time: "2026-12-01T00:00:00.000Z",
+      sessionId: "s",
+      turnId: "turn-1",
+      payload,
+    }) as unknown as RuntimeEvent;
+  const allow = { action: "allow", source: "rule" };
+
+  function codeModeView(): SessionView {
+    const view = createSessionView();
+    for (const event of [
+      ev(1, "turn.started", { turnIndex: 1 }),
+      ev(2, "message.user", { messageId: "u1", content: [{ type: "text", text: "改 hello" }] }),
+      ev(3, "message.assistant", {
+        messageId: "a1",
+        model: { provider: "test", model: "m" },
+        content: [],
+        toolCalls: [{ callId: "x1", name: "execute", input: { code: CODE } }],
+        finishReason: "tool_calls",
+      }),
+      ev(4, "tool.started", {
+        callId: "x1",
+        name: "execute",
+        input: { code: CODE },
+        subjects: [],
+        permission: allow,
+      }),
+      ev(5, "tool.started", {
+        callId: "x1-n1",
+        parentCallId: "x1",
+        name: "grep",
+        input: { pattern: "hello" },
+        subjects: [{ kind: "read", target: "Z:/project" }],
+        permission: allow,
+      }),
+      ev(6, "tool.completed", {
+        callId: "x1-n1",
+        parentCallId: "x1",
+        name: "grep",
+        status: "ok",
+        modelContent: "a.txt",
+      }),
+      ev(7, "permission.requested", {
+        requestId: "p1",
+        callId: "x1-n2",
+        parentCallId: "x1",
+        name: "edit",
+        subjects: [{ kind: "edit", target: "Z:/project/a.txt" }],
+        reason: "需要写入文件",
+        options: ["allow_once", "deny"],
+      }),
+    ])
+      reduceSessionView(view, event);
+    return view;
+  }
+
+  it("execute 显示为「运行代码」行，嵌套调用作为普通工具行缩进在其下，嵌套 edit 的确认卡片照常出现", () => {
+    const view = codeModeView();
+    const { container } = mount(view);
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("article.tool"));
+    expect(
+      rows.map((row) => [row.getAttribute("aria-label"), row.classList.contains("nested")]),
+    ).toEqual([
+      ["工具 execute", false],
+      ["工具 grep", true],
+      ["工具 edit", true],
+    ]);
+    const run = screen.getByRole("article", { name: "工具 execute" });
+    expect(run.querySelector(".tool-name")?.textContent).toBe("运行代码");
+    expect(run.querySelector(".tool-arg.mono")?.textContent).toBe(
+      'const g = await tools.grep({ pattern: "hello" });',
+    );
+    // 确认卡片照常出现，按 edit 自身的权限主体
+    expect(screen.getByRole("button", { name: "允许一次" })).toBeTruthy();
+    expect(container.textContent).toContain("a.txt");
+  });
+
+  it("展开运行代码行：代码等宽显示，超过 10 行折叠；结算后各行不重复", () => {
+    const view = codeModeView();
+    const rendered = mount(view);
+    const run = screen.getByRole("article", { name: "工具 execute" });
+    const summary = run.querySelector("summary");
+    if (summary === null) throw new Error("缺少行头");
+    fireEvent.click(summary);
+    const code = run.querySelector<HTMLElement>(".tool-code-run .subject-detail.mono pre");
+    expect(code?.textContent).toBe(CODE.split("\n").slice(0, 10).join("\n"));
+    const more = within(run).getByRole("button", { name: "展开其余 2 行" });
+    fireEvent.click(more);
+    expect(code?.textContent).toBe(CODE);
+
+    for (const event of [
+      ev(8, "permission.resolved", {
+        requestId: "p1",
+        callId: "x1-n2",
+        action: "allow",
+        source: "user",
+      }),
+      ev(9, "tool.started", {
+        callId: "x1-n2",
+        parentCallId: "x1",
+        name: "edit",
+        input: { path: "a.txt", old: "hello", new: "bye" },
+        subjects: [{ kind: "edit", target: "Z:/project/a.txt" }],
+        permission: { action: "allow", source: "user" },
+      }),
+      ev(10, "tool.completed", {
+        callId: "x1-n2",
+        parentCallId: "x1",
+        name: "edit",
+        status: "ok",
+        modelContent: "已修改 a.txt",
+      }),
+      ev(11, "tool.completed", {
+        callId: "x1",
+        name: "execute",
+        status: "ok",
+        modelContent: '{"grep":"ok","edit":"ok"}',
+      }),
+    ])
+      reduceSessionView(view, event);
+    view.revision += 1;
+    rendered.rerender(<Conversation view={view} {...conversationProps(rendered)} />);
+    expect(
+      Array.from(rendered.container.querySelectorAll("article.tool"), (row) =>
+        row.getAttribute("aria-label"),
+      ),
+    ).toEqual(["工具 execute", "工具 grep", "工具 edit"]);
+    expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull();
+  });
+});
