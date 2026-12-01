@@ -181,6 +181,25 @@ describe("runtime.* 方法映射", () => {
     await h.served;
   });
 
+  it("listPages 将全部项目选项传到 Core，并保留按项目查询", async () => {
+    const h = await connect();
+    try {
+      expect(await h.client.runtime.listPages({ projectKey: "example" })).toEqual({
+        projectKey: "example",
+        items: [],
+      });
+      expect(
+        await h.client.runtime.listPages({ projectKey: "example", allProjects: true }),
+      ).toEqual({ projectKey: "", items: [] });
+      await expect(
+        h.client.call("runtime.listPages", { allProjects: "true" as never }),
+      ).rejects.toMatchObject({ rpcCode: -32602 });
+    } finally {
+      h.client.close();
+      await h.served;
+    }
+  });
+
   it("searchSessions 校验 query，并由同一连接的新查询中止旧查询", async () => {
     const h = await connect();
     await expect(h.client.call("runtime.searchSessions", {} as never)).rejects.toMatchObject({

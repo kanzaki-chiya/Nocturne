@@ -573,7 +573,11 @@ export interface RpcMethods {
     result: SessionSearchResult[];
   };
   "runtime.listPages": {
-    params: { projectKey?: string | undefined; workspaceRoot?: string | undefined };
+    params: {
+      projectKey?: string | undefined;
+      workspaceRoot?: string | undefined;
+      allProjects?: boolean | undefined;
+    };
     result: PageLibraryListResult;
   };
   "runtime.listPageProjects": {

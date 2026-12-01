@@ -1655,9 +1655,11 @@ class Connection implements HubPeer {
       "runtime.listPages": async (p) => {
         const projectKey = optString(p, "projectKey");
         const workspaceRoot = optString(p, "workspaceRoot");
+        const allProjects = optBool(p, "allProjects");
         return this.runtime().listPages({
           ...(projectKey !== undefined ? { projectKey } : {}),
           ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
+          ...(allProjects !== undefined ? { allProjects } : {}),
         });
       },
       "runtime.listPageProjects": async (p) => {
