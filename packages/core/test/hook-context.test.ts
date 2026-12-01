@@ -587,10 +587,12 @@ describe("Hook 上下文注入（ADR-0096）", () => {
     );
     // 等后台交付引发的 Turn 完全收尾
     await vi.waitFor(
-      () =>
+      () => {
         expect(
           session.durableEvents().filter((e) => e.type === "turn.completed").length,
-        ).toBeGreaterThanOrEqual(4),
+        ).toBeGreaterThanOrEqual(4);
+        expect(session.isIdle()).toBe(true);
+      },
       { timeout: 8_000 },
     );
     // 后台 subagent（含子会话内部 Turn）与 backgroundShell 投递的 Turn 都没有再触发 UserPromptSubmit
