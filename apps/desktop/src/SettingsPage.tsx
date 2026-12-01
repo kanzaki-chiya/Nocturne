@@ -70,6 +70,7 @@ import {
   type GoalCheckBackend,
 } from "./goal-check";
 import { GitSettingsSection, WorktreeSettingsSection } from "./GitWorktreeSettings";
+import { ArtifactSitesSettings } from "./ArtifactSitesSettings";
 import {
   Button,
   Checkbox,
@@ -357,6 +358,7 @@ function reviewerText(
 export function SettingsPage({
   section,
   client,
+  artifactSites,
   theme,
   fileOpener,
   editors,
@@ -380,6 +382,7 @@ export function SettingsPage({
   appearance,
 }: {
   section: SettingsPageSection;
+  artifactSites?: { active: boolean } | undefined;
   client: RpcClient | undefined;
   theme: ThemePref;
   /** 回答内文件引用"默认打开方式"（本机 prefs，不进 Core） */
@@ -1026,6 +1029,10 @@ export function SettingsPage({
                 </SettingsRow>
               </SettingsGroup>
             )}
+            {section === "general" && client !== undefined && artifactSites !== undefined && (
+              <ArtifactSitesSettings client={client.runtime} active={artifactSites.active} />
+            )}
+
             {section === "general" && downloads !== undefined && prefs !== undefined && (
               <SettingsGroup title="下载">
                 <DownloadRows host={downloads} prefs={prefs} />

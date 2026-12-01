@@ -49,12 +49,25 @@ const ESCAPE_SCRIPT: &str = r#"
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ArtifactViewMessage {
-    Loading { loading: bool },
-    Title { title: String },
+    Loading {
+        loading: bool,
+    },
+    Title {
+        title: String,
+    },
     Escape,
-    NewWindow { url: String },
-    Blocked { url: String, reason: &'static str, message: String },
-    Download { state: &'static str, name: String },
+    NewWindow {
+        url: String,
+    },
+    Blocked {
+        url: String,
+        reason: &'static str,
+        message: String,
+    },
+    Download {
+        state: &'static str,
+        name: String,
+    },
 }
 
 struct ArtifactView {
@@ -148,6 +161,16 @@ fn webview_of(app: &AppHandle, view: &ArtifactView) -> CmdResult<tauri::Webview>
         .ok_or_else(|| CommandError::new("unknown_artifact_view", "作品视图已关闭"))
 }
 
+fn is_site_sign_in(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && (url.path().starts_with("/auth/") || url.path() == "/link/device")
+}
+
+fn open_site_sign_in(app: &AppHandle, url: &Url) {
+    use tauri_plugin_opener::OpenerExt;
+    let _ = app.opener().open_url(url.as_str(), None::<&str>);
+}
+
 #[tauri::command]
 pub async fn artifact_view_create(
     app: AppHandle,
@@ -162,7 +185,8 @@ pub async fn artifact_view_create(
     let target = Url::parse(embed_url.trim())
         .map_err(|_| CommandError::new("artifact_blocked", "作品视图地址无效"))?;
     let origins = normalize_origins(allowed_origins, &target);
-    if let Err(blocked) = browser_policy::allow_artifact_navigation(&target, &origins, dev.as_ref()) {
+    if let Err(blocked) = browser_policy::allow_artifact_navigation(&target, &origins, dev.as_ref())
+    {
         return Err(CommandError::new("artifact_blocked", blocked.message()));
     }
 
@@ -184,7 +208,9 @@ pub async fn artifact_view_create(
     let load_view = Arc::clone(&view);
     let download_view = Arc::clone(&view);
     let download_app = app.clone();
+    let auth_app = app.clone();
     let new_win_dev = dev.clone();
+    let new_win_app = app.clone();
 
     let builder = WebviewBuilder::new(
         &view.label,
@@ -205,6 +231,13 @@ pub async fn artifact_view_create(
     let builder = builder
         .on_navigation(move |url| {
             let allowed = lock(&nav_view.allowed_origins).clone();
+            if is_site_sign_in(url)
+                && browser_policy::allow_artifact_navigation(url, &allowed, dev.as_ref()).is_ok()
+            {
+                open_site_sign_in(&auth_app, url);
+                nav_view.send(ArtifactViewMessage::Loading { loading: false });
+                return false;
+            }
             match browser_policy::allow_artifact_navigation(url, &allowed, dev.as_ref()) {
                 Ok(()) => {
                     // 消费查看器自己的关闭信号，不向子视图开放 IPC，也不发出网络请求。
@@ -229,6 +262,9 @@ pub async fn artifact_view_create(
         })
         .on_new_window(move |url, _| {
             match browser_policy::check_target(&url, new_win_dev.as_ref()) {
+                Ok(()) if is_site_sign_in(&url) => {
+                    open_site_sign_in(&new_win_app, &url);
+                }
                 Ok(()) if matches!(url.scheme(), "http" | "https") => {
                     new_win_view.send(ArtifactViewMessage::NewWindow {
                         url: url.to_string(),
@@ -325,7 +361,8 @@ pub fn artifact_view_navigate(
     let target = Url::parse(embed_url.trim())
         .map_err(|_| CommandError::new("artifact_blocked", "作品视图地址无效"))?;
     let origins = normalize_origins(allowed_origins, &target);
-    if let Err(blocked) = browser_policy::allow_artifact_navigation(&target, &origins, dev.as_ref()) {
+    if let Err(blocked) = browser_policy::allow_artifact_navigation(&target, &origins, dev.as_ref())
+    {
         return Err(CommandError::new("artifact_blocked", blocked.message()));
     }
     *lock(&view.allowed_origins) = origins;
@@ -336,16 +373,24 @@ pub fn artifact_view_navigate(
 
 #[tauri::command]
 pub fn artifact_view_set_origins(
+    app: AppHandle,
     state: tauri::State<'_, Arc<ArtifactViewState>>,
     id: u32,
     allowed_origins: Vec<String>,
 ) -> CmdResult<()> {
     let view = state.get(id)?;
-    *lock(&view.allowed_origins) = allowed_origins
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let webview = webview_of(&app, &view)?;
+    let current = webview.url().map_err(native_error)?;
+    let allowed = normalize_origins(allowed_origins, &current);
+    let dev = browser::dev_url_for(&app);
+    let still_allowed =
+        browser_policy::allow_artifact_navigation(&current, &allowed, dev.as_ref()).is_ok();
+    *lock(&view.allowed_origins) = allowed;
+    if !still_allowed {
+        webview
+            .navigate("about:blank".parse().map_err(native_error)?)
+            .map_err(native_error)?;
+    }
     Ok(())
 }
 
@@ -402,8 +447,30 @@ pub fn artifact_view_destroy(
 
 #[cfg(test)]
 mod tests {
+    use super::is_site_sign_in;
     use crate::browser_policy;
     use tauri::Url;
+
+    #[test]
+    fn connected_site_is_the_only_remote_top_level_origin() {
+        let local = "http://127.0.0.1:45678".to_string();
+        let application = "https://app.example.com".to_string();
+        let allowed = vec![local.clone(), application];
+        let editor = Url::parse("https://app.example.com/a/art_example").unwrap();
+        let content = Url::parse("https://art-example.content.example.net/index.html").unwrap();
+        let unconnected = Url::parse("https://other.example.com/a/art_example").unwrap();
+        assert!(browser_policy::allow_artifact_navigation(&editor, &allowed, None).is_ok());
+        assert!(browser_policy::allow_artifact_navigation(&content, &allowed, None).is_err());
+        assert!(browser_policy::allow_artifact_navigation(&unconnected, &allowed, None).is_err());
+        assert!(browser_policy::allow_artifact_navigation(&editor, &[local], None).is_err());
+        assert!(is_site_sign_in(
+            &Url::parse("https://app.example.com/auth/sign-in").unwrap()
+        ));
+        assert!(is_site_sign_in(
+            &Url::parse("https://app.example.com/link/device").unwrap()
+        ));
+        assert!(!is_site_sign_in(&editor));
+    }
 
     #[test]
     fn allow_only_exact_declared_origins() {

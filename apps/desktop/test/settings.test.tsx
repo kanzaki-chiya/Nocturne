@@ -1048,6 +1048,8 @@ describe("SettingsPage", () => {
     await screen.findByText("默认权限预设");
     const groups = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(groups()).toEqual(["权限", "执行", "普通对话", "通知", "实验"]);
+    view.rerender(<SettingsPage {...props(server.client)} artifactSites={{ active: false }} />);
+    expect(groups()).toEqual(["权限", "执行", "普通对话", "Open Artifact", "通知", "实验"]);
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
     expect(screen.queryByText("默认值对新会话生效")).toBeNull();
     expect(screen.queryByText("视觉模型")).toBeNull();

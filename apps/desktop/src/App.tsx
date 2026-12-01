@@ -2745,6 +2745,9 @@ export function App({ host }: { host: DesktopHost }) {
                     <PaneErrorBoundary key="settings">
                       <SettingsPage
                         section={settingsPage}
+                        artifactSites={
+                          host.artifactViews ? { active: page === settingsPage } : undefined
+                        }
                         client={pageClient}
                         theme={p.theme ?? "system"}
                         fileOpener={p.fileOpener ?? "panel"}
