@@ -786,6 +786,19 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
     expect(memberToolNames).not.toContain("ensemble_add_member");
     expect(memberToolNames).not.toContain("task");
     expect(memberToolNames).not.toContain("finish");
+    for (const name of [
+      "session_list",
+      "session_read",
+      "model_list",
+      "session_start",
+      "session_send",
+      "session_interrupt",
+      "session_answer",
+      "session_respond_permission",
+    ]) {
+      expect(duringCoordTools).toContain(name);
+      expect(memberToolNames).not.toContain(name);
+    }
     // 成员越权调用返回错误
     const memberSecondReq = must(
       recorded.filter((r) => requestRole(r.req) === "member:worker")[1],

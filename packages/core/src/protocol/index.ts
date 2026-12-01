@@ -5,6 +5,7 @@
 export * from "./types.js";
 export * from "./permission-presets.js";
 export * from "./session-dispatch.js";
+export * from "./session-view-format.js";
 export * from "./version.js";
 export * from "./appearance.js";
 export * from "./thinking-phrases.js";

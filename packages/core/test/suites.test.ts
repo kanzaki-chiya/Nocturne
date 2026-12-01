@@ -409,6 +409,19 @@ describe("组曲（Suite）一期 Core（ADR-0097）", { timeout: 30_000 }, () =
     const threadSession = await env.runtime.resumeSession(threadId);
     const threadToolNames = threadSession.describeContext().request.tools.map((t) => t.name);
     expect(threadToolNames).toContain("memory_read");
+    for (const name of [
+      "session_list",
+      "session_read",
+      "model_list",
+      "session_start",
+      "session_send",
+      "session_interrupt",
+      "session_answer",
+      "session_respond_permission",
+    ]) {
+      expect(coordToolNames).toContain(name);
+      expect(threadToolNames).not.toContain(name);
+    }
     for (const forbidden of [
       "memory_write",
       "memory_delete",

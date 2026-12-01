@@ -72,10 +72,18 @@ export async function resolveSubjects(
     if (req.kind === "app") {
       try {
         subjects.push(
-          resolver === undefined ? { ...req, appUnresolved: true } : await resolver(req),
+          resolver === undefined
+            ? { ...req, appUnresolved: true }
+            : { ...req, ...(await resolver(req)) },
         );
       } catch {
-        subjects.push({ ...req, appUnresolved: true });
+        subjects.push({
+          ...req,
+          appUnresolved: true,
+          elevated: req.elevated,
+          ownDispatch: req.ownDispatch,
+          replyClass: req.replyClass,
+        });
       }
     } else if (!PATH_KINDS.has(req.kind) && resolver !== undefined) {
       // 非路径、非 app 主体（如 subagent）：工具可经 resolveSubject 在权限判定前
@@ -83,8 +91,9 @@ export async function resolveSubjects(
       // 改写为精确执行者 external:<agent 名>）。解析失败只紧不松——保留原主体，
       // 通配规则仍可拦截，不放宽为"未解析即放行"。
       try {
-        subjects.push(await resolver(req));
-      } catch {
+        subjects.push({ ...req, ...(await resolver(req)) });
+      } catch (error) {
+        if (req.kind === "session") throw error;
         subjects.push({
           kind: req.kind,
           target: req.target,
@@ -95,6 +104,9 @@ export async function resolveSubjects(
           shellRisk: req.shellRisk,
           shellRiskByDialect: req.shellRiskByDialect,
           readOnly: req.readOnly,
+          elevated: req.elevated,
+          ownDispatch: req.ownDispatch,
+          replyClass: req.replyClass,
         });
       }
     } else if (PATH_KINDS.has(req.kind)) {
@@ -117,6 +129,9 @@ export async function resolveSubjects(
         shellRisk: req.shellRisk,
         shellRiskByDialect: req.shellRiskByDialect,
         readOnly: req.readOnly,
+        elevated: req.elevated,
+        ownDispatch: req.ownDispatch,
+        replyClass: req.replyClass,
       });
     }
   }
@@ -537,13 +552,15 @@ export function createToolExecutor(
         subjects = await resolveSubjects(
           requests,
           scope,
-          resolver === undefined ? undefined : (request) => resolver(request, scope),
+          resolver === undefined ? undefined : (request) => resolver(request, scope, input),
         );
       } catch (e) {
         return finish(
           "error",
           errorResult(
-            "resource_unavailable",
+            typeof e === "object" && e !== null && "code" in e && typeof e.code === "string"
+              ? e.code
+              : "resource_unavailable",
             `无法解析权限主体：${e instanceof Error ? e.message : String(e)}`,
           ),
         );
@@ -711,6 +728,7 @@ export function createToolExecutor(
             }
           : {}),
         ...(scope.schedule !== undefined ? { schedule: scope.schedule } : {}),
+        ...(scope.sessions !== undefined ? { sessions: scope.sessions } : {}),
         ...(scope.notes !== undefined ? { notes: scope.notes } : {}),
         ...(scope.history !== undefined ? { history: scope.history } : {}),
         ...(scope.pages !== undefined ? { pages: scope.pages } : {}),

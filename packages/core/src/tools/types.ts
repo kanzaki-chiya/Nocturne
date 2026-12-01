@@ -15,6 +15,7 @@ import type {
   ToolCompletedUi,
 } from "../protocol/index.js";
 import type { HistoryAccess } from "../protocol/history-recall.js";
+import type { SessionClient, PermissionReply, PermissionPresetName } from "../protocol/index.js";
 /**
  * 工具契约（docs/protocols/tool-api.md）。
  * 内置工具与将来的 MCP / 插件工具走同一接口与同一执行管线（tools.md 第 1 节）。
@@ -131,6 +132,8 @@ export interface ToolTraits {
    * 仅对顶层交互主会话开放（ADR-0088）：子代理与非交互定时任务会话按此特性排除，不按名字判断。
    */
   mainSessionOnly?: boolean | undefined;
+  /** 顶层会话可用，包括非交互定时任务；任何子会话均排除。 */
+  topLevelOnly?: boolean | undefined;
   /**
    * 声明工具会启动一次性子代理会话（如 `task`）：不依赖子代理的工具集按此特性排除，不按名字判断。
    */
@@ -207,6 +210,8 @@ export interface ToolScope {
    * 缺省（未装配 provider）按 POSIX 保守处理。
    */
   shell?: ShellResolution | undefined;
+  /** Runtime-only, read-capability backed access for session tools. */
+  sessions?: SessionToolsAccess | undefined;
 }
 
 /** "先读后写"所需的已读记录（tools.md 第 6 节；read 与用户 @文件 文本引用记录） */
@@ -256,6 +261,59 @@ export interface ProjectPagesAccess {
   resolvePage(ref: string): Promise<ProjectPageTarget | undefined>;
 }
 
+/** Runtime 注入的会话间工具能力；tools 只依赖此契约，不依赖 session 模块。 */
+export interface SessionToolsAccess {
+  list(input: { cwd?: string | undefined; limit?: number | undefined }): Promise<unknown>;
+  read(input: { sessionId: string; turns?: number | undefined }): Promise<unknown>;
+  models(): Promise<unknown>;
+  start(input: {
+    cwd: string;
+    prompt: string;
+    title?: string | undefined;
+    model?: string | undefined;
+    reasoningEffort?: string | undefined;
+    permissionPreset?: string | undefined;
+    dispatchId: string;
+    fromSessionId: string;
+  }): Promise<unknown>;
+  send(input: {
+    sessionId: string;
+    prompt: string;
+    dispatchId: string;
+    fromSessionId: string;
+  }): Promise<unknown>;
+  interrupt(input: { sessionId: string }): Promise<unknown>;
+  answer(input: {
+    sessionId: string;
+    requestId: string;
+    answers: QuestionAnswer[];
+  }): Promise<unknown>;
+  respondPermission(input: {
+    sessionId: string;
+    requestId: string;
+    childSessionId?: string | undefined;
+    reply: PermissionReply;
+  }): Promise<unknown>;
+  resolve(input: {
+    action: string;
+    target: string;
+    permissionPreset?: string | undefined;
+    title?: string | undefined;
+  }): Promise<
+    | {
+        sessionId: string;
+        cwd: string;
+        title: string;
+        permissionPreset: PermissionPresetName;
+        client?: SessionClient | undefined;
+        parentSessionId?: string | undefined;
+        elevated: boolean;
+        ownDispatch: boolean;
+      }
+    | undefined
+  >;
+}
+
 /** 执行时可用的能力（tool-api.md 第 2 节） */
 export interface ToolContext extends ToolScope {
   sessionId: string;
@@ -296,6 +354,8 @@ export interface ToolContext extends ToolScope {
   history?: HistoryAccess | undefined;
   /** 读取当前会话有效历史中的页面列表（ADR-0109） */
   pages?: (() => readonly SessionPage[]) | undefined;
+  /** 顶层会话派发工具能力（ADR-0136）；仅 Runtime 为顶层会话注入。 */
+  sessions?: SessionToolsAccess | undefined;
   /** 访问当前项目的面板页面库（ADR-0114 §5）；仅主会话注入 */
   projectPages?: ProjectPagesAccess | undefined;
   /** 等待用户权限确认期间暂停外层显式超时计时（支持嵌套计数）；返回成对恢复函数 */
@@ -344,7 +404,8 @@ export interface ToolDefinition<Input = unknown, Output = unknown> {
   /** 纯函数：本次调用会碰到什么；不得做 I/O */
   permissionSubjects(input: Input, scope: ToolScope): SubjectRequest[];
   resolveSubject?:
-    ((request: SubjectRequest, scope: ToolScope) => Promise<PermissionSubject>) | undefined;
+    | ((request: SubjectRequest, scope: ToolScope, input?: unknown) => Promise<PermissionSubject>)
+    | undefined;
   finishTurn?: ((sessionId: string, turnId: string) => Promise<void>) | undefined;
   /**
    * 可选的额外输入预检（纯函数，无 I/O）：在 schema 校验与 PreToolUse Hook
@@ -784,6 +845,7 @@ export interface ExecutionEnvironment {
   history?: HistoryAccess | undefined;
   /** 读取当前会话有效历史中的页面列表（ADR-0109） */
   pages?: (() => readonly SessionPage[]) | undefined;
+  sessions?: SessionToolsAccess | undefined;
   /** 访问当前项目的面板页面库（ADR-0114 §5）；仅主会话注入 */
   projectPages?: ProjectPagesAccess | undefined;
   /** 等待用户权限确认期间暂停外层显式超时计时（支持嵌套计数）；返回成对恢复函数 */

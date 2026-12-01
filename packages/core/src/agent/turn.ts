@@ -30,6 +30,8 @@ import type {
   PageCommentsSnapshot,
   PermissionReviewedPayload,
   RuntimeStatus,
+  SessionDispatchSource,
+  SessionReportDelivery,
   SkillSnapshot,
   ToolCallRef,
   TurnEndReason,
@@ -118,6 +120,8 @@ export async function runTurn(
   pageCommentScreenshotIndices?: ReadonlySet<number>,
   quotes?: MessageQuote[],
   openArtifactWake?: OpenArtifactWakeSnapshot,
+  dispatch?: SessionDispatchSource,
+  sessionReport?: SessionReportDelivery,
 ): Promise<TurnEndReason | "failed"> {
   const { session, signal, config } = deps;
   const counters = { message: 0, call: 0 };
@@ -189,6 +193,8 @@ export async function runTurn(
         ...(item.ensemble !== undefined ? { ensemble: item.ensemble } : {}),
         ...(item.ensembleQuietReminder === true ? { ensembleQuietReminder: true as const } : {}),
         ...(item.suiteReport !== undefined ? { suiteReport: item.suiteReport } : {}),
+        ...(item.dispatch !== undefined ? { dispatch: item.dispatch } : {}),
+        ...(item.sessionReport !== undefined ? { sessionReport: item.sessionReport } : {}),
         ...(item.workMode !== undefined ? { workMode: item.workMode } : {}),
         ...(item.pageComments !== undefined ? { pageComments: item.pageComments } : {}),
         ...(item.openArtifactWake !== undefined ? { openArtifactWake: item.openArtifactWake } : {}),
@@ -402,6 +408,8 @@ export async function runTurn(
       {
         messageId: id("message"),
         content,
+        ...(dispatch !== undefined ? { dispatch } : {}),
+        ...(sessionReport !== undefined ? { sessionReport } : {}),
         ...(attachments?.length ? { attachments } : {}),
         ...(files?.length ? { files } : {}),
         ...(subagent !== undefined ? { subagent } : {}),
@@ -430,6 +438,7 @@ export async function runTurn(
       ensemble === undefined &&
       ensembleQuietReminder !== true &&
       suiteReport === undefined &&
+      sessionReport === undefined &&
       workMode?.source !== "runtime";
     if (shouldRunUserPrompt && deps.execEnv.hooks !== undefined) {
       const explicitPrompt = deps.userPrompt === false ? undefined : deps.userPrompt;
