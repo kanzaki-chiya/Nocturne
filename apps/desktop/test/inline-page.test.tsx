@@ -250,7 +250,10 @@ describe("InlinePage 回复内嵌页面", () => {
     expect(collectVisibleTextNodes(pageBox)).toEqual([]);
   });
 
-  it("不带 inline 标记的文件保持文件卡片显示；工具运行中与失败时显示「页面」普通工具行", async () => {
+  it.each([
+    ["invalid_input", "html 不能为空", ["页面"]],
+    ["attachment_unavailable", "附件存储不可用", ["页面", "页面"]],
+  ] as const)("普通附件显示文件卡片，页面工具按错误码 %s 处理结算", (code, message, labels) => {
     const view = createSessionView();
     view.entries = [
       {
@@ -269,7 +272,7 @@ describe("InlinePage 回复内嵌页面", () => {
         ...makeToolEntry({
           status: "error",
           input: { title: "失败页面", html: "<p>bad</p>" },
-          error: { code: "invalid_input", message: "html 不能为空" },
+          error: { code, message },
         }),
         key: "t:call-2",
         callId: "call-2",
@@ -283,7 +286,7 @@ describe("InlinePage 回复内嵌页面", () => {
     const toolLabels = Array.from(container.querySelectorAll(".tool-name")).map(
       (el) => el.textContent,
     );
-    expect(toolLabels).toEqual(["页面", "页面"]);
+    expect(toolLabels).toEqual(labels);
   });
 
   it("校验 postMessage 来源与数据形状，夹紧高度范围，高于 420px 时出现展开/收起按钮且仍无可见文本", async () => {

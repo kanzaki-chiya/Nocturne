@@ -604,7 +604,10 @@ describe("Ensemble 对话内渲染", () => {
     expect(onOpenEnsemble).toHaveBeenCalledTimes(1);
   });
 
-  it("失败或运行中的 ensemble_init 仍渲染为通用工具行", () => {
+  it.each([
+    ["invalid_input", 1],
+    ["tool_failed", 2],
+  ] as const)("ensemble_init 运行中使用通用工具行，按错误码 %s 处理结算", (code, rowCount) => {
     const runningInit: ToolEntry = {
       ...makeToolEntry(3, "ensemble_init", { title: "初始化中" }),
       status: "running",
@@ -617,7 +620,7 @@ describe("Ensemble 对话内渲染", () => {
         status: "error",
         durationMs: 2,
         output: undefined,
-        error: { code: "invalid_input", message: "already active" },
+        error: { code, message: "ensemble init failed" },
         truncated: false,
         spillPath: undefined,
         modelContent: "error",
@@ -640,7 +643,7 @@ describe("Ensemble 对话内渲染", () => {
     );
 
     expect(container.querySelector(".ensemble-row")).toBeNull();
-    expect(container.querySelectorAll("details.tool-details")).toHaveLength(2);
+    expect(container.querySelectorAll("details.tool-details")).toHaveLength(rowCount);
   });
 
   it("合奏成员待确认只出提示行不出确认卡片；task 卡片与 1–N/Esc 不受影响；结束后不再出提示行", async () => {
