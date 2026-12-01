@@ -9,6 +9,7 @@ import { formatQuoteLines, truncateMiddle } from "@nocturne/tui/text-format";
 import {
   SUBAGENT_TASK_FALLBACK,
   compactedNoticeText,
+  isHiddenToolResult,
   permissionReviewLabel,
   todoItemsFromCompletion,
   todoSnapshotLines,
@@ -245,7 +246,9 @@ export function renderEvent(ev: RuntimeEvent, mode: RenderMode): Rendered[] {
       // stdout/stderr 的流式片段可能断在行中间，缩进由写出器按行首补
       return [{ channel: side, text: ev.payload.chunk, stream: true, indent: "  " }];
     case "tool.completed":
-      return toolCompletedLines(ev.payload).map(aux);
+      return isHiddenToolResult(ev.payload.status, ev.payload.error?.code)
+        ? []
+        : toolCompletedLines(ev.payload).map(aux);
     case "permission.requested":
       // 交互模式的确认提示由 permission.ts 接管，这里只兜底说明
       return [aux(`! 权限请求 ${ev.payload.requestId}：${ev.payload.reason}`)];
@@ -262,7 +265,7 @@ export function renderEvent(ev: RuntimeEvent, mode: RenderMode): Rendered[] {
     case "permission.resolved": {
       const p = ev.payload;
       // 审查器结算已由上一行「审查：」说明，不重复输出
-      if (p.source === "reviewer") return [];
+      if (p.source === "reviewer" || p.code === "other_worktree") return [];
       const detail = p.rule !== undefined ? `${p.source}：${p.rule}` : p.source;
       const remembered =
         p.remember === "project" || p.remember === "pattern"

@@ -179,6 +179,60 @@ describe("事件渲染（cli.md 第 5 节）", () => {
     expect(denied[0]?.text).toContain("permission_denied");
   });
 
+  it.each(["interactive", "print"] as const)("%s 模式隐藏指定结算，保留已写启动行", (mode) => {
+    const calls = [
+      ["note_write", "error", "invalid_input"],
+      ["edit", "error", "no_match"],
+      ["write", "denied", "other_worktree"],
+      ["write", "denied", "permission_denied"],
+      ["shell", "error", "timeout"],
+      ["read", "ok", undefined],
+    ] as const;
+    const output = calls.flatMap(([name, status, code], index) => {
+      const callId = `c${String(index)}`;
+      const message = code ?? "success";
+      const beginning =
+        status === "denied"
+          ? durable("permission.resolved", {
+              callId,
+              action: "deny",
+              source: code === "other_worktree" ? "rule" : "user",
+              code: code === "other_worktree" ? code : undefined,
+              rule: message,
+            })
+          : durable("tool.started", {
+              callId,
+              name,
+              input: {},
+              subjects: [],
+              permission: { action: "allow", source: "rule" },
+            });
+      return [
+        ...renderEvent(beginning, mode),
+        ...renderEvent(
+          durable("tool.completed", {
+            callId,
+            name,
+            status,
+            modelContent: message,
+            error: code ? { code, message } : undefined,
+          }),
+          mode,
+        ),
+      ];
+    });
+    expect(output.map((line) => line.text)).toEqual([
+      "● note_write({})",
+      "● edit({})",
+      expect.stringContaining("权限"),
+      expect.stringContaining("permission_denied"),
+      "● shell({})",
+      expect.stringContaining("timeout"),
+      "● read({})",
+      expect.stringContaining("ok"),
+    ]);
+  });
+
   it("tool.completed 携带 output.diff 时渲染 diff", () => {
     const ev = renderEvent(
       durable("tool.completed", {
