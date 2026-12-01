@@ -2,6 +2,8 @@
 
 > 状态：已接受 v0.3 ｜ 前置阅读：[overview.md](overview.md) ｜ 接口契约：[tool-api.md](../protocols/tool-api.md) ｜ 权限：[permissions.md](permissions.md)
 
+顶层会话提供 `session_list`、`session_read`、`model_list`、`session_start`、`session_send`、`session_interrupt`、`session_answer` 和 `session_respond_permission`。派发立即返回，目标结束或等待确认时通过回报送达；详见 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md)。
+
 [ADR-0081](../decisions/ADR-0081-session-worktree-switch.md) 将项目目录与当前执行目录分开：每次调用组装 scope 时读取 `ExecutionEnvironment.currentDirectory()`，用于工具、相对路径、git、Hook 及外部 agent；配置和发现仍取项目目录。切换后 `fileIndex()` 和 `resolveFiles()` 以映射后的当前目录为根，保证文件面板选中项与执行相对路径一致；从未切换的会话保留原来的工作区根行为。
 
 ## 1. 原则

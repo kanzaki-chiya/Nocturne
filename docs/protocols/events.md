@@ -68,6 +68,8 @@ type RuntimeEvent = DurableEvent | EphemeralEvent
 
 ADR-0136 的顶层会话派发字段见下表。权限主体类别增加 `session`，并可携带 `elevated`、`ownDispatch` 和 `replyClass: "deny" | "allow" | "persistent"` 事实供权限层判定。
 
+最终回报的 `status` 表示目标终态，与待发输入是否暂停分开：正常结束为 idle，执行错误为 error，中断及进程退出为 paused。目标日志恢复生成的 `recovered: true`、`error.code: "process_exited"` 结束事件在回报中映射为 `turnOutcome: "aborted"`。恢复补报始终排入暂停待发输入，不自动唤醒；只有回报实际写成 `message.user` 后才结清持久派发。未消费的派发因目标队列暂停而结清后，用户仍可恢复其输入，但不再为同一派发重复回报。
+
 这些扩展保持 `formatVersion = 1`，新读端继续读取旧 agent 日志。旧读端可忽略 `message.user` 的两个新字段并显示普通正文；基线 Runtime 遇到 `session.dispatched` 返回 `session_log_newer`，遇到首行 `client.kind = "session"` 返回 `session_log_corrupt`。若非法来源事件是日志唯一一行，旧 `store.load` 会先将其视为损坏尾部，备份并截断，再因缺少合法首行报错；若后面还有完整事件，则直接报错且不截断。因此降级到旧 Runtime 不保证恢复新派发日志。
 
 `session.config_changed.branch?: { current: string; previous?: string }`（[ADR-0079](../decisions/ADR-0079-branch-switch.md)）记录 Turn 前读取的分支基准；首次只带 current，不生成 note，变化时带 previous 并折叠为一条持久 note。基准和 note 只从有效事件重建，L1/L2 投影规则见 [context.md](../architecture/context.md#31-分支变化说明adr-0079)。不提升 formatVersion，旧日志不变，旧版本忽略此可选字段。

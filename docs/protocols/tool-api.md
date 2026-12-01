@@ -2,6 +2,8 @@
 
 > 状态：已接受 v0.2 ｜ 设计依据：[tools.md](../architecture/tools.md)、[permissions.md](../architecture/permissions.md) ｜ 代码位置：`packages/core/src/tools/`
 
+Runtime 通过 `ToolContext.sessions` 注入会话能力；会话工具仅在顶层会话注册，派发后自动回报，详见 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md)。
+
 本文定义工具的最小接口。所有工具（内置、MCP（见 [mcp.md](../architecture/mcp.md)）与将来的插件）都实现同一接口，经同一执行管线运行。
 
 ADR-0072：自由回答的 `QuestionAnswer.attachments` 经提问通道校验后由执行器保存，工具只接收文件／图片引用；`ToolResult.files` 与 `savedImages` 传递已保存引用到 `tool.completed`，文件说明写入 `modelContent`。工具实现不判权限，字节不进入事件或输出，见 [文件附件设计](../decisions/ADR-0072-file-attachments.md)。
@@ -20,7 +22,7 @@ interface ToolDefinition<Input = unknown, Output = unknown> {
   traits: ToolTraits
   /** 纯函数：本次调用会碰到哪些对象（未解析），供执行器解析后交给权限层判定。不得做 I/O */
   permissionSubjects(input: Input, scope: ToolScope): SubjectRequest[]
-  resolveSubject?(request: SubjectRequest, scope: ToolScope): Promise<PermissionSubject>
+  resolveSubject?(request: SubjectRequest, scope: ToolScope, input?: unknown): Promise<PermissionSubject>
   finishTurn?(sessionId: string, turnId: string): Promise<void>
   /**
    * 可选的输入语义预检（纯函数，无 I/O）：在 schema 校验与 PreToolUse Hook
@@ -83,6 +85,8 @@ interface ToolTraits {
 - **声明而不是猜测**：权限所需信息来自 `permissionSubjects`，执行特性来自 `traits`。运行时从不根据工具名推断任何东西。
 - **没有 `riskLevel` / `needsApproval` 字段**：是否需要确认由权限规则对"主体"求值决定，工具不预先声明结论。这避免同一信息在工具声明、权限配置里各存一份（ZCode 的 `ToolMetadata` 与 `ToolPermissionSpec` 就重复了风险、副作用和审批字段）。
 - **`permissionSubjects` 必须是纯函数**：它只做词法层面的规范化（按 `cwd` 把相对路径变成绝对路径）。解析符号链接等需要 I/O 的工作由执行器通过 `platform` 完成，结果再交给权限层（[permissions.md](../architecture/permissions.md) 第 4 节）。
+
+`resolveSubject` 的第三个参数是 schema 校验及 Hook 改写后实际执行的输入，用于在权限判定前显示有效配置；旧的二参数实现继续兼容。`session_start` 以与创建相同的预设推导显示工作区、目标标题、最终权限预设及完整 prompt；`session_respond_permission` 依据 `decision` 提取回复类别，允许回复中的 stop/feedback 不会将其降级为拒绝类，project/always/pattern 均为持久授权类。策略仍由权限层判定。
 
 ```ts
 /** 工具声明的未解析主体（subagent 为 Phase 6 新增，见 subagent.md；

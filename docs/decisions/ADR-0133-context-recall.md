@@ -116,7 +116,7 @@ billion-context（ranxianglei/billion-context，MIT 加署名条款）的做法�
 - **增量摘要块**：L2 改为只压新增的部分，旧块原样保留、按层合并。这需要修改 `context.compacted`，以及 ADR-0037、0065、0066，另开 ADR。
 - **由模型决定压缩**：按增长量提醒模型、提供 `compress` 工具。另开 ADR，并且要先做实验。
 - **给每条消息加编号标签**：会改动消息内容，还要额外占 token。用 seq 引用就够了。
-- **跨会话回读**：跨会话的搜索仍然只走 [ADR-0077](ADR-0077-cross-session-search.md) 的界面入口，不提供给模型。
+- **跨会话回读**：顶层会话可通过 `session_read` 读取其他顶层会话，见 [ADR-0136](ADR-0136-session-dispatch-tools.md)；`history_read` 与 `history_search` 仍只读当前会话。跨会话搜索仍只走 [ADR-0077](ADR-0077-cross-session-search.md) 的界面入口。
 - **回读图片**：第一期只回读文本，图片以文本标记表示。
 
 ## 影响的文档

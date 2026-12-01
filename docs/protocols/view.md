@@ -95,6 +95,8 @@ interface SessionView {
 
 ADR-0136 的 `session.dispatched` 加入 `dispatches`，匹配 `dispatchId` 与 `targetSessionId` 的 `message.user.sessionReport.kind = "final"` 才移除派发；权限或问题通知不结清。创建视图时该列表为空，持久事件重放可重建，回退按有效事件重算，分叉不继承来源会话的在途派发。用户条目保留可选 `dispatch` 与 `sessionReport` 快照，结构见 [events.md](events.md) §3.1。待发输入的 `mode` 新增 `session`，用于自动回报。
 
+Runtime 另外保留尚未落盘回报的去重状态，不能把 `dispatches` 仍在列表中解释为尚未排入回报。回退移除最终回报而保留派发时，Runtime 清除旧待发回报及去重键，按有效日志重新协调补报和引用。恢复补报的目标状态由 `sessionReport.status` 表达，`input.pending.paused` 只表达送达是否暂停，二者不互相替代。
+
 时间线条目按**首个支撑持久事件的 seq** 排序，一个实体只占一格：
 
 ```ts

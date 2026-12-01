@@ -2,6 +2,8 @@
 
 > 状态：已接受 v0.3 ｜ 前置阅读：[overview.md](overview.md) ｜ 相关契约：[events.md](../protocols/events.md) ｜ 决策：[ADR-0003](../decisions/ADR-0003-session-event-log.md)、[ADR-0009](../decisions/ADR-0009-session-lock.md)
 
+顶层会话间派发、目标保持打开、完成回报与重启补报遵循 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md)；派发记录与回报均进入事件日志，恢复时未送达回报以暂停待发输入补入。
+
 ## 1. Session 与 Agent 分离
 
 - **Session** 是持久的数据实体：一条事件日志加上从中派生的状态。它不会"思考"。

@@ -78,7 +78,7 @@ Nocturne 目前只是 MCP 客户端（[ADR-0011](ADR-0011-mcp-client.md)）。�
 - 可运行范围的 agent 能往用户手动开的会话发消息，消息按**该会话自己的权限预设**执行：用户把某个会话设成 `bypass`，agent 发的消息也在 `bypass` 下跑。权限上限只约束 agent 新建的会话。这是选择「全部会话可写」的代价，在配对弹窗里用一句话写明。
 - 没有开桌面端时外部 agent 用不了 Nocturne；纯 TUI 用户的独立模式以后另议。
 - 后台多了一个本机接入面；它只在桌面端启动的后台上打开，能力受白名单与配对约束。
-- 不做 HTTP + OAuth 的远程 MCP（给 ChatGPT 等托管 agent），不把桌面浏览器、定时任务等 Nocturne 自身能力包装成 MCP 工具。
+- 不做 HTTP + OAuth 的远程 MCP（给 ChatGPT 等托管 agent），不把桌面浏览器、定时任务等 Nocturne 自身能力包装成**对外** MCP 工具；顶层会话内置会话工具见 [ADR-0136](ADR-0136-session-dispatch-tools.md)。
 
 ## 备选方案
 
