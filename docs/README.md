@@ -146,6 +146,8 @@ Hook 上下文注入（`SessionStart` / `UserPromptSubmit` / `SubagentStart`、`
 
 上下文压缩后的原文回读、历史搜索和摘要规则见 [ADR-0133](decisions/ADR-0133-context-recall.md)。
 
+Code Mode 实验开关（`experimental.codeMode`、`execute` 工具与 QuickJS worker、嵌套调用的 `parentCallId`、`session.code_mode` 事件）见 [ADR-0137](decisions/ADR-0137-code-mode.md)。
+
 ## Roadmap
 子代理档位（按任务选择执行者）见 [ADR-0058](decisions/ADR-0058-subagent-profiles.md)，插件定义子代理见 [ADR-0105](decisions/ADR-0105-plugin-subagents.md)，项目级子代理定义（`.nocturne/agents`、`.claude/agents`）见 [ADR-0108](decisions/ADR-0108-project-subagents.md)，主文档是 [subagent.md](architecture/subagent.md)。
 

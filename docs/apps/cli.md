@@ -173,6 +173,7 @@ nctrn acp                    # ACP Agent 服务端（stdio，供 Paseo 等外部
 | `tool.input.delta` | 不渲染（Phase 4 的 TUI 才需要增量展示） |
 | `tool.progress` | `stdout`/`stderr` 的片段按顺序拼接，只在原始换行处结束行；`info` 每次调用是一行独立摘要，渲染层补换行。两类输出均缩进两格（约定见 [tool-api.md](../protocols/tool-api.md) 第 2 节） |
 | `tool.completed` | `└ <status>` + 耗时；`error`/`denied`/`cancelled`/`interrupted` 附 `error.code` 与原因；`edit`/`write` 的 `output.diff` 完整显示旧/新行号、`+`/`-` 标记及「新增 N 行，删除 M 行」，无色终端仍保留标记，旧头部不臆造行号；结构化输出超限时显示省略提示；`truncated` 为真时附一行"输出已截断，完整内容在 \<path\>"（落盘路径见 [tools.md](../architecture/tools.md) 第 4 节） |
+| `tool.started` / `tool.completed`（带 `parentCallId`） | Code Mode 嵌套调用（[ADR-0137](../decisions/ADR-0137-code-mode.md)）按上两行的普通格式渲染，整行前加两格缩进，表示属于上方的 `execute` |
 
 | `permission.reviewed` | `审查：放行/拦截/交给你确认 — 理由`（`unsure` 显示为「交给你确认」，`拦截` 只出现在旧记录里），附缓存标记与审查来源用量；非交互写 stderr，交互显示在工具之前 |
 | `permission.requested` | 第 6 节的确认提示 |

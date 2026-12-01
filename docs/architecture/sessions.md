@@ -109,6 +109,7 @@ Turn 前分支基准与说明从 `session.config_changed.branch` 的有效历史
 
 1. 对每个出现在 `message.assistant.toolCalls` 中但没有 `tool.completed` 的 `callId`，追加 `tool.completed`，`status = "interrupted"`。若该调用已有 `tool.started`，结果文本注明"该工具可能已部分执行，请先检查当前状态再继续"，因为文件写入或命令的副作用可能已经发生；若没有 `tool.started`，注明"工具未执行"。
 2. 对每个有 `turn.started` 而无 `turn.completed` 的 Turn，追加 `turn.completed`，`reason = "error"`，`error.code = "process_exited"`，`recovered: true`。
+   Code Mode 嵌套调用（[ADR-0137](../decisions/ADR-0137-code-mode.md)）不在 `toolCalls` 里，在 `tool.started` 时登记为未结算；补齐时带原 `parentCallId`，且先于所属 `execute` 结算。Turn 正常收尾时的补结算同样按此顺序。
 3. 正常运行时不应出现"已结束的 Turn 中存在未结算调用"。若恢复时发现，同样按第 1 条修复，并记录诊断日志，因为它意味着 Agent Loop 存在缺陷。
 
 修复本身也是事件，日志仍然是完整、可审计的历史。打开会话时实际执行的修复汇总为 `session.recovery`（只读字段）：

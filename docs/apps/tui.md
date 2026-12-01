@@ -8,6 +8,8 @@
 
 ## 1. 启动入口
 
+Code Mode 嵌套调用（`ToolEntry.parentCallId`，[ADR-0137](../decisions/ADR-0137-code-mode.md)）按普通工具行排版，整体缩进两格（按行宽减 2 排版，复制时去掉缩进），位置由共享视图排在所属 `execute` 之后；TUI 不提供 Code Mode 开关。
+
 子代理准入失败的工具行收起仅显示「未启动」，全屏展开可看原始原因，inline 不额外输出技术性错误。子代理标识优先显示启动参数中的 preset，其次非 default 命名档位，无标识时省略；规则见 [subagent.md §20](../architecture/subagent.md#20-后台子代理)。
 
 ADR-0061：模型编辑的协议选项为「跟随 / Chat Completions / Messages / Responses / Gemini」，在「协议」之后增加可选文本字段「接口地址」（与桌面端、CLI 同序，其后是「编辑工具」），空值自动选择，占位显示当前下层地址。来源仍用用户编辑 / models.dev / 默认标注；实际解析规则见 [provider-setup.md](../architecture/provider-setup.md) 第 2 节。
