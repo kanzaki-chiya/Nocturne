@@ -348,4 +348,4 @@ Ensemble 常驻成员（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8）：�
 - Tool Executor 负责解析资源并调用 `PermissionGate`，见 [tools.md](tools.md) 第 3 节。
 - Hooks 在权限求值前后给出建议：`PreToolUse` 的建议在第 5 步前合并，`PermissionRequest` 在 `ask` 分支内优先回答；`allow` 不能越过 `deny`，且仅可信来源能放宽 `ask`（5.5、[hooks.md](hooks.md)）。
 - 规则的配置格式与加载由 `config` 负责；本模块只接收已合并、已标注来源与信任状态的规则列表。
-- **子会话（Phase 6、Ensemble 与 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)）**：子会话的有效策略用与父会话相同的输入重建，有效权限不宽于父会话；交互式父会话下一次性内置 `task` 经 `SubagentPermissionsDeps` 接入父会话活动转发池并共享会话树 Grant，非交互宿主与外部 ACP 保持 `non_interactive` 拒绝；Ensemble 常驻成员使用交互式 gate，详见 [subagent.md](subagent.md) 第 7 节与 [ADR-0089](../decisions/ADR-0089-ensemble.md) §8。
+- **子会话（Phase 6、Ensemble 与 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)）**：子会话的有效策略在每次判定时用与父会话相同的输入重建，有效权限不宽于父会话；交互式父会话下一次性内置 `task` 经 `SubagentPermissionsDeps` 接入父会话活动转发池并共享会话树 Grant，非交互宿主与外部 ACP 保持 `non_interactive` 拒绝；Ensemble 常驻成员使用交互式 gate，详见 [subagent.md](subagent.md) 第 7 节与 [ADR-0089](../decisions/ADR-0089-ensemble.md) §8。

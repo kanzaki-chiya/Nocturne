@@ -942,13 +942,10 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
           }),
         );
 
-        // 子会话权限：同一批策略输入（makePolicy 闭包），interactive 随父会话状态动态求值；
+        // 子会话权限：与父会话相同的策略输入（makePolicy 闭包），interactive 随父会话状态动态求值；
+        // 策略在每次判定时用父会话的当前输入重建（与主会话 gate 同手法）——运行期间写入的
+        // 软件规则、切换的权限预设、重新加载的配置在下一次求值即生效；
         // 交互父会话下 ask 经 deps.permissions 转发到父会话等待用户回应，非交互仍就地拒绝
-        const childPolicy = deps.makePolicy(
-          child.id,
-          worktree?.workspaceRoot,
-          worktree ? { root: worktree.worktree, cwd: worktree.cwd } : undefined,
-        );
         const childRunner = deps.makeHookRunner(child, meta);
         const timeoutMs = request.timeoutMs ?? profile?.timeoutMs ?? deps.limits.timeoutMs;
         // launcher 自己的可暂停超时计时器单独持有：等待用户确认期间暂停，
@@ -972,7 +969,13 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
         const gate = createPolicyGate(
           {
             evaluate: (subjects, evaluationOptions) =>
-              childPolicy.evaluate(subjects, evaluationOptions),
+              deps
+                .makePolicy(
+                  childSessionRef.id,
+                  worktree?.workspaceRoot,
+                  worktree ? { root: worktree.worktree, cwd: worktree.cwd } : undefined,
+                )
+                .evaluate(subjects, evaluationOptions),
           },
           {
             interactive: () => deps.permissions?.interactive() === true,

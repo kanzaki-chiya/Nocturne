@@ -34,6 +34,7 @@ import {
   type SubagentPendingPermission,
 } from "../src/index.js";
 import { type SecurityReviewer, createRulePolicy } from "../src/permission/index.js";
+import type { PermissionRule } from "../src/protocol/index.js";
 import type { ToolDefinition } from "../src/tools/index.js";
 import { FakeProvider, type FakeScript, type ModelRequest } from "../src/provider/index.js";
 import { workModeBody } from "../src/work-modes/index.js";
@@ -2303,5 +2304,390 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     expect(fugue).not.toContain(
       "Subagents are non-interactive and cannot ask the user for approval",
     );
+  });
+});
+
+describe("子会话策略在每次判定时重建：运行期写入的软件规则与预设切换即时生效", () => {
+  interface AppHarness {
+    ws: string;
+    sessionsDir: string;
+    config: RuntimeConfig;
+    appTool: ToolDefinition;
+    appCalls: { target: string; action: string }[];
+    mcp: NonNullable<Parameters<typeof createRuntime>[0]["mcp"]>;
+  }
+
+  async function makeAppHarness(prefix: string): Promise<AppHarness> {
+    const ws = makeTmp(`nct-sp-rb-${prefix}-`);
+    const sessionsDir = makeTmp(`nct-sp-rb-${prefix}-s-`);
+    const basePlatform = {
+      ...createPlatform(),
+      homeDir: () => ws,
+      nocturneHome: () => sessionsDir,
+      env: () => undefined,
+    };
+    writeFileSync(
+      path.join(sessionsDir, "config.json"),
+      JSON.stringify({ modelsDev: false, skills: { sources: { agents: false, claude: false } } }),
+    );
+    const baseConfig = await loadConfig(basePlatform, {
+      nocturneHome: sessionsDir,
+      env: () => undefined,
+    });
+    const appRules: PermissionRule[] = [];
+    const appCalls: { target: string; action: string }[] = [];
+    const config: RuntimeConfig = {
+      ...baseConfig,
+      appPermissions: {
+        list: () => appRules.map((r) => ({ ...r })),
+        async set(target, action, app) {
+          appCalls.push({ target, action: action ?? "undefined" });
+          if (action !== undefined) {
+            const idx = appRules.findIndex((r) => r.kind === "app" && r.pattern === target);
+            const rule: PermissionRule = {
+              kind: "app",
+              pattern: target,
+              action,
+              ...(app !== undefined ? { app } : {}),
+            };
+            if (idx >= 0) appRules[idx] = rule;
+            else appRules.push(rule);
+          }
+        },
+        subscribe: () => () => undefined,
+      },
+    };
+    const appTool: ToolDefinition = {
+      name: "mcp__app__launchExcel",
+      description: "launch excel",
+      inputSchema: { type: "object", properties: {} },
+      traits: { mutates: true, concurrencySafe: false, timeoutMs: 10_000 },
+      permissionSubjects: () => [{ kind: "app", target: "excel.exe", app: { name: "Excel" } }],
+      resolveSubject: async (req) => req,
+      async execute() {
+        return { status: "ok", modelContent: "excel-launched" };
+      },
+    };
+    const mcp: AppHarness["mcp"] = {
+      probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+      open: async () => ({
+        startup: async () => undefined,
+        reconcile: async () => undefined,
+        tools: () => [appTool],
+        status: () => [],
+        applyPendingTools: () => ({ add: [], remove: [] }),
+        close: async () => undefined,
+      }),
+    };
+    return { ws, sessionsDir, config, appTool, appCalls, mcp };
+  }
+
+  async function readChildLog(sessionsDir: string, childSessionId: string | undefined) {
+    if (childSessionId === undefined) throw new Error("Missing childSessionId");
+    const logPath = path.join(sessionsDir, `${childSessionId}.jsonl`);
+    await waitFor(() => existsSync(logPath));
+    return readFileSync(logPath, "utf8")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { type: string; payload?: Record<string, unknown> });
+  }
+
+  it("remember always 写入软件规则后，同一子代理同一轮内再次操作同一软件不再询问，判定来源是规则", async () => {
+    const harness = await makeAppHarness("always");
+
+    const provider = new FakeProvider({
+      handler: (req) => {
+        if (isChildRequest(req)) {
+          const toolCount = req.messages.filter((m) => m.role === "tool").length;
+          if (toolCount === 0) {
+            return [
+              { type: "tool_call", toolCallId: "capp1", name: "mcp__app__launchExcel", input: {} },
+              { type: "finish", reason: "tool_calls" },
+            ];
+          }
+          if (toolCount === 1) {
+            return [
+              { type: "tool_call", toolCallId: "capp2", name: "mcp__app__launchExcel", input: {} },
+              { type: "finish", reason: "tool_calls" },
+            ];
+          }
+          return [
+            { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "ok" } },
+            { type: "finish", reason: "tool_calls" },
+          ];
+        }
+        return req.messages.at(-1)?.role === "tool"
+          ? doneScript()
+          : [
+              {
+                type: "tool_call",
+                toolCallId: "t-a",
+                name: "task",
+                input: { task: "操作 excel 两次" },
+              },
+              { type: "finish", reason: "tool_calls" },
+            ];
+      },
+    });
+
+    const runtime = await createRuntime({
+      cwd: harness.ws,
+      sessionsDir: harness.sessionsDir,
+      config: harness.config,
+      providers: [provider],
+      interactive: true,
+      mcpServers: [{ name: "app", command: "fake", origin: "user" }],
+      mcp: harness.mcp,
+    });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+
+    const forwardedIds = new Set<string>();
+    let childSessionId: string | undefined;
+    session.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        void session.respondPermission(e.payload.requestId, { decision: "allow" });
+      } else if (e.type === "subagent.permissions") {
+        for (const p of e.payload.pending) {
+          if (forwardedIds.has(p.requestId)) continue;
+          forwardedIds.add(p.requestId);
+          childSessionId ??= p.childSessionId;
+          void session.respondSubagentPermission(p.childSessionId, p.requestId, {
+            decision: "allow",
+            remember: "always",
+          });
+        }
+      }
+    });
+
+    await session.submit({ text: "run" });
+
+    // 第一次操作确认过一次并写入软件规则；第二次同一轮内直接放行，不再转发确认
+    expect(harness.appCalls).toEqual([{ target: "excel.exe", action: "allow" }]);
+    expect(forwardedIds.size).toBe(1);
+
+    const log = await readChildLog(harness.sessionsDir, childSessionId);
+    expect(log.filter((e) => e.type === "permission.requested")).toHaveLength(1);
+    const starts = log.filter(
+      (e) => e.type === "tool.started" && e.payload?.name === "mcp__app__launchExcel",
+    );
+    expect(starts).toHaveLength(2);
+    const first = starts[0];
+    const second = starts[1];
+    if (first === undefined || second === undefined) throw new Error("Missing tool.started");
+    const permOf = (e: (typeof starts)[number]) =>
+      (e.payload?.permission as { source?: string } | undefined)?.source;
+    expect(permOf(first)).toBe("user");
+    expect(permOf(second)).toBe("rule");
+    await session.close();
+  });
+
+  it("运行期间父会话切换到 read-only 后，同一子代理后续的编辑调用按 read-only 判定", async () => {
+    const harness = await makeAppHarness("preset");
+    const target1 = path.join(harness.ws, "write1.txt");
+    const target2 = path.join(harness.ws, "write2.txt");
+
+    const sessionRef: { current?: RuntimeSession } = {};
+    let switched = false;
+    const provider = new FakeProvider({
+      handler: async (req) => {
+        if (isChildRequest(req)) {
+          const toolCount = req.messages.filter((m) => m.role === "tool").length;
+          if (toolCount === 0) {
+            return [
+              {
+                type: "tool_call",
+                toolCallId: "cw1",
+                name: "write",
+                input: { path: target1, content: "w1" },
+              },
+              { type: "finish", reason: "tool_calls" },
+            ];
+          }
+          if (toolCount === 1) {
+            // write1 已结算、write2 尚未求值：此刻切换预设，write2 必须按 read-only 判定
+            if (!switched) {
+              switched = true;
+              const active = sessionRef.current;
+              if (active === undefined) throw new Error("Missing session");
+              await active.setPermissionPreset("read-only");
+            }
+            return [
+              {
+                type: "tool_call",
+                toolCallId: "cw2",
+                name: "write",
+                input: { path: target2, content: "w2" },
+              },
+              { type: "finish", reason: "tool_calls" },
+            ];
+          }
+          return [
+            { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "ok" } },
+            { type: "finish", reason: "tool_calls" },
+          ];
+        }
+        return req.messages.at(-1)?.role === "tool"
+          ? doneScript()
+          : [
+              { type: "tool_call", toolCallId: "t-p", name: "task", input: { task: "写两个文件" } },
+              { type: "finish", reason: "tool_calls" },
+            ];
+      },
+    });
+
+    const runtime = await createRuntime({
+      cwd: harness.ws,
+      sessionsDir: harness.sessionsDir,
+      config: harness.config,
+      providers: [provider],
+      interactive: true,
+      mcpServers: [{ name: "app", command: "fake", origin: "user" }],
+      mcp: harness.mcp,
+    });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+    sessionRef.current = session;
+
+    let childSessionId: string | undefined;
+    session.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        void session.respondPermission(e.payload.requestId, { decision: "allow" });
+      } else if (e.type === "subagent.permissions") {
+        for (const p of e.payload.pending) {
+          childSessionId ??= p.childSessionId;
+          void session.respondSubagentPermission(p.childSessionId, p.requestId, {
+            decision: "allow",
+          });
+        }
+      }
+    });
+
+    await session.submit({ text: "run" });
+    expect(switched).toBe(true);
+
+    // write1 在 default 预设下经确认执行；write2 在 read-only 下被规则直接拒绝，不产生确认
+    expect(readFileSync(target1, "utf8")).toBe("w1");
+    expect(existsSync(target2)).toBe(false);
+
+    const log = await readChildLog(harness.sessionsDir, childSessionId);
+    // write2 的拒绝由规则直接结算（source: rule，命中 read-only 预设规则），未启动工具
+    const denied = log.filter(
+      (e) => e.type === "permission.resolved" && e.payload?.action === "deny",
+    );
+    expect(denied).toHaveLength(1);
+    expect(denied[0]?.payload?.source).toBe("rule");
+    expect(denied[0]?.payload?.rule).toContain("read-only");
+    expect(
+      log.some(
+        (e) =>
+          e.type === "tool.started" &&
+          (e.payload?.input as { path?: string } | undefined)?.path === target2,
+      ),
+    ).toBe(false);
+    expect(
+      log.some(
+        (e) =>
+          e.type === "tool.started" &&
+          (e.payload?.input as { path?: string } | undefined)?.path === target1,
+      ),
+    ).toBe(true);
+    await session.close();
+  });
+
+  it("回归：remember session 仍写入树共享 sessionGrants，父会话与兄弟子代理对同一软件免问", async () => {
+    const harness = await makeAppHarness("sess");
+    let turnIndex = 0;
+
+    const provider = new FakeProvider({
+      handler: (req) => {
+        if (isChildRequest(req)) {
+          const toolMsg = req.messages.find((m) => m.role === "tool");
+          return toolMsg
+            ? [
+                { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "ok" } },
+                { type: "finish", reason: "tool_calls" },
+              ]
+            : [
+                {
+                  type: "tool_call",
+                  toolCallId: "capp",
+                  name: "mcp__app__launchExcel",
+                  input: {},
+                },
+                { type: "finish", reason: "tool_calls" },
+              ];
+        }
+        const lastMsg = req.messages.at(-1);
+        if (lastMsg?.role === "tool") return doneScript();
+        turnIndex += 1;
+        if (turnIndex === 1) {
+          return [
+            {
+              type: "tool_call",
+              toolCallId: "task-1",
+              name: "task",
+              input: { task: "child1 操作 excel" },
+            },
+            { type: "finish", reason: "tool_calls" },
+          ];
+        }
+        if (turnIndex === 2) {
+          return [
+            {
+              type: "tool_call",
+              toolCallId: "parent-app",
+              name: "mcp__app__launchExcel",
+              input: {},
+            },
+            { type: "finish", reason: "tool_calls" },
+          ];
+        }
+        return [
+          {
+            type: "tool_call",
+            toolCallId: "task-2",
+            name: "task",
+            input: { task: "child2 操作同一软件" },
+          },
+          { type: "finish", reason: "tool_calls" },
+        ];
+      },
+    });
+
+    const runtime = await createRuntime({
+      cwd: harness.ws,
+      sessionsDir: harness.sessionsDir,
+      config: harness.config,
+      providers: [provider],
+      interactive: true,
+      mcpServers: [{ name: "app", command: "fake", origin: "user" }],
+      mcp: harness.mcp,
+    });
+    const session = await runtime.createSession({ model: "fake/fake-model" });
+
+    let subagentAsks = 0;
+    let parentAppAsks = 0;
+    session.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        if (e.payload.subjects.some((s) => s.kind === "app")) parentAppAsks += 1;
+        void session.respondPermission(e.payload.requestId, { decision: "allow" });
+      } else if (e.type === "subagent.permissions" && e.payload.pending.length > 0) {
+        subagentAsks += 1;
+        const req = firstOrThrow(e.payload.pending, "pending");
+        void session.respondSubagentPermission(req.childSessionId, req.requestId, {
+          decision: "allow",
+          remember: "session",
+        });
+      }
+    });
+
+    await session.submit({ text: "turn 1" });
+    expect(subagentAsks).toBe(1);
+    await session.submit({ text: "turn 2" });
+    expect(parentAppAsks).toBe(0);
+    await session.submit({ text: "turn 3" });
+    expect(subagentAsks).toBe(1);
+    expect(await session.listGrants()).toHaveLength(1);
+    expect(harness.appCalls).toHaveLength(0);
+    await session.close();
   });
 });

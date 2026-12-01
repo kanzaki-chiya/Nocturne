@@ -191,7 +191,7 @@ launch(request, ctx)
 
 ### 7.2 子会话的有效策略
 
-子会话的 `PermissionPolicy` 由 `makePolicy(childSessionId)` 用**与父会话相同的输入**重建：
+子会话的 `PermissionPolicy` 由 `makePolicy(childSessionId)` 用**与父会话相同的输入**重建，并且在**每次判定时**用父会话的当前输入重新构建（与主会话 gate 同一手法），而不是在派生时构建一次——运行期间写入的软件规则、切换的权限预设、重新加载的配置，对同一子代理的下一次求值即生效：
 
 - 同一 `workspaceRoot`、同一预设名、同一批已合并的可信规则与不可信收紧规则（含受保护路径、高风险命令）；工作树隔离额外携带隔离根目录与 cwd 限制；
 - 同一 `project` Grant 集合（工作区级，本就按目录归属）；
@@ -210,7 +210,7 @@ launch(request, ctx)
 | 规则 deny（含不可信项目收紧、受保护路径） | 照常 deny——没有任何子会话机制能越过 |
 | 规则 ask | 先按父策略经 `PermissionRequest` Hook 与 `smart` 审查（`allow`/`block` 直接结算）；交互父会话下剩余 `ask` 转发给父会话，触发子会话日志写入 `permission.requested`，父会话推送临时事件 `subagent.permissions` 并挂入 `SessionView.pendingSubagentPermissions`（不设等待超时，且暂停任务/档位/运行级显式超时计时器），等待用户经父 `respondSubagentPermission` 回应后在子会话日志落盘 `permission.resolved`（父日志绝不写外来 `callId`）。非交互宿主与外部 ACP 仍直接 `non_interactive` deny，拒绝消息由 `nonInteractiveDenyHint` 注入提示文案 |
 | 会话 Grant | 共享同一会话树的 `sessionGrants`：父或任一子代理确认 `allow_session` 后，同树父会话及兄弟/后续子代理精确匹配直接 `allow(source:"grant")` |
-| 项目 / 软件持久化 Grant | 同一 `workspaceRoot` 照常生效；交互转发回应 `remember: "project" \| "always"` 时按父会话同口径写入项目 Grant 或 `saveAppPermissions`（远程连接拦截 `project`/`always`） |
+| 项目 / 软件持久化 Grant | 同一 `workspaceRoot` 照常生效；交互转发回应 `remember: "project" \| "always"` 时按父会话同口径写入项目 Grant 或 `saveAppPermissions`（远程连接拦截 `project`/`always`）；写入后同一子代理的下一次调用即生效（策略在每次判定时重建，见 7.2） |
 | `--yes` / `autoApproveAsk` | 继承：规则判定的 ask 提升为 allow；**仍不覆盖 deny，也不提升 Hook 强制的 ask** |
 | `PreToolUse` Hook | 照常触发（deny/ask/updatedInput 语义不变）；强制的 ask 经 `PermissionRequest` Hook 后在交互父会话下转发确认（非交互则 `non_interactive` deny） |
 | `PermissionRequest` Hook | 照常触发：可信 Hook 的 `allow`/`deny` 直接结算，无回答时交由 `smart` 审查或转发确认 |
