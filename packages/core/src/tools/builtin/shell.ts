@@ -123,7 +123,6 @@ class OutputBuffer {
 
 export function createShellTool(
   background?: BackgroundShells,
-  prepare?: () => Promise<void>,
 ): ToolDefinition<ShellInput, ShellOutput | { taskId: string; logPath: string; background: true }> {
   return {
     name: "shell",
@@ -230,7 +229,6 @@ export function createShellTool(
         cwd = real;
       }
 
-      await prepare?.();
       const env = {
         PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1",
         [OPEN_ARTIFACT_SESSION_ENV]: ctx.sessionId,

@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { createRuntime, FakeProvider, type OpenArtifactHostEvent } from "@nocturne/core";
+import type { DurableEvent } from "@nocturne/core/protocol";
 import { startFakeDaemon } from "@open-artifact/harness-kit/testing";
 import { expect, it, vi } from "vitest";
 import { createOpenArtifactConnector, resolveBundledOpenArtifactRuntime } from "../src/index.js";
@@ -101,6 +102,148 @@ it("模型工具保留创建动作，拒绝站点发布参数", async () => {
   connector.close();
 });
 
+it.each(["idle", "pending", "rejected"])(
+  "Open Artifact 连接为 %s 时，前台、后台和子代理 shell 独立执行并继承各自的会话标识",
+  async (state) => {
+    const root = await mkdtemp(join(tmpdir(), "nct-oa-independent-shell-"));
+    vi.stubEnv("NOCTURNE_HOME", join(root, "nocturne"));
+    const unavailable = new Error("Test harness unavailable");
+    const startup = Promise.withResolvers<never>();
+    const harnessFactory = vi.fn(async () => {
+      if (state === "rejected") throw unavailable;
+      return startup.promise;
+    });
+    const connector = createOpenArtifactConnector({ home: join(root, "oa"), harnessFactory });
+    const command = `${process.platform === "win32" ? "& " : ""}"${process.execPath}" -e "console.log('shell-session='+process.env.NOCTURNE_SESSION_ID)"`;
+    const done = { type: "finish", reason: "tool_calls" } as const;
+    let parentStarted = false;
+    let childStarted = false;
+    const provider = new FakeProvider({
+      handler: (request) => {
+        if (request.tools.some((tool) => tool.name === "finish")) {
+          if (childStarted) {
+            return [
+              {
+                type: "tool_call",
+                toolCallId: "finish",
+                name: "finish",
+                input: { result: "done" },
+              },
+              done,
+            ];
+          }
+          childStarted = true;
+          return [
+            { type: "tool_call", toolCallId: "child-shell", name: "shell", input: { command } },
+            done,
+          ];
+        }
+        if (parentStarted)
+          return [
+            { type: "text_delta", text: "done" },
+            { type: "finish", reason: "stop" },
+          ];
+        parentStarted = true;
+        return [
+          { type: "tool_call", toolCallId: "foreground", name: "shell", input: { command } },
+          {
+            type: "tool_call",
+            toolCallId: "background",
+            name: "shell",
+            input: { command, background: true },
+          },
+          {
+            type: "tool_call",
+            toolCallId: "task",
+            name: "task",
+            input: { task: "Run the test command" },
+          },
+          done,
+        ];
+      },
+    });
+    const runtime = await createRuntime({
+      cwd: root,
+      sessionsDir: join(root, "sessions"),
+      providers: [provider],
+      openArtifact: connector,
+      shell: { background: true },
+      interactive: false,
+      permissions: { autoApproveAsk: true },
+    });
+    let connection: Promise<unknown> | undefined;
+    try {
+      const session = await runtime.createSession({
+        model: "fake/fake-1",
+        permissionPreset: "auto-edit",
+      });
+      expect(harnessFactory).not.toHaveBeenCalled();
+      if (state !== "idle") {
+        connection = connector
+          .resolveLocalUrl("open-artifact://artifact/art_test")
+          .catch((error: unknown) => error);
+        expect(harnessFactory).toHaveBeenCalledTimes(1);
+        if (state === "rejected") expect(await connection).toBe(unavailable);
+      }
+      const submission = session.submit({ text: "Run the shell checks" });
+      try {
+        await vi.waitFor(
+          async () => {
+            const calls = session
+              .durableEvents()
+              .filter((event) => event.type === "tool.completed");
+            const foreground = calls.find(
+              (event) =>
+                event.payload.name === "shell" &&
+                event.payload.modelContent?.includes(`shell-session=${session.id}`),
+            );
+            expect(foreground?.payload.status).toBe("ok");
+            const [background] = session.shellTasks();
+            expect(background).toMatchObject({ status: "exited", exitCode: 0 });
+            if (!background) throw new Error("Missing background command");
+            expect(await readFile(background.logPath, "utf8")).toContain(
+              `shell-session=${session.id}`,
+            );
+            const task = calls.find((event) => event.payload.name === "task");
+            expect(task?.payload.status).toBe("ok");
+            const { childSessionId, childLogPath } = task?.payload.output as {
+              childSessionId: string;
+              childLogPath: string;
+            };
+            expect(childSessionId).not.toBe(session.id);
+            const childEvents = (await readFile(childLogPath, "utf8"))
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line) as DurableEvent);
+            const childShell = childEvents.find(
+              (event) => event.type === "tool.completed" && event.payload.name === "shell",
+            );
+            expect(childShell).toMatchObject({
+              payload: {
+                status: "ok",
+                modelContent: expect.stringContaining(`shell-session=${childSessionId}`),
+              },
+            });
+          },
+          { timeout: 8_000 },
+        );
+        expect(harnessFactory).toHaveBeenCalledTimes(state === "idle" ? 0 : 1);
+      } finally {
+        if (state !== "rejected" && harnessFactory.mock.calls.length > 0)
+          startup.reject(unavailable);
+        session.interrupt();
+        await submission;
+      }
+    } finally {
+      await runtime.close();
+      await connection;
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  },
+  20_000,
+);
+
 it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布", async () => {
   const require = createRequire(import.meta.url);
   const installed = require.resolve("@open-artifact/cli/package.json");
@@ -165,6 +308,13 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
     const session = await runtime.createSession({
       model: "fake/fake-1",
       permissionPreset: "auto-edit",
+    });
+    expect(await runtime.openArtifactSites({ action: "list" })).toEqual({ sites: [] });
+    expect(
+      JSON.parse(await readFile(join(home, "harnesses", "nocturne.json"), "utf8")),
+    ).toMatchObject({
+      source: "adapter",
+      sessionEnv: "NOCTURNE_SESSION_ID",
     });
     const submit = session.submit({ text: "Run the test command" });
     try {

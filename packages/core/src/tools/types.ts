@@ -764,7 +764,6 @@ export interface OpenArtifactConnector {
   }>;
   getEmbedOrigins(): Promise<string[]>;
   sites?(input: OpenArtifactSitesRequest): Promise<OpenArtifactSitesResult>;
-  prepareAgentShell?(): Promise<void>;
   setTheme(theme: OpenArtifactTheme): Promise<void>;
   closeView(view: string): void;
   close(): Promise<void> | void;

@@ -1833,7 +1833,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   /** 因 Open Artifact 评论唤醒而从磁盘临时恢复的会话：若客户端随后 resumeSession 直接交接，否则空闲后自动关闭释放锁 */
   const wakeOpenedSessions = new Map<string, RuntimeSession>();
   const openArtifactConnector = options.openArtifact;
-  const prepareAgentShell = openArtifactConnector?.prepareAgentShell?.bind(openArtifactConnector);
   const openArtifactEventListeners = new Set<(event: OpenArtifactHostEvent) => void>();
   const emitOpenArtifactHostEvent = (event: OpenArtifactHostEvent): void => {
     for (const listener of openArtifactEventListeners) {
@@ -2858,9 +2857,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
     const tools: ToolRegistry = createToolRegistry();
     // ADR-0064 第 7 节：定时任务发起的会话不提供改写定时任务的工具（按特性，不按名字）
-    for (const tool of builtinTools(
-      prepareAgentShell ? createShellTool(undefined, prepareAgentShell) : undefined,
-    )) {
+    for (const tool of builtinTools()) {
       if (meta.parent !== undefined && tool.traits.topLevelOnly === true) continue;
       if (meta.schedule !== undefined && tool.traits.mutatesSchedule === true) continue;
       if (residentChild?.preset === "explore" && tool.traits.mutates) continue;
@@ -4254,7 +4251,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         meta.schedule === undefined
       ) {
         tools.unregister("shell");
-        tools.register(createShellTool(backgroundShells, prepareAgentShell));
+        tools.register(createShellTool(backgroundShells));
         for (const tool of shellTaskTools(backgroundShells)) {
           tools.unregister(tool.name);
           tools.register(tool);
@@ -4461,7 +4458,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             entries: skillDiscovery.skills.map((s, i) => ({ ...s, ...catalog.skills[i] })),
           }),
           shellEnvStrip,
-          prepareAgentShell,
           // 子会话与父会话共用同一 shell 解析（ADR-0022）：切换即时生效；
           // 子会话环境信息的 Shell 行在派生时重新生成
           shell: shellResolver,

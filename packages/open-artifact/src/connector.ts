@@ -707,10 +707,6 @@ export function createOpenArtifactConnector(
       return result;
     },
 
-    async prepareAgentShell() {
-      await ensureHarness();
-    },
-
     async setTheme(theme: OpenArtifactTheme): Promise<void> {
       currentTheme = {
         scheme: theme.scheme,

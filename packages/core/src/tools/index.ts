@@ -132,7 +132,7 @@ import { sessionTools } from "./builtin/sessions.js";
 import { webFetchTool } from "./builtin/web-fetch.js";
 
 /** 内置工具集：Phase 2 起含写入与 shell（权限层决定是否放行） */
-export function builtinTools(shell: ToolDefinition = shellTool): ToolDefinition[] {
+export function builtinTools(): ToolDefinition[] {
   return [
     readTool,
     grepTool,
@@ -142,7 +142,7 @@ export function builtinTools(shell: ToolDefinition = shellTool): ToolDefinition[
     // ADR-0035 §5：apply_patch 与 edit/write 互斥，靠 traits.editTool 按
     // 模型能力筛选；三套编辑工具都注册，暴露谁由 specs/get 决定
     applyPatchTool,
-    shell,
+    shellTool,
     todoWriteTool,
     noteWriteTool,
     historyReadTool,
