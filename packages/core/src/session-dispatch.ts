@@ -8,7 +8,9 @@ import {
   presetRank,
   PERMISSION_PRESET_NAMES,
   replaySessionView,
+  subjectKindLabel,
   type DurableEvent,
+  type PermissionSubject,
   type PermissionReply,
   type QuestionReply,
   type RuntimeEvent,
@@ -121,6 +123,42 @@ export function formatSessionReport(
   const room = 64 * 1024 - utf8Bytes(open) - utf8Bytes(close) - utf8Bytes(hint) - utf8Bytes("…");
   const truncated = `${open}${truncateUtf8(body, room)}…${close}${hint}`;
   return { content: [{ type: "text", text: truncated }], appended: [], sessionReport: delivery };
+}
+
+const oneLine = (value: string) => value.replace(/\s+/g, " ").trim();
+
+/**
+ * 中途 `permission` 回报正文（ADR-0136 §3）：首行只写操作和目标（界面回报行取首行），
+ * `requestId`、子代理的 `childSessionId` 与工具名放在后面的行，供模型代答。
+ */
+export function formatPermissionReportBody(request: {
+  requestId: string;
+  childSessionId?: string | undefined;
+  toolName?: string | undefined;
+  subjects: readonly Pick<PermissionSubject, "kind" | "target">[];
+}): string {
+  const tool = request.toolName ?? "tool";
+  const first =
+    request.subjects.length > 0
+      ? request.subjects.map((s) => `${subjectKindLabel(s.kind)} ${oneLine(s.target)}`).join("、")
+      : tool;
+  return [
+    first,
+    `工具：${tool}`,
+    `requestId: ${request.requestId}`,
+    ...(request.childSessionId !== undefined ? [`childSessionId: ${request.childSessionId}`] : []),
+  ].join("\n");
+}
+
+/** 中途 `question` 回报正文：首行是题目，其余题目随后，`requestId` 放最后一行。 */
+export function formatQuestionReportBody(request: {
+  requestId: string;
+  questions: readonly { question: string }[];
+}): string {
+  return [
+    ...request.questions.map((q) => oneLine(q.question)),
+    `requestId: ${request.requestId}`,
+  ].join("\n");
 }
 
 export function formatSessionFinal(events: readonly DurableEvent[], turnId: string): string {
@@ -385,10 +423,17 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
             : [];
       for (const permission of requests)
         enqueue(id, () => {
-          const child =
-            "childSessionId" in permission ? `\nchildSessionId: ${permission.childSessionId}` : "";
           const toolName =
             "toolName" in permission ? permission.toolName : view(h).pendingPermission?.toolName;
+          const body = formatPermissionReportBody({
+            requestId: permission.requestId,
+            childSessionId:
+              "childSessionId" in permission && typeof permission.childSessionId === "string"
+                ? permission.childSessionId
+                : undefined,
+            toolName: typeof toolName === "string" ? toolName : undefined,
+            subjects: permission.subjects,
+          });
           for (const source of sources)
             deliver(
               id,
@@ -396,7 +441,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
               source,
               "permission",
               "waiting_for_permission",
-              `requestId: ${permission.requestId}${child}\n工具：${typeof toolName === "string" ? toolName : "tool"}\n目标：${permission.subjects.map((s) => s.target).join(", ")}`,
+              body,
               undefined,
               false,
               permission.requestId,
@@ -411,7 +456,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
               source,
               "question",
               "waiting_for_answer",
-              `requestId: ${ev.payload.requestId}\n${ev.payload.questions.map((q) => q.question).join("\n")}`,
+              formatQuestionReportBody(ev.payload),
               undefined,
               false,
               ev.payload.requestId,

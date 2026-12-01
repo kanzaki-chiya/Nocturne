@@ -503,6 +503,21 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
       ).toBe(true),
     );
     expect(replaySessionView(f.source.durableEvents()).dispatches).toHaveLength(1);
+    const questionReport = f.source
+      .durableEvents()
+      .find(
+        (event) =>
+          event.type === "message.user" && event.payload.sessionReport?.kind === "question",
+      );
+    const questionText =
+      questionReport?.type === "message.user" && questionReport.payload.content[0]?.type === "text"
+        ? questionReport.payload.content[0].text
+        : "";
+    const questionLines = questionText.split("\n");
+    // 首行是 <session-report …>，正文首行是题目，requestId 只在后面的行
+    expect(questionLines[1]).toBe("选择验收方式");
+    expect(questionLines[1]).not.toContain("requestId");
+    expect(questionLines.slice(2)).toContain(`requestId: ${requestId}`);
     const answered = await f.invoke("session_answer", {
       sessionId: f.target.id,
       requestId,

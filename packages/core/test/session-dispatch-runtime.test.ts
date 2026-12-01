@@ -618,20 +618,30 @@ describe("ADR-0136 Runtime 派发", () => {
     });
     expect(pending?.parentCallId).toBeTruthy();
     expect(pending?.childSessionId).toBeTruthy();
-    expect(
-      source
-        .durableEvents()
-        .some(
-          (event) =>
-            event.type === "message.user" &&
-            event.payload.sessionReport?.kind === "permission" &&
-            event.payload.content.some(
-              (part) =>
-                part.type === "text" &&
-                part.text.includes(`childSessionId: ${pending?.childSessionId}`),
-            ),
-        ),
-    ).toBe(true);
+    const forwardedReport = source
+      .durableEvents()
+      .find(
+        (event) =>
+          event.type === "message.user" &&
+          event.payload.sessionReport?.kind === "permission" &&
+          event.payload.content.some(
+            (part) =>
+              part.type === "text" &&
+              part.text.includes(`childSessionId: ${pending?.childSessionId}`),
+          ),
+      );
+    expect(forwardedReport).toBeDefined();
+    const forwardedText =
+      forwardedReport?.type === "message.user" &&
+      forwardedReport.payload.content[0]?.type === "text"
+        ? forwardedReport.payload.content[0].text
+        : "";
+    // 正文首行（<session-report …> 之后）只写操作和目标，代答标识在后面的行
+    const bodyFirst = forwardedText.split("\n")[1] ?? "";
+    expect(bodyFirst).not.toBe("");
+    expect(bodyFirst).not.toContain("requestId");
+    expect(bodyFirst).not.toContain("childSessionId");
+    expect(forwardedText.split("\n").slice(2)).toContain(`requestId: ${pending?.requestId}`);
   }, 20_000);
 
   it.each<{

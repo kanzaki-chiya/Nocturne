@@ -13,7 +13,52 @@ import {
   type DurableEvent,
   type PermissionPresetName,
 } from "../src/protocol/index.js";
-import { formatSessionFinal, formatSessionReport } from "../src/session-dispatch.js";
+import {
+  formatPermissionReportBody,
+  formatQuestionReportBody,
+  formatSessionFinal,
+  formatSessionReport,
+} from "../src/session-dispatch.js";
+
+describe("中途回报正文（ADR-0136 §3）", () => {
+  it("permission：首行只有操作和目标，requestId、childSessionId 与工具名在后面的行", () => {
+    const body = formatPermissionReportBody({
+      requestId: "perm-q1",
+      childSessionId: "child-1",
+      toolName: "shell",
+      subjects: [{ kind: "shell", target: "pnpm install\n  --frozen-lockfile=false" }],
+    });
+    const [first, ...rest] = body.split("\n");
+    expect(first).toBe("命令 pnpm install --frozen-lockfile=false");
+    expect(first).not.toContain("requestId");
+    expect(first).not.toMatch(/等待/);
+    expect(rest).toEqual(["工具：shell", "requestId: perm-q1", "childSessionId: child-1"]);
+  });
+
+  it("permission：多个主体用顿号连接，没有主体时首行退回工具名", () => {
+    expect(
+      formatPermissionReportBody({
+        requestId: "p",
+        toolName: "edit",
+        subjects: [
+          { kind: "edit", target: "src/a.ts" },
+          { kind: "network", target: "example.com" },
+        ],
+      }).split("\n")[0],
+    ).toBe("修改 src/a.ts、网络请求 example.com");
+    expect(
+      formatPermissionReportBody({ requestId: "p", toolName: "x", subjects: [] }).split("\n")[0],
+    ).toBe("x");
+  });
+
+  it("question：首行是题目，requestId 在最后一行", () => {
+    const body = formatQuestionReportBody({
+      requestId: "q-7",
+      questions: [{ question: "选择验收方式" }, { question: "是否需要截图" }],
+    });
+    expect(body.split("\n")).toEqual(["选择验收方式", "是否需要截图", "requestId: q-7"]);
+  });
+});
 
 const fixtures = JSON.parse(
   readFileSync(new URL("./fixtures/session-dispatch.json", import.meta.url), "utf8"),

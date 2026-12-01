@@ -43,6 +43,11 @@ const UNTRACKED_KIND_LABELS: Record<UntrackedCallKind, string> = {
   other: "其他工具",
 };
 
+/** 权限主体类型的简短中文名（「命令」「MCP 工具」…），与未追踪调用说明同一套用词 */
+export function subjectKindLabel(kind: SubjectKind): string {
+  return kind === "edit" ? "修改" : UNTRACKED_KIND_LABELS[kind];
+}
+
 /**
  * 「命令 2 次、MCP 工具 1 次」：各客户端说明未追踪调用时共用的写法。
  * 旧后台不给类别时退回「工具调用 N 次」，不猜测类别。

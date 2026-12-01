@@ -88,10 +88,11 @@ Nocturne 的会话要操作别的会话，现在只能绕道对外 MCP 桥（[AD
   ```
 
   - `final` 的正文保留这一轮最后一条助手回复的全部文本块；之前消息中的过程文字合并后截到 300 字符。
-  - `permission` 的正文写明 `requestId`、工具名和目标；子代理转发的确认另带 `childSessionId`。
-  - `question` 的正文写明 `requestId` 和题目。
+  - `permission` 的正文第一行只写操作和目标，例如 `命令 pnpm install --frozen-lockfile=false`；工具名、`requestId` 以及子代理转发确认的 `childSessionId` 放在后面的行。
+  - `question` 的正文第一行写题目，`requestId` 放在后面的行。
+  - 界面回报行取正文第一行，所以第一行不放代答用的标识，也不加「等待权限确认」这类状态句；回报类型由 `kind` 和状态点体现。
   - 单条超过 64 KB 时按 UTF-8 字节预算截正文，保留外层闭合标签，末尾一句说明可用 `session_read` 读全文。
-- 兼容：旧版本把它当普通用户消息显示，不提升 `formatVersion`。
+- 兼容：旧版本把它当普通用户消息显示，不提升 `formatVersion`。基线 Runtime 遇到 `session.dispatched` 返回 `session_log_newer`，遇到首行 `client.kind = "session"` 返回 `session_log_corrupt`，因此降级到旧 Runtime 不保证恢复新派发日志，细节见 [events.md](../protocols/events.md) §3.1。
 - 不触发 `UserPromptSubmit` Hook。它开启的这一轮照常触发 `TurnStart`。
 
 **送达保障**
