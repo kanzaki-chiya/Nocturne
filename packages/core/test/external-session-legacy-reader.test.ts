@@ -1,8 +1,9 @@
 import { expect, it, vi } from "vitest";
+import type * as protocol from "../src/protocol/index.js";
 import { parseLogBytes } from "../src/session/log-parse.js";
 
 vi.mock("../src/protocol/index.js", async (importOriginal) => {
-  const schema = await importOriginal<typeof import("../src/protocol/index.js")>();
+  const schema = await importOriginal<typeof protocol>();
   return {
     ...schema,
     decodeDurableEvent(line: string) {
