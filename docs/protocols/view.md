@@ -248,7 +248,7 @@ interface SessionNotice {
 | `message.assistant` | `live.assistants` 中同 `messageId` 者移除并晋升：新建条目插入时间线（流式 text/reasoning 丢弃，以 `content` 为准）；无 live 对应物则直接新建条目；`live.tools` 中命中 `toolCalls[].callId` 的项置 `queued = true` |
 | `permission.reviewed` | 同 callId 的 live 工具晋升为 awaiting 条目，记录 `review`；不写 notice，避免同一审查显示两次。后续 requested 将审查理由复制到 `pendingPermission.review` |
 | `permission.requested` | `pendingPermission` 设置；同 `callId` 的 `live.tools` 项移除并晋升为 `awaiting_permission` 条目（回填 `subjects`），无 live/entries 对应物则新建 `awaiting_permission` 条目（`name` 暂缺）；记录进 `pendingByCallId` |
-| `permission.resolved` | `requestId` 匹配则清 `pendingPermission`、`pendingByCallId`；`callId` 的 entries 条目更新 `resolution`（`deny` 时 `status` 仍等 `tool.completed` 落定）；追加 `permission` notice 条目（`source: "reviewer"` 时不追加：结论已由该工具条目的 `review` 展示）。归约器内部维护 `Map<callId, resolved>`，供晚到的 `started`/`completed` 回填 |
+| `permission.resolved` | `requestId` 匹配则清 `pendingPermission`、`pendingByCallId`；`callId` 的 entries 条目更新 `resolution`（`deny` 时 `status` 仍等 `tool.completed` 落定）；追加 `permission` notice 条目（`source: "reviewer"` 的结论由工具条目的 `review` 展示，`code: "other_worktree"` 的结算按[工具行显示规则](#工具行的显示规则)省略通知）。归约器内部维护 `Map<callId, resolved>`，供晚到的 `started`/`completed` 回填 |
 | `tool.started` | 同 `callId` 的 `live.tools` 项移除并晋升（`inputText` 丢弃）；`entries` 中已有条目（requested 建的 awaiting）则更新为 `running` 并填 `input`/`subjects`/`permission`/`turnId`/`name`；否则新建 `running` 条目 |
 | `tool.completed` | 若为合法且成功的 `todo_write` / `note_write`（`todoItemsFromCompletion` / `noteItemsFromCompletion`），分别更新 `todos` / `notes`；同 `callId` 的 `live.tools` 项丢弃（未执行即终态）；`entries` 条目不存在则新建（`denied`/`cancelled` 路径无 `started`）；`status` 取 `payload.status`，填 `result`（含可选 `usage` / `usageModel`）/`seq`（若尚无）/`turnId`/`name`；清 `liveOutput`；同 `callId` 的 `pendingQuestion` 清除（ADR-0032）；本会话带 `usage` 时累加至 `view.usage`（回退保留、分叉继承事件不重复累加，不进入 `lastTurn.usage`） |
 | `context.compacted` | `kind: "prune"` 的修剪不产生条目；`kind: "summary"` 追加 `compacted` notice 条目，`message` 为「上下文已压缩为摘要」（`compactedNoticeText`），不含 kind 与 throughSeq，payload 原样保留。两种事件均照常持久化并参与上下文构建，`lastSeq` 与重放事件簿记照常推进 |
@@ -323,6 +323,12 @@ ask 判定
 视图不变量：`pendingPermission` 仅在"有未决 requested 且 Turn 未闭合"时非空；同一时刻至多一个待决请求（执行管线串行）。
 
 提问（ADR-0032）的生命周期对应更简单：`question.requested` 是临时事件，设置 `pendingQuestion`；它没有独立的 resolved 事件——回答、逐题拒绝、中断、超时都经等待中的 `ask_user` 调用以 `tool.completed` 落定，`pendingQuestion` 随之清除；`turn.completed` 的防御规则兜底。进程在等待期间被杀时日志止于 `tool.started`（`question.requested` 不落盘），恢复补写 `tool.completed(interrupted)` + `turn.completed(recovered)`，重放路径上 `pendingQuestion` 从未出现，天然一致。客户端对 `ask_user` 条目的标题与回答只读取持久事件 `tool.started.input`、`tool.completed.output`（取消/超时/非交互读取其状态与错误码），不插入提交前的临时摘要，恢复后显示相同。
+
+### 工具行的显示规则
+
+[ADR-0139](../decisions/ADR-0139-quiet-tool-errors.md) 的 `isHiddenToolResult(status, code)` 由协议入口导出，供桌面、手机、TUI 和 CLI 共用。`status: "error"` 且错误码在 `QUIET_TOOL_ERROR_CODES`（`file_not_found`、`not_read`、`stale_file`、`invalid_input`、`no_match`、`unknown_tool`、`not_unique`、`is_directory`、`invalid_argument`、`binary_file`）中，或者 `status: "denied"` 且错误码为 `other_worktree` 时，隐藏结算后的工具行。运行中、等待确认、成功及其他结算照常显示。Code Mode 的嵌套调用与子代理的会话沿用此规则。
+
+工具条目仍保存在 `SessionView.entries`，模型上下文和用量统计照常处理。对话内查找仅索引用户与助手正文，工具调用汇总只计算可见行。隐藏行不占位置，也没有条数提示、占位或开关。`permission.resolved.code: "other_worktree"` 会回填工具的 `resolution`，省略权限通知行。CLI 省略命中的结算行及这条权限通知，保留已写出的启动行与实时输出。
 
 ## 6. 重放与实时一致性
 

@@ -216,6 +216,7 @@ type RawImageAttachment = {
 | `unknown_tool` | 模型调用了不存在的工具 |
 | `invalid_input` | 输入不符合 schema（含 `PreToolUse` Hook 修改后的输入未通过重新校验；枚举不匹配时报错附带可选值），或未通过工具可选的 `validateInput` 语义预检 |
 | `permission_denied` | 规则或用户拒绝 |
+| `other_worktree` | `SIBLING_WORKTREE_EDIT_DENY` 拒绝修改同仓库的另一个工作树，且该调用只命中这一类拒绝。状态为 `denied`，见 [显示规则](view.md#工具行的显示规则) |
 | `hook_denied` | `PreToolUse` Hook 拒绝（Phase 5，见 [hooks.md](../architecture/hooks.md)） |
 | `cancelled` | 被中断 |
 | `timeout` | 超时；shell 超时时 `output.timeoutMs` 为本次上限毫秒数，供客户端换算秒数 |

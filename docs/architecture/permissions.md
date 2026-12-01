@@ -167,6 +167,8 @@ Hook 的先后关系（Phase 5，完整语义见 5.5 与 hooks.md）：
 
 一次调用有多个主体时：任一主体为 `deny` 则 `deny`；否则任一为 `ask` 则 `ask`；否则 `allow`。
 
+仅因内置 `SIBLING_WORKTREE_EDIT_DENY` 被拒绝的调用使用 `other_worktree` 结算，供客户端应用[工具行显示规则](../protocols/view.md#工具行的显示规则)。
+
 #### smart 审查分支（ADR-0036）
 
 **送审范围（ADR-0057）**：`smart` 的预设规则里 shell、network、mcp 都是 `ask`（read、工作区内 edit、subagent 不变），预设级的 `ask` 在 policy 里再按下面三条通道分流；用户 / 项目 / CLI 的显式规则命中时原样生效，不进入分流：

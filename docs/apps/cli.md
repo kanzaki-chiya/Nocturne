@@ -165,6 +165,8 @@ nctrn acp                    # ACP Agent 服务端（stdio，供 Paseo 等外部
 
 行式输出，无全屏 UI。渲染层是把 `RuntimeEvent` 映射为"写哪个流、写什么文本"的纯函数集合，便于离线测试；颜色经 `node:util` 的 `styleText`（终端不支持或 `NO_COLOR` 时自动降级为纯文本）。
 
+CLI 按[工具行显示规则](../protocols/view.md#工具行的显示规则)省略对应的结果行与工作树拒绝通知，已经写出的启动行和实时输出留在终端。
+
 | 事件 | 渲染（交互模式） |
 |---|---|
 | `message.assistant.delta`（text） | 原样流式写到 stdout |
@@ -177,7 +179,7 @@ nctrn acp                    # ACP Agent 服务端（stdio，供 Paseo 等外部
 
 | `permission.reviewed` | `审查：放行/拦截/交给你确认 — 理由`（`unsure` 显示为「交给你确认」，`拦截` 只出现在旧记录里），附缓存标记与审查来源用量；非交互写 stderr，交互显示在工具之前 |
 | `permission.requested` | 第 6 节的确认提示 |
-| `permission.resolved` | `└ 权限：<allow\|deny>（<source>：<rule\|reason>）` 一行——命中规则时展示 `rule`（如"用户配置第 3 条 {…}"），无规则时展示原因；`source: "reviewer"` 时不输出（结论已在「审查：」行）|
+| `permission.resolved` | `└ 权限：<allow\|deny>（<source>：<rule\|reason>）` 一行——命中规则时展示 `rule`（如"用户配置第 3 条 {…}"），无规则时展示原因；`source: "reviewer"` 时不输出（结论已在「审查：」行） |
 | `context.compacted` | `kind: "prune"` 不输出任何行；`kind: "summary"` 为 `◇ 上下文已压缩为摘要`（不显示 kind 与 throughSeq），见[视图协议](../protocols/view.md#3-持久事件归约) |
 | `session.config_changed` | `◇ 模型已切换为 <provider>/<model>`；`reasoningEffort` 变化时 `◇ 思考档位已切换为 <档位>`；`shell` 变化时 `◇ shell 已切换为 <kind>（<path>）` |
 | `provider.retry` | 默认 `! Provider 错误（<kind>），<delayMs>ms 后第 <n>/<重试总数> 次重试`；带 `discarded` 时另起一行 `! 响应流中断，已丢弃上面的部分输出，<delayMs>ms 后第 <n>/<max> 次重试`（已打印的增量无法撤回，ADR-0055） |
