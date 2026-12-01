@@ -1056,6 +1056,7 @@ export interface ExternalSessionPermissionRequest {
   name?: string | undefined;
   title?: string | undefined;
   kind?: string | undefined;
+  paths?: string[] | undefined;
   rawInput?: unknown;
   options: readonly ExternalPermissionOption[];
 }

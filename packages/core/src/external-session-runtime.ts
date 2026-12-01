@@ -163,7 +163,6 @@ export function createExternalAgentSessionController(
   let handle: ExternalAgentSessionHandle | undefined;
   let currentLaunchArgs: readonly string[] = [];
   let ipcServer: LocalIpcServer | undefined;
-  let ipcToken: string | undefined;
   let activeTurnId: string | undefined;
   let activeTurnSignal: AbortSignal | undefined;
   let turnCounter = session.durableEvents().filter((event) => event.type === "turn.started").length;
@@ -255,65 +254,63 @@ export function createExternalAgentSessionController(
     };
   }
 
-  async function ensureIpcServer(): Promise<ExternalSessionMcpServerSpec[]> {
+  async function openIpcServer(): Promise<ExternalSessionMcpServerSpec[]> {
     if (options.sessionMcpCommand === undefined) return [];
-    if (ipcServer === undefined) {
-      ipcToken = randomBytes(32).toString("hex");
-      ipcServer = await createLocalIpcServer({
-        nocturneHome,
-        token: ipcToken,
-        async onRequest(method, params) {
-          if (method === "tools.list") {
+    const token = randomBytes(32).toString("hex");
+    ipcServer = await createLocalIpcServer({
+      nocturneHome,
+      token,
+      async onRequest(method, params) {
+        if (method === "tools.list") {
+          return {
+            tools: exposedTools().map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+            })),
+          };
+        }
+        if (method === "tools.call") {
+          const req =
+            params !== null && typeof params === "object" && !Array.isArray(params)
+              ? (params as { name?: unknown; arguments?: unknown })
+              : undefined;
+          const toolName = typeof req?.name === "string" ? req.name : "";
+          const exposed = exposedTools().find((t) => t.name === toolName);
+          if (exposed === undefined) {
+            throw new LocalIpcError("unknown_tool", `工具 ${toolName} 未对外部 agent 暴露`);
+          }
+          const args = req?.arguments ?? {};
+          const externalToolCallId = claimExternalToolCallId(toolName, args);
+          const callId = externalToolCallId ?? `ext-mcp-${++mcpCallCounter}`;
+          const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
+          const signal = activeTurnSignal ?? options.closeSignal;
+          session.emitEphemeral("runtime.status", { status: "running_tool" }, { turnId });
+          try {
+            const execution = await executor.execute(
+              {
+                callId,
+                ...(externalToolCallId !== undefined ? { externalToolCallId } : {}),
+                name: toolName,
+                input: args,
+              },
+              buildExecutionScope(turnId, signal),
+            );
             return {
-              tools: exposedTools().map((tool) => ({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-              })),
+              status: execution.status,
+              isError: execution.status !== "ok",
+              modelContent: execution.result.modelContent,
+              ...(execution.result.status === "error" ? { error: execution.result.error } : {}),
             };
-          }
-          if (method === "tools.call") {
-            const req =
-              params !== null && typeof params === "object" && !Array.isArray(params)
-                ? (params as { name?: unknown; arguments?: unknown })
-                : undefined;
-            const toolName = typeof req?.name === "string" ? req.name : "";
-            const exposed = exposedTools().find((t) => t.name === toolName);
-            if (exposed === undefined) {
-              throw new LocalIpcError("unknown_tool", `工具 ${toolName} 未对外部 agent 暴露`);
-            }
-            const args = req?.arguments ?? {};
-            const externalToolCallId = claimExternalToolCallId(toolName, args);
-            const callId = externalToolCallId ?? `ext-mcp-${++mcpCallCounter}`;
-            const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
-            const signal = activeTurnSignal ?? options.closeSignal;
-            session.emitEphemeral("runtime.status", { status: "running_tool" }, { turnId });
-            try {
-              const execution = await executor.execute(
-                {
-                  callId,
-                  ...(externalToolCallId !== undefined ? { externalToolCallId } : {}),
-                  name: toolName,
-                  input: args,
-                },
-                buildExecutionScope(turnId, signal),
-              );
-              return {
-                status: execution.status,
-                isError: execution.status !== "ok",
-                modelContent: execution.result.modelContent,
-                ...(execution.result.status === "error" ? { error: execution.result.error } : {}),
-              };
-            } finally {
-              if (!signal.aborted && activeTurnId === turnId) {
-                session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
-              }
+          } finally {
+            if (!signal.aborted && activeTurnId === turnId) {
+              session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
             }
           }
-          throw new LocalIpcError("unknown_method", `不支持的方法: ${method}`);
-        },
-      });
-    }
+        }
+        throw new LocalIpcError("unknown_method", `不支持的方法: ${method}`);
+      },
+    });
     return [
       {
         name: sessionRecipe.mcpServerName,
@@ -321,7 +318,7 @@ export function createExternalAgentSessionController(
         args: [...options.sessionMcpCommand.args],
         env: {
           NOCTURNE_SESSION_MCP_ENDPOINT: ipcServer.endpoint,
-          NOCTURNE_SESSION_MCP_TOKEN: ipcToken ?? "",
+          NOCTURNE_SESSION_MCP_TOKEN: token,
         },
       },
     ];
@@ -352,11 +349,14 @@ export function createExternalAgentSessionController(
 
   async function closeHandle(): Promise<void> {
     const current = handle;
+    const server = ipcServer;
     handle = undefined;
+    ipcServer = undefined;
     currentLaunchArgs = [];
     if (current !== undefined) {
       await current.close().catch(() => undefined);
     }
+    await server?.close().catch(() => undefined);
   }
 
   async function ensureProcess(forceRestart = false): Promise<ExternalAgentSessionHandle> {
@@ -391,56 +391,61 @@ export function createExternalAgentSessionController(
     }
 
     const resumeSessionId = state.meta.agent?.externalSessionId;
-    const mcpServers = resumeSessionId === undefined ? await ensureIpcServer() : [];
+    const mcpServers = await openIpcServer();
 
-    const opened = await options.connector.openSession({
-      config: agentConfig,
-      extraArgs: desiredLaunchArgs,
-      cwd: options.currentCwd(),
-      mcpServers,
-      ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
-      initialConfigOptions: buildInitialConfigOptions(),
-      clientInfo: { name: "nocturne", version: nocturneVersion },
-      async onUpdate(update) {
-        if (disposed || session.health !== "ok") return;
-        trackUpdateForMcpCorrelation(update);
-        await session.emit(
-          "external.update",
-          { recipe: recipe.name, update },
-          activeTurnId !== undefined ? { turnId: activeTurnId } : {},
-        );
-        if (activeTurnId !== undefined) {
-          const kind = update.sessionUpdate;
-          if (kind === "tool_call" && update.status === "in_progress") {
-            session.emitEphemeral(
-              "runtime.status",
-              { status: "running_tool" },
-              { turnId: activeTurnId },
-            );
-          } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
-            session.emitEphemeral(
-              "runtime.status",
-              { status: "thinking" },
-              { turnId: activeTurnId },
-            );
+    const opened = await options.connector
+      .openSession({
+        config: agentConfig,
+        extraArgs: desiredLaunchArgs,
+        cwd: options.currentCwd(),
+        mcpServers,
+        ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
+        initialConfigOptions: buildInitialConfigOptions(),
+        clientInfo: { name: "nocturne", version: nocturneVersion },
+        async onUpdate(update) {
+          if (disposed || session.health !== "ok") return;
+          trackUpdateForMcpCorrelation(update);
+          await session.emit(
+            "external.update",
+            { recipe: recipe.name, update },
+            activeTurnId !== undefined ? { turnId: activeTurnId } : {},
+          );
+          if (activeTurnId !== undefined) {
+            const kind = update.sessionUpdate;
+            if (kind === "tool_call" && update.status === "in_progress") {
+              session.emitEphemeral(
+                "runtime.status",
+                { status: "running_tool" },
+                { turnId: activeTurnId },
+              );
+            } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+              session.emitEphemeral(
+                "runtime.status",
+                { status: "thinking" },
+                { turnId: activeTurnId },
+              );
+            }
           }
-        }
-      },
-      async onPermissionRequest(request) {
-        const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
-        const signal = activeTurnSignal ?? options.closeSignal;
-        return permGate.handleRequest(request, { turnId, events: toolEventSink }, signal);
-      },
-      onExit(info) {
-        if (handle?.alive === false) handle = undefined;
-        options.diagnostics?.record("external_session.process_exited", {
-          sessionId: session.id,
-          recipe: recipe.name,
-          exitCode: info.code,
-          signal: info.signal,
-        });
-      },
-    });
+        },
+        async onPermissionRequest(request) {
+          const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
+          const signal = activeTurnSignal ?? options.closeSignal;
+          return permGate.handleRequest(request, { turnId, events: toolEventSink }, signal);
+        },
+        onExit(info) {
+          if (handle?.alive === false) handle = undefined;
+          options.diagnostics?.record("external_session.process_exited", {
+            sessionId: session.id,
+            recipe: recipe.name,
+            exitCode: info.code,
+            signal: info.signal,
+          });
+        },
+      })
+      .catch(async (error: unknown) => {
+        await closeHandle();
+        throw error;
+      });
 
     handle = opened;
     currentLaunchArgs = [...desiredLaunchArgs];
@@ -628,12 +633,6 @@ export function createExternalAgentSessionController(
       disposed = true;
       permGate.cancelAll();
       await closeHandle();
-      const server = ipcServer;
-      ipcServer = undefined;
-      ipcToken = undefined;
-      if (server !== undefined) {
-        await server.close().catch(() => undefined);
-      }
     },
   };
 }

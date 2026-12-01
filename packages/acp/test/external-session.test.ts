@@ -75,6 +75,7 @@ async function setup(args: string[] = [], trackHooks = false) {
   const acp = createAcpConnector(platform);
   assert(acp.openSession !== undefined);
   const openSession = vi.fn(acp.openSession);
+  const probe = vi.fn(acp.probe);
   const normal = vi.fn(() => [
     { type: "text_delta" as const, text: "Local response" },
     { type: "finish" as const, reason: "stop" as const },
@@ -85,7 +86,7 @@ async function setup(args: string[] = [], trackHooks = false) {
     sessionsDir: path.join(home, "sessions"),
     interactive: true,
     providers: [new FakeProvider({ handler: normal })],
-    externalAgents: { ...acp, openSession },
+    externalAgents: { ...acp, openSession, probe },
     sessionMcpCommand: { command: process.execPath, args: ["unused-stdio-entry"] },
   });
   const trace = async () =>
@@ -117,8 +118,31 @@ async function setup(args: string[] = [], trackHooks = false) {
     sessions.push(session);
     return session;
   };
-  return { runtime, openSession, create, normal, trace, hookPath };
+  return { runtime, openSession, probe, create, normal, trace, hookPath };
 }
+
+it("模型探测失败可重试，已有成功缓存时保留上次结果", async () => {
+  const f = await setup();
+  const timeout = {
+    ok: false,
+    configOptions: [],
+    durationMs: 30_000,
+    error: { code: "timeout", message: "Fixture timeout" },
+  };
+  f.probe.mockResolvedValueOnce(timeout);
+  const missing = await f.runtime.listExternalAgentSessionGroups();
+  expect(missing).toMatchObject([{ models: [], error: { code: "timeout" } }]);
+  expect(f.probe).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ timeoutMs: 30_000 }),
+  );
+  const loaded = await f.runtime.listExternalAgentSessionGroups();
+  expect(loaded).toMatchObject([{ models: [{ id: "fixture-model" }, { id: "fixture-second" }] }]);
+  f.probe.mockResolvedValueOnce(timeout);
+  expect(await f.runtime.listExternalAgentSessionGroups({ refresh: true })).toEqual(loaded);
+  expect(await f.runtime.listExternalAgentSessionGroups()).toEqual(loaded);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+});
 
 it("选择后类型固定，仅空会话允许选择，ACP 独立运行并保持原始边界", async () => {
   const f = await setup();
@@ -165,23 +189,42 @@ it("选择后类型固定，仅空会话允许选择，ACP 独立运行并保持
   expect(session.durableEvents().some((event) => event.type === "message.assistant")).toBe(false);
 });
 
-it("进程退出后重开原会话，恢复请求不携带对话历史", async () => {
+it("进程退出后恢复原会话和 MCP，更换令牌且不重放历史", async () => {
   const f = await setup();
   const session = await f.create();
   expect(await session.submit({ text: "exit" })).toBe("error");
-  expect(await session.submit({ text: "next turn" })).toBe("done");
+  expect(await session.submit({ text: "mcp" })).toBe("done");
   const rows = await f.trace();
   const original = rows.find((row) => row.method === "session/new" && row.mcpCount === 1);
   const resumed = rows.find((row) => row.method === "session/resume");
-  expect(resumed).toMatchObject({ mcpCount: 0, keys: ["sessionId", "cwd", "mcpServers"] });
+  expect(resumed).toMatchObject({ mcpCount: 1, keys: ["sessionId", "cwd", "mcpServers"] });
   expect(resumed?.pid).not.toBe(original?.pid);
   expect(rows.filter((row) => row.method === "session/prompt").map((row) => row.prompt)).toEqual([
     [{ type: "text", text: "exit" }],
-    [{ type: "text", text: "next turn" }],
+    [{ type: "text", text: "mcp" }],
   ]);
+  const originalServer = f.openSession.mock.calls[0]?.[0].mcpServers[0];
+  const resumedServer = f.openSession.mock.calls[1]?.[0].mcpServers[0];
+  assert(originalServer !== undefined && resumedServer !== undefined);
+  expect(resumedServer).toMatchObject({
+    name: originalServer.name,
+    command: originalServer.command,
+    args: originalServer.args,
+  });
+  const originalToken = originalServer.env.NOCTURNE_SESSION_MCP_TOKEN;
+  const resumedToken = resumedServer.env.NOCTURNE_SESSION_MCP_TOKEN;
+  assert(originalToken !== undefined && resumedToken !== undefined);
+  expect(resumedToken === originalToken).toBe(false);
+  expect(JSON.stringify(session.durableEvents()).includes(resumedToken)).toBe(false);
+  expect(session.durableEvents()).toContainEqual(
+    expect.objectContaining({
+      type: "tool.completed",
+      payload: expect.objectContaining({ name: "note_write", status: "ok" }),
+    }),
+  );
 });
 
-it("映射四档预设，bypass 进出分别启动新进程并使用空 MCP 列表恢复", async () => {
+it("映射四档预设，bypass 进出分别重启并恢复 MCP", async () => {
   const f = await setup();
   const session = await f.create("read-only");
   await expect(session.setPermissionPreset("guarded")).rejects.toMatchObject({
@@ -218,7 +261,7 @@ it("映射四档预设，bypass 进出分别启动新进程并使用空 MCP 列�
   ).toEqual([[], ["--dangerously-skip-permissions"], []]);
   expect(processIds.size).toBe(3);
   expect(rows.filter((row) => row.method === "session/resume").map((row) => row.mcpCount)).toEqual([
-    0, 0,
+    1, 1,
   ]);
 });
 
@@ -235,15 +278,19 @@ it("回放标题、思考、diff、清单、斜杠命令和用量，并把授权
       expect.objectContaining({ kind: "assistant", text: "Fixture response." }),
       expect.objectContaining({
         kind: "tool",
-        name: "replace_file_content",
+        name: "edit_file",
         result: expect.objectContaining({
-          output: { files: [{ path: "fixture.txt", diff: expect.stringContaining("+new") }] },
+          output: {
+            files: [
+              { path: expect.stringMatching(/notes\.txt$/), diff: expect.stringContaining("+new") },
+            ],
+          },
         }),
       }),
     ]),
   );
   expect(
-    view.entries.filter((entry) => entry.kind === "tool" && entry.callId === "host-note"),
+    view.entries.filter((entry) => entry.kind === "tool" && entry.callId.startsWith("host-note-")),
   ).toEqual([expect.objectContaining({ name: "note_write", status: "ok" })]);
   expect(view.todos).toEqual([
     { text: "Inspect", status: "completed" },
@@ -256,7 +303,7 @@ it("回放标题、思考、diff、清单、斜杠命令和用量，并把授权
     expect.objectContaining({
       type: "tool.started",
       payload: expect.objectContaining({
-        externalToolCallId: "host-note",
+        externalToolCallId: expect.stringMatching(/^host-note-/),
         permission: expect.objectContaining({ action: "allow", source: "rule" }),
       }),
     }),
@@ -275,21 +322,35 @@ it("回放标题、思考、diff、清单、斜杠命令和用量，并把授权
 it("原生确认的选项原样回传，取消、进程退出及恢复失败均保留事实", async () => {
   const f = await setup(["--fail-resume"]);
   const session = await f.create();
-  const prompting = session.submit({ text: "permission" });
-  const card = await vi.waitFor(() => {
-    const pending = replaySessionView(session.durableEvents()).pendingPermission;
-    assert(pending !== undefined);
-    return pending;
+  const { promise: answered, resolve, reject } = Promise.withResolvers<undefined>();
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type !== "permission.requested") return;
+    void session
+      .respondPermission(event.payload.requestId, {
+        decision: "allow",
+        externalOptionId: "allow",
+      })
+      .then(() => {
+        resolve(undefined);
+      }, reject);
   });
-  expect(card.externalOptions?.map((option) => option.optionId)).toEqual([
-    "exact-allow",
-    "exact-deny",
-  ]);
-  await session.respondPermission(card.requestId, {
-    decision: "allow",
-    externalOptionId: "exact-allow",
-  });
-  await prompting;
+  await Promise.all([answered, session.submit({ text: "permission" })]);
+  unsubscribe();
+  expect(session.durableEvents()).toContainEqual(
+    expect.objectContaining({
+      type: "permission.requested",
+      payload: expect.objectContaining({
+        externalTool: expect.objectContaining({
+          kind: "edit",
+          paths: [expect.stringMatching(/notes\.txt$/)],
+        }),
+        externalOptions: [
+          { optionId: "allow", kind: "allow_once", name: "Allow" },
+          { optionId: "deny", kind: "reject_once", name: "Deny" },
+        ],
+      }),
+    }),
+  );
   expect(session.durableEvents()).toContainEqual(
     expect.objectContaining({
       type: "permission.resolved",
@@ -314,7 +375,7 @@ it("原生确认的选项原样回传，取消、进程退出及恢复失败均�
   expect(await session.submit({ text: "never sent" })).toBe("error");
   const rows = await f.trace();
   expect(rows.find((row) => row.method === "fixture.permission")?.choice).toEqual({
-    outcome: { outcome: "selected", optionId: "exact-allow" },
+    outcome: { outcome: "selected", optionId: "allow" },
   });
   expect(rows.some((row) => row.method === "session/cancel")).toBe(true);
   expect(rows.filter((row) => row.method === "session/new" && row.mcpCount === 1)).toHaveLength(1);

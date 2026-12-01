@@ -318,6 +318,7 @@ export interface PermissionRequestedPayload {
         name?: string | undefined;
         title?: string | undefined;
         kind?: string | undefined;
+        paths?: string[] | undefined;
         rawInput?: unknown;
       }
     | undefined;

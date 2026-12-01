@@ -31,6 +31,7 @@ import type {
   AttachmentDescribedPayload,
   DurableEvent,
   EphemeralEvent,
+  PermissionRequestedPayload,
   PermissionResolvedPayload,
   PermissionReviewedPayload,
   ProviderRetryPayload,
@@ -321,6 +322,9 @@ export interface ToolEntry {
   callId: string;
   name: string | undefined;
   externalTitle?: string | undefined;
+  externalKind?: string | undefined;
+  externalPaths?: string[] | undefined;
+  externalTodos?: TodoItem[] | undefined;
   seq: number;
   /** ADR-0137：Code Mode 嵌套调用所属 `execute` 的 callId；客户端把它缩进显示在该行之下 */
   parentCallId?: string | undefined;
@@ -408,6 +412,7 @@ export interface PendingPermission {
   reason: string;
   options: PermissionOption[];
   externalOptions?: ExternalPermissionOption[] | undefined;
+  externalTool?: PermissionRequestedPayload["externalTool"];
   ruleSuggestion?: { pattern: string } | undefined;
   review?: PermissionReviewedPayload | undefined;
   /** 持久 permission.requested 的 seq，用于与子代理待决请求按到达顺序混排 */
@@ -848,6 +853,8 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       if (p.externalTool !== undefined) {
         entry.name ??= p.externalTool.name;
         entry.externalTitle ??= p.externalTool.title;
+        entry.externalKind ??= p.externalTool.kind;
+        entry.externalPaths ??= p.externalTool.paths?.map(normalizeExternalPath);
         entry.input ??= p.externalTool.rawInput;
       }
       if (entry.target === undefined && liveTool !== undefined) {
@@ -868,6 +875,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         reason: p.reason,
         options: p.options,
         ...(p.externalOptions !== undefined ? { externalOptions: p.externalOptions } : {}),
+        ...(p.externalTool !== undefined
+          ? { externalTool: { ...p.externalTool, paths: entry.externalPaths } }
+          : {}),
         ...(p.ruleSuggestion !== undefined ? { ruleSuggestion: p.ruleSuggestion } : {}),
         review: entry.review,
         seq: event.seq,
@@ -911,6 +921,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const entry = promoteTool(view, b, id, turnId ?? "", event.seq, p.parentCallId);
       if (p.externalToolCallId !== undefined) {
         (b.externalMcpCalls ??= new Set()).add(id);
+        delete entry.externalTitle;
+        delete entry.externalKind;
+        delete entry.externalPaths;
         b.tools.set(p.callId, entry);
         if (id !== p.callId) {
           const duplicate = view.entries.find(
@@ -939,7 +952,12 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       // 未执行即终态：丢弃 preparing 残片（inputText 不属于可重放视图）
       view.live.tools = view.live.tools.filter((t) => t.callId !== p.callId);
       const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
-      if (view.meta?.agent !== undefined) (b.externalMcpCalls ??= new Set()).add(p.callId);
+      if (view.meta?.agent !== undefined) {
+        (b.externalMcpCalls ??= new Set()).add(p.callId);
+        delete entry.externalTitle;
+        delete entry.externalKind;
+        delete entry.externalPaths;
+      }
       entry.completedSeq = event.seq;
       entry.name = p.name;
       entry.status = p.status;
@@ -1064,6 +1082,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
   }
 }
 
+function normalizeExternalPath(path: string): string {
+  return path.replace(/^\/(?=[A-Za-z]:\/)/, "");
+}
+
 function externalRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -1118,12 +1140,23 @@ function reduceExternalUpdate(
       const name = typeof update.name === "string" ? update.name : undefined;
       const input = update.rawInput ?? update.args;
       const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
-      if (recipe !== undefined)
-        view.todos = externalAgentTodoItems(recipe, name, input) ?? view.todos;
+      const todos = recipe === undefined ? undefined : externalAgentTodoItems(recipe, name, input);
       const entry = promoteTool(view, book, callId, event.turnId ?? "", event.seq);
       if (book.externalMcpCalls?.has(callId)) return;
+      if (todos !== undefined) {
+        view.todos = todos;
+        entry.externalTodos = todos;
+      }
       entry.name = name ?? entry.name;
       if (typeof update.title === "string") entry.externalTitle = update.title;
+      if (typeof update.kind === "string") entry.externalKind = update.kind;
+      if (Array.isArray(update.locations)) {
+        const paths = update.locations.flatMap((item: unknown) => {
+          const location = externalRecord(item);
+          return typeof location?.path === "string" ? [normalizeExternalPath(location.path)] : [];
+        });
+        if (paths.length > 0) entry.externalPaths = paths;
+      }
       entry.input = input ?? entry.input;
       const status =
         update.status === "completed" ? "ok" : update.status === "failed" ? "error" : undefined;
@@ -1140,7 +1173,7 @@ function reduceExternalUpdate(
           typeof item.newText !== "string"
         )
           return [];
-        const path = item.path.replace(/^\/(?=[A-Za-z]:\/)/, "");
+        const path = normalizeExternalPath(item.path);
         return [
           {
             path,
@@ -1152,6 +1185,7 @@ function reduceExternalUpdate(
           },
         ];
       });
+      if (files.length > 0) entry.externalPaths = files.map((file) => file.path);
       const modelContent = content
         .flatMap((item) => {
           const block = item?.type === "content" ? externalRecord(item.content) : undefined;

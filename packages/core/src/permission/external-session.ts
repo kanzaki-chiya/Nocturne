@@ -25,6 +25,7 @@ export interface ExternalPermissionRequestInput {
   name?: string | undefined;
   title?: string | undefined;
   kind?: string | undefined;
+  paths?: string[] | undefined;
   rawInput?: unknown;
   options: readonly ExternalPermissionOption[];
 }
@@ -126,7 +127,6 @@ interface PendingExternalPermission {
   turn: GateTurnContext;
   responding: boolean;
   resolve(outcome: ExternalPermissionOutcome): void;
-  cleanup(): void;
 }
 
 export function createExternalPermissionGate(
@@ -148,7 +148,8 @@ export function createExternalPermissionGate(
       if (auto.action === "cancel") {
         return { outcome: "cancelled" };
       }
-      if (signal.aborted) {
+      const isAborted = () => signal.aborted;
+      if (isAborted()) {
         return { outcome: "cancelled" };
       }
       if (!isInteractive()) {
@@ -173,74 +174,75 @@ export function createExternalPermissionGate(
 
       const requestId = newRequestId(input.toolCallId);
       const reason = input.title ?? input.name ?? "外部 agent 请求确认";
-      await turn.events.emit(
-        "permission.requested",
-        {
-          requestId,
-          callId: input.toolCallId,
-          subjects: [],
-          reason,
-          options: [],
-          externalOptions: input.options.map((opt) => ({
-            optionId: opt.optionId,
-            name: opt.name,
-            ...(opt.kind !== undefined ? { kind: opt.kind } : {}),
-          })),
-          externalTool: {
-            toolCallId: input.toolCallId,
-            ...(input.name !== undefined ? { name: input.name } : {}),
-            ...(input.title !== undefined ? { title: input.title } : {}),
-            ...(input.kind !== undefined ? { kind: input.kind } : {}),
-            ...(input.rawInput !== undefined ? { rawInput: input.rawInput } : {}),
+      const { promise, resolve } = Promise.withResolvers<ExternalPermissionOutcome>();
+      let settled = false;
+      const finish = (outcome: ExternalPermissionOutcome) => {
+        if (settled) return;
+        settled = true;
+        pending.delete(requestId);
+        signal.removeEventListener("abort", onAbort);
+        resolve(outcome);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        void turn.events
+          .emit(
+            "permission.resolved",
+            { requestId, callId: input.toolCallId, action: "deny", source: "cancelled" },
+            { turnId: turn.turnId },
+          )
+          .catch(() => undefined);
+        finish({ outcome: "cancelled" });
+      };
+      const request: PendingExternalPermission = {
+        requestId,
+        toolCallId: input.toolCallId,
+        options: input.options,
+        turn,
+        responding: false,
+        resolve: finish,
+      };
+      pending.set(requestId, request);
+      try {
+        await turn.events.emit(
+          "permission.requested",
+          {
+            requestId,
+            callId: input.toolCallId,
+            subjects: [],
+            reason,
+            options: [],
+            externalOptions: input.options.map((opt) => ({
+              optionId: opt.optionId,
+              name: opt.name,
+              ...(opt.kind !== undefined ? { kind: opt.kind } : {}),
+            })),
+            externalTool: {
+              toolCallId: input.toolCallId,
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.title !== undefined ? { title: input.title } : {}),
+              ...(input.kind !== undefined ? { kind: input.kind } : {}),
+              ...(input.paths !== undefined ? { paths: input.paths } : {}),
+              ...(input.rawInput !== undefined ? { rawInput: input.rawInput } : {}),
+            },
           },
-        },
-        { turnId: turn.turnId },
-      );
-      turn.events.emitEphemeral(
-        "runtime.status",
-        { status: "waiting_permission" },
-        { turnId: turn.turnId },
-      );
-
-      return await new Promise<ExternalPermissionOutcome>((resolve) => {
-        let settled = false;
-        const finish = (outcome: ExternalPermissionOutcome) => {
-          if (settled) return;
-          settled = true;
-          pending.delete(requestId);
-          signal.removeEventListener("abort", onAbort);
-          resolve(outcome);
-        };
-        const onAbort = () => {
-          if (settled) return;
-          void turn.events
-            .emit(
-              "permission.resolved",
-              {
-                requestId,
-                callId: input.toolCallId,
-                action: "deny",
-                source: "cancelled",
-              },
-              { turnId: turn.turnId },
-            )
-            .catch(() => undefined);
-          finish({ outcome: "cancelled" });
-        };
-        pending.set(requestId, {
-          requestId,
-          toolCallId: input.toolCallId,
-          options: input.options,
-          turn,
-          responding: false,
-          resolve: finish,
-          cleanup: () => {
-            signal.removeEventListener("abort", onAbort);
-          },
-        });
+          { turnId: turn.turnId },
+        );
+      } catch (error) {
+        finish({ outcome: "cancelled" });
+        throw error;
+      }
+      if (!request.responding && pending.has(requestId)) {
         signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      });
+        if (isAborted()) onAbort();
+        else
+          turn.events.emitEphemeral(
+            "runtime.status",
+            { status: "waiting_permission" },
+            { turnId: turn.turnId },
+          );
+      }
+      return await promise;
     },
 
     async respond(requestId, reply): Promise<PermissionRespondOutcome> {

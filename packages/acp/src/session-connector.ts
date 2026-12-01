@@ -192,7 +192,7 @@ function formatAuthError(agentName: string, error: unknown): ExternalSessionErro
  * - 绝不添加 --disable-telemetry / --ide-mcp-port 等禁用参数；
  * - 绝不通过 systemPrompt 追加任何内容；
  * - 绝不修改 PATH 或注入 hook；
- * - MCP 只经 session/new 的 mcpServers 传入。
+ * - MCP 只经 session/new 和 session/resume 的 mcpServers 传入。
  */
 export async function openExternalAgentSession(
   platform: Platform,
@@ -383,6 +383,7 @@ export async function openExternalAgentSession(
         ...(name !== undefined ? { name } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(kind !== undefined ? { kind } : {}),
+        ...(tc.locations != null ? { paths: tc.locations.map((item) => item.path) } : {}),
         ...(rawInput !== undefined ? { rawInput } : {}),
         options: params.options.map((opt) => ({
           optionId: opt.optionId,
@@ -473,7 +474,7 @@ export async function openExternalAgentSession(
           connection.agent.request(AGENT_METHODS.session_resume, {
             sessionId: options.resumeSessionId,
             cwd: options.cwd,
-            mcpServers: [],
+            mcpServers: acpMcpServers,
           }),
         );
         externalSessionId = options.resumeSessionId;

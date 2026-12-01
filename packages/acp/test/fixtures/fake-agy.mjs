@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { createConnection } from "node:net";
+import path from "node:path";
 import { createInterface } from "node:readline";
 
 const [trace, ...flags] = process.argv.slice(2);
@@ -8,6 +9,7 @@ let requestId = 1000;
 let turn = 0;
 let cancelId;
 let servers = [];
+let cwd;
 const pending = new Map();
 const selector = (id, name, currentValue, ...options) => ({
   id,
@@ -39,8 +41,8 @@ const ask = (toolCall) =>
         sessionId,
         toolCall,
         options: [
-          { optionId: "exact-allow", name: "Allow Once", kind: "allow_once" },
-          { optionId: "exact-deny", name: "Reject Once", kind: "reject_once" },
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
         ],
       },
     });
@@ -81,13 +83,18 @@ async function prompt(id, params) {
   }
   update("session_info_update", { title: "Fixture title" });
   chunk("thought", "Inspect the fixture file.");
+  const filename = path.join(cwd, "notes.txt");
+  const acpPath = process.platform === "win32" ? `/${filename.replaceAll("\\", "/")}` : filename;
+  const editInput = { Path: filename, Target: "old", Replacement: "new" };
   const edit = {
-    toolCallId: ordinal === 1 ? "native-edit" : `native-edit-${ordinal}`,
-    name: "replace_file_content",
-    title: "Editing fixture.txt",
+    toolCallId: `native-edit-${process.pid}-${ordinal}`,
+    name: "edit_file",
+    title: "File notes.txt",
     kind: "edit",
     status: "in_progress",
-    rawInput: {},
+    rawInput: editInput,
+    args: editInput,
+    locations: [{ path: filename }],
   };
   update("tool_call", edit);
   if (text === "permission") {
@@ -95,9 +102,12 @@ async function prompt(id, params) {
     record("fixture.permission", { choice });
   }
   update("tool_call_update", {
+    ...edit,
     toolCallId: edit.toolCallId,
     status: "completed",
-    content: [{ type: "diff", path: "fixture.txt", oldText: "old\n", newText: "new\n" }],
+    title: `File ${acpPath}`,
+    locations: [{ path: acpPath }],
+    content: [{ type: "diff", path: acpPath, oldText: "old\n", newText: "new\n" }],
   });
   const steps = {
     steps: [
@@ -105,29 +115,36 @@ async function prompt(id, params) {
       { status: "in_progress", title: "Verify" },
     ],
   };
-  update("tool_call", {
-    toolCallId: `fixture-steps-${ordinal}`,
+  const todo = {
+    toolCallId: `fixture-steps-${process.pid}-${ordinal}`,
     name: "update_steps",
-    title: "Updating steps",
+    title: "Run update_steps",
+    kind: "other",
     status: "in_progress",
     args: steps,
-  });
-  update("tool_call_update", { toolCallId: `fixture-steps-${ordinal}`, status: "completed" });
+    rawInput: steps,
+  };
+  update("tool_call", todo);
+  update("tool_call_update", { ...todo, status: "completed" });
   if (text === "mcp" && servers.length > 0) {
     const args = { add: ["Fixture note"] };
+    const name = `mcp_${servers[0].name}_note_write`;
+    const rawInput = { ...args, toolSummary: "Save fixture note" };
     const tool = {
-      toolCallId: "host-note",
-      name: "mcp_nocturne_note_write",
-      title: "Writing a note",
+      toolCallId: `host-note-${process.pid}-${ordinal}`,
+      name,
+      title: `Run ${name}`,
+      kind: "other",
       status: "in_progress",
-      rawInput: args,
+      rawInput,
+      args: rawInput,
     };
     update("tool_call", tool);
     const choice = await ask(tool);
     record("fixture.mcp-permission", { choice });
     const status =
-      choice.outcome.optionId === "exact-allow" ? await invokeMcp("note_write", args) : "failed";
-    update("tool_call_update", { toolCallId: tool.toolCallId, status });
+      choice.outcome.optionId === "allow" ? await invokeMcp("note_write", args) : "failed";
+    update("tool_call_update", { ...tool, status });
   }
   chunk("message", "Fixture response.");
   update("usage_update", { used: 80, size: 1000 });
@@ -168,6 +185,7 @@ lines.on("line", (line) => {
       });
       break;
     case "session/new":
+      cwd = params.cwd;
       servers = params.mcpServers;
       reply(id, { sessionId, configOptions });
       update("available_commands_update", {
@@ -177,7 +195,11 @@ lines.on("line", (line) => {
     case "session/resume":
       if (params.sessionId !== sessionId || flags.includes("--fail-resume")) {
         send({ id, error: { code: -32602, message: "Fixture session unavailable" } });
-      } else reply(id, { configOptions });
+      } else {
+        cwd = params.cwd;
+        servers = params.mcpServers;
+        reply(id, { configOptions });
+      }
       break;
     case "session/set_config_option":
       configOptions.find((option) => option.id === params.configId).currentValue = params.value;

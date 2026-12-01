@@ -142,12 +142,9 @@ export function createExternalSessionModelsService(
     const sessionRecipe = recipe.session;
     const key = await fingerprintConfig(config);
 
-    if (!refresh) {
-      const cache = await readCache();
-      const cached = cache.entries[recipe.name];
-      if (cached?.cacheKey === key && cached.models.length > 0) {
-        return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
-      }
+    const cached = (await readCache()).entries[recipe.name];
+    if (!refresh && cached?.cacheKey === key && cached.models.length > 0) {
+      return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
     }
 
     const existing = inflight.get(recipe.name);
@@ -163,9 +160,12 @@ export function createExternalSessionModelsService(
           error: { code: "external_agent_unavailable", message: "外部 agent 连接器未启用" },
         };
       }
-      const probe = await options.connector.probe(config, { nocturneHome });
-      if (!probe.ok) {
-        // 探测失败时若有同配方历史缓存仍优先报错，让调用方感知认证或安装问题
+      const probe = await options.connector.probe(config, { nocturneHome, timeoutMs: 30_000 });
+      const derived = deriveExternalAgentModelsFromProbe(sessionRecipe, probe);
+      if (!probe.ok || derived.models.length === 0) {
+        if (cached !== undefined && cached.models.length > 0) {
+          return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
+        }
         return {
           recipe: recipe.name,
           displayName: recipe.displayName,
@@ -174,7 +174,6 @@ export function createExternalSessionModelsService(
           error: probe.error ?? { code: "external_agent_failed", message: "获取模型列表失败" },
         };
       }
-      const derived = deriveExternalAgentModelsFromProbe(sessionRecipe, probe);
       const entry: CachedModelEntry = {
         cacheKey: key,
         recipe: recipe.name,

@@ -548,6 +548,7 @@ const payloadSchemas = {
         name: z.string().optional(),
         title: z.string().optional(),
         kind: z.string().optional(),
+        paths: z.array(z.string()).optional(),
         rawInput: z.unknown().optional(),
       })
       .optional(),
