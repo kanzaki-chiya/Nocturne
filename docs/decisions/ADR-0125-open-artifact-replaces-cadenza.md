@@ -28,3 +28,7 @@
 ## 修订（2026-11-30）：从 Artifacts 打开作品
 
 项目页面库改名为 Artifacts。卡片在主区打开编辑器，查看器顶栏的「对话」可回到作品所属会话并在右侧面板打开同一作品。详见 [ADR-0134](ADR-0134-artifacts-library.md)。
+
+## 修订（ADR-0140）
+
+公开分享已由 [ADR-0140](ADR-0140-artifact-sharing-site.md) 接入。桌面端通过用户自行部署的 Open Artifact 站点发布作品。

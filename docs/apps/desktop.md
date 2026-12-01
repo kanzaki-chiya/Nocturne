@@ -343,6 +343,8 @@ Windows 主窗口保留系统窗口标题「Nocturne」（任务栏与 Alt+Tab�
 | 用量 | `usageStats`，按所选时间范围刷新 |
 | 后台日志 | `backend_stderr` / `shell_log` / `key_diag_log`，重进页面后台刷新，保留已有日志 |
 
+「常规」中的「Open Artifact」分组管理本机作品运行时连接的站点。输入站点地址后点击「连接」，并在系统浏览器登录和批准。已连接站点显示应用源，可以断开或在多个站点中选默认。已有发布作品时，分组原样显示 Open Artifact 返回的作品列表及拒绝原因。详见 [ADR-0140](../decisions/ADR-0140-artifact-sharing-site.md)。
+
 `listModels` 每次重建模型注册表，`listReviewerProviders` 会描述服务商并读取配置与凭据元数据；隔离的单模型环境未复现约一秒耗时，未修改 Core 的缓存或配置语义。连接身份隔离、预加载、页面保留与失效由 `settings-deck.test.tsx` 验证，独立回填、保存竞态和刷新失败由 `settings.test.tsx` 验证。
 
 「MCP」之后的「浏览器」页（`src/BrowserSettingsPage.tsx`，[ADR-0078](../decisions/ADR-0078-browser-settings.md)）只有桌面端有，不调 Core RPC，三个分组：
