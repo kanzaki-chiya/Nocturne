@@ -592,4 +592,38 @@ describe("未追踪调用按类别统计（ADR-0041 修订 2026-10-24）", () =>
       await h.session.close();
     }
   });
+
+  it("改动汇总与回退目标排除已隐藏的调用，保留可见失败", async () => {
+    const h = await setup();
+    try {
+      const turn = await h.user();
+      await h.s.emit(...started("hidden", [{ kind: "subagent", target: "general" }]));
+      await h.s.emit(...started("timeout", [{ kind: "shell", target: "report" }]));
+      await h.s.emit("tool.completed", {
+        callId: "timeout",
+        name: "tool-timeout",
+        status: "error",
+        modelContent: "timed out",
+        error: { code: "timeout", message: "timed out" },
+      });
+      await h.user();
+      await h.s.emit("tool.completed", {
+        callId: "hidden",
+        name: "tool-hidden",
+        status: "error",
+        modelContent: "invalid arguments",
+        error: { code: "invalid_input", message: "invalid arguments" },
+      });
+      const visible = {
+        seq: turn.seq,
+        untrackedCalls: 1,
+        untrackedByKind: [{ kind: "shell", count: 1 }],
+      };
+      expect(await h.session.turnChanges()).toMatchObject([visible]);
+      const targets = await h.session.rewindTargets();
+      expect(targets.find((item) => item.seq === turn.seq)).toMatchObject(visible);
+    } finally {
+      await h.session.close();
+    }
+  });
 });

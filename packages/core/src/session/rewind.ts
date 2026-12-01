@@ -3,6 +3,7 @@ import { fsErrorCode, resolveRealPath, type Platform } from "../platform/index.j
 import {
   effectiveEvents,
   firstUserText,
+  isHiddenToolResult,
   isRuntimeWorkMode,
   userWorkMode,
   workModeDisplayText,
@@ -40,15 +41,36 @@ const UNTRACKED_KIND_ORDER: readonly UntrackedCallKind[] = [
   "other",
 ];
 
-/** 按类别统计未追踪调用；只保留计数大于 0 的类别 */
-export function countUntrackedCalls(events: Iterable<DurableEvent>): {
+export function hiddenToolCallIds(events: readonly DurableEvent[]): Set<string> {
+  const hidden = new Set<string>();
+  for (const event of events) {
+    if (
+      event.type === "tool.completed" &&
+      isHiddenToolResult(event.payload.status, event.payload.error?.code)
+    ) {
+      hidden.add(event.payload.callId);
+    }
+  }
+  return hidden;
+}
+
+/** 按类别统计可见的未追踪调用；只保留计数大于 0 的类别。 */
+export function countUntrackedCalls(
+  events: Iterable<DurableEvent>,
+  hidden: ReadonlySet<string>,
+): {
   total: number;
   byKind: UntrackedCallCount[];
 } {
   const counts = new Map<UntrackedCallKind, number>();
   let total = 0;
   for (const event of events) {
-    if (event.type !== "tool.started" || !isUntrackedCall(event)) continue;
+    if (
+      event.type !== "tool.started" ||
+      hidden.has(event.payload.callId) ||
+      !isUntrackedCall(event)
+    )
+      continue;
     let kind: UntrackedCallKind = "other";
     for (const subject of event.payload.subjects) {
       if (subject.kind === "edit") continue;
@@ -121,6 +143,7 @@ export async function rewindTargets(
 ): Promise<RewindTarget[]> {
   const events = session.durableEvents();
   const baseline = lastFileStates(events, platform);
+  const hidden = hiddenToolCallIds(events);
   const targets: RewindTarget[] = [];
   for (const event of effectiveEvents(events).toReversed()) {
     if (event.type !== "message.user") continue;
@@ -159,7 +182,10 @@ export async function rewindTargets(
         external: baseline.has(key) && current !== baseline.get(key),
       });
     }
-    const untracked = countUntrackedCalls(events.filter((e) => e.seq > event.seq));
+    const untracked = countUntrackedCalls(
+      events.filter((e) => e.seq > event.seq),
+      hidden,
+    );
     const workMode = event.payload.workMode;
     const pageComments = event.payload.pageComments;
     const quotes = event.payload.quotes?.length ? event.payload.quotes : undefined;

@@ -9,7 +9,12 @@ import {
   type TurnChanges,
   type TurnChangeDiff,
 } from "../protocol/index.js";
-import { countUntrackedCalls, isUntrackedCall, lastFileStates } from "./rewind.js";
+import {
+  countUntrackedCalls,
+  hiddenToolCallIds,
+  isUntrackedCall,
+  lastFileStates,
+} from "./rewind.js";
 import type { Session } from "./types.js";
 
 interface Snapshot {
@@ -228,6 +233,7 @@ export function createTurnChanges(session: Session, platform: Platform, sessions
     async changes(): Promise<TurnChanges[]> {
       const events = session.durableEvents();
       const { rounds, lastAfter } = collect(events);
+      const hidden = hiddenToolCallIds(events);
       const result: TurnChanges[] = [];
       for (const [seq, round] of rounds) {
         const files: TurnChangeFile[] = [];
@@ -239,7 +245,7 @@ export function createTurnChanges(session: Session, platform: Platform, sessions
               external: await external(snapshot.path, lastAfter.get(key)),
             });
         }
-        const untracked = countUntrackedCalls(round.untracked);
+        const untracked = countUntrackedCalls(round.untracked, hidden);
         if (!files.length && !untracked.total) continue;
         const reverted = events.findLast(
           (e) =>

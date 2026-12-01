@@ -189,6 +189,8 @@ interface SessionRecovery {
 
 ## 每轮文件改动
 
+每轮文件改动和回退目标中的未追踪调用数遵循[工具行的显示规则](../protocols/view.md#工具行的显示规则)。
+
 `RuntimeSession.turnChanges(): Promise<TurnChanges[]>` 与 `turnChangeDiff(seq, path): Promise<TurnChangeDiff>` 是只读查询，空闲或忙时均可用、不产生事件。类型 `TurnChangeFile`、`TurnChanges`、`TurnChangeDiff`、`RewindFileResult` 从 protocol 与 Core 公开导出；RPC 同名转发。
 
 轮以原始日志里最近的 `message.user` 为界，检查点和未追踪调用始终归原轮；只返回 effectiveEvents 中仍有效的用户消息轮，按 seq 升序，空轮省略。路径经 canonicalize 合并，每轮每路径取首次 before 和最后 after；同字节或两端均不存在省略，其余标 added / modified / deleted。未追踪 before 标 modified 并保留原因；无 after 为「没有改动后的记录」。before 缺失或快照校验失败为「检查点内容缺失」；打开时已有的 after 哈希缺字节按旧会话兼容显示「旧会话没有保存改动后的内容」，本次打开后保存失败为「检查点内容缺失」（旧日志不含保存版本，无法精确辨别恢复前的保存失败）。任一侧超过 1 MB 或含 NUL 时分别显示「文件较大，不计算差异」「二进制文件」，不提供计数。UTF-8 解码并去 BOM 后用 protocol 的 lineDiff 计算净增删数；编辑距离超过 1000 时标 approximate。before 不可用（untracked）、after 记录缺失、after 字节缺失或哈希不符时，退回本轮 `tool.completed` 结果自带的 diff（形状见 [tool-api.md](../protocols/tool-api.md)，不按工具名）：同一文件多次调用按事件顺序拼接，行数为各段 +/- 行之和，标 `approximate: true`；退回也没有 diff 时维持 unavailable。二进制与超过 1 MB 不退回。每个文件带 `restorable`：撤销时能否还原或删除，与 rewind 的 `action !== "untracked"` 同口径。
