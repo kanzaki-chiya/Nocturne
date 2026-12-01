@@ -13,11 +13,12 @@ import {
   WORK_MODE_COMMANDS,
   type WorkModeName,
   type ExternalAgentOverview,
+  type ExternalAvailableCommand,
   type PendingInputsSnapshot,
   type SkillOverview,
 } from "@nocturne/core/protocol";
 
-import { completeSlash, parseSlash, type ParsedSlash } from "../commands";
+import { completeExternalSlash, completeSlash, parseSlash, type ParsedSlash } from "../commands";
 import type { ChoiceControl, ComposerControls, ComposerSubmit, FileRefSource } from "../Composer";
 import { PendingInputs } from "../PendingInputs";
 import {
@@ -92,6 +93,7 @@ export interface PhoneComposerProps {
   placeholder?: string;
   skills?: readonly SkillOverview[];
   externalAgents?: readonly ExternalAgentOverview[];
+  externalCommands?: readonly ExternalAvailableCommand[] | undefined;
   /**
    * 发送（ADR-0070 修订 2026-11-01）：Turn 运行中第二参数传 queue（排队），
    * 空闲时不传；待发列表的「立即发送」通过 onUpdatePending 转为 steer（插话）。
@@ -162,6 +164,7 @@ export function PhoneComposer({
   placeholder,
   skills = [],
   externalAgents = [],
+  externalCommands,
   onSubmit,
   onInterrupt,
   pendingInputs,
@@ -199,7 +202,10 @@ export function PhoneComposer({
   const field = useRef<HTMLTextAreaElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
-  const presentation = draftLabel(draft, skills, allowWorkMode && showTypedWorkMode);
+  const external = externalCommands !== undefined;
+  const presentation = external
+    ? { prefix: "", skill: undefined, workMode: undefined }
+    : draftLabel(draft, skills, allowWorkMode && showTypedWorkMode);
   const lastPresentation = useRef(presentation);
   if (!composing) lastPresentation.current = presentation;
   const {
@@ -317,6 +323,7 @@ export function PhoneComposer({
 
   const slashGroups = useMemo(() => {
     if (dismissed || composing) return [];
+    if (externalCommands !== undefined) return completeExternalSlash(draft, externalCommands);
     const groups = completeSlash(draft, skills, externalAgents);
     if (allowWorkMode) return groups;
     return groups.flatMap((group) => {
@@ -324,15 +331,16 @@ export function PhoneComposer({
       const items = group.items.filter((item) => !WORK_MODE_NAMES.has(item.label));
       return items.length > 0 ? [{ ...group, items }] : [];
     });
-  }, [draft, dismissed, composing, skills, externalAgents, allowWorkMode]);
+  }, [draft, dismissed, composing, skills, externalAgents, allowWorkMode, externalCommands]);
   const parsed = useMemo(() => {
+    if (external) return null;
     const result = parseSlash(draft, variant, skills, externalAgents);
     if (!allowWorkMode && result?.kind === "work") return null;
     if (!allowWorkMode && result?.kind === "command" && WORK_MODE_NAMES.has(result.name)) {
       return null;
     }
     return result;
-  }, [draft, variant, skills, externalAgents, allowWorkMode]);
+  }, [draft, variant, skills, externalAgents, allowWorkMode, external]);
   const redirect = parsed?.kind === "redirect" ? phoneSlashHint(parsed) : undefined;
 
   const revision = useRef(0);
@@ -453,7 +461,7 @@ export function PhoneComposer({
     if (selectedMode && text.trim() === "") return;
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
     if (tooLarge) return;
-    const rawSlash = parseSlash(text, variant, skills, externalAgents);
+    const rawSlash = external ? null : parseSlash(text, variant, skills, externalAgents);
     const slash =
       !allowWorkMode &&
       (rawSlash?.kind === "work" ||
@@ -692,7 +700,7 @@ export function PhoneComposer({
         <div className="phone-slash" role="listbox" aria-label="斜杠命令补全">
           {slashGroups.map((group) => (
             <Fragment key={group.id}>
-              <div className="phone-popover-group">{group.label}</div>
+              {group.label !== "" && <div className="phone-popover-group">{group.label}</div>}
               {group.items.map((item) => (
                 <button
                   type="button"

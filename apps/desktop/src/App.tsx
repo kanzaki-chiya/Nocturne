@@ -3588,13 +3588,13 @@ function SessionPane({
         enableFind
         enableTurnNav
         turnNavHidden={turnNavHidden}
-        onResubmit={onResubmit}
+        onResubmit={view.meta?.agent === undefined ? onResubmit : undefined}
         pickImages={pickImages}
         onQuote={onQuote}
-        onFork={view.suite !== undefined ? undefined : onFork}
+        onFork={view.suite !== undefined || view.meta?.agent !== undefined ? undefined : onFork}
         onApprovePlan={onApprovePlan}
         turnChanges={turnChanges}
-        onRewindFiles={onRewindFiles}
+        {...(view.meta?.agent === undefined ? { onRewindFiles } : {})}
         loadChangeDiff={loadChangeDiff}
         onViewChanges={onViewChanges}
         subagentLinks={subagentLinks}
@@ -3641,6 +3641,9 @@ function SessionPane({
         hidden={view.pendingQuestion !== undefined}
         skills={skills}
         externalAgents={externalAgents}
+        externalCommands={
+          view.meta?.agent === undefined ? undefined : (view.externalCommands ?? [])
+        }
         variant="session"
         contextUsage={
           <ContextUsage
@@ -3947,6 +3950,7 @@ function DraftPane({
         <Composer
           skills={skills}
           externalAgents={externalAgents}
+          externalCommands={draft.createOptions().agent === undefined ? undefined : []}
           running={false}
           disabled={disabled}
           onSubmit={(input, mode) => {

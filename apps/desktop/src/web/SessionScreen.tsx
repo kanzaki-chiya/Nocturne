@@ -141,6 +141,7 @@ export function SessionScreen({
     entry.workspace,
     entry.replaying,
     observed,
+    false,
   );
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [agents, setAgents] = useState<ExternalAgentOverview[]>([]);
@@ -503,7 +504,9 @@ export function SessionScreen({
               }
             : undefined
         }
-        {...(ensembleMember === undefined && suiteThread === undefined
+        {...(ensembleMember === undefined &&
+        suiteThread === undefined &&
+        view.meta?.agent === undefined
           ? {
               onResubmit: async (targetSeq, text, mode, workMode, quotes, attachments) => {
                 // 同桌面 resubmit：先回退再按普通发送；重发带文本、附件、用户提交的执行方式与引用
@@ -600,6 +603,9 @@ export function SessionScreen({
         disabled={connected && !entry.dead ? undefined : "电脑尚未连接"}
         skills={skills}
         externalAgents={agents}
+        externalCommands={
+          view.meta?.agent === undefined ? undefined : (view.externalCommands ?? [])
+        }
         onSubmit={submit}
         onInterrupt={() => {
           session.interrupt();
@@ -637,7 +643,7 @@ export function SessionScreen({
         inputHistory={() => sessionInputHistory(view.entries)}
         getVisionHint={controls.visionHint}
         allowAttachments={suiteThread === undefined}
-        allowWorkMode={suiteThread === undefined}
+        allowWorkMode={suiteThread === undefined && view.meta?.agent === undefined}
       />
       {pendingKey !== undefined &&
         pendingKey !== dismissed &&

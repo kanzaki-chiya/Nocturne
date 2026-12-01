@@ -10,6 +10,7 @@ import {
   WORK_MODE_COMMANDS,
   type WorkModeName,
   type ExternalAgentOverview,
+  type ExternalAvailableCommand,
   type SkillOverview,
   type SkillInvocation,
 } from "@nocturne/core/protocol";
@@ -135,6 +136,22 @@ export interface SlashGroup {
   id: "commands" | "skills" | "plugins" | "external";
   label: string;
   items: SlashItem[];
+}
+
+export function completeExternalSlash(
+  line: string,
+  commands: readonly ExternalAvailableCommand[],
+): SlashGroup[] {
+  const query = line.trimStart();
+  if (!/^\/[^\s]*$/.test(query)) return [];
+  const leading = line.slice(0, line.length - query.length);
+  const items = commands.flatMap((command) => {
+    const label = `/${command.name.replace(/^\//, "")}`;
+    return label.toLowerCase().startsWith(query.toLowerCase())
+      ? [{ label, summary: command.description ?? "", insert: `${leading}${label}` }]
+      : [];
+  });
+  return items.length === 0 ? [] : [{ id: "commands", label: "", items }];
 }
 
 /** 单行 / 前缀的分组补全；空组不返回。 */

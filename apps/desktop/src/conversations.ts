@@ -120,6 +120,7 @@ export function pendingInputCount(entries: Iterable<OpenConversation>): number {
 export interface CreateSessionChoice {
   /** 草稿选中的模型；undefined 时回落后台默认模型 */
   model?: ModelRef | string | undefined;
+  agent?: { recipe: string };
   reasoningEffort?: string;
   permissionPreset?: string;
   /** 新会话目标分支（ADR-0085） */
@@ -648,6 +649,7 @@ export class Conversations {
           cwd: workspace,
           workspaceRoot: workspace,
           model,
+          ...(create?.agent !== undefined ? { agent: create.agent } : {}),
           ...(create?.reasoningEffort !== undefined
             ? { reasoningEffort: create.reasoningEffort as ReasoningEffort }
             : {}),

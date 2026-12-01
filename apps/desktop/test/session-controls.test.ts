@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createSessionView, type ModelRef, type SessionView } from "@nocturne/core/protocol";
@@ -8,6 +8,7 @@ import {
   clearModelCatalogCache,
   modelGroups,
   refKey,
+  useDraftControls,
   useSessionControls,
 } from "../src/session-controls";
 
@@ -26,6 +27,81 @@ const model = (provider: string, id: string, displayName?: string): ModelInfo =>
   ref: { provider, model: id },
   ...(displayName !== undefined ? { displayName } : {}),
   capabilities: caps,
+});
+
+it("Antigravity 只出现在空会话与已选定的会话，预设和模型使用配方提供的选项", async () => {
+  const ref = { provider: "local", model: "ordinary" };
+  const agy = { provider: "antigravity", model: "agy-model" };
+  const runtime = {
+    listModels: async () => [model(ref.provider, ref.model)],
+    listRecentModels: async () => [],
+    defaultModel: async () => ref,
+    describeSettings: async () => [],
+    listExternalAgentSessionGroups: async () => [
+      {
+        recipe: "antigravity",
+        displayName: "Antigravity",
+        models: [
+          {
+            id: agy.model,
+            name: "Fixture",
+            reasoningEffort: ["medium", "high"],
+            defaultReasoningEffort: "medium",
+          },
+        ],
+      },
+    ],
+  } as unknown as RpcRuntime;
+  const draft = renderHook(() => useDraftControls(runtime, undefined));
+  await waitFor(() =>
+    expect(draft.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+      "local",
+      "Antigravity",
+    ]),
+  );
+  await act(async () => draft.result.current.controls.model.onSelect(refKey(agy)));
+  expect(draft.result.current.controls.model.groups).toEqual([
+    { label: "Antigravity", options: [{ value: refKey(agy), label: "Fixture" }] },
+  ]);
+  expect(
+    draft.result.current.controls.preset.groups.flatMap((group) =>
+      group.options.map((option) => option.value),
+    ),
+  ).toEqual(["read-only", "default", "auto-edit", "bypass"]);
+  expect(draft.result.current.createOptions()).toMatchObject({
+    model: agy,
+    agent: { recipe: "antigravity" },
+  });
+  draft.unmount();
+
+  const { session } = makeSession(ref);
+  const ordinary = makeView(ref);
+  ordinary.turnCount = 1;
+  const external = makeView(agy);
+  external.turnCount = 1;
+  external.meta = {
+    cwd: "",
+    workspaceRoot: "",
+    formatVersion: 1,
+    nocturneVersion: "test",
+    agent: { recipe: "antigravity" },
+  };
+  const opened = renderHook(({ view }) => useSessionControls(session, runtime, view, undefined), {
+    initialProps: { view: ordinary },
+  });
+  await waitFor(() =>
+    expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+      "local",
+    ]),
+  );
+  opened.rerender({ view: external });
+  await waitFor(() =>
+    expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+      "Antigravity",
+    ]),
+  );
+  opened.unmount();
+  clearModelCatalogCache();
 });
 
 function deferred<T>() {

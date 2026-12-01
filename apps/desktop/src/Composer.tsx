@@ -18,6 +18,7 @@ import {
   parseWorkModeSlash,
   type ExternalAgentOverview,
   type McpServerViewState,
+  type ExternalAvailableCommand,
   type MessageQuote,
   type PageCommentsInput,
   type PendingInputsSnapshot,
@@ -31,7 +32,13 @@ import {
 import { toPageCommentsInput, type DraftPageCommentGroup } from "./page-comments";
 
 import { isValidGitBranchName, useBranchMenu } from "./BranchMenu";
-import { completeSlash, parseSlash, type SlashCommandName, type SlashGroup } from "./commands";
+import {
+  completeExternalSlash,
+  completeSlash,
+  parseSlash,
+  type SlashCommandName,
+  type SlashGroup,
+} from "./commands";
 import { searchInputHistory, splitHighlightSegments, type MatchRange } from "./history-search";
 import { hasPrimaryMod, hasPrimaryModOrMetaOnOther } from "./platform";
 import {
@@ -174,6 +181,7 @@ export interface ComposerProps {
   prefs?: PrefsStore;
   skills?: readonly SkillOverview[];
   externalAgents?: readonly ExternalAgentOverview[];
+  externalCommands?: readonly ExternalAvailableCommand[] | undefined;
   running: boolean;
   disabled?: boolean;
   /**
@@ -329,6 +337,7 @@ export function Composer({
   placeholder,
   skills = [],
   externalAgents = [],
+  externalCommands,
   todos = [],
   goal,
   goalActions,
@@ -379,7 +388,10 @@ export function Composer({
   const composingRef = useRef(false);
   const interruptingRef = useRef(false);
   const draftRef = useRef(draft);
-  const draftPresentation = draftLabel(draft, skills, showTypedWorkMode);
+  const external = externalCommands !== undefined;
+  const draftPresentation = external
+    ? { prefix: "", skill: undefined, workMode: undefined }
+    : draftLabel(draft, skills, showTypedWorkMode);
   const lastPresentation = useRef(draftPresentation);
   if (!composing) lastPresentation.current = draftPresentation;
   const {
@@ -634,13 +646,21 @@ export function Composer({
       : undefined;
   const showRefPopup =
     token !== undefined && fileRefs !== null && !dismissed && refCompletion !== undefined;
-  const slashGroups = useMemo<SlashGroup[]>(
-    () =>
-      focused && !composing && !dismissed && !showHistoryPopup && token === undefined
-        ? completeSlash(draft, skills, externalAgents)
-        : [],
-    [focused, composing, dismissed, showHistoryPopup, token, draft, skills, externalAgents],
-  );
+  const slashGroups = useMemo<SlashGroup[]>(() => {
+    if (!focused || composing || dismissed || showHistoryPopup || token !== undefined) return [];
+    if (externalCommands === undefined) return completeSlash(draft, skills, externalAgents);
+    return completeExternalSlash(draft, externalCommands);
+  }, [
+    focused,
+    composing,
+    dismissed,
+    showHistoryPopup,
+    token,
+    draft,
+    skills,
+    externalAgents,
+    externalCommands,
+  ]);
   const historyRows: PopupRow[] = useMemo(() => {
     if (!showHistoryPopup || historyVersion < 0) return [];
     return searchInputHistory(history.current, draft).map((item) => ({
@@ -698,7 +718,7 @@ export function Composer({
   }, [showRefPopup, ensureFileIndex]);
 
   const fillHistoryDraft = (text: string, fromHistory: boolean) => {
-    const nextOffset = draftLabel(text, skills, false).prefix.length;
+    const nextOffset = external ? 0 : draftLabel(text, skills, false).prefix.length;
     setShowTypedWorkMode(false);
     if (text === draftRef.current && nextOffset === offsetRef.current) {
       pendingCaret.current = null;
@@ -803,7 +823,7 @@ export function Composer({
     const text = draftRef.current;
     // Turn 运行中也允许发送（ADR-0070）：mode 由 Enter / Alt+Enter 决定
     if (disabled || composingRef.current) return;
-    const selectedMode = workModeRef.current;
+    const selectedMode = external ? null : workModeRef.current;
     if (text.trim() === "") {
       if (selectedMode !== null) {
         const usage = parseWorkModeSlash(`/${selectedMode}`);
@@ -817,7 +837,7 @@ export function Composer({
       )
         return;
     }
-    const parsed = parseSlash(text, variant, skills, externalAgents);
+    const parsed = external ? null : parseSlash(text, variant, skills, externalAgents);
     if (parsed?.kind === "unknown" || parsed?.kind === "redirect") {
       setEnterHint(parsed.hint);
       return;
@@ -1083,7 +1103,7 @@ export function Composer({
     ) {
       setHistoryOpen(false);
       const line = draftRef.current;
-      const parsed = parseSlash(line, variant, skills, externalAgents);
+      const parsed = external ? null : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         event.preventDefault();
         void runSlash(line, parsed.name);
@@ -1101,7 +1121,7 @@ export function Composer({
         return;
       }
       const line = draftRef.current;
-      const parsed = parseSlash(line, variant, skills, externalAgents);
+      const parsed = external ? null : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         void runSlash(line, parsed.name);
         return;
@@ -1238,8 +1258,8 @@ export function Composer({
     dir: "切换目录",
   };
   const parsedSlash = useMemo(
-    () => (composing ? null : parseSlash(draft, variant, skills, externalAgents)),
-    [composing, draft, variant, skills, externalAgents],
+    () => (composing || external ? null : parseSlash(draft, variant, skills, externalAgents)),
+    [composing, external, draft, variant, skills, externalAgents],
   );
   const slashHint = parsedSlash?.kind === "redirect" ? parsedSlash.hint : enterHint;
   const canSend =
@@ -1533,9 +1553,10 @@ export function Composer({
                 const previous = slashRows[index - 1];
                 return (
                   <Fragment key={item.row.key}>
-                    {(index === 0 || previous?.group.id !== item.group.id) && (
-                      <div className="composer-popup-h">{item.group.label}</div>
-                    )}
+                    {item.group.label !== "" &&
+                      (index === 0 || previous?.group.id !== item.group.id) && (
+                        <div className="composer-popup-h">{item.group.label}</div>
+                      )}
                     <div
                       id={`${listId}-${index}`}
                       role="option"
@@ -1757,23 +1778,24 @@ export function Composer({
           label="添加"
           onClose={closeMenu}
         >
-          {WORK_MODE_ITEMS.map((item) => {
-            const disabledReason = workModeDisabled?.[item.name];
-            return (
-              <MenuItem
-                key={item.name}
-                icon={<Icon name={item.icon} size={ICON_SM} />}
-                label={item.label}
-                {...(disabledReason !== undefined ? { disabled: disabledReason } : {})}
-                onSelect={() => {
-                  closeMenu();
-                  if (typedMode) updateDraft(visibleDraft);
-                  updateWorkMode(item.name);
-                  textarea.current?.focus();
-                }}
-              />
-            );
-          })}
+          {!external &&
+            WORK_MODE_ITEMS.map((item) => {
+              const disabledReason = workModeDisabled?.[item.name];
+              return (
+                <MenuItem
+                  key={item.name}
+                  icon={<Icon name={item.icon} size={ICON_SM} />}
+                  label={item.label}
+                  {...(disabledReason !== undefined ? { disabled: disabledReason } : {})}
+                  onSelect={() => {
+                    closeMenu();
+                    if (typedMode) updateDraft(visibleDraft);
+                    updateWorkMode(item.name);
+                    textarea.current?.focus();
+                  }}
+                />
+              );
+            })}
           <MenuSeparator />
           <MenuSubmenu
             icon={<Icon name={SKILL_ICON} size={ICON_SM} />}

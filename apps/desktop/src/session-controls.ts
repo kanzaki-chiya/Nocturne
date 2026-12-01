@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ModelRef, SessionView } from "@nocturne/core/protocol";
+import {
+  externalAgentAllowedPresets,
+  externalAgentSessionRecipe,
+  type ExternalAgentSessionGroup,
+  type ModelRef,
+  type SessionView,
+} from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
-import { effortOption, presetOptions } from "./choice-info";
+import { effortOption, presetOption, presetOptions } from "./choice-info";
 import { modelIconKey } from "./brand-icons";
 import type { ChoiceControl, ChoiceGroup, ComposerControls } from "./Composer";
 import type { PrefsStore } from "./prefs";
@@ -98,6 +104,25 @@ export function modelGroups(models: ModelInfo[], recents: ModelRef[]): ChoiceGro
   return groups;
 }
 
+function externalModelGroups(groups: readonly ExternalAgentSessionGroup[]): ChoiceGroup[] {
+  return groups
+    .filter((group) => group.models.length > 0)
+    .map((group) => ({
+      label: group.displayName,
+      options: group.models.map((model) => ({
+        value: refKey({ provider: group.recipe, model: model.id }),
+        label: model.name,
+      })),
+    }));
+}
+
+function sessionPresetOptions(recipe: string | undefined) {
+  const session = recipe === undefined ? undefined : externalAgentSessionRecipe(recipe)?.session;
+  return session === undefined
+    ? presetOptions()
+    : externalAgentAllowedPresets(session).map(presetOption);
+}
+
 export interface SessionControls {
   controls: ComposerControls;
   /** 状态栏 Shell 菜单数据（打开时先调 loadShells 探测） */
@@ -125,6 +150,7 @@ export function useSessionControls(
   replaying = false,
   /** 只读观察模式（ADR-0099）：跳过 session.* 查询，按 view.config 与 runtime 模型清单派生展示 */
   observed = false,
+  allowExternalSelection = true,
 ): SessionControls {
   const [snapshot, setSnapshot] = useState<{
     model: ModelRef | undefined;
@@ -142,6 +168,26 @@ export function useSessionControls(
   /** 控件变更串行队列：新选择排在上一个变更之后，永不静默丢弃 */
   const mutation = useRef<Promise<void>>(Promise.resolve());
   const cacheKey = workspaceCacheKey(workspace);
+  const externalRecipe = view.meta?.agent?.recipe;
+  const empty = view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
+  const [externalGroups, setExternalGroups] = useState<ExternalAgentSessionGroup[]>([]);
+  useEffect(() => {
+    if (observed || ((!allowExternalSelection || !empty) && externalRecipe === undefined)) return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => runtime.listExternalAgentSessionGroups())
+      .then(
+        (groups) => {
+          if (active) setExternalGroups(groups);
+        },
+        () => {
+          if (active) setExternalGroups([]);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [runtime, observed, allowExternalSelection, empty, externalRecipe, providersVersion]);
 
   const refresh = useSessionRefresh(session, !replaying, async (isCurrent) => {
     const targetWorkspace = workspace;
@@ -281,15 +327,38 @@ export function useSessionControls(
   const effort = snapshot?.effort;
   const currentModel =
     model === undefined ? undefined : models.find((item) => refKey(item.ref) === refKey(model));
-  const modelLabel = currentModel?.displayName ?? model?.model;
+  const displayedExternalGroups =
+    externalRecipe === undefined
+      ? allowExternalSelection && empty
+        ? externalGroups
+        : []
+      : externalGroups.filter((group) => group.recipe === externalRecipe);
+  const externalModel = displayedExternalGroups
+    .find((group) => group.recipe === externalRecipe)
+    ?.models.find((item) => item.id === model?.model);
+  const modelLabel = externalModel?.name ?? currentModel?.displayName ?? model?.model;
   const modelControl: ChoiceControl = {
     value: model === undefined ? undefined : refKey(model),
     label: modelLabel ?? "模型 —",
     icon: model === undefined ? "box_3" : modelIconKey(currentModel?.ref ?? model),
-    groups: modelGroups(models, recents),
+    groups: [
+      ...(externalRecipe === undefined ? modelGroups(models, recents) : []),
+      ...externalModelGroups(displayedExternalGroups),
+    ],
     ...(busy ? { disabled: "本轮结束后可切换" } : {}),
     onSelect: (value) =>
       choose(async () => {
+        if (externalRecipe === undefined) {
+          for (const group of displayedExternalGroups) {
+            const external = group.models.find(
+              (item) => refKey({ provider: group.recipe, model: item.id }) === value,
+            );
+            if (external !== undefined) {
+              await session.setAgent({ recipe: group.recipe, model: external.id });
+              return;
+            }
+          }
+        }
         const info = models.find((item) => refKey(item.ref) === value);
         await session.setModel(info?.ref ?? value);
       }),
@@ -300,10 +369,15 @@ export function useSessionControls(
     heading: `思考档位（${modelLabel ?? "—"}）`,
     groups: [
       {
-        options: ["off", ...(effort?.available ?? [])].map(effortOption),
+        options: [
+          ...(externalRecipe === undefined ? ["off"] : []),
+          ...(effort?.available ?? []),
+        ].map(effortOption),
       },
     ],
-    ...(effort?.available.length === 0 ? { note: "该模型未声明可用思考档位" } : {}),
+    ...(externalRecipe === undefined && effort?.available.length === 0
+      ? { note: "该模型未声明可用思考档位" }
+      : {}),
     onSelect: (value) =>
       choose(async () => {
         await session.setReasoningEffort(value);
@@ -313,7 +387,7 @@ export function useSessionControls(
   const presetControl: ChoiceControl = {
     value: snapshot?.preset ?? view.config.permissionPreset,
     label: snapshot?.preset ?? view.config.permissionPreset ?? "—",
-    groups: [{ options: presetOptions() }],
+    groups: [{ options: sessionPresetOptions(externalRecipe) }],
     onSelect: (value) =>
       choose(async () => {
         await session.setPermissionPreset(value);
@@ -362,6 +436,7 @@ export function useSessionControls(
 
 export interface DraftCreateOptions {
   model: ModelRef | undefined;
+  agent?: { recipe: string };
   reasoningEffort?: string;
   permissionPreset?: string;
   branch?: { name: string; create?: boolean };
@@ -415,6 +490,7 @@ export function useDraftControls(
     configured: ModelRef | undefined;
     settings: SettingItem[];
   } | null>(null);
+  const [externalGroups, setExternalGroups] = useState<ExternalAgentSessionGroup[]>([]);
   const [picked, setPicked] = useState<{
     model?: string;
     effort?: string;
@@ -425,6 +501,24 @@ export function useDraftControls(
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const settingsLabel = readSettings ? undefined : "默认";
+
+  useEffect(() => {
+    if (runtime === undefined || !readSettings) return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => runtime.listExternalAgentSessionGroups())
+      .then(
+        (groups) => {
+          if (active) setExternalGroups(groups);
+        },
+        () => {
+          if (active) setExternalGroups([]);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [runtime, readSettings, providersVersion]);
 
   useEffect(() => {
     if (runtime === undefined) return;
@@ -461,29 +555,52 @@ export function useDraftControls(
   const defaultRef = pickDefaultModel(models, data?.recents ?? [], data?.configured);
   const modelKey = picked.model ?? (defaultRef === undefined ? undefined : refKey(defaultRef));
   const model = modelKey === undefined ? undefined : byKey.get(modelKey);
-  const levels = ["off", ...(model?.capabilities.reasoningEffort ?? [])];
+  const externalGroup = externalGroups.find((group) =>
+    group.models.some(
+      (item) => refKey({ provider: group.recipe, model: item.id }) === picked.model,
+    ),
+  );
+  const externalModel = externalGroup?.models.find(
+    (item) => refKey({ provider: externalGroup.recipe, model: item.id }) === picked.model,
+  );
+  const levels =
+    externalModel === undefined
+      ? ["off", ...(model?.capabilities.reasoningEffort ?? [])]
+      : (externalModel.reasoningEffort ?? []);
   const settingsEffort = data?.settings.find((item) => item.key === "reasoningEffort")?.effective;
   const fallbackEffort =
-    settingsEffort !== undefined && levels.includes(settingsEffort) ? settingsEffort : "off";
+    externalModel?.defaultReasoningEffort ??
+    (settingsEffort !== undefined && levels.includes(settingsEffort) ? settingsEffort : "off");
   // 显式档位 = 用户选过或来自 prefs.lastEffort；模型切换后不在可用集合内则回落默认
   const effortExplicit = picked.effort !== undefined && levels.includes(picked.effort);
   const effort =
     picked.effort !== undefined && levels.includes(picked.effort) ? picked.effort : fallbackEffort;
-  const preset =
+  const pickedPreset =
     picked.preset ?? data?.settings.find((item) => item.key === "permissions.preset")?.effective;
+  const presets = sessionPresetOptions(externalGroup?.recipe);
+  const preset =
+    externalGroup === undefined || presets.some((item) => item.value === pickedPreset)
+      ? pickedPreset
+      : "default";
   const effortNote =
     model !== undefined && (model.capabilities.reasoningEffort?.length ?? 0) === 0
       ? "该模型未声明可用思考档位"
       : undefined;
 
-  const draftModelRef = model?.ref ?? defaultRef;
-  const draftModelLabel = model?.displayName ?? model?.ref.model;
+  const draftModelRef =
+    externalGroup !== undefined && externalModel !== undefined
+      ? { provider: externalGroup.recipe, model: externalModel.id }
+      : (model?.ref ?? defaultRef);
+  const draftModelLabel = externalModel?.name ?? model?.displayName ?? model?.ref.model;
   const controls: ComposerControls = {
     model: {
       value: modelKey,
       label: draftModelLabel ?? "模型 —",
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),
-      groups: modelGroups(models, data?.recents ?? []),
+      groups:
+        externalGroup === undefined
+          ? [...modelGroups(models, data?.recents ?? []), ...externalModelGroups(externalGroups)]
+          : externalModelGroups([externalGroup]),
       onSelect: (value) => {
         setPicked((current) => ({ ...current, model: value }));
       },
@@ -502,7 +619,7 @@ export function useDraftControls(
     preset: {
       value: preset,
       label: preset ?? settingsLabel ?? "—",
-      groups: [{ options: presetOptions() }],
+      groups: [{ options: presets }],
       onSelect: (value) => {
         setPicked((current) => ({ ...current, preset: value }));
       },
@@ -511,9 +628,10 @@ export function useDraftControls(
   };
 
   const createOptions = (): DraftCreateOptions => ({
-    model: model?.ref ?? defaultRef,
+    model: draftModelRef,
+    ...(externalGroup !== undefined ? { agent: { recipe: externalGroup.recipe } } : {}),
     ...(effortExplicit ? { reasoningEffort: effort } : {}),
-    ...(picked.preset !== undefined ? { permissionPreset: picked.preset } : {}),
+    ...(picked.preset !== undefined && preset !== undefined ? { permissionPreset: preset } : {}),
   });
 
   return {

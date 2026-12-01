@@ -232,6 +232,31 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
       : { kind: "attention", title: sessionTitle(input.session), body };
   }
 
+  if (event.type === "external.turn_completed") {
+    const mark = sessionMarkFor(event);
+    if (mark === null) return null;
+    const durationMs =
+      input.turnStartedAt === undefined
+        ? undefined
+        : Math.max(0, Date.parse(event.time) - input.turnStartedAt);
+    const spent = durationMs === undefined ? "" : `，用时 ${formatDuration(durationMs)}`;
+    if (mark === "error" && prefs.error) {
+      return {
+        kind: "error",
+        title: sessionTitle(input.session),
+        body: `出错停止${spent}：${errorSummary(event.payload.error)}`,
+      };
+    }
+    if (
+      mark === "done" &&
+      prefs.done &&
+      durationMs !== undefined &&
+      durationMs >= prefs.doneAfterSeconds * 1000
+    ) {
+      return { kind: "done", title: sessionTitle(input.session), body: `已完成${spent}` };
+    }
+    return null;
+  }
   if (event.type !== "turn.completed") return null;
   const payload = event.payload;
   // 恢复修复补写的 turn.completed 不是本次运行的实时结果（recovered 只在补写时出现）
@@ -371,6 +396,10 @@ export function decideSubagentPermissionNotification(
  * 恢复补写的 turn.completed 与用户中断不算。
  */
 export function sessionMarkFor(event: RuntimeEvent): SessionMark | null {
+  if (event.type === "external.turn_completed") {
+    if (event.payload.recovered === true || event.payload.stopReason === "cancelled") return null;
+    return event.payload.error === undefined ? "done" : "error";
+  }
   if (event.type !== "turn.completed") return null;
   if (event.payload.recovered === true || event.payload.reason === "aborted") return null;
   return event.payload.reason === "error" ? "error" : "done";

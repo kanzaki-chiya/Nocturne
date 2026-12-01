@@ -104,7 +104,9 @@ export function ContextUsage({
     change(null);
     trigger.current?.focus();
   }, [change]);
-  const refresh = useSessionRefresh(session, !replaying, async (isCurrent) => {
+  const external = view.meta?.agent !== undefined;
+  const externalUsage = view.externalContextUsage;
+  const refresh = useSessionRefresh(session, !replaying && !external, async (isCurrent) => {
     setLoading(true);
     setError(null);
     try {
@@ -135,9 +137,12 @@ export function ContextUsage({
       document.removeEventListener("pointerdown", outside);
     };
   }, [open, refresh, close]);
-  const used = context
-    ? percent(context.report.estimatedTokens, context.report.budgetTokens)
-    : null;
+  const used =
+    externalUsage !== undefined
+      ? percent(externalUsage.used, externalUsage.size)
+      : context
+        ? percent(context.report.estimatedTokens, context.report.budgetTokens)
+        : null;
   const usage = sessionCacheUsageSoFar(view);
   const cache =
     usage.cacheReadTokens === undefined || usage.inputTokens <= 0
@@ -166,7 +171,7 @@ export function ContextUsage({
           role="dialog"
           aria-label="上下文用量"
           tabIndex={-1}
-          aria-busy={loading}
+          aria-busy={!external && loading}
           className="context-usage-popover"
           style={popoverStyle}
           onKeyDown={(event) => {
@@ -182,7 +187,15 @@ export function ContextUsage({
               ⚠
             </span>
           )}
-          {context && <ContextPanel context={context} home={home} />}
+          {!external && context && <ContextPanel context={context} home={home} />}
+          {externalUsage !== undefined && (
+            <div className="context-usage-footer">
+              <span>上下文用量</span>
+              <span>
+                {number.format(externalUsage.used)} / {number.format(externalUsage.size)}
+              </span>
+            </div>
+          )}
           <div className="context-usage-footer">
             <span>累计 {number.format(usage.inputTokens + usage.outputTokens)} tokens</span>
             <span>缓存 {cache === null ? "—" : `${cache}%`}</span>

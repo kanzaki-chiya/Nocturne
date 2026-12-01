@@ -3879,7 +3879,9 @@ function ToolRow({
             <ToolLine
               open={isOpen}
               disabled={preparing}
-              label={subagent.profile !== undefined ? "子代理" : meta.label}
+              label={
+                subagent.profile !== undefined ? "子代理" : (entry.externalTitle ?? meta.label)
+              }
               profile={subagent.profile}
               arg={
                 file === undefined
@@ -4898,6 +4900,8 @@ export function PermissionCard({
   busyRef.current = busy;
   const primaryShortcutRef = useRef(primaryShortcut);
   primaryShortcutRef.current = primaryShortcut;
+  const externalOptionsRef = useRef(pending.externalOptions);
+  externalOptionsRef.current = pending.externalOptions;
   const cardRef = useRef<HTMLElement>(null);
 
   useLayoutEffect(() => {
@@ -4930,6 +4934,17 @@ export function PermissionCard({
       const activeAsk = document.activeElement?.closest(".ask") ?? null;
       if (activeAsk !== null && activeAsk !== cardRef.current) return;
       if (activeAsk === null && !primaryShortcutRef.current) return;
+      if (externalOptionsRef.current !== undefined) {
+        if (editable(event.target) || !/^[1-9]$/.test(event.key) || busyRef.current) return;
+        const option = externalOptionsRef.current[Number(event.key) - 1];
+        if (option === undefined) return;
+        event.preventDefault();
+        void replyRef.current({
+          decision: option.kind?.startsWith("allow") ? "allow" : "deny",
+          externalOptionId: option.optionId,
+        });
+        return;
+      }
       if (event.key === "Escape") {
         if (rulePatternRef.current !== null) {
           if (!busyRef.current) {
@@ -5038,16 +5053,20 @@ export function PermissionCard({
     <section className="ask v2" aria-label="权限确认" aria-busy={busy} tabIndex={-1} ref={cardRef}>
       <div className="ask-t" title={hover}>
         <Icon name="safe_shield" size={ICON_MD} className="ask-ico" />
-        <span className="ask-op">{operation}</span>
+        <span className="ask-op">
+          {pending.externalOptions === undefined ? operation : pending.reason}
+        </span>
         {sourceText !== "" && (
           <span className="ask-source" title={sourceText}>
             {sourceText}
           </span>
         )}
-        <span className={`ask-why ask-why-${whyKind}`}>
-          <span className="ask-why-dot" aria-hidden="true" />
-          {why}
-        </span>
+        {pending.externalOptions === undefined && (
+          <span className={`ask-why ask-why-${whyKind}`}>
+            <span className="ask-why-dot" aria-hidden="true" />
+            {why}
+          </span>
+        )}
       </div>
       {pending.subjects.length > 0 ? (
         <ul className="ask-subjects">
@@ -5119,7 +5138,25 @@ export function PermissionCard({
           })}
         </ul>
       ) : null}
-      {rulePattern !== null ? (
+      {pending.externalOptions !== undefined ? (
+        <div className="ask-actions">
+          {pending.externalOptions.map((option) => (
+            <Button
+              key={option.optionId}
+              variant={option.kind === "allow_once" ? "primary" : "default"}
+              disabled={busy}
+              onClick={() => {
+                void reply({
+                  decision: option.kind?.startsWith("allow") ? "allow" : "deny",
+                  externalOptionId: option.optionId,
+                });
+              }}
+            >
+              {option.name}
+            </Button>
+          ))}
+        </div>
+      ) : rulePattern !== null ? (
         <form
           className="ask-form"
           onSubmit={(event) => {
@@ -5230,7 +5267,7 @@ export function PermissionCard({
           </div>
         </form>
       )}
-      {busy ? (
+      {busy && pending.externalOptions === undefined ? (
         <p className="conversation-review" role="status">
           等待后台确认选择…
         </p>
