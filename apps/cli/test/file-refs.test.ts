@@ -26,6 +26,7 @@ describe("CLI 文件引用", () => {
       readInputHistory: async () => [],
       recordInputHistory: async () => undefined,
       reasoningEffortInfo: () => ({ available: [] }),
+      state: () => ({ meta: { cwd: "/ws" } }),
       submit,
       fileIndex,
       interrupt: vi.fn(),

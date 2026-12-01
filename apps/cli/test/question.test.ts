@@ -92,7 +92,7 @@ function fakeSession(interrupted?: { value: boolean }) {
     readInputHistory: () => Promise.resolve([]),
     recordInputHistory: () => Promise.resolve(),
     state: () =>
-      ({ config: { model: { provider: "p", model: "m1" } } }) as ReturnType<
+      ({ meta: { cwd: "/ws" }, config: { model: { provider: "p", model: "m1" } } }) as ReturnType<
         RuntimeSession["state"]
       >,
   } as unknown as RuntimeSession;

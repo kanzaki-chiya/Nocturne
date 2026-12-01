@@ -76,6 +76,7 @@ it("REPL 执行方式（ADR-0076）：带任务提交 workMode，/goal 看状态
     },
     state: () =>
       ({
+        meta: { cwd: "/ws" },
         config: { model: { provider: "p", model: "m1" } },
         goal: {
           objective: "修好测试",
@@ -157,6 +158,7 @@ function fakeSessionWithPendingTurn(interrupted: { value: boolean }) {
     respondPermission: () => Promise.resolve(),
     state: () =>
       ({
+        meta: { cwd: "/ws" },
         config: { model: { provider: "p", model: "m1" } },
       }) as ReturnType<RuntimeSession["state"]>,
   } as unknown as RuntimeSession;
@@ -296,7 +298,7 @@ describe("REPL 生命周期", () => {
         return Promise.resolve();
       },
       state: () =>
-        ({ config: { model: { provider: "p", model: "m1" } } }) as ReturnType<
+        ({ meta: { cwd: "/ws" }, config: { model: { provider: "p", model: "m1" } } }) as ReturnType<
           RuntimeSession["state"]
         >,
     } as unknown as RuntimeSession;
