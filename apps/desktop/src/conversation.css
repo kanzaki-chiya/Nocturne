@@ -2186,6 +2186,10 @@ button.fcard:hover {
   padding-bottom: 0;
 }
 
+.conversation-virtual-item[data-hidden-tool]:empty {
+  display: none;
+}
+
 .conversation-virtual-spacer {
   flex: none;
   pointer-events: none;

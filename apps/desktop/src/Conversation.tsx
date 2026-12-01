@@ -103,7 +103,7 @@ export function GrantedTag({
 import {
   allPendingPermissions,
   inlineFilesOfTool,
-  isNotReadToolFailure,
+  isHiddenToolResult,
   pageCommentsLabel,
   resolveInlinePageDisplay,
   resolveInlinePageId,
@@ -2982,21 +2982,6 @@ export function toolResultText(entry: ToolEntry): { text: string; error?: boolea
   return { text: duration === undefined ? base : `${base} · ${duration}` };
 }
 
-/** 可恢复的守卫错误：保护机制在起作用，模型重新读取或补证据就能继续，行尾用中性淡色，不标红。 */
-export const RECOVERABLE_TOOL_ERRORS: ReadonlySet<string> = new Set([
-  "stale_file",
-  "goal_unverified",
-]);
-
-function isRecoverableToolErrorCode(code: string | undefined): boolean {
-  return code !== undefined && RECOVERABLE_TOOL_ERRORS.has(code);
-}
-
-/** stale_file 是否附带了 diff：Core 把行级 diff 放进 modelContent，hunk 行以「@@ -」开头。 */
-function hasStaleDiff(entry: ToolEntry): boolean {
-  return /^@@ -\d/m.test(entry.result?.modelContent ?? "");
-}
-
 /** 超时行尾摘要：优先用 output.timeoutMs 换算秒数，不解析中文文案；缺失时回退通用文案。 */
 function timeoutSummary(entry: ToolEntry): string {
   const output = entry.result?.output;
@@ -3023,9 +3008,6 @@ function timeoutBody(modelContent: string): string {
 /** 简述只取 Core 的第一句；扩展名与小数中的 "." 不算句末。 */
 function toolErrorSummary(entry: ToolEntry, cwd: string): string {
   const error = entry.result?.error;
-  if (error?.code === "stale_file") {
-    return hasStaleDiff(entry) ? "文件已变化，已附上变更" : "文件已变化，需重新读取";
-  }
   if (error?.code === "goal_unverified") {
     return "核对未通过";
   }
@@ -3817,7 +3799,7 @@ function ToolRow({
         <span
           className={`tool-res${
             error !== undefined && !notStarted
-              ? isRecoverableToolErrorCode(error.code)
+              ? error.code === "goal_unverified"
                 ? " recoverable"
                 : " err"
               : selfAwaitingPermission
@@ -4170,6 +4152,7 @@ function ToolEntryView({
   const backgroundView = useContext(BackgroundViewContext);
   const pageRow = useContext(PageRowContext);
   const sessionTitles = useContext(SessionTitlesContext);
+  if (isHiddenToolResult(entry.status, entry.result?.error?.code)) return null;
   if (entry.status === "denied") {
     const shownName = effectiveToolName(entry);
     return (
@@ -4182,8 +4165,6 @@ function ToolEntryView({
       </div>
     );
   }
-  // 未读文件即写（not_read）的已结束工具行不显示；执行中照常渲染，出结果后该行消失。
-  if (isNotReadToolFailure(entry)) return null;
   const completedArtifact = !preparing ? entry.result?.artifact : undefined;
   if (completedArtifact !== undefined) {
     const onOpenArtifact = pageRow?.onOpenArtifact;
@@ -7431,6 +7412,12 @@ function ConversationContent({
                             key={key}
                             className="conversation-virtual-item"
                             data-virtual-index={segment.index}
+                            data-hidden-tool={
+                              entry.kind === "tool" &&
+                              isHiddenToolResult(entry.status, entry.result?.error?.code)
+                                ? true
+                                : undefined
+                            }
                             ref={(node) => {
                               if (node !== null) itemNodesByKeyRef.current.set(key, node);
                               else itemNodesByKeyRef.current.delete(key);

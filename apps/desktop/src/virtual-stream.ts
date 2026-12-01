@@ -1,4 +1,4 @@
-import { inlineFilesOfTool, type ViewEntry } from "@nocturne/core/protocol";
+import { inlineFilesOfTool, isHiddenToolResult, type ViewEntry } from "@nocturne/core/protocol";
 
 export interface VirtualRange {
   start: number;
@@ -19,6 +19,7 @@ export function isPinnedInlineHtmlEntry(entry: ViewEntry): boolean {
 export function estimateEntryHeight(entry: ViewEntry): number {
   switch (entry.kind) {
     case "tool":
+      if (isHiddenToolResult(entry.status, entry.result?.error?.code)) return 0;
       return isPinnedInlineHtmlEntry(entry) ? 220 : 44;
     case "user":
       return 76;
@@ -48,13 +49,8 @@ export function buildVirtualOffsets(
     const key = keys[i];
     const entry = entries[i];
     const measured = key !== undefined ? measuredHeights.get(key) : undefined;
-    const height =
-      measured !== undefined && measured > 0
-        ? measured
-        : entry !== undefined
-          ? estimateEntryHeight(entry)
-          : 48;
-    total += height;
+    const estimate = entry !== undefined ? estimateEntryHeight(entry) : 48;
+    if (estimate > 0) total += measured !== undefined && measured > 0 ? measured : estimate;
   }
   offsets[count] = total;
   return offsets;

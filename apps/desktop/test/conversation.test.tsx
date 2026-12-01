@@ -9,6 +9,7 @@ import {
   createSessionView,
   reduceSessionView,
   type AssistantEntry,
+  type DurableEvent,
   type ImageAttachment,
   type PendingPermission,
   type PendingQuestion,
@@ -30,6 +31,7 @@ import {
   type ReadOnlyConversationProps,
 } from "../src/Conversation";
 import { createAttachmentImageSource } from "../src/attachment-images";
+import { findConversationMatches } from "../src/conversation-find";
 
 const imageData = new Uint8Array([1, 2, 3]);
 
@@ -56,7 +58,7 @@ it("桌面与手机共用工具行：子代理准入拒绝收起为未启动，�
         truncated: false,
         spillPath: undefined,
         modelContent: "technical admission reason",
-        error: { code: "invalid_input", message: "technical admission reason" },
+        error: { code: "subagent_concurrency", message: "technical admission reason" },
       },
     },
   ];
@@ -257,7 +259,7 @@ it("任务清单成功工具行显示快照、进度与全部完成或清空，�
 
 it("失败的任务清单工具沿用普通错误与详情", () => {
   const view = createSessionView();
-  view.entries = [{ ...failedTool("invalid_input", "清单无效"), name: "todo_write" }];
+  view.entries = [{ ...failedTool("tool_error", "清单写入失败"), name: "todo_write" }];
   mount(view);
   fireEvent.click(screen.getByLabelText("工具详细信息"));
   expect(screen.queryByRole("progressbar")).toBeNull();
@@ -2766,35 +2768,91 @@ describe("Conversation 工具行与拒绝", () => {
     expect(rows[1]?.textContent).not.toContain("ms");
   });
 
-  it.each<[string, string]>([["stale_file", "文件已变化，需重新读取"]])(
-    "可恢复守卫错误 %s 行尾淡色显示、无失败字样，原文点击展开",
-    (code, brief) => {
-      const message = "拒绝修改文件：Z:/project/src/a.ts。请先读取文件后重试";
-      const view = createSessionView();
-      view.entries = [failedTool(code, message)];
-      const { container } = mount(view);
-      const article = screen.getByRole("article", { name: "工具 edit" });
-      const details = container.querySelector<HTMLDetailsElement>(".tool-details");
-      expect(container.querySelector(".conversation-tool-error")).toBeNull();
-      expect(article.querySelector(".tool-res.err")).toBeNull();
-      expect(article.querySelector(".tool-res.recoverable")?.textContent).toBe(brief);
-      expect(article.textContent).not.toContain("失败");
-      expect(details?.querySelector(".conversation-error")).toBeNull();
-      expect(details?.open).toBe(false);
-      expect(article.textContent).not.toContain(code);
-      expect(
-        Array.from(article.querySelectorAll("[title]"), (node) => node.getAttribute("title")).join(
-          " ",
-        ),
-      ).not.toContain(code);
-      expect(article.querySelector(".tool-details .conversation-tool-output")).toBeNull();
-      fireEvent.click(within(article).getByText(brief));
-      expect(details?.open).toBe(true);
-      expect(details?.querySelector(".conversation-tool-output")?.textContent).toBe(message);
-      fireEvent.click(within(article).getByText(brief));
-      expect(details?.open).toBe(false);
-    },
-  );
+  it("回放隐藏模型可纠正的失败与工作树拒绝，保留用户拒绝、超时和成功，查找跳过隐藏行", () => {
+    const view = createSessionView();
+    let seq = 0;
+    type ReplayEvent = Extract<
+      DurableEvent,
+      { type: "tool.started" | "tool.completed" | "permission.resolved" }
+    >;
+    const append = (event: Pick<ReplayEvent, "type" | "payload">) => {
+      reduceSessionView(view, { ...event, sessionId: "s", seq: ++seq, time: "" } as ReplayEvent);
+    };
+    const permission = { action: "allow", source: "rule" } as const;
+    const started = (callId: string, name: string, input: unknown, parentCallId?: string) =>
+      append({
+        type: "tool.started",
+        payload: { callId, name, input, subjects: [], permission, parentCallId },
+      });
+    const done = (
+      callId: string,
+      name: string,
+      status: "ok" | "error" | "denied",
+      code?: string,
+      parentCallId?: string,
+    ) => {
+      const message = `回放结果 ${callId}`;
+      append({
+        type: "tool.completed",
+        payload: {
+          callId,
+          name,
+          status,
+          modelContent: message,
+          error: code ? { code, message } : undefined,
+          parentCallId,
+        },
+      });
+    };
+
+    started("bad-input", "note_write", { add: ["hidden input"] });
+    done("bad-input", "note_write", "error", "invalid_input");
+    started("missing-match", "edit", { path: "missing-match.txt" });
+    done("missing-match", "edit", "error", "no_match");
+    append({
+      type: "permission.resolved",
+      payload: {
+        callId: "sibling",
+        action: "deny",
+        source: "rule",
+        code: "other_worktree",
+        rule: "sibling worktree reason",
+      },
+    });
+    done("sibling", "write", "denied", "other_worktree");
+    append({
+      type: "permission.resolved",
+      payload: { callId: "user-denied", action: "deny", source: "user", rule: "用户拒绝" },
+    });
+    done("user-denied", "write", "denied", "permission_denied");
+    started("slow", "shell", { command: "slow task" });
+    done("slow", "shell", "error", "timeout");
+    started("read", "read", { path: "summary.txt" });
+    done("read", "read", "ok");
+    started("script", "execute", { code: "return 1" });
+    started("script-n1", "edit", { path: "nested-hidden.txt" }, "script");
+    done("script-n1", "edit", "error", "not_read", "script");
+    done("script", "execute", "ok");
+    view.entries.push(assistant({ text: "处理完毕" }));
+
+    const { container } = mount(view);
+    expect(screen.queryByRole("article", { name: "工具 note_write" })).toBeNull();
+    expect(screen.queryByRole("article", { name: "工具 edit" })).toBeNull();
+    expect(container.textContent).not.toContain("sibling worktree reason");
+    expect(screen.getAllByLabelText("工具 write 被拒绝")).toHaveLength(1);
+    expect(screen.getByRole("article", { name: "工具 shell" }).textContent).toContain("超时");
+    expect(screen.getByRole("article", { name: "工具 read" })).toBeTruthy();
+    expect(screen.getByRole("article", { name: "工具 execute" })).toBeTruthy();
+    for (const hidden of [
+      "bad-input",
+      "missing-match",
+      "sibling worktree reason",
+      "nested-hidden",
+    ]) {
+      expect(findConversationMatches(view.entries, hidden)).toEqual([]);
+    }
+    expect(findConversationMatches(view.entries, "处理完毕")).toHaveLength(1);
+  });
 
   it("not_read 的工具行执行中显示、出结果后从 DOM 消失，成功的 read 与 edit 照常显示", () => {
     const message = "拒绝覆盖未读取的文件：Z:/project/src/a.ts。请先用 read 读取该文件";
@@ -2854,7 +2912,7 @@ describe("Conversation 工具行与拒绝", () => {
     expect(rendered.container.querySelector(".conversation-tool-error")).toBeNull();
   });
 
-  it("stale_file 附带 diff 时行尾显示已附上变更（淡色）", () => {
+  it("stale_file 附带 diff 时也隐藏整行", () => {
     const message = "文件自上次读取后已被外部修改";
     const modelContent = `${message}\n@@ -1,2 +1,2 @@\n-old\n+new`;
     const entry = failedTool("stale_file", message);
@@ -2863,12 +2921,8 @@ describe("Conversation 工具行与拒绝", () => {
     const view = createSessionView();
     view.entries = [entry];
     const { container } = mount(view);
-    const article = screen.getByRole("article", { name: "工具 edit" });
-    expect(article.querySelector(".tool-res.err")).toBeNull();
-    expect(article.querySelector(".tool-res.recoverable")?.textContent).toBe(
-      "文件已变化，已附上变更",
-    );
-    expect(container.querySelector(".conversation-tool-error")).toBeNull();
+    expect(screen.queryByRole("article", { name: "工具 edit" })).toBeNull();
+    expect(container.textContent).not.toContain(message);
   });
 
   it.each<[string, string, string]>([

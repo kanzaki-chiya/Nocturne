@@ -116,6 +116,20 @@ function buildLongView(count: number, extra?: (i: number) => ViewEntry | undefin
   return view;
 }
 
+it("隐藏的工具结算在虚拟列表中不沿用运行时测量高度", () => {
+  const entry = makeTool(1, "missing");
+  const entries = [entry, makeAssistant(2, "继续处理")];
+  const keys = entries.map((item) => item.key);
+  const measured = new Map([[entry.key, 56]]);
+  expect(buildVirtualOffsets(entries, keys, measured)[1]).toBe(56);
+
+  entry.status = "error";
+  if (!entry.result) throw new Error("fixture 缺少结果");
+  entry.result.status = "error";
+  entry.result.error = { code: "file_not_found", message: "missing" };
+  expect(buildVirtualOffsets(entries, keys, measured)[1]).toBe(0);
+});
+
 function mockScrollMetrics(
   el: HTMLElement,
   metrics: { clientHeight: number; scrollHeight: number; scrollTop?: number },
