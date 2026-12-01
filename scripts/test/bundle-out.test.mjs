@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGE_WASM_FILES } from "../lib/image-wasm.mjs";
 import { createProcessCleanup, removeTempDirs } from "./process-cleanup.mjs";
@@ -48,6 +49,21 @@ describe("bundle-nctrn --out-dir", () => {
     const file = join(out, "nctrn.mjs");
     expect(existsSync(file)).toBe(true);
     expect(existsSync(join(out, "image-worker.mjs"))).toBe(true);
+    // ADR-0137 §5：Code Mode worker 自包含（QuickJS wasm 内嵌），离开 node_modules 也能运行代码
+    const codeWorker = join(out, "code-worker.mjs");
+    expect(existsSync(codeWorker)).toBe(true);
+    const done = await new Promise((resolve, reject) => {
+      const worker = new Worker(codeWorker, {
+        workerData: { code: "return 6 * 7;", tools: [], memoryLimitBytes: 64 * 1024 * 1024 },
+      });
+      worker.on("message", (message) => {
+        if (message.type !== "done") return;
+        void worker.terminate();
+        resolve(message);
+      });
+      worker.on("error", reject);
+    });
+    expect(done).toMatchObject({ type: "done", ok: true, value: "42" });
     expect(existsSync(join(out, "plugins"))).toBe(true);
     expect(existsSync(join(out, "open-artifact-runtime", "scripts", "open-artifact.mjs"))).toBe(
       true,

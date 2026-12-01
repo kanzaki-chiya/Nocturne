@@ -12,6 +12,8 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 | `@jsquash/webp` | 1.5.0 | Apache-2.0 |
 | `ai` | 7.0.102 | Apache-2.0 |
 | `ajv` | 8.20.0 | MIT |
+| `quickjs-emscripten-core` | 0.32.0 | MIT |
+| `@jitl/quickjs-singlefile-mjs-release-sync` | 0.32.0 | MIT |
 | `zod` | 4.6.5 | MIT |
 | `@modelcontextprotocol/sdk` | 1.30.0 | MIT |
 | `@agentclientprotocol/sdk` | 1.7.0 | Apache-2.0 |
@@ -115,6 +117,60 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 桌面包与 `nctrn` npm 包均随附锁定版本的 `@open-artifact/cli` `0.16.3`、`@open-artifact/harness-kit` `0.16.3` 与 `@open-artifact/protocol` `0.16.3`（均为 Apache-2.0，Copyright 2026 Jim Liu 宝玉，原名 `baoyu-design`），用于本地 Open Artifact daemon、内置作品编辑器与宿主协议通信（ADR-0125）。
 
 桌面发行包与 `nctrn` npm 包将 `@open-artifact/cli` 原样放入 `open-artifact-runtime/` 资源目录，并保留其根目录的 `LICENSE`、`NOTICE`、内置编辑器随附字体的 SIL OFL 许可文本与 `vendor/type-server/pdf-cmaps/LICENSE`，同时在 `open-artifact-runtime/LICENSES/` 下附带 `@open-artifact/harness-kit` 与 `@open-artifact/protocol` 的 `LICENSE` 与 `NOTICE`。`nctrn` 后台与该运行时的关系为按需连接或独立子进程启动，未修改上游源码。
+
+## Code Mode 运行环境（QuickJS）
+
+Code Mode（ADR-0137）的 worker `code-worker.mjs` 静态内联 `quickjs-emscripten-core` 0.32.0、它的依赖 `@jitl/quickjs-ffi-types` 0.32.0 与 `@jitl/quickjs-singlefile-mjs-release-sync` 0.32.0（内含编译为 WebAssembly 的 QuickJS 引擎），均为 MIT，与 GPL-3.0-only 兼容。桌面包与 `nctrn` npm 包随附该文件，不随附 `node_modules`，故在此保留许可文本：
+
+```text
+quickjs-emscripten:
+The MIT License
+
+quickjs-emscripten copyright (c) 2019-2024 Jake Teton-Landis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+quickjs:
+QuickJS Javascript Engine
+
+Copyright (c) 2017-2021 Fabrice Bellard
+Copyright (c) 2017-2021 Charlie Gordon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ## 电脑操控驱动
 

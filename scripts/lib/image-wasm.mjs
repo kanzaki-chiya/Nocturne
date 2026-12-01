@@ -24,6 +24,14 @@ export function copyImageAssetsFromDir(srcDir, destDir) {
     throw new Error(`找不到图片处理 worker ${workerSrc}；先运行 node scripts/bundle-nctrn.mjs`);
   }
   copyFileSync(workerSrc, join(destDir, "image-worker.mjs"));
+  // ADR-0137 §5：Code Mode worker 与图片 worker 同目录交付
+  const codeWorkerSrc = join(srcDir, "code-worker.mjs");
+  if (!existsSync(codeWorkerSrc)) {
+    throw new Error(
+      `找不到 Code Mode worker ${codeWorkerSrc}；先运行 node scripts/bundle-nctrn.mjs`,
+    );
+  }
+  copyFileSync(codeWorkerSrc, join(destDir, "code-worker.mjs"));
   const destWasmDir = join(destDir, "wasm");
   mkdirSync(destWasmDir, { recursive: true });
   for (const [file] of IMAGE_WASM_FILES) {

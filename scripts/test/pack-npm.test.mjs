@@ -50,6 +50,7 @@ describe("pack-npm", () => {
     const bundle = join(dir, "nctrn.mjs");
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
+    writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -66,6 +67,7 @@ describe("pack-npm", () => {
       "README.md",
       "nctrn.mjs",
       "image-worker.mjs",
+      "code-worker.mjs",
       ...IMAGE_WASM_FILES.map(([f]) => `wasm/${f}`),
       "LICENSE",
       "THIRD-PARTY-NOTICES.md",
@@ -87,6 +89,7 @@ describe("pack-npm", () => {
     const bundle = join(dir, "nctrn.mjs");
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
+    writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -131,6 +134,7 @@ describe("pack-npm", () => {
     const bundle = join(dir, "nctrn.mjs");
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
+    writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -167,6 +171,7 @@ describe("pack-npm", () => {
     const bundle = join(dir, "nctrn.mjs");
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
+    writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
