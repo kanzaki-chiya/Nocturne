@@ -10,7 +10,13 @@ import {
 } from "../../protocol/history-recall.js";
 import type { ToolDefinition, ToolResult } from "../types.js";
 
-const traits = { mutates: false, fileEffects: "none", concurrencySafe: true } as const;
+// ADR-0137：按 ctx.callId 所在的模型步骤截取历史，依赖「这是模型发起的调用」，不进代码目录
+const traits = {
+  mutates: false,
+  fileEffects: "none",
+  concurrencySafe: true,
+  codeCallable: false,
+} as const;
 const seqSchema = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
 
 const invalidInput = (message: string): Promise<ToolResult<never>> =>

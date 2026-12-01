@@ -460,7 +460,13 @@ import {
   type ScheduleAccess,
   type ToolDefinition,
   type ToolRegistry,
+  createCodeModeTools,
+  createExecutionScope,
+  type CodeToolInvoker,
+  type ToolExecutor,
+  type ToolExecutorOptions,
 } from "./tools/index.js";
+import { loadSubdirInstructions } from "./agent/subdir-instructions.js";
 import { NOCTURNE_VERSION } from "./protocol/version.js";
 
 /** 命令被拒绝时抛出的错误；code 即 events.md 第 7 节的拒绝原因码 */
@@ -2958,9 +2964,92 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       pendingSkillEnable = true;
       if (!busy() && compactController === undefined) await applySkills();
     };
-    const executor = createToolExecutor(tools, {
+    const executorOptions: ToolExecutorOptions = {
       sensitiveForModel: (subjects) => policy.sensitiveForModel?.(subjects) ?? subjects.length > 0,
-    });
+    };
+    const executor = createToolExecutor(tools, executorOptions);
+    // ADR-0137 §1：Code Mode 只对顶层交互主会话生效（含合奏指挥、组曲指挥）；子代理、常驻子会话
+    // （合奏成员、组曲线程）、定时任务、外部 agent 会话与非交互运行一律使用直接工具
+    const codeModeApplies =
+      meta.parent === undefined &&
+      !isResidentChild &&
+      meta.client?.kind !== "agent" &&
+      meta.schedule === undefined &&
+      interactive &&
+      !unattendedOption;
+    /**
+     * ADR-0137：Turn 开始时读取开关，装配本 Turn 交给 Agent Loop 的工具视图与执行器，本 Turn 内
+     * 不变；模式与该会话上次记录的不同时（首次开启也算）先写 session.code_mode。
+     */
+    const prepareTurnTools = async (): Promise<{
+      tools: ToolRegistry;
+      executor: ToolExecutor;
+      /** 目录随工具池在 Turn 边界重新生成（MCP 装卸应用之后） */
+      refresh?: (() => void) | undefined;
+    }> => {
+      const enabled = codeModeApplies && config?.codeModeEnabled?.() === true;
+      if (codeModeApplies && enabled !== (session.state().codeMode ?? false))
+        await session.emit("session.code_mode", { enabled });
+      if (!enabled) return { tools, executor };
+      // invoke 只在 Turn 内被调用，那时下方的 nestedExecutor 已初始化
+      const invoker: CodeToolInvoker = {
+        async invoke(call, ctx) {
+          // 与 Agent Loop 同口径组装 scope；parentCallId 让执行器在事件里标明所属 execute
+          const scope = createExecutionScope(execEnv, {
+            cwd: ctx.cwd,
+            workspaceRoot: ctx.workspaceRoot,
+            sessionId: ctx.sessionId,
+            turnId: ctx.turnId,
+            signal: ctx.signal,
+            events: {
+              emit: async (type, payload, opts) => {
+                await session.emit(type, payload, opts ?? {});
+              },
+              emitEphemeral: (type, payload, opts) => {
+                session.emitEphemeral(type, payload, opts ?? {});
+              },
+            },
+            editTool: model.model.capabilities.editTool,
+          });
+          const execution = await nestedExecutor.execute(
+            { callId: call.callId, name: call.name, input: call.input },
+            { ...scope, parentCallId: ctx.callId },
+          );
+          // 与 Agent Loop 一致：嵌套调用读写到子目录时同样补读子目录指令
+          if (execution.approvedSubjects?.length) {
+            const state = session.state();
+            const loaded = await loadSubdirInstructions({
+              platform: scope.platform,
+              workspaceRoot: scope.workspaceRoot,
+              instructionWorkspaceRoot: state.meta.workspaceRoot,
+              instructions,
+              history: state.history,
+              subjects: execution.approvedSubjects,
+            });
+            if (loaded !== undefined)
+              await session.emit("instructions.loaded", loaded, { turnId: ctx.turnId });
+          }
+          return {
+            status: execution.status,
+            content: execution.fullModelContent ?? execution.result.modelContent,
+            ...(execution.result.output !== undefined ? { output: execution.result.output } : {}),
+            ...(execution.attachments !== undefined ? { attachments: execution.attachments } : {}),
+          };
+        },
+      };
+      const views = createCodeModeTools(tools, {
+        invoker,
+        editTool: () => model.model.capabilities.editTool,
+      });
+      const nestedExecutor = createToolExecutor(views.nested, executorOptions);
+      return {
+        tools: views.model,
+        executor: createToolExecutor(views.model, executorOptions),
+        refresh: () => {
+          views.refresh();
+        },
+      };
+    };
 
     // MCP：RuntimeOptions.mcpServers（注入）∪ 配置层 mcpServers（项目层仅信任时并入）∪ 已启用插件 mcpServers
     let sessionPlugins: ActivePluginsResolution = pluginResolution;
@@ -5748,6 +5837,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   ? { skill: prepared.skillInvocation }
                   : {}),
               };
+          const turnTools = await prepareTurnTools();
           const deps: TurnDeps = {
             userPrompt,
             deferIdle: (turnId) => {
@@ -5765,6 +5855,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               }
               // 与用户插话后同一条边界（ADR-0086）：prepareTurn、暂存切换、可用性说明。
               await prepareMcpBoundary(signal);
+              // ADR-0137 §3：工具池在边界上变化后重新生成代码目录
+              turnTools.refresh?.();
             },
             // ADR-0070 §2：安全点取走插话；取走即从列表移除并广播快照。
             // 用户插话（mode steer）置位，供 afterSteers 复用上面的 MCP 边界；
@@ -5780,6 +5872,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               userSteerBoundary = false;
               if (!refresh || meta.parent !== undefined) return;
               await prepareMcpBoundary(signal);
+              turnTools.refresh?.();
             },
             // ADR-0127 第三阶段返工：宿主挂起的提问（handoff_suspended）使本 turn
             // 有序收尾——交还控制、不再发起下一次推理或执行依赖答复的批内后续调用。
@@ -5815,8 +5908,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               .compactionPruneLimit,
             session,
             model,
-            tools,
-            executor,
+            tools: turnTools.tools,
+            executor: turnTools.executor,
             execEnv,
             instructions,
             environment,

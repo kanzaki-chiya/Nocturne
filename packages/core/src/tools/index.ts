@@ -9,6 +9,24 @@ export {
   type ToolExecutorOptions,
 } from "./executor.js";
 export { createExecutionScope } from "./scope.js";
+export {
+  EXECUTE_TOOL_NAME,
+  codeCatalog,
+  createCallScheduler,
+  createCodeModeTools,
+  createExecuteTool,
+  executeDescription,
+  isCodeCallable,
+  type CodeModeTools,
+  type ExecuteToolDeps,
+} from "./code-mode.js";
+export {
+  CODE_MEMORY_LIMIT_BYTES,
+  runCode,
+  type CodeRunOutcome,
+  type CodeRunRequest,
+  type CodeRunner,
+} from "./code-runner.js";
 export { createAttachmentStore, type AttachmentStore } from "./attachments.js";
 export {
   IMAGE_MAX_BYTES,

@@ -517,7 +517,8 @@ function finishTool(
             properties: { result: { type: "string", description: "最终结果文本" } },
             additionalProperties: false,
           },
-    traits: { mutates: false, concurrencySafe: true, timeoutMs: 30_000 },
+    // ADR-0137：结束信号由 Turn 直接读取（shouldFinish），不进代码目录
+    traits: { mutates: false, concurrencySafe: true, timeoutMs: 30_000, codeCallable: false },
     permissionSubjects: () => [],
     execute(input) {
       const structured = outputSchema !== undefined ? input.result : undefined;

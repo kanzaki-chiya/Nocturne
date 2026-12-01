@@ -58,16 +58,26 @@ function candidateBaseDirs(fromUrl: string): string[] {
   return dirs;
 }
 
-/** 定位图片处理 worker 入口 URL（构建产物优先用 .mjs，源码测试环境回落到 .ts） */
-export function resolveImageWorkerUrl(fromUrl: string): URL {
+/** 定位 worker 入口 URL（构建产物优先用 .mjs，源码测试环境回落到 .ts） */
+function resolveWorkerUrl(fromUrl: string, name: string): URL {
   const dirs = candidateBaseDirs(fromUrl);
   for (const dir of dirs) {
-    const built = join(dir, "image-worker.mjs");
+    const built = join(dir, `${name}.mjs`);
     if (existsSync(built)) return pathToFileURL(built);
-    const src = join(dir, "image-worker.ts");
+    const src = join(dir, `${name}.ts`);
     if (existsSync(src)) return pathToFileURL(src);
   }
-  return new URL("./image-worker.mjs", fromUrl);
+  return new URL(`./${name}.mjs`, fromUrl);
+}
+
+/** 定位图片处理 worker 入口 URL（ADR-0090） */
+export function resolveImageWorkerUrl(fromUrl: string): URL {
+  return resolveWorkerUrl(fromUrl, "image-worker");
+}
+
+/** 定位 Code Mode 运行环境 worker 入口 URL（ADR-0137；QuickJS WASM 内嵌在该文件中） */
+export function resolveCodeWorkerUrl(fromUrl: string): URL {
+  return resolveWorkerUrl(fromUrl, "code-worker");
 }
 
 function resolveWasmFile(

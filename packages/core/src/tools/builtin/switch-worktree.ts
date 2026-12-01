@@ -13,7 +13,15 @@ export function createSwitchWorktreeTool(deps: {
       properties: { path: { type: "string" } },
       additionalProperties: false,
     },
-    traits: { mutates: true, concurrencySafe: false, fileEffects: "none", timeoutMs: 15_000 },
+    // ADR-0137：切换会话工作目录并给模型留环境变化说明；同一段代码里后续嵌套调用仍沿用
+    // execute 开始时的目录，故不进代码目录
+    traits: {
+      mutates: true,
+      concurrencySafe: false,
+      fileEffects: "none",
+      timeoutMs: 15_000,
+      codeCallable: false,
+    },
     permissionSubjects(input, scope) {
       return [
         {

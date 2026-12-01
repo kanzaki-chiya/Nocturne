@@ -67,7 +67,14 @@ export function createUpdateGoalTool(
       },
       additionalProperties: false,
     },
-    traits: { mutates: false, fileEffects: "none", concurrencySafe: false, timeoutMs: 60_000 },
+    // ADR-0137：模型对目标状态的声明，核对按 ctx.callId 回看模型发起的调用序列，不进代码目录
+    traits: {
+      mutates: false,
+      fileEffects: "none",
+      concurrencySafe: false,
+      timeoutMs: 60_000,
+      codeCallable: false,
+    },
     validateInput(input) {
       if (input.status === "met") {
         if (!input.checklist?.length) return 'status "met" needs at least one checklist item';
