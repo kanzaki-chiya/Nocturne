@@ -1,3 +1,4 @@
+import { createShellTool } from "../tools/builtin/shell.js";
 import type { ModelPricing, SkillOverview, SubagentProfileConfig } from "../protocol/index.js";
 import type {
   PermissionRespondOutcome,
@@ -450,6 +451,7 @@ export interface SubagentDeps {
    * 与父会话同一数组引用，装配层原地重算后子会话同步生效
    */
   shellEnvStrip?: readonly string[] | undefined;
+  prepareAgentShell?: (() => Promise<void>) | undefined;
   /**
    * 生效 shell 的延迟解析（ADR-0022）：与父会话同一 resolver——
    * 父会话 /shell 切换后子会话的 shell 调用同样从下一次起生效
@@ -797,7 +799,13 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
           : [];
         const parentMcpTools = deps.mcpTools();
         const mcpToolNames = new Set(parentMcpTools.map((t) => t.name));
-        let pool: ToolDefinition[] = [...builtinTools(), ...parentMcpTools, ...skillTools].filter(
+        let pool: ToolDefinition[] = [
+          ...builtinTools(
+            deps.prepareAgentShell ? createShellTool(undefined, deps.prepareAgentShell) : undefined,
+          ),
+          ...parentMcpTools,
+          ...skillTools,
+        ].filter(
           (t) =>
             t.traits.needsUser !== true &&
             t.traits.mutatesSchedule !== true &&

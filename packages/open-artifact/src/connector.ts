@@ -34,6 +34,8 @@ import {
   type OpenArtifactWakeResult,
   type ToolDefinition,
 } from "@nocturne/core";
+import { OPEN_ARTIFACT_SESSION_ENV } from "@nocturne/core/protocol";
+import { createSites, daemonSiteApi, type SiteApi } from "./sites.js";
 import { resolveBundledOpenArtifactRuntime } from "./runtime-path.js";
 import { sanitizeWakeText, type KnownArtifactMeta } from "./sanitize.js";
 import { createOpenArtifactTools } from "./tools.js";
@@ -57,6 +59,7 @@ export interface OpenArtifactConnectorOptions {
   daemon?: EnsureDaemonOptions | undefined;
   /** 测试注入点：替换 createHarness 以便使用 harness-kit/testing 的假 daemon */
   harnessFactory?: ((options: HarnessOptions) => Promise<Harness>) | undefined;
+  siteApi?: SiteApi | undefined;
   /** 诊断日志 */
   log?: ((line: string) => void) | undefined;
 }
@@ -219,6 +222,31 @@ function toShellEvent(event: ShellEventParams["event"]): OpenArtifactShellEvent 
   }
 }
 
+function openApprovalLink(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (
+    !url.searchParams.has("user_code") &&
+    url.pathname !== "/link/device" &&
+    !url.pathname.startsWith("/auth/")
+  )
+    return false;
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password)
+    return true;
+  const [program, args] =
+    process.platform === "win32"
+      ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url.href]]
+      : [process.platform === "darwin" ? "open" : "xdg-open", [url.href]];
+  const child = spawn(program, args, { detached: true, windowsHide: true, stdio: "ignore" });
+  child.on("error", () => undefined);
+  child.unref();
+  return true;
+}
+
 function spawnHiddenDaemon(start: DaemonStart) {
   mkdirSync(dirname(start.logFile), { recursive: true });
   const fd = openSync(start.logFile, "a");
@@ -242,11 +270,18 @@ export function createOpenArtifactConnector(
 ): OpenArtifactConnector {
   const embedMode = options.embedMode ?? "view";
   const createHarnessFn = options.harnessFactory ?? createHarness;
+  const sites = createSites(options.siteApi ?? daemonSiteApi(options.home));
+  const useSites =
+    embedMode === "view" && (options.harnessFactory === undefined || options.siteApi !== undefined);
   const knownArtifacts = new Map<string, KnownArtifactMeta>();
   const sessionAccessMap = new Map<string, OpenArtifactSessionAccess>();
   const activeViews = new Map<string, string>();
   let currentTheme: HostTheme = { scheme: "light" };
   let cachedLocalOrigins: string[] = [];
+  let cachedSiteOrigins: string[] = [];
+  let siteRefresh: Promise<void> | undefined;
+  let siteTimer: ReturnType<typeof setInterval> | undefined;
+  const allowedOrigins = () => [...new Set([...cachedLocalOrigins, ...cachedSiteOrigins])];
   let runtimeHandlers: RuntimeHandlers | undefined;
   let harnessPromise: Promise<Harness> | undefined;
   let harnessInstance: Harness | undefined;
@@ -269,6 +304,23 @@ export function createOpenArtifactConnector(
     runtimeHandlers?.onHostEvent(event);
   };
 
+  const refreshSiteOrigins = (): Promise<void> => {
+    if (!useSites) return Promise.resolve();
+    siteRefresh ??= (async () => {
+      if (closed) return;
+      const next = await sites.origins().then(
+        (origins) => origins.sort(),
+        () => [],
+      );
+      if ((closed as boolean) || JSON.stringify(next) === JSON.stringify(cachedSiteOrigins)) return;
+      cachedSiteOrigins = next;
+      emitHostEvent({ kind: "origins", allowedOrigins: allowedOrigins() });
+    })().finally(() => {
+      siteRefresh = undefined;
+    });
+    return siteRefresh;
+  };
+
   const refreshLocalOrigins = async (harness: Harness): Promise<string[]> => {
     try {
       const res = await harness.embedOrigins();
@@ -284,7 +336,7 @@ export function createOpenArtifactConnector(
     harness: Harness,
     request: OpenRequest,
   ): Promise<OpenArtifactViewTicket> => {
-    const allowedOrigins = await refreshLocalOrigins(harness);
+    await Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]);
     const id = openArtifactIdFromUrl(request.url) ?? request.url;
     const cached = knownArtifacts.get(id);
     if (request.view) {
@@ -302,7 +354,7 @@ export function createOpenArtifactConnector(
       embedUrl: request.embedUrl,
       viewUrl: request.viewUrl,
       ...(request.view !== undefined ? { view: request.view } : {}),
-      allowedOrigins,
+      allowedOrigins: allowedOrigins(),
     };
   };
 
@@ -328,6 +380,7 @@ export function createOpenArtifactConnector(
         harness: "nocturne",
         agentName: "Nocturne",
         commands: ["artifact"],
+        profile: { sessionEnv: OPEN_ARTIFACT_SESSION_ENV },
         caps: {
           tools: "native",
           library: "own",
@@ -369,7 +422,7 @@ export function createOpenArtifactConnector(
                         embedUrl: request.embedUrl,
                         viewUrl: request.viewUrl,
                         ...(request.view !== undefined ? { view: request.view } : {}),
-                        allowedOrigins: cachedLocalOrigins,
+                        allowedOrigins: allowedOrigins(),
                       };
                 if (request.view) {
                   activeViews.set(request.view, request.url);
@@ -407,8 +460,8 @@ export function createOpenArtifactConnector(
 
       harness.on("state", (state) => {
         if (state === "connected") {
-          void refreshLocalOrigins(harness).then((next) => {
-            emitHostEvent({ kind: "origins", allowedOrigins: next });
+          void Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]).then(() => {
+            emitHostEvent({ kind: "origins", allowedOrigins: allowedOrigins() });
           });
         }
       });
@@ -417,7 +470,7 @@ export function createOpenArtifactConnector(
         if (event.type === "embed/origins") {
           const next = localOriginsFromResult(event);
           cachedLocalOrigins = next;
-          emitHostEvent({ kind: "origins", allowedOrigins: next });
+          emitHostEvent({ kind: "origins", allowedOrigins: allowedOrigins() });
         }
       });
 
@@ -438,6 +491,8 @@ export function createOpenArtifactConnector(
         } else if (params.event.openArtifact === "close") {
           activeViews.delete(params.view);
         }
+        if (params.event.openArtifact === "open_external" && openApprovalLink(params.event.url))
+          return;
         const mapped = toShellEvent(params.event);
         if (mapped !== undefined) {
           emitHostEvent({
@@ -472,7 +527,13 @@ export function createOpenArtifactConnector(
       if (!harness.connected) {
         await harness.ready();
       }
-      await refreshLocalOrigins(harness);
+      await Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]);
+      if (useSites) {
+        siteTimer = setInterval(() => {
+          if (activeViews.size > 0) void refreshSiteOrigins();
+        }, 5_000);
+        siteTimer.unref();
+      }
       await attachTrackedSessions(harness);
       return harness;
     })().catch((err: unknown) => {
@@ -630,10 +691,24 @@ export function createOpenArtifactConnector(
     },
 
     async getEmbedOrigins(): Promise<string[]> {
-      if (harnessInstance === undefined) {
-        return cachedLocalOrigins;
+      if (harnessInstance !== undefined) {
+        await Promise.all([refreshLocalOrigins(harnessInstance), refreshSiteOrigins()]);
       }
-      return await refreshLocalOrigins(harnessInstance);
+      return allowedOrigins();
+    },
+
+    async sites(input) {
+      await ensureHarness();
+      const result = await sites.update(input);
+      if (input.action === "connect" || input.action === "wait" || input.action === "disconnect") {
+        await siteRefresh;
+        await refreshSiteOrigins();
+      }
+      return result;
+    },
+
+    async prepareAgentShell() {
+      await ensureHarness();
     },
 
     async setTheme(theme: OpenArtifactTheme): Promise<void> {
@@ -657,6 +732,7 @@ export function createOpenArtifactConnector(
 
     close(): void {
       closed = true;
+      clearInterval(siteTimer);
       activeViews.clear();
       // 普通退出只断开自己的连接，绝不关闭 daemon（ADR-0125）
       harnessInstance?.close();

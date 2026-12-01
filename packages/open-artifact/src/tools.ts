@@ -1,5 +1,6 @@
 import {
   actionKindOf,
+  ARTIFACT_ACTIONS,
   TOOL_DESCRIPTIONS,
   TOOL_SCHEMAS,
   type ToolCallResult,
@@ -113,9 +114,30 @@ function collectSubjects(
 function buildToolDescription(name: ToolName): string {
   const base = TOOL_DESCRIPTIONS[name];
   if (name === "Artifact") {
-    return `${base} Use Artifact (not render_html) for standalone editable artifacts such as Design canvases, HTML Pages, Slides, Dashboards, Docs, Sheets, and Whiteboards; render_html is only for inline charts inside a chat reply.`;
+    const local = base
+      .split("\n")
+      .filter((line) => !line.startsWith("- share "))
+      .join("\n")
+      .replace(
+        'panel "share" or "export" opens its Share panel or Export tab for them.',
+        'panel "export" opens its Export tab.',
+      );
+    return `${local} Use Artifact (not render_html) for standalone editable artifacts such as Design canvases, HTML Pages, Slides, Dashboards, Docs, Sheets, and Whiteboards; render_html is only for inline charts inside a chat reply.`;
   }
   return base;
+}
+
+function toolSchema(name: ToolName): JsonSchema {
+  const schema = TOOL_SCHEMAS[name];
+  if (name !== "Artifact") return schema as unknown as JsonSchema;
+  const properties = { ...schema.properties };
+  delete properties.cloud;
+  properties.action = {
+    type: "string",
+    enum: ARTIFACT_ACTIONS.filter((action) => action !== "share"),
+  };
+  properties.panel = { type: "string", enum: ["export"] };
+  return { ...schema, properties };
 }
 
 export function createOpenArtifactTools(
@@ -125,7 +147,7 @@ export function createOpenArtifactTools(
   return TOOL_NAMES.map((name): ToolDefinition => ({
     name,
     description: buildToolDescription(name),
-    inputSchema: TOOL_SCHEMAS[name] as unknown as JsonSchema,
+    inputSchema: toolSchema(name),
     traits: {
       externalAgentExposed: true,
       mutates: true,
@@ -139,6 +161,19 @@ export function createOpenArtifactTools(
     async execute(input: unknown, ctx: ToolContext): Promise<ToolResult> {
       const args =
         input && typeof input === "object" ? { ...(input as Record<string, unknown>) } : {};
+      if (
+        name === "Artifact" &&
+        (args.action === "share" ||
+          args.action === "unpublish" ||
+          "cloud" in args ||
+          args.panel === "share")
+      ) {
+        return {
+          status: "error",
+          modelContent: "Site sharing is managed by the person.",
+          error: { code: "not_granted", message: "Site sharing is managed by the person." },
+        };
+      }
       let rawResult: ToolCallResult;
       try {
         rawResult = await backend.callTool(name, args, {

@@ -20,6 +20,8 @@ import type {
 import type {
   OpenArtifactHostEvent,
   OpenArtifactTheme,
+  OpenArtifactSitesRequest,
+  OpenArtifactSitesResult,
   OpenArtifactViewTicket,
   PageLibraryListResult,
   PageLibraryProjectsResult,
@@ -620,6 +622,10 @@ export interface RpcMethods {
     result: { origins: string[] };
   };
   /** 同步主题到已打开的 Open Artifact 视图（仅本机连接） */
+  "openArtifact.sites": {
+    params: OpenArtifactSitesRequest;
+    result: OpenArtifactSitesResult;
+  };
   "openArtifact.setTheme": {
     params: { theme: OpenArtifactTheme };
     result: null;
@@ -1296,6 +1302,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "openArtifact.openView": true,
   "openArtifact.resolveLocalUrl": true,
   "openArtifact.embedOrigins": true,
+  "openArtifact.sites": true,
   "openArtifact.setTheme": true,
   "openArtifact.closeView": true,
   "runtime.usageStats": true,

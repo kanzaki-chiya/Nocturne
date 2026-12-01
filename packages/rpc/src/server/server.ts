@@ -1712,6 +1712,22 @@ class Connection implements HubPeer {
         const origins = await this.runtime().openArtifactEmbedOrigins();
         return { origins };
       },
+      "openArtifact.sites": (p) => {
+        const action = reqString(p, "action");
+        switch (action) {
+          case "list":
+            return this.runtime().openArtifactSites({ action });
+          case "connect":
+            return this.runtime().openArtifactSites({ action, address: reqString(p, "address") });
+          case "wait":
+          case "cancel":
+          case "disconnect":
+          case "default":
+            return this.runtime().openArtifactSites({ action, name: reqString(p, "name") });
+          default:
+            throw new InvalidParamsError("action 无效");
+        }
+      },
       "openArtifact.setTheme": async (p) => {
         const rawTheme = p.theme;
         if (

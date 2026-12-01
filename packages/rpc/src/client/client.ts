@@ -441,6 +441,9 @@ export interface RpcRuntime {
     input: RpcParams<"openArtifact.resolveLocalUrl">,
   ): Promise<RpcResult<"openArtifact.resolveLocalUrl">>;
   openArtifactEmbedOrigins(): Promise<RpcResult<"openArtifact.embedOrigins">>;
+  openArtifactSites(
+    input: RpcParams<"openArtifact.sites">,
+  ): Promise<RpcResult<"openArtifact.sites">>;
   setOpenArtifactTheme(input: RpcParams<"openArtifact.setTheme">): Promise<void>;
   closeOpenArtifactView(input: RpcParams<"openArtifact.closeView">): Promise<void>;
   workspaceBranches: Runtime["workspaceBranches"];
@@ -1294,6 +1297,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     openArtifactView: (input) => call("openArtifact.openView", input),
     resolveLocalArtifactUrl: (input) => call("openArtifact.resolveLocalUrl", input),
     openArtifactEmbedOrigins: () => call("openArtifact.embedOrigins", {}),
+    openArtifactSites: (input) => call("openArtifact.sites", input),
     setOpenArtifactTheme: async (input) => {
       await call("openArtifact.setTheme", input);
     },

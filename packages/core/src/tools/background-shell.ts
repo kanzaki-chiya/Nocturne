@@ -58,6 +58,7 @@ export interface ShellStart {
   timeoutMs?: number | undefined;
   shell?: ShellSpawnOptions["shell"];
   envStrip?: readonly string[] | undefined;
+  env?: ShellSpawnOptions["env"];
 }
 
 /** 会话持有的进程与日志；不绑定 Turn 的中止信号。 */
@@ -96,7 +97,7 @@ export class BackgroundShells {
       timeoutMs: input.timeoutMs,
       shell: input.shell,
       envStrip: input.envStrip,
-      env: { PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1" },
+      env: { PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1", ...input.env },
       guardOrphan: true,
     });
     if (proc.pid <= 0) {

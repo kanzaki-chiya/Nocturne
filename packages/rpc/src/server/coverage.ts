@@ -79,6 +79,7 @@ export const RUNTIME_METHODS: Record<
   openArtifactView: "openArtifact.openView",
   resolveLocalArtifactUrl: "openArtifact.resolveLocalUrl",
   openArtifactEmbedOrigins: "openArtifact.embedOrigins",
+  openArtifactSites: "openArtifact.sites",
   setOpenArtifactTheme: "openArtifact.setTheme",
   closeOpenArtifactView: "openArtifact.closeView",
   usageStats: "runtime.usageStats",

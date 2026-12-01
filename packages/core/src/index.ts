@@ -270,6 +270,8 @@ import type {
   ModelRef,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
+  OpenArtifactSitesRequest,
+  OpenArtifactSitesResult,
   OpenArtifactViewTicket,
   OpenArtifactWakeSnapshot,
   PageModelInput,
@@ -1317,6 +1319,7 @@ export interface Runtime {
   openArtifactEmbedOrigins(): Promise<string[]>;
   /** 同步桌面主题到已打开的 Open Artifact 编辑器视图（仅本机） */
   setOpenArtifactTheme(theme: OpenArtifactTheme): Promise<void>;
+  openArtifactSites(input: OpenArtifactSitesRequest): Promise<OpenArtifactSitesResult>;
   /** 关闭指定视图票据对应的 Open Artifact 宿主通道（仅本机） */
   closeOpenArtifactView(view: string): void;
   /** 订阅 Open Artifact 宿主事件（打开请求、来源更新、Shell 事件、非所有者通知、作品变更） */
@@ -1830,6 +1833,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   /** 因 Open Artifact 评论唤醒而从磁盘临时恢复的会话：若客户端随后 resumeSession 直接交接，否则空闲后自动关闭释放锁 */
   const wakeOpenedSessions = new Map<string, RuntimeSession>();
   const openArtifactConnector = options.openArtifact;
+  const prepareAgentShell = openArtifactConnector?.prepareAgentShell?.bind(openArtifactConnector);
   const openArtifactEventListeners = new Set<(event: OpenArtifactHostEvent) => void>();
   const emitOpenArtifactHostEvent = (event: OpenArtifactHostEvent): void => {
     for (const listener of openArtifactEventListeners) {
@@ -2854,7 +2858,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
     const tools: ToolRegistry = createToolRegistry();
     // ADR-0064 第 7 节：定时任务发起的会话不提供改写定时任务的工具（按特性，不按名字）
-    for (const tool of builtinTools()) {
+    for (const tool of builtinTools(
+      prepareAgentShell ? createShellTool(undefined, prepareAgentShell) : undefined,
+    )) {
       if (meta.parent !== undefined && tool.traits.topLevelOnly === true) continue;
       if (meta.schedule !== undefined && tool.traits.mutatesSchedule === true) continue;
       if (residentChild?.preset === "explore" && tool.traits.mutates) continue;
@@ -4248,7 +4254,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         meta.schedule === undefined
       ) {
         tools.unregister("shell");
-        tools.register(createShellTool(backgroundShells));
+        tools.register(createShellTool(backgroundShells, prepareAgentShell));
         for (const tool of shellTaskTools(backgroundShells)) {
           tools.unregister(tool.name);
           tools.register(tool);
@@ -4455,6 +4461,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             entries: skillDiscovery.skills.map((s, i) => ({ ...s, ...catalog.skills[i] })),
           }),
           shellEnvStrip,
+          prepareAgentShell,
           // 子会话与父会话共用同一 shell 解析（ADR-0022）：切换即时生效；
           // 子会话环境信息的 Shell 行在派生时重新生成
           shell: shellResolver,
@@ -9868,6 +9875,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     openArtifactEmbedOrigins() {
       if (openArtifactConnector === undefined) return Promise.resolve([]);
       return openArtifactConnector.getEmbedOrigins();
+    },
+    openArtifactSites(input) {
+      if (openArtifactConnector?.sites === undefined) {
+        throw new Error("Open Artifact 未连接");
+      }
+      return openArtifactConnector.sites(input);
     },
     setOpenArtifactTheme(theme) {
       if (openArtifactConnector === undefined) return Promise.resolve();

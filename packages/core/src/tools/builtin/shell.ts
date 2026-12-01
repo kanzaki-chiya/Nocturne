@@ -4,6 +4,7 @@
  * 超时或中断时终止进程树中仍可达的后代（platform/process 负责，Windows 实测
  * 记录见 tools.md）；detached 脱离进程树的后台进程可能无法终止。
  */
+import { OPEN_ARTIFACT_SESSION_ENV } from "../../protocol/open-artifact.js";
 import { shellTailStages, stageExecutable } from "../../permission/index.js";
 import {
   resolveRealPath,
@@ -122,6 +123,7 @@ class OutputBuffer {
 
 export function createShellTool(
   background?: BackgroundShells,
+  prepare?: () => Promise<void>,
 ): ToolDefinition<ShellInput, ShellOutput | { taskId: string; logPath: string; background: true }> {
   return {
     name: "shell",
@@ -228,6 +230,11 @@ export function createShellTool(
         cwd = real;
       }
 
+      await prepare?.();
+      const env = {
+        PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1",
+        [OPEN_ARTIFACT_SESSION_ENV]: ctx.sessionId,
+      };
       if (input.background && background) {
         const output = await background.start({
           command: input.command,
@@ -237,6 +244,7 @@ export function createShellTool(
           timeoutMs: input.timeoutMs,
           shell: ctx.shell?.descriptor,
           envStrip: ctx.shellEnvStrip,
+          env,
         });
         return {
           status: "ok",
@@ -251,7 +259,7 @@ export function createShellTool(
         signal: ctx.signal,
         timeoutMs,
         ...(ctx.shell?.descriptor !== undefined ? { shell: ctx.shell.descriptor } : {}),
-        env: { PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1" },
+        env,
         // 凭据变量不进模型驱动的子进程环境（provider-setup.md 第 4 节）；
         // envStrip 由装配层按 Provider 条目的 apiKeyEnv + 默认名汇总给出
         ...(ctx.shellEnvStrip !== undefined ? { envStrip: ctx.shellEnvStrip } : {}),

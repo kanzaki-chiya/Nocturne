@@ -105,6 +105,24 @@ export interface OpenArtifactViewTicket {
   allowedOrigins: string[];
 }
 
+export interface OpenArtifactSite {
+  name: string;
+  origin: string;
+  isDefault: boolean;
+}
+
+export type OpenArtifactSitesRequest =
+  | { action: "list" }
+  | { action: "connect"; address: string }
+  | { action: "wait" | "cancel" | "disconnect" | "default"; name: string };
+
+export interface OpenArtifactSitesResult {
+  sites: OpenArtifactSite[];
+  pending?: string;
+}
+
+export const OPEN_ARTIFACT_SESSION_ENV = "NOCTURNE_SESSION_ID";
+
 export interface OpenArtifactTheme {
   scheme: "light" | "dark";
   accent?: string | undefined;
