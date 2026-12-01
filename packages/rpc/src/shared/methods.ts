@@ -39,6 +39,7 @@ import type {
   ExternalAgentProbeInput,
   ExternalAgentProbeResult,
   ExternalAgentSaveInput,
+  ExternalAgentSessionGroup,
   ExternalAgentsDescription,
   HooksDescription,
   McpAppResourceResult,
@@ -493,6 +494,10 @@ export interface RpcMethods {
   "agents.prepareExternalAgent": {
     params: { name: string };
     result: ExternalAgentPrepareResult;
+  };
+  "agents.listSessionModels": {
+    params: { refresh?: boolean | undefined };
+    result: ExternalAgentSessionGroup[];
   };
   "session.describeExternalAgents": { params: SessionParams; result: ExternalAgentsDescription };
   "skills.describeSkills": {
@@ -1103,6 +1108,14 @@ export interface RpcMethods {
     result: null;
   };
   "session.setModel": { params: SessionParams & { model: string | ModelRef }; result: null };
+  "session.setAgent": {
+    params: SessionParams & {
+      recipe: string;
+      model?: string | undefined;
+      reasoningEffort?: ReasoningEffort | undefined;
+    };
+    result: null;
+  };
   "session.setPermissionPreset": { params: SessionParams & { name: string }; result: null };
   "session.setReasoningEffort": { params: SessionParams & { level: string }; result: null };
   "session.setShell": { params: SessionParams & { kind: string }; result: null };
@@ -1314,6 +1327,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "agents.setExternalAgentEnabled": true,
   "agents.probeExternalAgent": true,
   "agents.prepareExternalAgent": true,
+  "agents.listSessionModels": true,
   "session.describeExternalAgents": true,
   "skills.describeSkills": true,
   "skills.setSkillEnabled": true,
@@ -1420,6 +1434,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "session.respondSubagentPermission": true,
   "session.respondQuestion": true,
   "session.setModel": true,
+  "session.setAgent": true,
   "session.setPermissionPreset": true,
   "session.setReasoningEffort": true,
   "session.setShell": true,

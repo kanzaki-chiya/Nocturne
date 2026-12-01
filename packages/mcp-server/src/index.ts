@@ -28,6 +28,7 @@ export {
   type CurrentUserSidOptions,
 } from "./pipe.js";
 export { loadOrCreateBridgeIdentity, type BridgeIdentityResult } from "./identity.js";
+export { runSessionMcpStdioServer } from "./session.js";
 export {
   createNocturneMcpServer,
   NOCTURNE_MCP_TOOLS,

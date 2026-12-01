@@ -21,7 +21,9 @@ import {
 import {
   allPendingPermissions,
   createSessionView,
+  formatReadSessionOutput,
   reduceSessionView,
+  replaySessionView,
   rewindNotification,
   untrackedCallsText,
   type AggregatedPendingPermission,
@@ -214,6 +216,12 @@ export async function runRepl(
     if (ev.type === "turn.completed") out.endLine("stdout");
   };
   let unsubscribe = session.subscribe(onEvent);
+  const showExternalHistory = () => {
+    if (session.state().meta.agent === undefined) return;
+    const view = replaySessionView(session.durableEvents());
+    out.line("stdout", formatReadSessionOutput(view, { lastTurns: view.turnCount }));
+  };
+  showExternalHistory();
 
   /** 向导运行中：/provider add/key 暂停外层 readline（readline 内部对
    *  stdin 的 keypress/回显监听无法干净摘除，只能整实例重建） */
@@ -325,6 +333,7 @@ export async function runRepl(
       unsubscribe = session.subscribe(onEvent);
       await reloadHistory();
       out.line("stdout", `── 已切换到会话 ${session.id} ──`);
+      showExternalHistory();
       for (const n of sessionOpenNotes(session)) out.line("stderr", `! ${n}`);
       return true;
     }

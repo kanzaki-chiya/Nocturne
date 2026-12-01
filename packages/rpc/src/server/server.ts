@@ -768,6 +768,9 @@ class Connection implements HubPeer {
       deny("远程连接不能保存项目级授权；请求仍待处理，请在本机回复");
     }
     if (method === "runtime.createSession") {
+      if (p.agent !== undefined && p.agent !== null) {
+        deny("远程连接暂不支持新建外部 agent 会话");
+      }
       if (p.branch !== undefined && p.branch !== null) {
         deny("远程连接不允许指定分支创建会话");
       }
@@ -1784,6 +1787,20 @@ class Connection implements HubPeer {
             // 会话级工作区（ADR-0051）：单后台模式下客户端按会话传 cwd
             if (sessionCwd !== undefined) options.cwd = sessionCwd;
             if (sessionRoot !== undefined) options.workspaceRoot = sessionRoot;
+            if (p.agent !== undefined && p.agent !== null) {
+              if (this.origin === "remote") {
+                throw new RpcProtocolError(
+                  "remote_not_allowed",
+                  "远程连接暂不支持新建外部 agent 会话",
+                );
+              }
+              const agentObj = reqObject(p, "agent");
+              const recipe = reqString(agentObj, "recipe").trim();
+              if (recipe === "") {
+                throw new InvalidParamsError("agent.recipe 不能为空");
+              }
+              options.agent = { recipe };
+            }
             if (p.branch !== undefined && p.branch !== null) {
               if (this.origin !== "local") {
                 throw new RpcProtocolError(
@@ -2054,6 +2071,12 @@ class Connection implements HubPeer {
         const result = await this.runtime().prepareExternalAgent({ name: reqString(p, "name") });
         if (result.ok) this.hub.notifyProvidersChanged();
         return result;
+      },
+      "agents.listSessionModels": (p) => {
+        const refresh = optBool(p, "refresh");
+        return this.runtime().listExternalAgentSessionGroups(
+          refresh !== undefined ? { refresh } : undefined,
+        );
       },
       "session.describeExternalAgents": (p) => this.session(p).session.describeExternalAgents(),
       "skills.describeSkills": (p) =>
@@ -3068,6 +3091,20 @@ class Connection implements HubPeer {
       },
       "session.setModel": async (p) => {
         await this.session(p).session.setModel(reqModel(p, "model"));
+        return null;
+      },
+      "session.setAgent": async (p) => {
+        const recipe = reqString(p, "recipe").trim();
+        const model = optString(p, "model");
+        const effort = optString(p, "reasoningEffort");
+        if (effort !== undefined && !isReasoningEffort(effort)) {
+          throw new InvalidParamsError(`reasoningEffort 不是已知档位：${effort}`);
+        }
+        await this.session(p).session.setAgent({
+          recipe,
+          ...(model !== undefined ? { model } : {}),
+          ...(effort !== undefined ? { reasoningEffort: effort } : {}),
+        });
         return null;
       },
       "session.setPermissionPreset": async (p) => {

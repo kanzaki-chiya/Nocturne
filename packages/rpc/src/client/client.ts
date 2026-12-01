@@ -41,6 +41,7 @@ import type {
   ExternalAgentProbeInput,
   ExternalAgentProbeResult,
   ExternalAgentSaveInput,
+  ExternalAgentSessionGroup,
   ExternalAgentsDescription,
   HooksDescription,
   McpProbeInput,
@@ -290,6 +291,11 @@ export interface RpcSession {
   ): Promise<void>;
   respondQuestion(requestId: string, reply: QuestionReply): Promise<void>;
   setModel(model: string | ModelRef): Promise<void>;
+  setAgent(input: {
+    recipe: string;
+    model?: string | undefined;
+    reasoningEffort?: ReasoningEffort | undefined;
+  }): Promise<void>;
   setPermissionPreset(name: string): Promise<void>;
   setReasoningEffort(level: string): Promise<void>;
   setShell(kind: string): Promise<void>;
@@ -357,6 +363,9 @@ export interface RpcRuntime {
   setExternalAgentEnabled(input: { name: string; enabled: boolean }): Promise<void>;
   probeExternalAgent(input: ExternalAgentProbeInput): Promise<ExternalAgentProbeResult>;
   prepareExternalAgent(input: { name: string }): Promise<ExternalAgentPrepareResult>;
+  listExternalAgentSessionGroups(input?: {
+    refresh?: boolean | undefined;
+  }): Promise<ExternalAgentSessionGroup[]>;
   describeSkills(input?: { workspaceRoot?: string | undefined }): Promise<SkillsDescription>;
   setSkillEnabled(input: { name: string; enabled: boolean }): Promise<{ affectedSessions: number }>;
   /**
@@ -1145,6 +1154,9 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       setModel: async (model) => {
         await call("session.setModel", { ...p, model });
       },
+      setAgent: async (input) => {
+        await call("session.setAgent", { ...p, ...input });
+      },
       setPermissionPreset: async (name) => {
         await call("session.setPermissionPreset", { ...p, name });
       },
@@ -1217,6 +1229,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     },
     probeExternalAgent: (input) => call("agents.probeExternalAgent", input),
     prepareExternalAgent: (input) => call("agents.prepareExternalAgent", input),
+    listExternalAgentSessionGroups: (input = {}) => call("agents.listSessionModels", input),
     describeMcpServers: (input = {}) => call("mcp.describeMcpServers", input),
     describeHooks: (input = {}) => call("hooks.describeHooks", input),
     describeSkills: (input = {}) => call("skills.describeSkills", input),

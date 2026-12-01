@@ -128,6 +128,10 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
           mcp: createMcpConnector({ runtimeServers }),
           externalAgents: createAcpConnector(platform),
           externalAgentPreparer: createManagedPreparer(platform),
+          sessionMcpCommand: {
+            command: process.execPath,
+            args: [process.argv[1] ?? "", "session-mcp"],
+          },
           openArtifact: createOpenArtifactConnector({
             embedMode: "view",
             ...(debugEnabled

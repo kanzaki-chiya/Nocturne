@@ -12,7 +12,8 @@ export class UsageError extends Error {
 }
 
 /** trust / untrust / setup / rpc / mcp / grants / acp 子命令（trust 写 trust.json；setup 走配置向导；rpc 是 RPC 服务端；mcp 是对外 MCP 服务器桥；acp 是 ACP Agent 服务端） */
-export type CliCommand = "trust" | "untrust" | "setup" | "rpc" | "mcp" | "grants" | "acp";
+export type CliCommand =
+  "trust" | "untrust" | "setup" | "rpc" | "mcp" | "session-mcp" | "grants" | "acp";
 
 export interface CliArgs {
   /** -p/--print：非交互模式 */
@@ -181,6 +182,7 @@ export function parseArgs(argv: readonly string[]): CliArgs {
         first === "setup" ||
         first === "rpc" ||
         first === "mcp" ||
+        first === "session-mcp" ||
         first === "acp") &&
       positionals.length === 1
     ) {

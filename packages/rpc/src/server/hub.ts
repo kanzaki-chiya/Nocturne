@@ -213,7 +213,11 @@ export class Hub {
       if (event.type === "message.user" && !hasUser) {
         hasUser = true;
         changed = true;
-      } else if (event.type === "session.titled") {
+      } else if (
+        event.type === "session.titled" ||
+        (event.type === "external.update" &&
+          event.payload.update.sessionUpdate === "session_info_update")
+      ) {
         changed = true;
       }
       if (tracker.apply(event)) {

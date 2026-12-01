@@ -113,6 +113,20 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  if (args.command === "session-mcp") {
+    const endpoint = process.env.NOCTURNE_SESSION_MCP_ENDPOINT;
+    const token = process.env.NOCTURNE_SESSION_MCP_TOKEN;
+    delete process.env.NOCTURNE_SESSION_MCP_ENDPOINT;
+    delete process.env.NOCTURNE_SESSION_MCP_TOKEN;
+    if (!endpoint || !token) {
+      process.stderr.write("会话 MCP 缺少连接信息\n");
+      return 2;
+    }
+    const { runSessionMcpStdioServer } = await import("@nocturne/mcp-server");
+    await runSessionMcpStdioServer({ endpoint, token, version: VERSION });
+    return 0;
+  }
+
   const interactive = process.stdin.isTTY && process.stdout.isTTY;
   // 界面选择（cli.md §2）：TTY 默认 TUI；--cli 或非 TTY 行式；
   // 显式 --tui 在非 TTY 下报用法错（不降级）
@@ -393,6 +407,7 @@ async function main(): Promise<number> {
     cwd,
     config: runtimeConfig,
     interactive: !args.print,
+    externalSessionsReadOnly: true,
     subagent: { background: !args.print },
     shell: { background: !args.print },
     permissions: { autoApproveAsk: args.yes },

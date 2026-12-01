@@ -812,7 +812,11 @@ export class McpBridge {
         resolve();
       };
       const onEvent = (_view: SessionView, event: RuntimeEvent): void => {
-        if (event.type === "turn.started" || event.type === "turn.completed") {
+        if (
+          event.type === "turn.started" ||
+          event.type === "turn.completed" ||
+          event.type === "external.turn_completed"
+        ) {
           finish();
         }
       };
@@ -978,7 +982,10 @@ export class McpBridge {
                 progress: progressStep,
                 message: `${prefix}开始新一轮执行`,
               });
-            } else if (event.type === "turn.completed") {
+            } else if (
+              event.type === "turn.completed" ||
+              event.type === "external.turn_completed"
+            ) {
               progressStep++;
               context.onProgress({
                 progress: progressStep,

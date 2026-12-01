@@ -40,7 +40,8 @@ export function createSessionStatusTracker(
         inTurn = true;
         break;
       }
-      case "turn.completed": {
+      case "turn.completed":
+      case "external.turn_completed": {
         inTurn = false;
         pendingPermission = undefined;
         pendingQuestionCallId = undefined;
