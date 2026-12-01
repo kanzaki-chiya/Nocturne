@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createDefaultPolicy,
+  createRulePolicy,
   createWorkspaceReadPolicy,
   type PermissionDecision,
 } from "../permission/index.js";
@@ -121,6 +122,43 @@ const call = (name: string, input: unknown, callId = "c1"): ToolCallRef => ({
 });
 
 const completedOf = (h: Harness) => h.events.filter((e) => e.type === "tool.completed");
+
+describe("worktree denial settlement", () => {
+  it.each(["outside isolated worktree", "user rule", "mixed user and sibling rules"] as const)(
+    "keeps permission_denied and omits the resolution code for %s",
+    async (scenario) => {
+      const ws = tmpWorkspace();
+      const sibling = tmpWorkspace();
+      const outside = scenario === "outside isolated worktree";
+      const policy = createRulePolicy({
+        workspaceRoot: ws,
+        caseSensitive: platform.caseSensitivePaths,
+        preset: "bypass",
+        rules: [{ origin: "user", rule: { kind: "edit", pattern: "blocked.txt", action: "deny" } }],
+        ...(outside ? { worktree: { root: ws, cwd: ws } } : {}),
+      });
+      const gate = createPolicyGate(policy, {
+        worktrees: () => ({ current: ws, roots: [ws, sibling] }),
+      });
+      const h = await makeHarness(ws, gate);
+      const invocation = outside
+        ? call("shell", { command: `git -C "${sibling}" status` })
+        : scenario === "user rule"
+          ? call("write", { path: "blocked.txt", content: "blocked" })
+          : call("apply_patch", {
+              input: `*** Begin Patch\n*** Add File: blocked.txt\n+blocked\n*** Add File: ${path.join(sibling, "other.txt")}\n+blocked\n*** End Patch`,
+            });
+      await h.executor.execute(invocation, h.scope);
+      expect(h.events.map((e) => e.type)).toEqual(["permission.resolved", "tool.completed"]);
+      expect(h.events[0]?.payload).toMatchObject({ action: "deny", source: "rule" });
+      expect(h.events[0]?.payload).not.toHaveProperty("code");
+      expect(h.events[1]?.payload).toMatchObject({
+        status: "denied",
+        error: { code: "permission_denied" },
+      });
+    },
+  );
+});
 
 describe("ToolRegistry", () => {
   it("注册 / 查找 / specs / 重复名抛错", () => {

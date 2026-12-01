@@ -346,6 +346,7 @@ export interface PermissionResolvedPayload {
   callId: string;
   action: "allow" | "deny";
   source: PermissionSource;
+  code?: "other_worktree" | undefined;
   rule?: string | undefined;
   remember?: "session" | "project" | "always" | "pattern" | undefined;
   grant?:

@@ -15,6 +15,7 @@ export * from "./events.js";
 export * from "./commands.js";
 export * from "./schema.js";
 export * from "./view.js";
+export * from "./tool-visibility.js";
 export * from "./todo.js";
 export * from "./note.js";
 export * from "./instructions.js";

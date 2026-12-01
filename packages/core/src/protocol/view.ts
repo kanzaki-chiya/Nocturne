@@ -286,15 +286,6 @@ export function inlineFilesOfTool(
   return filterInlinePageFiles(entry.result.files);
 }
 
-/**
- * 共享派生规则：工具已结束且结果错误码为 not_read（未读文件即写，被先读守卫拒绝）时返回 true，
- * 图形界面据此隐藏该工具行；执行中与其他错误一律返回 false。只看错误码，不按工具名判断。
- */
-export function isNotReadToolFailure(entry: Pick<ToolEntry, "status" | "result">): boolean {
-  if (entry.status === "awaiting_permission" || entry.status === "running") return false;
-  return entry.result?.error?.code === "not_read";
-}
-
 export interface AssistantEntry {
   kind: "assistant";
   key: string;
@@ -896,6 +887,8 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       ) {
         view.pendingPermission = undefined;
       }
+      // 审查结论由 permission.reviewed 展示，ADR-0139 的工作树拒绝无需通知行。
+      if (p.source === "reviewer" || p.code === "other_worktree") break;
       const detail = p.rule !== undefined ? `${p.source}：${p.rule}` : p.source;
       const remembered =
         p.remember === "project" || p.remember === "pattern"
@@ -904,15 +897,13 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
             ? "，本会话内有效"
             : "";
       const fb = p.feedback !== undefined && p.feedback !== "" ? `（反馈：${p.feedback}）` : "";
-      // 审查器结算时，permission.reviewed 已给出结论、理由与用量，不再重复一条权限提示
-      if (p.source !== "reviewer")
-        pushNotice(
-          view,
-          event.seq,
-          "permission",
-          `权限：${p.action}（${detail}）${remembered}${fb}`,
-          p,
-        );
+      pushNotice(
+        view,
+        event.seq,
+        "permission",
+        `权限：${p.action}（${detail}）${remembered}${fb}`,
+        p,
+      );
       break;
     }
     case "tool.started": {

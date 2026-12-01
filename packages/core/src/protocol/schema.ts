@@ -569,6 +569,7 @@ const payloadSchemas = {
     callId: z.string(),
     action: z.enum(["allow", "deny"]),
     source: permissionSourceSchema,
+    code: z.literal("other_worktree").optional(),
     rule: z.string().optional(),
     remember: z.enum(["session", "project", "always", "pattern"]).optional(),
     grant: grantHitSchema.optional(),

@@ -557,6 +557,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
     if (sibling !== undefined && s.kind === "edit") {
       return {
         action: "deny",
+        errorCode: "other_worktree",
         hit: {
           origin: "default",
           description: SIBLING_WORKTREE_EDIT_DENY(sibling.other, sibling.current),
@@ -855,6 +856,10 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
 
       const descriptions = evaluated.map(subjectDesc).join("；");
       const hitDesc = decisive?.hit.description ?? describeHit("default", undefined, presetName);
+      const errorCode = decisive?.errorCode;
+      const mixedDenial =
+        errorCode === "other_worktree" &&
+        verdicts.some((v) => v.action === "deny" && v.errorCode !== "other_worktree");
       const note = decisive?.note;
       const reason =
         action === "allow"
@@ -901,7 +906,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
           source: decisive?.hit.origin === "grant" && action === "allow" ? "grant" : "rule",
           reason,
           matchedRule: decisive?.hit,
-          ...(decisive?.errorCode !== undefined ? { errorCode: decisive.errorCode } : {}),
+          ...(errorCode !== undefined && !mixedDenial ? { errorCode } : {}),
         },
       };
     },

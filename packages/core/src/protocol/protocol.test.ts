@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { ZodLiteral } from "zod";
 import {
   decodeDurableEvent,
   deriveProtocolFromEndpoints,
+  durableEventSchema,
   encodeDurableEvent,
   EventParseError,
   GOAL_CHECK_BACKENDS,
@@ -39,6 +41,35 @@ function makeEvent(overrides: Partial<DurableEvent> = {}): DurableEvent {
 }
 
 describe("decodeDurableEvent", () => {
+  it("keeps other_worktree in new readers and accepts it with the legacy schema", () => {
+    const payload = {
+      callId: "c",
+      action: "deny",
+      source: "rule",
+      rule: "other worktree",
+    } as const;
+    const event = makeEvent({
+      type: "permission.resolved",
+      payload: { ...payload, code: "other_worktree" },
+    });
+    const line = encodeDurableEvent(event);
+    expect(decodeDurableEvent(line)).toEqual(event);
+
+    const resolvedSchema = durableEventSchema.options.find(
+      (
+        schema,
+      ): schema is Extract<
+        (typeof durableEventSchema.options)[number],
+        { shape: { type: ZodLiteral<"permission.resolved"> } }
+      > => schema.shape.type.value === "permission.resolved",
+    );
+    if (resolvedSchema === undefined) throw new Error("Missing permission.resolved schema");
+    const legacySchema = resolvedSchema.extend({
+      payload: resolvedSchema.shape.payload.omit({ code: true }),
+    });
+    expect(legacySchema.parse(JSON.parse(line))).toEqual({ ...event, payload });
+  });
+
   it("软件主体的 packageFamilyName 在确认与工具事件恢复后保留", () => {
     const subject = {
       kind: "app" as const,

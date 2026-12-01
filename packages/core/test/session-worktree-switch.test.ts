@@ -578,9 +578,36 @@ it("sibling worktrees deny edit in bypass, allow read with notice, persist after
   expect(tools[5]?.modelContent).toContain(
     `[Note: This file is in another worktree (${wt2}); current worktree is ${f.project}.]`,
   );
-  expect(tools[6]?.status).toBe("denied");
-  expect(tools[6]?.modelContent).toContain(wt2);
-  expect(tools[6]?.modelContent).toContain(f.project);
+  const file = path.join(wt2, "file.txt");
+  const rule = `File is in another worktree (${wt2}); current worktree is ${f.project}. Switch worktree first or edit files in the current worktree.`;
+  const modelContent = `权限拒绝：拒绝——edit ${file}（outside）（命中：${rule}）`;
+  const log = internalSession(s).durableEvents();
+  const completed = log.find(
+    (e) =>
+      e.type === "tool.completed" &&
+      e.payload.status === "denied" &&
+      e.payload.modelContent.includes(wt2),
+  );
+  expect(completed?.payload).toMatchObject({
+    status: "denied",
+    modelContent,
+    error: { code: "other_worktree", message: modelContent },
+  });
+  expect(tools[6]?.modelContent).toBe(modelContent);
+  const resolved = log.find((e) => e.type === "permission.resolved" && e.payload.rule === rule);
+  expect(resolved?.payload).toMatchObject({
+    action: "deny",
+    source: "rule",
+    code: "other_worktree",
+    rule,
+  });
+  const view = replaySessionView(log);
+  expect(view.entries).toContainEqual(
+    expect.objectContaining({ kind: "tool", resolution: resolved?.payload }),
+  );
+  expect(view.entries).not.toContainEqual(
+    expect.objectContaining({ kind: "notice", seq: resolved?.seq }),
+  );
   expect(readFileSync(path.join(f.project, "file.txt"), "utf8")).toBe("project\n");
   expect(readFileSync(path.join(wt2, "file.txt"), "utf8")).toBe("from-wt2\n");
 

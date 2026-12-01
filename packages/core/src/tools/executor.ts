@@ -621,6 +621,7 @@ export function createToolExecutor(
       });
       if (decision.action !== "allow") {
         stopTurn = outcome.stopTurn === true;
+        const otherWorktree = decision.errorCode === "other_worktree";
         // events.md：被规则直接拒绝的调用发出 permission.resolved（ask 流程已由 gate 发出）
         if (outcome.resolvedEmitted !== true) {
           await scope.events.emit(
@@ -630,11 +631,18 @@ export function createToolExecutor(
               action: "deny",
               source: decision.source,
               rule: decision.matchedRule?.description ?? decision.reason,
+              ...(otherWorktree ? { code: "other_worktree" as const } : {}),
             },
             { turnId },
           );
         }
-        return finish("denied", errorResult("permission_denied", `权限拒绝：${decision.reason}`));
+        return finish(
+          "denied",
+          errorResult(
+            otherWorktree ? "other_worktree" : "permission_denied",
+            `权限拒绝：${decision.reason}`,
+          ),
+        );
       }
 
       // 6. tool.started（写入成功后才继续执行；代理调用记录可选 target: { name, input }）
