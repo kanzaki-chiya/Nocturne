@@ -307,6 +307,8 @@ export interface ToolEntry {
   callId: string;
   name: string | undefined;
   seq: number;
+  /** ADR-0137：Code Mode 嵌套调用所属 `execute` 的 callId；客户端把它缩进显示在该行之下 */
+  parentCallId?: string | undefined;
   /** tool.completed 的 seq；供按 tool.completed.seq 定位该工具行 */
   completedSeq?: number | undefined;
   status: ToolEntryStatus;
@@ -817,9 +819,11 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     case "permission.requested": {
       const p = event.payload;
       const liveTool = view.live.tools.find((t) => t.callId === p.callId);
-      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq);
+      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
       entry.status = "awaiting_permission";
       entry.subjects = p.subjects;
+      // ADR-0137：嵌套调用没有流式参数，用请求里的工具名命名等待确认的行
+      if (entry.name === undefined && p.name !== undefined) entry.name = p.name;
       if (entry.target === undefined && liveTool !== undefined) {
         const parsedTarget = parseDispatchedLiveTarget(liveTool.inputText);
         if (parsedTarget !== undefined) entry.target = parsedTarget;
@@ -876,7 +880,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "tool.started": {
       const p = event.payload;
-      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq);
+      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
       entry.status = "running";
       entry.name = p.name;
       entry.input = p.input;
@@ -896,7 +900,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       view.notes = noteItemsFromCompletion(p) ?? view.notes;
       // 未执行即终态：丢弃 preparing 残片（inputText 不属于可重放视图）
       view.live.tools = view.live.tools.filter((t) => t.callId !== p.callId);
-      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq);
+      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
       entry.completedSeq = event.seq;
       entry.name = p.name;
       entry.status = p.status;
@@ -1022,6 +1026,7 @@ function promoteTool(
   callId: string,
   turnId: string,
   seq: number,
+  parentCallId?: string,
 ): ToolEntry {
   const liveIdx = view.live.tools.findIndex((t) => t.callId === callId);
   const live = liveIdx >= 0 ? view.live.tools.splice(liveIdx, 1)[0] : undefined;
@@ -1041,9 +1046,21 @@ function promoteTool(
       resolution: b.resolved.get(callId),
       liveOutput: "",
       result: undefined,
+      ...(parentCallId !== undefined ? { parentCallId } : {}),
     };
     b.tools.set(callId, entry);
-    view.entries.push(entry);
+    // ADR-0137：嵌套调用排在所属 execute 及其已有嵌套行之后，不被同轮其他条目隔开
+    const after =
+      parentCallId === undefined
+        ? -1
+        : view.entries.findLastIndex(
+            (e) =>
+              e.kind === "tool" && (e.callId === parentCallId || e.parentCallId === parentCallId),
+          );
+    if (after >= 0) view.entries.splice(after + 1, 0, entry);
+    else view.entries.push(entry);
+  } else if (parentCallId !== undefined) {
+    entry.parentCallId = parentCallId;
   }
   if (entry.name === undefined && live !== undefined) entry.name = live.name;
   return entry;

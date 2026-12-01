@@ -45,7 +45,7 @@ import {
   loopGuardSignature,
   type LoopGuardRun,
 } from "../protocol/index.js";
-import { SessionError } from "../session/index.js";
+import { SessionError, settlementOrder } from "../session/index.js";
 import { createExecutionScope, type ExecutionScope } from "../tools/index.js";
 import { preparedContent, type PreparedInput } from "../protocol/input.js";
 import { consumeStream, EmptyResponseError, type StreamAccumulation } from "./stream.js";
@@ -239,8 +239,8 @@ export async function runTurn(
   ): Promise<TurnEndReason> {
     await cleanupTurn();
     if (session.health !== "ok") return reason; // 3.6：无法再可靠写入
-    // 结算本 Turn 中尚未 tool.completed 的调用
-    for (const call of session.state().unsettledCalls.values()) {
+    // 结算本 Turn 中尚未 tool.completed 的调用（ADR-0137：嵌套调用先于所属 execute）
+    for (const call of settlementOrder(session.state().unsettledCalls.values())) {
       if (call.turnId !== turnId) continue;
       await session.emit(
         "tool.completed",
@@ -253,6 +253,7 @@ export async function runTurn(
             code: reason === "aborted" ? "cancelled" : "turn_ended",
             message: `Turn 以 ${reason} 结束，调用被结算`,
           },
+          ...(call.parentCallId !== undefined ? { parentCallId: call.parentCallId } : {}),
         },
         { turnId },
       );

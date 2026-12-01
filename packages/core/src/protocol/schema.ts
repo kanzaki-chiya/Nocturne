@@ -262,6 +262,7 @@ const payloadSchemas = {
       usage: usageSchema.optional(),
     })
     .refine((p) => p.title !== "" || p.source === "user"),
+  "session.code_mode": z.object({ enabled: z.boolean() }),
   "page.model_called": z.object({
     page: z.string().min(1),
     model: z.string().min(1),
@@ -513,10 +514,13 @@ const payloadSchemas = {
     pinResult: z.boolean().optional(),
     mutates: z.boolean().optional(),
     fileEffects: z.literal("none").optional(),
+    parentCallId: z.string().optional(),
   }),
   "permission.requested": z.object({
     requestId: z.string(),
     callId: z.string(),
+    parentCallId: z.string().optional(),
+    name: z.string().optional(),
     subjects: z.array(permissionSubjectSchema),
     reason: z.string(),
     options: z.array(
@@ -579,6 +583,7 @@ const payloadSchemas = {
     usage: usageSchema.optional(),
     usageModel: modelRefSchema.optional(),
     durationMs: z.number().optional(),
+    parentCallId: z.string().optional(),
   }),
   "instructions.loaded": z.object({
     files: z.array(
@@ -784,6 +789,7 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("session.created", payloadSchemas["session.created"]),
   envelope("session.config_changed", payloadSchemas["session.config_changed"]),
   envelope("session.titled", payloadSchemas["session.titled"]),
+  envelope("session.code_mode", payloadSchemas["session.code_mode"]),
   envelope("page.model_called", payloadSchemas["page.model_called"]),
   envelope("page.comment_resolved", payloadSchemas["page.comment_resolved"]),
   envelope("turn.started", payloadSchemas["turn.started"]),

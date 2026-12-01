@@ -388,6 +388,8 @@ export function closedBoundaries(events: readonly DurableEvent[]): number[] {
         break;
       }
       case "tool.completed": {
+        // ADR-0137：嵌套调用不是模型发起的调用，不构成步骤边界（所属 execute 结算时才闭合）
+        if (e.payload.parentCallId !== undefined) break;
         unsettled.delete(e.payload.callId);
         if (unsettled.size === 0) out.push(e.seq);
         break;

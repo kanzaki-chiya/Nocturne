@@ -151,6 +151,10 @@ export interface GateOutcome {
 export interface GateTurnContext {
   turnId: string;
   events: ToolEventSink;
+  /** ADR-0137：Code Mode 嵌套调用所属 `execute` 的 callId，写进 permission.requested */
+  parentCallId?: string | undefined;
+  /** ADR-0137：嵌套调用的工具名，随 parentCallId 写进 permission.requested.name */
+  toolName?: string | undefined;
 }
 
 /**

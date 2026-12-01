@@ -280,11 +280,23 @@ export interface ToolStartedPayload {
    * 排除；缺省（含旧日志）按可能改动处理。
    */
   fileEffects?: "none" | undefined;
+  /**
+   * ADR-0137：Code Mode 嵌套调用所属 `execute` 调用的 callId。带此字段的调用不是模型发起的，
+   * 不进入模型请求；缺省为模型直接发起的调用。
+   */
+  parentCallId?: string | undefined;
 }
 
 export interface PermissionRequestedPayload {
   requestId: string;
   callId: string;
+  /** ADR-0137：嵌套调用所属 `execute` 的 callId（客户端据此在 tool.started 之前归组） */
+  parentCallId?: string | undefined;
+  /**
+   * ADR-0137：嵌套调用的工具名。嵌套调用没有模型流式参数，客户端据此给等待确认的行命名；
+   * 只随 parentCallId 出现，模型发起的调用不带。
+   */
+  name?: string | undefined;
   subjects: PermissionSubject[];
   reason: string;
   options: PermissionOption[];
@@ -364,6 +376,13 @@ export interface ToolCompletedPayload {
   /** 计费所用模型，缺省使用当时的会话模型。 */
   usageModel?: ModelRef | undefined;
   durationMs?: number | undefined;
+  /** ADR-0137：嵌套调用所属 `execute` 的 callId；同 tool.started.parentCallId */
+  parentCallId?: string | undefined;
+}
+
+/** ADR-0137：适用会话本 Turn 的工具装配模式（与上次记录不同时在 Turn 开始写入） */
+export interface SessionCodeModePayload {
+  enabled: boolean;
 }
 
 export interface ContextCompactedPayload {
@@ -517,6 +536,7 @@ export interface DurablePayloadMap {
   "session.created": SessionCreatedPayload;
   "session.config_changed": SessionConfigChangedPayload;
   "session.titled": SessionTitledPayload;
+  "session.code_mode": SessionCodeModePayload;
   "page.model_called": PageModelCalledPayload;
   "page.comment_resolved": { page: string; comment: string };
   "turn.started": TurnStartedPayload;
@@ -643,6 +663,7 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "session.dispatched",
   "session.config_changed",
   "session.titled",
+  "session.code_mode",
   "page.model_called",
   "page.comment_resolved",
   "turn.started",

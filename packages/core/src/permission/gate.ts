@@ -590,6 +590,12 @@ export function createPolicyGate(
         {
           requestId,
           callId,
+          ...(turn.parentCallId !== undefined
+            ? {
+                parentCallId: turn.parentCallId,
+                ...(turn.toolName !== undefined ? { name: turn.toolName } : {}),
+              }
+            : {}),
           subjects: evaluation.subjects,
           reason: decision.reason,
           options: reqOptions,

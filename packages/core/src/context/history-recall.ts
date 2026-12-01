@@ -76,6 +76,8 @@ export function searchHistory(
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index];
     if (event === undefined || (before !== undefined && event.seq >= before)) continue;
+    // ADR-0137：嵌套调用的结果不在模型可见历史里，history_read 读不到，搜索也不命中
+    if (event.type === "tool.completed" && event.payload.parentCallId !== undefined) continue;
     const text =
       event.type === "context.compacted" && event.payload.kind === "summary"
         ? event.payload.summary

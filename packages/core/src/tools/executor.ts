@@ -356,13 +356,17 @@ export function createToolExecutor(
               ? {}
               : { usage: result.usage, usageModel: result.usageModel }),
             durationMs: Date.now() - startedAt,
+            ...(scope.parentCallId !== undefined ? { parentCallId: scope.parentCallId } : {}),
           },
           { turnId },
         );
+        const recorded = [...(attachments ?? []), ...(result.savedImages ?? [])];
         return {
           status,
           result: { ...budget.result, modelContent },
           stopTurn,
+          fullModelContent: result.modelContent,
+          ...(recorded.length > 0 ? { attachments: recorded } : {}),
         };
       }
 
@@ -581,6 +585,9 @@ export function createToolExecutor(
           {
             turnId,
             events: scope.events,
+            ...(scope.parentCallId !== undefined
+              ? { parentCallId: scope.parentCallId, toolName: call.name }
+              : {}),
           },
           {
             forceAsk: hookAskReason !== undefined,
@@ -648,6 +655,7 @@ export function createToolExecutor(
             rule: decision.matchedRule?.description,
             grant: decision.matchedRule?.grant,
           },
+          ...(scope.parentCallId !== undefined ? { parentCallId: scope.parentCallId } : {}),
         },
         { turnId },
       );

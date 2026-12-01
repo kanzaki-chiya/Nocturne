@@ -19,13 +19,14 @@ import { acquireSessionLock, lockLooksHeld, type SessionLock } from "./lock.js";
 import { foldEvents } from "./fold.js";
 import { assertLogHead, parseLogBytes } from "./log-parse.js";
 import { isUserActivityMessage, SessionImpl } from "./session.js";
-import type {
-  CreateSessionInput,
-  LoadSessionOptions,
-  Session,
-  SessionRecovery,
-  SessionStore,
-  SessionSummary,
+import {
+  settlementOrder,
+  type CreateSessionInput,
+  type LoadSessionOptions,
+  type Session,
+  type SessionRecovery,
+  type SessionStore,
+  type SessionSummary,
 } from "./types.js";
 
 /** 时间有序的会话 ID：可排序且冲突概率可忽略；工作树子会话也先用它预留 ID（ADR-0075 §2） */
@@ -40,6 +41,7 @@ interface UnsettledFix {
   turnId: string;
   name: string;
   started: boolean;
+  parentCallId?: string | undefined;
 }
 
 /**
@@ -403,7 +405,8 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
     events: DurableEvent[],
   ): Promise<{ events: DurableEvent[]; recovery: SessionRecovery | undefined }> {
     const state = foldEvents(events);
-    const fixes: UnsettledFix[] = [...state.unsettledCalls.values()];
+    // ADR-0137：嵌套调用先于所属 execute 结算
+    const fixes: UnsettledFix[] = settlementOrder(state.unsettledCalls.values());
     const openTurn = state.openTurn;
     if (fixes.length === 0 && openTurn === undefined) {
       return { events, recovery: undefined };
@@ -433,6 +436,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         name: fix.name,
         status: "interrupted",
         modelContent: fix.started ? "该工具可能已部分执行，请先检查当前状态再继续" : "工具未执行",
+        ...(fix.parentCallId !== undefined ? { parentCallId: fix.parentCallId } : {}),
       });
     }
     if (openTurn !== undefined) {

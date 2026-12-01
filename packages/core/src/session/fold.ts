@@ -84,12 +84,15 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
   let goal: GoalState | undefined;
   let goalTurnOpen = false;
   let plan: PlanConfig | undefined;
+  let codeMode: boolean | undefined;
 
   for (const event of events) {
     goal = reduceGoal(goal, event, goalTurnOpen);
     plan = reducePlan(plan, event);
     if (event.type === "turn.started") goalTurnOpen = true;
     if (event.type === "turn.completed") goalTurnOpen = false;
+    // ADR-0137：最近一次记录的工具装配模式，按全部事件（含回退撤销的）折叠
+    if (event.type === "session.code_mode") codeMode = event.payload.enabled;
     const active = effective.has(event.seq);
     if (event.type === "tool.completed" && event.sessionId === meta?.id) {
       const auxiliary = event.payload.usage;
@@ -288,6 +291,16 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
         if (event.payload.pinResult) pinnedResults.add(event.payload.callId);
         const existing = unsettled.get(event.payload.callId);
         if (existing !== undefined) existing.started = true;
+        // ADR-0137：嵌套调用不在 message.assistant.toolCalls 里，开始执行后才登记，
+        // 保证进程中途退出时恢复修复同样为它补一条 tool.completed
+        else if (event.payload.parentCallId !== undefined)
+          unsettled.set(event.payload.callId, {
+            callId: event.payload.callId,
+            turnId: turnId ?? "",
+            name: event.payload.name,
+            started: true,
+            parentCallId: event.payload.parentCallId,
+          });
         startedInputs.set(
           event.payload.callId,
           summarizeInput(event.payload.target?.input ?? event.payload.input),
@@ -296,6 +309,23 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
       }
       case "tool.completed": {
         const p = event.payload;
+        // ADR-0137：嵌套调用不是模型发起的调用，不进入模型可见历史（否则成为孤立工具结果）；
+        // 模型只看到所属 execute 的调用与结果。清单、笔记工具声明 pinResult，不进入代码目录
+        if (p.parentCallId !== undefined) {
+          unsettled.delete(p.callId);
+          startedInputs.delete(p.callId);
+          pinnedResults.delete(p.callId);
+          if (p.status === "ok") {
+            for (const file of filterInlinePageFiles(p.files)) {
+              appendSessionPageFromFile(pages, file, event.seq, {
+                sessionId: meta?.id ?? event.sessionId,
+                eventSessionId: event.sessionId,
+                forkedFrom: meta?.forkedFrom,
+              });
+            }
+          }
+          break;
+        }
         todos = todoItemsFromCompletion(p) ?? todos;
         notes = noteItemsFromCompletion(p) ?? notes;
         if (p.status === "ok") {
@@ -410,6 +440,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
     ...(Object.keys(mcpAvailability).length > 0 ? { mcpAvailability } : {}),
     ...(goal !== undefined ? { goal } : {}),
     ...(plan !== undefined ? { plan } : {}),
+    ...(codeMode !== undefined ? { codeMode } : {}),
     todos,
     notes,
     pages,

@@ -143,6 +143,8 @@ export function loopGuardWarnings(
         // 两侧都不计数：Agent Loop 只在真正执行的调用后判停，
         // 所以这里同样跳过，保证 Loop 与 Builder 的计数一致。
         if (p.status === "cancelled" || p.status === "interrupted") break;
+        // ADR-0137：嵌套调用不是模型发起的调用，Loop 也不对它判停；只数所属 execute
+        if (p.parentCallId !== undefined) break;
         // 结果正文缺失（手工事件/异常日志）按空正文参与签名，不抛错
         const body = (p.modelContent as string | undefined) ?? "";
         const signature = loopGuardSignature(p.name, argsByCall.get(p.callId) ?? "", body);

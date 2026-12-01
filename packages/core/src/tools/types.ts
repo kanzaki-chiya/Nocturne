@@ -11,6 +11,7 @@ import type {
   OpenArtifactWakeThread,
   PageOrigin,
   SessionPage,
+  ToolCallStatus,
   ToolCompletedArtifact,
   ToolCompletedUi,
 } from "../protocol/index.js";
@@ -138,6 +139,12 @@ export interface ToolTraits {
    * 声明工具会启动一次性子代理会话（如 `task`）：不依赖子代理的工具集按此特性排除，不按名字判断。
    */
   spawnsSubagent?: boolean | undefined;
+  /**
+   * Code Mode（ADR-0137 §3）：声明 false 的工具不进 `execute` 的代码目录，开启 Code Mode 后
+   * 仍直接列给模型。结果由 Agent Loop 或 Turn 直接读取、或依赖「这是模型发起的调用」语义的
+   * 工具必须声明。缺省可被代码调用（另有 needsUser / spawnsSubagent / pinResult 也排除）。
+   */
+  codeCallable?: false | undefined;
   /**
    * 编辑工具归属（ADR-0035 §5）：声明后仅当模型的
    * capabilities.editTool 等于该值时对模型可见（specs 不列出、
@@ -794,6 +801,11 @@ export interface ExecutionScope extends ToolScope {
    * 按当时模型取值，模型切换后下一次调用即生效；缺省不筛选。
    */
   editTool?: EditToolKind | undefined;
+  /**
+   * Code Mode 嵌套调用所属 `execute` 的 callId（ADR-0137 §6）：执行器把它写进
+   * tool.started / tool.completed / permission.requested；缺省为模型直接发起的调用。
+   */
+  parentCallId?: string | undefined;
 }
 
 /**
@@ -871,6 +883,33 @@ export interface ToolExecution {
   approvedSubjects?: readonly PermissionSubject[] | undefined;
   /** 用户选择了"拒绝并停止" */
   stopTurn: boolean;
+  /** 结果预算截断之前的完整模型可见文本（ADR-0137：交给代码的 content） */
+  fullModelContent?: string | undefined;
+  /** tool.completed 记录的图片附件引用（ADR-0137：并入所属 execute 的结果） */
+  attachments?: ImageAttachment[] | undefined;
+}
+
+// ── Code Mode 装配点（ADR-0137）──────────────────────────
+
+/** 嵌套调用交给代码的结果：`status` 即 tool.completed.status */
+export interface CodeToolCallResult {
+  status: ToolCallStatus;
+  content: string;
+  output?: unknown;
+  attachments?: ImageAttachment[] | undefined;
+}
+
+/**
+ * 嵌套调用的执行能力（ADR-0137 §4）。与 SubagentLauncher 同一注入手法：
+ * execute 工具只持有接口，实现由 Runtime 装配——用会话执行环境为本次 execute
+ * 调用组装 ExecutionScope（带 parentCallId），再交给 ToolExecutor.execute 走完整管线。
+ * tools 不依赖 session；拒绝、校验失败、超时都以 status 返回，不抛异常。
+ */
+export interface CodeToolInvoker {
+  invoke(
+    call: { callId: string; name: string; input: unknown },
+    ctx: ToolContext,
+  ): Promise<CodeToolCallResult>;
 }
 
 export interface ToolExecutor {

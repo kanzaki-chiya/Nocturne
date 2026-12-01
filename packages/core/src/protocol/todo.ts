@@ -169,6 +169,8 @@ export function staleTodoWarnings(
         }
         const p = event.payload;
         if (p.status === "cancelled" || p.status === "interrupted") break;
+        // ADR-0137：嵌套调用不在模型可见历史里，不计数，提醒也无处附着
+        if (p.parentCallId !== undefined) break;
         if (currentTodos.some((item) => item.status !== "completed")) {
           callsSinceUpdate += 1;
           if (callsSinceUpdate % STALE_TODO_THRESHOLD === 0) {

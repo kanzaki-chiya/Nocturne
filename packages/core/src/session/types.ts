@@ -69,6 +69,17 @@ export interface UnsettledCall {
   name: string;
   /** 恢复修复时区分"可能已部分执行"与"未执行"（sessions.md 第 6 节） */
   started: boolean;
+  /** ADR-0137：Code Mode 嵌套调用所属 `execute` 的 callId；结算时先于所属 execute */
+  parentCallId?: string | undefined;
+}
+
+/** ADR-0137：结算顺序——嵌套调用先于其所属 `execute`，其余保持原顺序 */
+export function settlementOrder(calls: Iterable<UnsettledCall>): UnsettledCall[] {
+  const list = [...calls];
+  return [
+    ...list.filter((call) => call.parentCallId !== undefined),
+    ...list.filter((call) => call.parentCallId === undefined),
+  ];
 }
 
 export interface SessionState {
@@ -81,6 +92,8 @@ export interface SessionState {
   goal?: GoalState | undefined;
   /** 计划模式（ADR-0076 §5）：按全部事件折叠；回退到进入消息时 Runtime 另写 plan: null */
   plan?: PlanConfig | undefined;
+  /** 最近一条 session.code_mode 记录的模式（ADR-0137）；按全部事件折叠，从未记录为 undefined */
+  codeMode?: boolean | undefined;
   /** 最后一次有效且持久化的 todo_write 快照 */
   todos: TodoItem[];
   /** 最后一次有效且持久化的 note_write 快照（ADR-0095） */
