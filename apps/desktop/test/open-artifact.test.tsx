@@ -108,7 +108,8 @@ describe("Open Artifact UI & persistence (ADR-0125)", () => {
     render(
       <PageLibraryPage
         api={api}
-        currentWorkspaceRoot="/repo"
+        projectKey=""
+        onSelectProject={() => undefined}
         pinnedOriginKeys={new Set()}
         onPin={() => undefined}
         onUnpin={() => undefined}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   PageLibraryItem,
   PageLibraryListResult,
@@ -20,7 +20,7 @@ import { ArtifactViewer } from "./ArtifactViewer";
 import { Dropdown } from "./Dropdown";
 import type { ArtifactViewHost } from "./host";
 import { PageThumbnailFrame } from "./InlinePage";
-import { ICON_MD, ICON_SM, Icon } from "./ui";
+import { Button, ICON_MD, ICON_SM, Icon } from "./ui";
 import "./pages.css";
 import "./page-library.css";
 
@@ -29,6 +29,7 @@ export interface PageLibraryApi extends ArtifactThumbnailApi {
   listPages(input?: {
     workspaceRoot?: string | undefined;
     projectKey?: string | undefined;
+    allProjects?: boolean | undefined;
   }): Promise<PageLibraryListResult>;
   listPageProjects(input?: {
     workspaceRoot?: string | undefined;
@@ -42,8 +43,9 @@ export interface PageLibraryApi extends ArtifactThumbnailApi {
 
 export interface PageLibraryPageProps {
   api: PageLibraryApi | RpcClient["runtime"] | undefined;
-  /** 当前会话或默认工作区路径，用于确定默认选中的项目 */
-  currentWorkspaceRoot?: string | undefined;
+  /** 空字符串表示全部项目，选择由桌面窗口在运行期间保留。 */
+  projectKey: string;
+  onSelectProject: (key: string) => void;
   /** 外部状态变化时递增，驱动列表静默刷新 */
   version?: number | undefined;
   /** 已置顶的来源键（originKey） */
@@ -235,7 +237,8 @@ function CardThumbnail({
 
 export function PageLibraryPage({
   api,
-  currentWorkspaceRoot,
+  projectKey,
+  onSelectProject,
   version = 0,
   pinnedOriginKeys,
   onPin,
@@ -248,18 +251,18 @@ export function PageLibraryPage({
   originsVersion,
 }: PageLibraryPageProps) {
   const [projects, setProjects] = useState<PageLibraryProject[]>([]);
-  const [selectedProjectKey, setSelectedProjectKey] = useState<string | undefined>(undefined);
-  const [fallbackProjectName, setFallbackProjectName] = useState<string>("");
-  const [items, setItems] = useState<PageLibraryItem[]>([]);
+  const [list, setList] = useState<PageLibraryListResult>();
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<CardContextMenu | null>(null);
   const [viewerItem, setViewerItem] = useState<PageLibraryItem | null>(null);
+  const [recentExpanded, setRecentExpanded] = useState(false);
+  const [recentColumns, setRecentColumns] = useState(1);
+  const recentGridId = useId();
+  const recentGridRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const savedScrollTopRef = useRef(0);
-  const userSelectedRef = useRef<string | undefined>(undefined);
-  const reqGenRef = useRef(0);
 
   const openViewer = (item: PageLibraryItem, trigger: HTMLButtonElement) => {
     savedScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
@@ -280,38 +283,28 @@ export function PageLibraryPage({
     }
   }, [viewerItem]);
 
-  const load = useCallback(
-    async (explicitProjectKey?: string) => {
-      if (api === undefined) return;
-      const gen = ++reqGenRef.current;
+  useEffect(() => {
+    if (api === undefined) return;
+    const controller = new AbortController();
+    const load = async () => {
       try {
-        const projRes = await api.listPageProjects(
-          currentWorkspaceRoot !== undefined ? { workspaceRoot: currentWorkspaceRoot } : undefined,
-        );
-        if (gen !== reqGenRef.current) return;
+        const projRes = await api.listPageProjects();
+        controller.signal.throwIfAborted();
         setProjects(projRes.projects);
-        setFallbackProjectName(projRes.currentProjectName);
-
-        const targetKey =
-          explicitProjectKey ?? userSelectedRef.current ?? projRes.currentProjectKey;
-        setSelectedProjectKey(targetKey);
-
-        const listRes = await api.listPages({ projectKey: targetKey });
-        if (gen !== reqGenRef.current) return;
-        setItems(listRes.items);
+        const listRes = await api.listPages(
+          projectKey === "" ? { allProjects: true } : { projectKey },
+        );
+        controller.signal.throwIfAborted();
+        setList({ projectKey, items: listRes.items });
       } catch {
         // 保持上一次成功的数据或空态，不额外展示说明文字（ADR-0114 第 4 节）
       }
-    },
-    [api, currentWorkspaceRoot],
-  );
-
-  useEffect(() => {
+    };
     void load();
     return () => {
-      reqGenRef.current += 1;
+      controller.abort();
     };
-  }, [load, version]);
+  }, [api, projectKey, version]);
 
   useEffect(() => {
     if (menu === null) return;
@@ -339,15 +332,15 @@ export function PageLibraryPage({
   }, [menu]);
 
   const projectOptions = useMemo(
-    () =>
-      projects.map((proj) => ({
-        value: proj.key,
-        label: proj.name,
-      })),
+    () => [
+      { value: "", label: "全部" },
+      ...projects.map((proj) => ({ value: proj.key, label: proj.name })),
+    ],
     [projects],
   );
 
   const { pinnedItems, recentItems } = useMemo(() => {
+    const items = list?.projectKey === projectKey ? list.items : [];
     const q = query.trim().toLowerCase();
     const filtered =
       q === ""
@@ -369,13 +362,37 @@ export function PageLibraryPage({
       else recent.push(item);
     }
     return { pinnedItems: pinned, recentItems: recent };
-  }, [items, query, pinnedOriginKeys]);
+  }, [list, projectKey, query, pinnedOriginKeys]);
+
+  const hasRecentItems = recentItems.length > 0;
+  useLayoutEffect(() => {
+    const grid = recentGridRef.current;
+    if (!hasRecentItems || viewerItem !== null || grid === null) return;
+    const measure = () => {
+      // auto-fill 的计算值为每条实际网格列的像素宽度，包括空列。
+      const columns = getComputedStyle(grid)
+        .gridTemplateColumns.split(/\s+/)
+        .filter((track) => track.endsWith("px")).length;
+      if (columns > 0) setRecentColumns(columns);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => {
+      observer.disconnect();
+    };
+  }, [hasRecentItems, viewerItem]);
+
+  const recentLimit = recentColumns * 3;
+  const canToggleRecent = query === "" && recentItems.length > recentLimit;
+  const visibleRecentItems =
+    canToggleRecent && !recentExpanded ? recentItems.slice(0, recentLimit) : recentItems;
 
   const handleSelectProject = (key: string) => {
-    userSelectedRef.current = key;
-    setSelectedProjectKey(key);
+    setRecentExpanded(false);
     setMenu(null);
-    void load(key);
+    onSelectProject(key);
   };
 
   const openContextMenu = (event: React.MouseEvent<HTMLButtonElement>, item: PageLibraryItem) => {
@@ -438,17 +455,6 @@ export function PageLibraryPage({
             <header className="plib-head">
               <h1>Artifacts</h1>
               <div className="plib-controls">
-                <div className="plib-proj">
-                  <Dropdown
-                    label="项目"
-                    value={selectedProjectKey}
-                    options={projectOptions}
-                    placeholder={fallbackProjectName}
-                    emptyText={null}
-                    disabled={projectOptions.length === 0 ? "" : undefined}
-                    onChange={handleSelectProject}
-                  />
-                </div>
                 <label className="plib-search">
                   <Icon name="search" size={ICON_SM} className="plib-search-icon" />
                   <input
@@ -461,6 +467,16 @@ export function PageLibraryPage({
                     }}
                   />
                 </label>
+                <div className="plib-proj">
+                  <Dropdown
+                    label="项目"
+                    value={projectKey}
+                    options={projectOptions}
+                    placeholder=""
+                    emptyText={null}
+                    onChange={handleSelectProject}
+                  />
+                </div>
               </div>
             </header>
             {hasCards && (
@@ -473,12 +489,25 @@ export function PageLibraryPage({
                     </div>
                   </section>
                 )}
-                {recentItems.length > 0 && (
+                {hasRecentItems && (
                   <section className="plib-section" aria-label="最近">
                     <div className="plib-group">最近</div>
-                    <div className="plib-grid">
-                      {recentItems.map((item) => renderCard(item, false))}
+                    <div className="plib-grid" id={recentGridId} ref={recentGridRef}>
+                      {visibleRecentItems.map((item) => renderCard(item, false))}
                     </div>
+                    {canToggleRecent && (
+                      <Button
+                        variant="ghost"
+                        className="plib-more"
+                        aria-controls={recentGridId}
+                        aria-expanded={recentExpanded}
+                        onClick={() => {
+                          setRecentExpanded((expanded) => !expanded);
+                        }}
+                      >
+                        {recentExpanded ? "收起" : "展开"}
+                      </Button>
+                    )}
                   </section>
                 )}
               </div>

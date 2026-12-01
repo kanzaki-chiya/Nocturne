@@ -42,6 +42,8 @@ function makeTmp(prefix: string): string {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   for (const dir of tmpDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -120,6 +122,202 @@ function sidebarProps(overrides: Partial<SidebarProps> = {}): SidebarProps {
     ...overrides,
   };
 }
+
+async function renderRecentLibrary(initialColumns: number, recentCount = 13) {
+  let columns = initialColumns;
+  let resize: () => void = () => undefined;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
+  const getComputedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudoElement) => {
+    const style = getComputedStyle(element, pseudoElement);
+    if (element.classList.contains("plib-grid")) {
+      Object.defineProperty(style, "gridTemplateColumns", {
+        value: Array.from({ length: columns }, () => "300px").join(" "),
+      });
+    }
+    return style;
+  });
+
+  const updatedAt = "2026-11-30T12:00:00.000Z";
+  const items = Array.from({ length: recentCount + 4 }, (_, index): PageLibraryItem => {
+    const page = `page-${index + 1}`;
+    const ref = `s-1/${page}`;
+    return {
+      ref,
+      origin: { sessionId: "s-1", page },
+      originKey: ref,
+      sessionId: "s-1",
+      sessionTitle: "样例会话",
+      page,
+      title: `${index < 11 ? "看板" : "草稿"} ${index + 1}`,
+      version: 1,
+      file: `${page}.html`,
+      updatedAt,
+      projectKey: "alpha",
+    };
+  });
+  const pinned = new Set(items.slice(recentCount).map((item) => item.originKey));
+  const api = {
+    listPageProjects: vi.fn(async (): Promise<PageLibraryProjectsResult> => ({
+      currentProjectKey: "alpha",
+      currentProjectName: "Alpha",
+      currentProjectIsDefault: false,
+      projects: [
+        { key: "alpha", name: "Alpha", isDefault: false, pageCount: items.length, updatedAt },
+      ],
+    })),
+    listPages: vi.fn(async (): Promise<PageLibraryListResult> => ({ projectKey: "", items })),
+  } satisfies PageLibraryApi;
+  function Harness({ visible = true, version = 0 }: { visible?: boolean; version?: number }) {
+    const [projectKey, setProjectKey] = useState("");
+    return visible ? (
+      <PageLibraryPage
+        api={api}
+        projectKey={projectKey}
+        onSelectProject={setProjectKey}
+        version={version}
+        pinnedOriginKeys={pinned}
+        onPin={() => undefined}
+        onUnpin={() => undefined}
+        onOpenPage={() => undefined}
+      />
+    ) : null;
+  }
+  const { container, rerender } = render(<Harness />);
+  const project = screen.getByRole("combobox", { name: "项目" });
+  const recent = await screen.findByRole("region", { name: "最近" });
+  return {
+    api,
+    container,
+    project,
+    recent,
+    recentCards: () => recent.querySelectorAll(".plib-card"),
+    resizeTo(next: number) {
+      columns = next;
+      act(resize);
+    },
+    refresh: () => rerender(<Harness version={1} />),
+    reopen: () => {
+      rerender(<Harness visible={false} version={1} />);
+      rerender(<Harness version={1} />);
+    },
+  };
+}
+
+describe("Artifacts 默认项目、布局与折叠（ADR-0134）", () => {
+  it("默认选中「全部」并请求所有项目，即使 Core 返回当前项目", async () => {
+    const { api, project } = await renderRecentLibrary(2);
+    expect(project.textContent).toBe("全部");
+    expect(api.listPages).toHaveBeenCalledExactlyOnceWith({ allProjects: true });
+    fireEvent.click(project);
+    const options = screen.getAllByRole("option");
+    expect(options).toEqual([
+      screen.getByRole("option", { name: "全部", selected: true }),
+      screen.getByRole("option", { name: "Alpha", selected: false }),
+    ]);
+  });
+
+  it.each([
+    [2, 6],
+    [3, 9],
+  ])("%i 列默认只渲染 %i 张最近卡片，展开后能再次收起", async (columns, limit) => {
+    const { recent, recentCards } = await renderRecentLibrary(columns);
+    expect(recentCards()).toHaveLength(limit);
+    const expand = within(recent).getByRole("button", { name: "展开" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expand);
+    expect(recentCards()).toHaveLength(13);
+    const collapse = within(recent).getByRole("button", { name: "收起" });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(collapse);
+    expect(recentCards()).toHaveLength(limit);
+  });
+
+  it("实际列数变化时更新三行上限，恰好三行或更少时隐藏按钮", async () => {
+    const { recent, recentCards, resizeTo } = await renderRecentLibrary(2, 6);
+    expect(recentCards()).toHaveLength(6);
+    expect(within(recent).queryByRole("button", { name: "展开" })).toBeNull();
+    resizeTo(1);
+    expect(recentCards()).toHaveLength(3);
+    expect(within(recent).getByRole("button", { name: "展开" })).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "置顶" }).querySelectorAll(".plib-card"),
+    ).toHaveLength(4);
+    resizeTo(3);
+    expect(recentCards()).toHaveLength(6);
+    expect(within(recent).queryByRole("button", { name: "展开" })).toBeNull();
+  });
+
+  it("搜索显示全部匹配卡片并隐藏折叠按钮", async () => {
+    const { recent, recentCards } = await renderRecentLibrary(2);
+    const search = screen.getByRole("searchbox", { name: "搜索" });
+    fireEvent.change(search, { target: { value: "看板" } });
+    expect(recentCards()).toHaveLength(11);
+    expect(within(recent).queryByText("草稿 12")).toBeNull();
+    expect(within(recent).queryByRole("button", { name: /^(展开|收起)$/ })).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(recentCards()).toHaveLength(6);
+  });
+
+  it("查看器返回保留展开与滚动，切换项目恢复收起并保留项目选择", async () => {
+    const { api, container, project, recent, recentCards, refresh, reopen } =
+      await renderRecentLibrary(2);
+    fireEvent.click(within(recent).getByRole("button", { name: "展开" }));
+    const scroller = container.querySelector(".plib-scroll") as HTMLDivElement;
+    scroller.scrollTop = 240;
+    fireEvent.click(within(recent).getByText("看板 11"));
+    expect(screen.getByRole("region", { name: "看板 11" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(recentCards()).toHaveLength(13);
+    expect(within(recent).getByRole("button", { name: "收起" })).toBeTruthy();
+    expect(scroller.scrollTop).toBe(240);
+
+    fireEvent.click(project);
+    fireEvent.click(screen.getByRole("option", { name: "Alpha" }));
+    const collapsed = await screen.findByRole("region", { name: "最近" });
+    expect(collapsed.querySelectorAll(".plib-card")).toHaveLength(6);
+    expect(within(collapsed).getByRole("button", { name: "展开" })).toBeTruthy();
+    expect(api.listPages).toHaveBeenLastCalledWith({ projectKey: "alpha" });
+    refresh();
+    await waitFor(() => expect(api.listPages).toHaveBeenCalledTimes(3));
+    expect(project.textContent).toBe("Alpha");
+    expect(api.listPages).toHaveBeenLastCalledWith({ projectKey: "alpha" });
+    reopen();
+    await screen.findByRole("region", { name: "最近" });
+    expect(screen.getByRole("combobox", { name: "项目" }).textContent).toBe("Alpha");
+    expect(api.listPages).toHaveBeenLastCalledWith({ projectKey: "alpha" });
+  });
+
+  it("顶栏和分组只包含既有标题、分组名、卡片与指定操作文字", async () => {
+    const { container, recent } = await renderRecentLibrary(2);
+    const head = container.querySelector(".plib-head");
+    const body = container.querySelector(".plib-body");
+    if (head === null || body === null) throw new Error("Artifacts 顶栏或分组未渲染");
+    expect(head.textContent).toBe("Artifacts全部");
+    expect(
+      [...head.querySelectorAll(".plib-controls input, .plib-controls button")].map((node) =>
+        node.getAttribute("aria-label"),
+      ),
+    ).toEqual(["搜索", "项目"]);
+    const nonCardText = () => {
+      const copy = body.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll(".plib-card").forEach((card) => card.remove());
+      return copy.textContent;
+    };
+    expect(nonCardText()).toBe("置顶最近展开");
+    fireEvent.click(within(recent).getByRole("button", { name: "展开" }));
+    expect(nonCardText()).toBe("置顶最近收起");
+  });
+});
 
 describe("项目页面库桌面端（ADR-0114）", () => {
   it("侧栏 Artifacts 入口位于「组曲」下方，点击切换主区且高亮状态互斥", () => {
@@ -244,6 +442,8 @@ describe("项目页面库桌面端（ADR-0114）", () => {
         ],
       })),
       listPages: vi.fn(async (input): Promise<PageLibraryListResult> => {
+        if (input?.allProjects === true)
+          return { projectKey: "", items: [...alphaItems, ...chatItems] };
         if (input?.projectKey === "__default__") {
           return { projectKey: "__default__", items: chatItems };
         }
@@ -257,11 +457,13 @@ describe("项目页面库桌面端（ADR-0114）", () => {
 
     function Harness() {
       const [, setTick] = useState(0);
+      const [projectKey, setProjectKey] = useState("");
       const pinnedSet = new Set(prefs.get().pinnedPages ?? []);
       return (
         <PageLibraryPage
           api={api}
-          currentWorkspaceRoot="Z:\\repo-alpha"
+          projectKey={projectKey}
+          onSelectProject={setProjectKey}
           pinnedOriginKeys={pinnedSet}
           onPin={(originKey) => {
             const cur = prefs.get().pinnedPages ?? [];
@@ -297,9 +499,11 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     // 初始全部在「最近」组，没有「置顶」组
     expect(screen.queryByLabelText("置顶")).toBeNull();
     const recentSec = screen.getByLabelText("最近");
-    expect(within(recentSec).getAllByRole("button")).toHaveLength(2);
+    expect(within(recentSec).getAllByRole("button")).toHaveLength(3);
     expect(screen.getByText("10:52")).toBeTruthy();
-    expect(screen.getByText("10-15")).toBeTruthy();
+    expect(
+      within(screen.getByRole("button", { name: /延迟分布图/ })).getByText("10-15"),
+    ).toBeTruthy();
 
     // 右键「延迟分布图」-> 点击「置顶」
     fireEvent.contextMenu(screen.getByRole("button", { name: /延迟分布图/ }), {
@@ -502,7 +706,8 @@ describe("项目页面库桌面端（ADR-0114）", () => {
           {pagesOpen && (
             <PageLibraryPage
               api={api}
-              currentWorkspaceRoot="Z:\\repo-alpha"
+              projectKey=""
+              onSelectProject={() => undefined}
               pinnedOriginKeys={new Set()}
               onPin={() => undefined}
               onUnpin={() => undefined}
@@ -643,7 +848,8 @@ describe("项目页面库桌面端（ADR-0114）", () => {
       render(
         <PageLibraryPage
           api={runtime}
-          currentWorkspaceRoot={ws}
+          projectKey=""
+          onSelectProject={() => undefined}
           pinnedOriginKeys={new Set()}
           onPin={() => undefined}
           onUnpin={() => undefined}
@@ -770,7 +976,8 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     const { container } = render(
       <PageLibraryPage
         api={api}
-        currentWorkspaceRoot="Z:\\demo"
+        projectKey=""
+        onSelectProject={() => undefined}
         pinnedOriginKeys={new Set()}
         onPin={() => undefined}
         onUnpin={() => undefined}

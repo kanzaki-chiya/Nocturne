@@ -449,6 +449,7 @@ export function App({ host }: { host: DesktopHost }) {
   const [suitesOpen, setSuitesOpen] = useState(false);
   /** 项目页面库盖在会话区上，左栏会话树保持显示（ADR-0114） */
   const [pagesOpen, setPagesOpen] = useState(false);
+  const [pageLibraryProjectKey, setPageLibraryProjectKey] = useState("");
   const [pagesVersion, setPagesVersion] = useState(0);
   const [suites, setSuites] = useState<SuiteRecord[]>([]);
   const [suitesVersion, setSuitesVersion] = useState(0);
@@ -2519,9 +2520,8 @@ export function App({ host }: { host: DesktopHost }) {
                 <PaneErrorBoundary key="pages">
                   <PageLibraryPage
                     api={pageClient?.runtime}
-                    currentWorkspaceRoot={
-                      active?.workspace ?? selected?.cwd ?? effectiveWorkspace ?? undefined
-                    }
+                    projectKey={pageLibraryProjectKey}
+                    onSelectProject={setPageLibraryProjectKey}
                     version={pagesVersion}
                     pinnedOriginKeys={pinnedPageOriginKeys}
                     onPin={(originKey) => {

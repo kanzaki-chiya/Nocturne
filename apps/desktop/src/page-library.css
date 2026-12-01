@@ -8,6 +8,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-3) var(--page-px) var(--space-6);
 }
 
@@ -18,34 +19,31 @@
 }
 
 .plib-page .plib-head {
-  height: var(--h-page-head);
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
 .plib-page .plib-head h1 {
-  margin: 0;
+  display: flex;
+  align-items: center;
+  height: var(--h-page-head);
+  margin: 0 0 var(--space-2);
   font-size: var(--fs-4);
   font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   line-height: var(--lh-tight);
   color: var(--a-text);
-  flex: none;
 }
 
 .plib-page .plib-controls {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 0;
 }
 
-.plib-page .plib-proj .ddw {
-  min-width: 0;
+.plib-page .plib-proj {
+  display: flex;
+  flex: none;
+  max-width: 50%;
 }
 
 .plib-page .plib-proj .dd {
@@ -70,7 +68,8 @@
   align-items: center;
   gap: var(--space-1);
   height: var(--ctl-h-md);
-  width: 200px;
+  flex: 1;
+  min-width: 0;
   padding: 0 var(--space-2);
   border: 1px solid var(--a-border-strong);
   border-radius: var(--radius-2);
@@ -130,6 +129,14 @@
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
   gap: var(--space-5);
   margin-bottom: var(--space-6);
+}
+
+.plib-page .plib-grid:has(+ .plib-more) {
+  margin-bottom: var(--space-2);
+}
+
+.plib-page .plib-more {
+  align-self: center;
 }
 
 .plib-page .plib-card {
@@ -344,8 +351,5 @@
 @media (max-width: 720px) {
   .plib-page .plib-scroll {
     padding: var(--space-3) var(--space-4) var(--space-6);
-  }
-  .plib-page .plib-search {
-    width: 150px;
   }
 }
