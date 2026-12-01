@@ -24,14 +24,20 @@ import type {
   Platform,
   ToolContext,
 } from "@nocturne/core";
-import { createExternalWorkerStore, createWorkerId } from "@nocturne/core";
-import { computeProviderDigest, tryAcquireWorkerLock } from "@nocturne/core";
+import {
+  computeProviderDigest,
+  createExternalWorkerStore,
+  createWorkerId,
+  NOCTURNE_VERSION,
+  tryAcquireWorkerLock,
+} from "@nocturne/core";
 import { stripVTControlCharacters } from "node:util";
 import { probeAgent } from "./probe.js";
 import { permissionOutcome, permissionSubjects } from "./permissions.js";
+import { openExternalAgentSession } from "./session-connector.js";
 
 const CANCEL_GRACE_MS = 250;
-const CLIENT_VERSION = "0.72.0";
+const CLIENT_VERSION = NOCTURNE_VERSION;
 
 class AcpFailure extends Error {
   constructor(
@@ -180,6 +186,9 @@ export function createAcpConnector(
     },
     async probe(config, input) {
       return probeAgent(platform, config, input, diagnostics);
+    },
+    async openSession(options) {
+      return openExternalAgentSession(platform, options, diagnostics);
     },
   };
 }

@@ -92,6 +92,7 @@ export function createMemoryTools(deps: MemoryToolDeps): {
       additionalProperties: false,
     },
     traits: {
+      externalAgentExposed: true,
       mutates: false,
       concurrencySafe: true,
       timeoutMs: 10_000,
@@ -158,6 +159,7 @@ export function createMemoryTools(deps: MemoryToolDeps): {
       additionalProperties: false,
     },
     traits: {
+      externalAgentExposed: true,
       mutates: true,
       fileEffects: "none",
       concurrencySafe: false,
@@ -222,6 +224,7 @@ export function createMemoryTools(deps: MemoryToolDeps): {
       additionalProperties: false,
     },
     traits: {
+      externalAgentExposed: true,
       mutates: true,
       fileEffects: "none",
       concurrencySafe: false,

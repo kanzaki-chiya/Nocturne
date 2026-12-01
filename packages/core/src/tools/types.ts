@@ -1,5 +1,6 @@
 import type {
   ExternalAgentConfig,
+  ExternalPermissionOption,
   FileAttachment,
   ImageAttachment,
   InlinePageMeta,
@@ -145,6 +146,11 @@ export interface ToolTraits {
    * 工具必须声明。缺省可被代码调用（另有 needsUser / spawnsSubagent / pinResult 也排除）。
    */
   codeCallable?: false | undefined;
+  /**
+   * 声明工具经单会话 MCP 桥暴露给外部 agent 会话（ADR-0138 §4）。
+   * 仅由工具自身声明，MCP 子命令按此特性过滤，不按工具名判断。
+   */
+  externalAgentExposed?: boolean | undefined;
   /**
    * 编辑工具归属（ADR-0035 §5）：声明后仅当模型的
    * capabilities.editTool 等于该值时对模型可见（specs 不列出、
@@ -1038,6 +1044,73 @@ export interface ExternalAgentOutput {
 
 export type ExternalAgentOutcome = ToolResult<ExternalAgentOutput>;
 
+export interface ExternalSessionMcpServerSpec {
+  name: string;
+  command: string;
+  args: readonly string[];
+  env: Readonly<Record<string, string>>;
+}
+
+export interface ExternalSessionPermissionRequest {
+  toolCallId: string;
+  name?: string | undefined;
+  title?: string | undefined;
+  kind?: string | undefined;
+  rawInput?: unknown;
+  options: readonly ExternalPermissionOption[];
+}
+
+export type ExternalSessionPermissionOutcome =
+  { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
+
+export type ExternalSessionPromptBlock =
+  { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
+export interface ExternalSessionPromptResult {
+  stopReason: string;
+  usage?: Usage | undefined;
+  rawUsage?: Record<string, unknown> | undefined;
+}
+
+export interface ExternalSessionOpenOptions {
+  config: ExternalAgentConfig;
+  /** 额外启动参数（如 bypass 预设参数，来自配方 presetMap） */
+  extraArgs?: readonly string[] | undefined;
+  cwd: string;
+  mcpServers: readonly ExternalSessionMcpServerSpec[];
+  /** 存在时经 session/resume 接回已有外部会话；缺省时走 session/new */
+  resumeSessionId?: string | undefined;
+  /** 建立或恢复成功后按序同步的 ACP configOptions */
+  initialConfigOptions?: readonly { configId: string; value: string }[] | undefined;
+  /** 客户端名称与版本号（ADR-0138 §8.5：如实报告 Nocturne） */
+  clientInfo: { name: string; version: string };
+  /** 外部 agent 推送原始 session/update 时的回调（已保留完整载荷） */
+  onUpdate(update: Record<string, unknown>): Promise<void> | void;
+  /** 外部 agent 发来 session/request_permission 时的回调（交由 Core 权限层处理） */
+  onPermissionRequest(
+    request: ExternalSessionPermissionRequest,
+  ): Promise<ExternalSessionPermissionOutcome>;
+  /** 外部 agent 进程意外退出时回调 */
+  onExit?(info: { code: number | null; signal: string | null }): void;
+}
+
+export interface ExternalAgentSessionHandle {
+  readonly externalSessionId: string;
+  readonly agentInfo?: { name: string; version: string; title?: string | undefined } | undefined;
+  readonly configOptions: ExternalAgentProbeResult["configOptions"];
+  readonly alive: boolean;
+  prompt(
+    blocks: readonly ExternalSessionPromptBlock[],
+    signal: AbortSignal,
+  ): Promise<ExternalSessionPromptResult>;
+  setConfigOption(
+    configId: string,
+    value: string,
+  ): Promise<ExternalAgentProbeResult["configOptions"]>;
+  cancel(): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface ExternalAgentConnector {
   run(
     config: ExternalAgentConfig,
@@ -1048,4 +1121,6 @@ export interface ExternalAgentConnector {
     config: ExternalAgentConfig,
     input: { nocturneHome: string; timeoutMs?: number | undefined },
   ): Promise<ExternalAgentProbeResult>;
+  /** 启动并持有单个外部 agent 会话进程（ADR-0138 §2） */
+  openSession?(options: ExternalSessionOpenOptions): Promise<ExternalAgentSessionHandle>;
 }

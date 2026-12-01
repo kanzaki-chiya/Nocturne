@@ -127,6 +127,7 @@ export function createOpenArtifactTools(
     description: buildToolDescription(name),
     inputSchema: TOOL_SCHEMAS[name] as unknown as JsonSchema,
     traits: {
+      externalAgentExposed: true,
       mutates: true,
       concurrencySafe: false,
       timeoutMs: 120_000,

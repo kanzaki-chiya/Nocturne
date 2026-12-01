@@ -47,6 +47,40 @@ export interface SessionSuiteMeta {
   threadId?: string | undefined;
 }
 
+/** 外部 agent 会话元数据（ADR-0138 §1、§2）；仅外部 agent 会话存在。 */
+export interface SessionAgentMeta {
+  /** 受管配方名（如 "antigravity"） */
+  recipe: string;
+  /** 外部 ACP 会话 ID；首次 session/new 成功后记录，重连时经 session/resume 接回 */
+  externalSessionId?: string | undefined;
+}
+
+/** 外部 agent 确认卡片的原生选项（ADR-0138 §3）；按钮只列对方提供的选项。 */
+export interface ExternalPermissionOption {
+  optionId: string;
+  name: string;
+  kind?: string | undefined;
+}
+
+/** 外部 agent 报告的可用斜杠命令（ADR-0138 §6，`available_commands_update`）。 */
+export interface ExternalAvailableCommand {
+  name: string;
+  description?: string | undefined;
+}
+
+/** 外部 agent 报告的上下文窗口用量（ADR-0138 §6，`usage_update`）。 */
+export interface ExternalContextUsage {
+  used: number;
+  size: number;
+}
+
+/** 外部 agent 原生工具产生的文件差异条目（ADR-0138 §5，`tool_call_update.content`）。 */
+export interface ExternalToolDiff {
+  path: string;
+  oldText?: string | undefined;
+  newText: string;
+}
+
 /** 用户点名外部 agent 的任务原文快照（ADR-0049 第 2 步）。 */
 export interface AgentDelegation {
   agent: string;
@@ -326,6 +360,8 @@ export interface ToolCallRef {
   callId: string;
   /** Provider 返回的原始 ID，仅用于回传该 Provider，业务逻辑不得依赖 */
   providerCallId?: string | undefined;
+  /** 外部 agent 会话中经 MCP 回调时对应的外部 toolCallId（ADR-0138 §5） */
+  externalToolCallId?: string | undefined;
   providerData?: unknown;
   name: string;
   /** 参数解析失败时为空 */

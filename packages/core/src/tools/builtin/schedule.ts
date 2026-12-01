@@ -246,6 +246,7 @@ export const scheduleTool: ToolDefinition<ScheduleToolInput, ScheduleToolOutput>
   },
   // 不改工作区文件（写的是 Nocturne 自己的 schedules.json），回退与未追踪统计不计入
   traits: {
+    externalAgentExposed: true,
     mutates: true,
     fileEffects: "none",
     concurrencySafe: false,

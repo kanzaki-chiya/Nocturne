@@ -5,6 +5,8 @@
 import { shellSwitchNote } from "../platform/index.js";
 import {
   appendSessionPageFromFile,
+  externalAgentSessionRecipe,
+  externalAgentTodoItems,
   filterInlinePageFiles,
   formatHookContextEntries,
   formatSubdirInstructions,
@@ -90,7 +92,8 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
     goal = reduceGoal(goal, event, goalTurnOpen);
     plan = reducePlan(plan, event);
     if (event.type === "turn.started") goalTurnOpen = true;
-    if (event.type === "turn.completed") goalTurnOpen = false;
+    if (event.type === "turn.completed" || event.type === "external.turn_completed")
+      goalTurnOpen = false;
     // ADR-0137：最近一次记录的工具装配模式，按全部事件（含回退撤销的）折叠
     if (event.type === "session.code_mode") codeMode = event.payload.enabled;
     const active = effective.has(event.seq);
@@ -131,6 +134,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
           ...(p.schedule !== undefined ? { schedule: p.schedule } : {}),
           ...(p.client !== undefined ? { client: p.client } : {}),
           ...(p.suite !== undefined ? { suite: p.suite } : {}),
+          ...(p.agent !== undefined ? { agent: { ...p.agent } } : {}),
         };
         config = {
           model: p.model,
@@ -141,6 +145,19 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
       }
       case "session.config_changed": {
         const p = event.payload;
+        if (p.agent !== undefined && meta !== undefined) {
+          if (meta.agent === undefined) {
+            meta = { ...meta, agent: { ...p.agent } };
+          } else if (
+            meta.agent.recipe === p.agent.recipe &&
+            p.agent.externalSessionId !== undefined
+          ) {
+            meta = {
+              ...meta,
+              agent: { ...meta.agent, externalSessionId: p.agent.externalSessionId },
+            };
+          }
+        }
         config = {
           model: p.model ?? config.model,
           permissionPreset: p.permissionPreset ?? config.permissionPreset,
@@ -153,7 +170,8 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
           ...(config.branch !== undefined ? { branch: config.branch } : {}),
           ...(active && p.branch !== undefined ? { branch: p.branch.current } : {}),
         };
-        if (active && p.worktree !== undefined) {
+        const isExternalAgent = meta?.agent !== undefined;
+        if (active && !isExternalAgent && p.worktree !== undefined) {
           history.push({
             kind: "note",
             seq: event.seq,
@@ -161,7 +179,12 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
             text: `[Environment change] Working directory changed from ${p.worktree.previous} to ${p.worktree.current}. Relative paths now resolve from ${p.worktree.current}. Replace absolute paths under the previous directory in earlier context with paths under the new directory. File contents read earlier may now be outdated.`,
           });
         }
-        if (active && p.worktree === undefined && p.branch?.previous !== undefined) {
+        if (
+          active &&
+          !isExternalAgent &&
+          p.worktree === undefined &&
+          p.branch?.previous !== undefined
+        ) {
           history.push({
             kind: "note",
             seq: event.seq,
@@ -171,7 +194,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
         }
         // ADR-0022 第 4 节：shell 切换在历史中该位置留一条给模型的说明；
         // 措辞与环境信息同源（platform/shells.ts），恢复后旧说明原样重建
-        if (p.shell !== undefined && active) {
+        if (p.shell !== undefined && active && !isExternalAgent) {
           history.push({
             kind: "note",
             seq: event.seq,
@@ -179,7 +202,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
             text: shellSwitchNote(p.shell.kind, p.shell.path),
           });
         }
-        if (p.mcp !== undefined && p.mcp.length > 0 && active) {
+        if (p.mcp !== undefined && p.mcp.length > 0 && active && !isExternalAgent) {
           for (const change of p.mcp) mcpAvailability[change.server] = change.available;
           history.push({
             kind: "note",
@@ -290,10 +313,12 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
       case "tool.started": {
         if (event.payload.pinResult) pinnedResults.add(event.payload.callId);
         const existing = unsettled.get(event.payload.callId);
-        if (existing !== undefined) existing.started = true;
-        // ADR-0137：嵌套调用不在 message.assistant.toolCalls 里，开始执行后才登记，
-        // 保证进程中途退出时恢复修复同样为它补一条 tool.completed
-        else if (event.payload.parentCallId !== undefined)
+        if (existing !== undefined) {
+          existing.started = true;
+        } else if (event.payload.parentCallId !== undefined || meta?.agent !== undefined) {
+          // ADR-0137：嵌套调用不在 message.assistant.toolCalls 里，开始执行后才登记，
+          // 保证进程中途退出时恢复修复同样为它补一条 tool.completed；
+          // ADR-0138：外部 agent 会话的 MCP 工具调用同样没有 toolCalls
           unsettled.set(event.payload.callId, {
             callId: event.payload.callId,
             turnId: turnId ?? "",
@@ -301,6 +326,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
             started: true,
             parentCallId: event.payload.parentCallId,
           });
+        }
         startedInputs.set(
           event.payload.callId,
           summarizeInput(event.payload.target?.input ?? event.payload.input),
@@ -396,6 +422,33 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
       case "turn.completed": {
         if (openTurn !== undefined && openTurn.turnId === turnId) {
           openTurn = undefined;
+        }
+        break;
+      }
+      case "external.update": {
+        const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
+        const update = event.payload.update;
+        if (
+          recipe !== undefined &&
+          (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+        ) {
+          const toolName = typeof update.name === "string" ? update.name : undefined;
+          const mapped = externalAgentTodoItems(recipe, toolName, update.rawInput ?? update.args);
+          if (mapped !== undefined) todos = mapped;
+        }
+        break;
+      }
+      case "external.turn_completed": {
+        if (openTurn !== undefined && openTurn.turnId === turnId) {
+          openTurn = undefined;
+        }
+        const u = event.payload.usage;
+        if (u !== undefined) {
+          usage.inputTokens += u.inputTokens;
+          usage.outputTokens += u.outputTokens;
+          usage.cacheReadTokens = (usage.cacheReadTokens ?? 0) + (u.cacheReadTokens ?? 0);
+          usage.cacheWriteTokens = (usage.cacheWriteTokens ?? 0) + (u.cacheWriteTokens ?? 0);
+          usage.reasoningTokens = (usage.reasoningTokens ?? 0) + (u.reasoningTokens ?? 0);
         }
         break;
       }

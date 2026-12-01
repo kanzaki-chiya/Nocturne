@@ -201,7 +201,13 @@ export const askUserTool: ToolDefinition<{ questions: unknown }, AskUserOutput> 
     additionalProperties: false,
   },
   // §5：不改外部状态；提问会阻塞等回答，不与其他调用并行；等待上限 24h
-  traits: { mutates: false, concurrencySafe: false, timeoutMs: ASK_TIMEOUT_MS, needsUser: true },
+  traits: {
+    mutates: false,
+    concurrencySafe: false,
+    timeoutMs: ASK_TIMEOUT_MS,
+    needsUser: true,
+    externalAgentExposed: true,
+  },
   validateInput(input) {
     const r = normalizeQuestions(input.questions);
     return "error" in r ? r.error : undefined;

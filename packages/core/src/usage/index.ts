@@ -28,6 +28,7 @@ interface RequestRecord {
   usage: Usage;
   turnId?: string | undefined;
   auxiliaryTool?: true;
+  external?: true;
 }
 /** 带 timing 的 message.assistant（不要求有 usage） */
 interface TimingRecord {
@@ -41,6 +42,7 @@ interface TurnRecord {
   durationMs?: number | undefined;
   model: ModelRef;
   id: string;
+  external?: true;
 }
 interface NamedRecord {
   time: number;
@@ -132,6 +134,7 @@ function parse(text: string): FileAggregate {
   };
   const starts = new Map<string, TurnRecord>();
   let current: ModelRef | undefined;
+  let external = false;
   let forkId: string | undefined;
   let seq = 0;
   if (!text.endsWith("\n")) throw new Error("unterminated log");
@@ -153,10 +156,12 @@ function parse(text: string): FileAggregate {
     switch (e.type) {
       case "session.created":
         current = e.payload.model;
+        external = e.payload.agent !== undefined;
         result.child = e.payload.parent !== undefined;
         break;
       case "session.config_changed":
         current = e.payload.model ?? current;
+        external ||= e.payload.agent !== undefined;
         break;
       case "message.user":
         if (!result.title && e.payload.ensembleQuietReminder !== true)
@@ -214,7 +219,8 @@ function parse(text: string): FileAggregate {
         break;
       case "turn.started": {
         if (!current || !e.turnId) break;
-        const turn = { time, model: current, id: e.turnId };
+        const turn: TurnRecord = { time, model: current, id: e.turnId };
+        if (external) turn.external = true;
         starts.set(e.turnId, turn);
         result.turns.push(turn);
         break;
@@ -222,6 +228,29 @@ function parse(text: string): FileAggregate {
       case "turn.completed": {
         const start = starts.get(e.turnId ?? "");
         if (start) start.durationMs = Math.max(0, time - start.time);
+        break;
+      }
+      case "external.update":
+        if (
+          e.payload.update.sessionUpdate === "session_info_update" &&
+          typeof e.payload.update.title === "string"
+        ) {
+          result.title = e.payload.update.title;
+        }
+        break;
+      case "external.turn_completed": {
+        const start = starts.get(e.turnId ?? "");
+        if (start) start.durationMs = Math.max(0, time - start.time);
+        const model = start?.model ?? current;
+        if (model !== undefined && e.payload.usage !== undefined) {
+          result.requests.push({
+            time,
+            model,
+            usage: e.payload.usage,
+            turnId: e.turnId,
+            external: true,
+          });
+        }
         break;
       }
       case "tool.started":
@@ -322,6 +351,8 @@ export function createUsageStats(deps: {
     const tools = new Map<string, number>();
     const skills = new Map<string, number>();
     const live = new Set<string>();
+    const externalModels = new Set<string>();
+    const pricedModels = new Set<string>();
     const priceTable = new Map<string, ReturnType<typeof deps.pricing>>();
     const pricingFor = (ref: ModelRef) => {
       const key = modelKey(ref);
@@ -337,8 +368,10 @@ export function createUsageStats(deps: {
       }
       return d;
     };
-    const model = (ref: ModelRef) => {
+    const model = (ref: ModelRef, external = false) => {
       const key = modelKey(ref);
+      if (external) externalModels.add(key);
+      else pricedModels.add(key);
       let m = models.get(key);
       if (!m) {
         m = {
@@ -348,10 +381,10 @@ export function createUsageStats(deps: {
           requests: 0,
           cacheHitRate: 0,
           performance: [],
-          ...pricingFor(ref),
         };
         models.set(key, m);
       }
+      if (!external && m.pricing === undefined) Object.assign(m, pricingFor(ref));
       return m;
     };
     let entries;
@@ -386,14 +419,14 @@ export function createUsageStats(deps: {
       }
       let included = aggregate.forkTime !== undefined && aggregate.forkTime >= cutoff;
       for (const r of aggregate.requests) {
-        const prices = pricingFor(r.model)?.pricing;
+        const prices = r.external === true ? undefined : pricingFor(r.model)?.pricing;
         const cost = estimateCost(r.usage, prices);
         const d = day(r.time);
         d.tokens += r.usage.inputTokens + r.usage.outputTokens;
         d.cost += cost?.total ?? 0;
         if (r.time < cutoff) continue;
         included = true;
-        const m = model(r.model);
+        const m = model(r.model, r.external);
         m.requests++;
         d.requests = (d.requests ?? 0) + 1;
         const key = modelKey(r.model);
@@ -443,7 +476,7 @@ export function createUsageStats(deps: {
         included = true;
         stats.turns++;
         if (aggregate.child) stats.subagentTurns++;
-        model(t.model).turns++;
+        model(t.model, t.external).turns++;
         if (t.durationMs !== undefined && t.durationMs > (stats.longestTurn?.durationMs ?? -1))
           stats.longestTurn = {
             durationMs: t.durationMs,
@@ -468,7 +501,10 @@ export function createUsageStats(deps: {
     let cacheEligibleRead = 0;
     let cacheEligibleInput = 0;
     for (const m of stats.models) {
-      if (!m.pricing) stats.unpricedModels.push(m.model);
+      const key = modelKey(m.model);
+      if (!m.pricing && (!externalModels.has(key) || pricedModels.has(key))) {
+        stats.unpricedModels.push(m.model);
+      }
       const x = extra.get(modelKey(m.model));
       if (!x) continue;
       cacheEligibleRead += x.cacheEligibleRead;

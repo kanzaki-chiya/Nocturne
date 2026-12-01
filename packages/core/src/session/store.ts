@@ -11,6 +11,7 @@ import {
   LOG_FORMAT_VERSION,
   firstUserText,
   type DurableEvent,
+  type SessionAgentMeta,
 } from "../protocol/index.js";
 import { fsErrorCode, type DirEntry, type Platform } from "../platform/index.js";
 import { SessionError } from "./errors.js";
@@ -50,15 +51,42 @@ interface UnsettledFix {
  * `sawUser` 标记范围内是否出现过 message.user——list() 用它决定要不要读整份日志
  * （ADR-0051：开头读不到第一条用户消息才回退全文）。
  */
-function firstUserTextInLog(logText: string): { firstText: string | undefined; sawUser: boolean } {
+function firstUserTextInLog(logText: string): {
+  firstText: string | undefined;
+  sawUser: boolean;
+  agent: SessionAgentMeta | undefined;
+} {
   let firstText: string | undefined;
   let title: string | undefined;
   let sawUser = false;
+  let agent: SessionAgentMeta | undefined;
   for (const line of logText.split("\n")) {
-    if (!line.includes("message.user") && !line.includes("session.titled")) continue;
+    if (
+      !line.includes("message.user") &&
+      !line.includes("session.titled") &&
+      !line.includes("external.update") &&
+      !line.includes("session.config_changed")
+    )
+      continue;
     try {
       const ev = decodeDurableEvent(line);
       if (ev.type === "session.titled" && ev.payload.source !== "user") title = ev.payload.title;
+      if (
+        ev.type === "external.update" &&
+        ev.payload.update.sessionUpdate === "session_info_update" &&
+        typeof ev.payload.update.title === "string" &&
+        ev.payload.update.title.trim() !== ""
+      ) {
+        title = ev.payload.update.title.trim();
+      }
+      if (ev.type === "session.config_changed" && ev.payload.agent !== undefined) {
+        agent =
+          agent === undefined
+            ? { ...ev.payload.agent }
+            : ev.payload.agent.externalSessionId !== undefined
+              ? { ...agent, externalSessionId: ev.payload.agent.externalSessionId }
+              : agent;
+      }
       if (ev.type === "message.user" && !sawUser && ev.payload.ensembleQuietReminder !== true) {
         sawUser = true;
         firstText = firstUserText(ev.payload);
@@ -67,7 +95,7 @@ function firstUserTextInLog(logText: string): { firstText: string | undefined; s
       continue;
     }
   }
-  return { firstText: title ?? firstText, sawUser };
+  return { firstText: title ?? firstText, sawUser, agent };
 }
 
 /** list() 对每份日志先读的字节数：够装首行与绝大多数会话的首条用户消息 */
@@ -440,13 +468,22 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
       });
     }
     if (openTurn !== undefined) {
-      append("turn.completed", openTurn.turnId, {
-        reason: "error",
-        steps: 0,
-        usage: { inputTokens: 0, outputTokens: 0 },
-        error: { code: "process_exited", message: "进程在 Turn 结束前退出" },
-        recovered: true,
-      });
+      if (state.meta.agent !== undefined) {
+        append("external.turn_completed", openTurn.turnId, {
+          recipe: state.meta.agent.recipe,
+          stopReason: "error",
+          error: { code: "process_exited", message: "进程在 Turn 结束前退出" },
+          recovered: true,
+        });
+      } else {
+        append("turn.completed", openTurn.turnId, {
+          reason: "error",
+          steps: 0,
+          usage: { inputTokens: 0, outputTokens: 0 },
+          error: { code: "process_exited", message: "进程在 Turn 结束前退出" },
+          recovered: true,
+        });
+      }
     }
 
     const text = appended.map((e) => `${encodeDurableEvent(e)}\n`).join("");
@@ -503,6 +540,11 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
       }
       const firstText = (await readTitle(id))?.title ?? scan.firstText;
       const lastUserMs = SESSION_ID_PATTERN.test(id) ? (await readActivity(id))?.at : undefined;
+      const agent = event.payload.agent
+        ? scan.agent?.externalSessionId !== undefined
+          ? { ...event.payload.agent, externalSessionId: scan.agent.externalSessionId }
+          : event.payload.agent
+        : scan.agent;
       return {
         id: event.sessionId,
         createdAt: event.time,
@@ -518,6 +560,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         ...(event.payload.schedule !== undefined ? { schedule: event.payload.schedule } : {}),
         ...(event.payload.client !== undefined ? { client: event.payload.client } : {}),
         ...(event.payload.suite !== undefined ? { suite: event.payload.suite } : {}),
+        ...(agent !== undefined ? { agent } : {}),
         ...(firstText !== undefined ? { firstText } : {}),
       };
     } catch {
@@ -580,6 +623,8 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         throw new SessionError("session_log_corrupt", "日志第一行不是 session.created");
       if (first.payload.suite?.role === "coordinator")
         throw new SessionError("invalid_command", "组曲指挥会话不支持分叉");
+      if (source.state().meta.agent !== undefined)
+        throw new SessionError("invalid_command", "外部 agent 会话不支持分叉");
       const id = newSessionId();
       const lock = await acquireSessionLock(fs, platform, lockPath(id));
       const pendingLog = `${logPath(id)}.fork`;
@@ -692,6 +737,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
           ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           ...(input.client !== undefined ? { client: input.client } : {}),
           ...(input.suite !== undefined ? { suite: input.suite } : {}),
+          ...(input.agent !== undefined ? { agent: input.agent } : {}),
         });
         return session;
       } catch (e) {

@@ -30,6 +30,7 @@ export const noteWriteTool: ToolDefinition<NoteWriteInput, { notes: NoteItem[] }
     additionalProperties: false,
   },
   traits: {
+    externalAgentExposed: true,
     mutates: false,
     concurrencySafe: false,
     timeoutMs: 5_000,

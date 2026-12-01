@@ -4,14 +4,16 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
+  type AnyMessage,
+  type ClientConnection,
 } from "@agentclientprotocol/sdk";
-import type { ClientConnection } from "@agentclientprotocol/sdk";
-import type {
-  Diagnostics,
-  ExternalAgentConfig,
-  ExternalAgentProbeResult,
-  PipeProcess,
-  Platform,
+import {
+  NOCTURNE_VERSION,
+  type Diagnostics,
+  type ExternalAgentConfig,
+  type ExternalAgentProbeResult,
+  type PipeProcess,
+  type Platform,
 } from "@nocturne/core";
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -197,7 +199,51 @@ export async function probeAgent(
         processHandle.stdin.end();
       },
     });
-    connection = client().connect(ndJsonStream(outgoing, incoming));
+    let rawModels: ExternalAgentProbeResult["models"];
+    const baseStream = ndJsonStream(outgoing, incoming);
+    const tappedReadable = baseStream.readable.pipeThrough(
+      new TransformStream<AnyMessage, AnyMessage>({
+        transform(message, controller) {
+          if (
+            "result" in message &&
+            message.result !== null &&
+            typeof message.result === "object" &&
+            !Array.isArray(message.result)
+          ) {
+            const res = message.result as Record<string, unknown>;
+            if (
+              res.models !== null &&
+              typeof res.models === "object" &&
+              !Array.isArray(res.models)
+            ) {
+              const m = res.models as Record<string, unknown>;
+              if (Array.isArray(m.availableModels)) {
+                const availableModels = m.availableModels
+                  .filter(
+                    (entry): entry is Record<string, unknown> =>
+                      entry !== null &&
+                      typeof entry === "object" &&
+                      !Array.isArray(entry) &&
+                      typeof (entry as Record<string, unknown>).modelId === "string",
+                  )
+                  .map((entry) => ({
+                    modelId: entry.modelId as string,
+                    ...(typeof entry.name === "string" ? { name: entry.name } : {}),
+                  }));
+                rawModels = {
+                  ...(typeof m.currentModelId === "string"
+                    ? { currentModelId: m.currentModelId }
+                    : {}),
+                  availableModels,
+                };
+              }
+            }
+          }
+          controller.enqueue(message);
+        },
+      }),
+    );
+    connection = client().connect({ writable: baseStream.writable, readable: tappedReadable });
     void connection.closed.then(
       () => {
         if (!stopped)
@@ -215,7 +261,7 @@ export async function probeAgent(
     const initialized = await wait(
       connection.agent.request(AGENT_METHODS.initialize, {
         protocolVersion: PROTOCOL_VERSION,
-        clientInfo: { name: "nocturne", version: "0.6.0" },
+        clientInfo: { name: "nocturne", version: NOCTURNE_VERSION },
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       }),
     );
@@ -251,6 +297,7 @@ export async function probeAgent(
             )
           : [],
     }));
+    if (rawModels !== undefined) result.models = rawModels;
     result.ok = true;
   } catch (error) {
     const code =

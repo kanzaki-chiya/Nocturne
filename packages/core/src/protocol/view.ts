@@ -41,6 +41,8 @@ import type {
 } from "./events.js";
 import { isDurableEvent, isDurableEventType, isEphemeralEventType } from "./events.js";
 import { todoItemsFromCompletion, type TodoItem } from "./todo.js";
+import { externalAgentSessionRecipe, externalAgentTodoItems } from "./external-agents.js";
+import { diffLines } from "./line-diff.js";
 import { noteItemsFromCompletion, type NoteItem } from "./note.js";
 import {
   appendSessionPageFromFile,
@@ -67,6 +69,9 @@ import type {
   AgentDelegation,
   AssistantTiming,
   ContentBlock,
+  ExternalAvailableCommand,
+  ExternalContextUsage,
+  ExternalPermissionOption,
   FileRef,
   FinishReason,
   ImageAttachment,
@@ -78,6 +83,7 @@ import type {
   PermissionSubject,
   QuestionItem,
   ReasoningEffort,
+  SessionAgentMeta,
   ToolCallRef,
   ToolCallStatus,
   Usage,
@@ -107,8 +113,16 @@ export interface SessionView {
   /** 每次归约 +1；不参与重放等价 */
   revision: number;
   meta:
-    | { cwd: string; workspaceRoot: string; formatVersion: number; nocturneVersion: string }
+    | {
+        cwd: string;
+        workspaceRoot: string;
+        formatVersion: number;
+        nocturneVersion: string;
+        agent?: SessionAgentMeta | undefined;
+      }
     | undefined;
+  externalContextUsage?: ExternalContextUsage | undefined;
+  externalCommands?: ExternalAvailableCommand[] | undefined;
   config: {
     model: ModelRef | undefined;
     permissionPreset: string | undefined;
@@ -306,6 +320,7 @@ export interface ToolEntry {
   turnId: string;
   callId: string;
   name: string | undefined;
+  externalTitle?: string | undefined;
   seq: number;
   /** ADR-0137：Code Mode 嵌套调用所属 `execute` 的 callId；客户端把它缩进显示在该行之下 */
   parentCallId?: string | undefined;
@@ -392,6 +407,7 @@ export interface PendingPermission {
   subjects: PermissionSubject[];
   reason: string;
   options: PermissionOption[];
+  externalOptions?: ExternalPermissionOption[] | undefined;
   ruleSuggestion?: { pattern: string } | undefined;
   review?: PermissionReviewedPayload | undefined;
   /** 持久 permission.requested 的 seq，用于与子代理待决请求按到达顺序混排 */
@@ -451,6 +467,8 @@ interface Bookkeeping {
   tools: Map<string, ToolEntry>;
   /** callId → 最近的 permission.resolved payload（供晚到的 started/completed 回填） */
   resolved: Map<string, PermissionResolvedPayload>;
+  externalAssistant?: AssistantEntry | undefined;
+  externalMcpCalls?: Set<string> | undefined;
 }
 
 const BOOKKEEPING = Symbol("nocturne.view.bookkeeping");
@@ -666,6 +684,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         workspaceRoot: p.workspaceRoot,
         formatVersion: p.formatVersion,
         nocturneVersion: p.nocturneVersion,
+        ...(p.agent !== undefined ? { agent: p.agent } : {}),
       };
       view.config = {
         model: p.model,
@@ -676,10 +695,12 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "session.config_changed": {
       const p = event.payload;
+      if (p.agent !== undefined && view.meta !== undefined) view.meta.agent = p.agent;
       if (p.worktree !== undefined) view.currentCwd = p.worktree.current;
       if (p.model !== undefined) view.config.model = p.model;
       if (p.permissionPreset !== undefined) view.config.permissionPreset = p.permissionPreset;
       if (p.reasoningEffort !== undefined) view.config.reasoningEffort = p.reasoningEffort;
+      if (view.meta?.agent !== undefined) break;
       const lines: string[] = [];
       if (p.model !== undefined) lines.push(`模型已切换为 ${p.model.provider}/${p.model.model}`);
       if (p.permissionPreset !== undefined) lines.push(`权限预设已切换为 ${p.permissionPreset}`);
@@ -824,6 +845,11 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       entry.subjects = p.subjects;
       // ADR-0137：嵌套调用没有流式参数，用请求里的工具名命名等待确认的行
       if (entry.name === undefined && p.name !== undefined) entry.name = p.name;
+      if (p.externalTool !== undefined) {
+        entry.name ??= p.externalTool.name;
+        entry.externalTitle ??= p.externalTool.title;
+        entry.input ??= p.externalTool.rawInput;
+      }
       if (entry.target === undefined && liveTool !== undefined) {
         const parsedTarget = parseDispatchedLiveTarget(liveTool.inputText);
         if (parsedTarget !== undefined) entry.target = parsedTarget;
@@ -841,6 +867,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         subjects: p.subjects,
         reason: p.reason,
         options: p.options,
+        ...(p.externalOptions !== undefined ? { externalOptions: p.externalOptions } : {}),
         ...(p.ruleSuggestion !== undefined ? { ruleSuggestion: p.ruleSuggestion } : {}),
         review: entry.review,
         seq: event.seq,
@@ -880,7 +907,18 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "tool.started": {
       const p = event.payload;
-      const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
+      const id = p.externalToolCallId ?? p.callId;
+      const entry = promoteTool(view, b, id, turnId ?? "", event.seq, p.parentCallId);
+      if (p.externalToolCallId !== undefined) {
+        (b.externalMcpCalls ??= new Set()).add(id);
+        b.tools.set(p.callId, entry);
+        if (id !== p.callId) {
+          const duplicate = view.entries.find(
+            (item) => item.kind === "tool" && item.callId === p.callId,
+          );
+          if (duplicate !== undefined) view.entries.splice(view.entries.indexOf(duplicate), 1);
+        }
+      }
       entry.status = "running";
       entry.name = p.name;
       entry.input = p.input;
@@ -901,6 +939,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       // 未执行即终态：丢弃 preparing 残片（inputText 不属于可重放视图）
       view.live.tools = view.live.tools.filter((t) => t.callId !== p.callId);
       const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
+      if (view.meta?.agent !== undefined) (b.externalMcpCalls ??= new Set()).add(p.callId);
       entry.completedSeq = event.seq;
       entry.name = p.name;
       entry.status = p.status;
@@ -954,6 +993,36 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       if (view.pendingQuestion?.callId === p.callId) view.pendingQuestion = undefined;
       break;
     }
+    case "external.update":
+      reduceExternalUpdate(view, b, event);
+      break;
+    case "external.turn_completed": {
+      const p = event.payload;
+      const reason = p.stopReason === "cancelled" ? "aborted" : p.error ? "error" : "done";
+      if (b.externalAssistant !== undefined) {
+        b.externalAssistant.finishReason = reason === "aborted" ? "aborted" : "stop";
+        b.externalAssistant = undefined;
+      }
+      for (const entry of b.tools.values()) {
+        if (
+          entry.turnId === turnId &&
+          (entry.status === "running" || entry.status === "awaiting_permission")
+        ) {
+          entry.status = reason === "aborted" ? "cancelled" : "interrupted";
+        }
+      }
+      const turnIndex = view.currentTurn?.turnIndex ?? view.turnCount;
+      const usage = p.usage ?? { inputTokens: 0, outputTokens: 0 };
+      view.lastTurn = { turnIndex, reason, steps: 0, usage, recovered: p.recovered === true };
+      view.usage = addUsage(view.usage, usage);
+      view.currentTurn = undefined;
+      view.status = "idle";
+      view.pendingPermission = undefined;
+      view.pendingQuestion = undefined;
+      view.live = { assistants: [], tools: [] };
+      if (p.error !== undefined) pushNotice(view, event.seq, "turn_end", p.error.message, p);
+      break;
+    }
     case "context.compacted": {
       const p = event.payload;
       if (p.kind === "summary") pushNotice(view, event.seq, "compacted", compactedNoticeText(), p);
@@ -992,6 +1061,142 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       }
       break;
     }
+  }
+}
+
+function externalRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function reduceExternalUpdate(
+  view: SessionView,
+  book: Bookkeeping,
+  event: DurableEvent<"external.update">,
+): void {
+  const update = event.payload.update;
+  switch (update.sessionUpdate) {
+    case "agent_message_chunk":
+    case "agent_thought_chunk": {
+      const content = externalRecord(update.content);
+      if (
+        content?.type !== "text" ||
+        typeof content.text !== "string" ||
+        view.config.model === undefined
+      )
+        return;
+      let entry = book.externalAssistant;
+      if (entry?.turnId !== (event.turnId ?? "")) {
+        const messageId = `external:${event.seq}`;
+        entry = {
+          kind: "assistant",
+          key: `a:${messageId}`,
+          messageId,
+          turnId: event.turnId ?? "",
+          seq: event.seq,
+          time: event.time,
+          text: "",
+          reasoning: "",
+          toolCalls: [],
+          model: view.config.model,
+          usage: undefined,
+          finishReason: "stop",
+        };
+        book.externalAssistant = entry;
+        view.entries.push(entry);
+      }
+      if (update.sessionUpdate === "agent_message_chunk") entry.text += content.text;
+      else entry.reasoning += content.text;
+      break;
+    }
+    case "tool_call":
+    case "tool_call_update": {
+      const callId = update.toolCallId;
+      if (typeof callId !== "string") return;
+      if (update.sessionUpdate === "tool_call") book.externalAssistant = undefined;
+      const name = typeof update.name === "string" ? update.name : undefined;
+      const input = update.rawInput ?? update.args;
+      const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
+      if (recipe !== undefined)
+        view.todos = externalAgentTodoItems(recipe, name, input) ?? view.todos;
+      const entry = promoteTool(view, book, callId, event.turnId ?? "", event.seq);
+      if (book.externalMcpCalls?.has(callId)) return;
+      entry.name = name ?? entry.name;
+      if (typeof update.title === "string") entry.externalTitle = update.title;
+      entry.input = input ?? entry.input;
+      const status =
+        update.status === "completed" ? "ok" : update.status === "failed" ? "error" : undefined;
+      if (status === undefined) {
+        if (entry.status !== "awaiting_permission" || update.status === "in_progress")
+          entry.status = "running";
+        return;
+      }
+      const content = Array.isArray(update.content) ? update.content.map(externalRecord) : [];
+      const files = content.flatMap((item) => {
+        if (
+          item?.type !== "diff" ||
+          typeof item.path !== "string" ||
+          typeof item.newText !== "string"
+        )
+          return [];
+        const path = item.path.replace(/^\/(?=[A-Za-z]:\/)/, "");
+        return [
+          {
+            path,
+            diff: diffLines(
+              typeof item.oldText === "string" ? item.oldText : "",
+              item.newText,
+              path,
+            ),
+          },
+        ];
+      });
+      const modelContent = content
+        .flatMap((item) => {
+          const block = item?.type === "content" ? externalRecord(item.content) : undefined;
+          return block?.type === "text" && typeof block.text === "string" ? [block.text] : [];
+        })
+        .join("\n");
+      entry.status = status;
+      entry.result = {
+        status,
+        modelContent,
+        output: files.length > 0 ? { files } : update.rawOutput,
+        error: undefined,
+        truncated: false,
+        spillPath: undefined,
+        durationMs: undefined,
+      };
+      break;
+    }
+    case "session_info_update":
+      if (typeof update.title === "string") {
+        view.generatedTitle = update.title;
+        view.title = visibleTitle(view);
+      }
+      break;
+    case "usage_update":
+      if (typeof update.used === "number" && typeof update.size === "number") {
+        view.externalContextUsage = { used: update.used, size: update.size };
+      }
+      break;
+    case "available_commands_update":
+      if (Array.isArray(update.availableCommands)) {
+        view.externalCommands = update.availableCommands.flatMap((item: unknown) => {
+          const command = externalRecord(item);
+          if (typeof command?.name !== "string") return [];
+          return [
+            {
+              name: command.name,
+              ...(typeof command.description === "string"
+                ? { description: command.description }
+                : {}),
+            },
+          ];
+        });
+      }
+      break;
   }
 }
 

@@ -642,6 +642,9 @@ export function createToolExecutor(
         "tool.started",
         {
           callId: call.callId,
+          ...(call.externalToolCallId !== undefined
+            ? { externalToolCallId: call.externalToolCallId }
+            : {}),
           name: call.name,
           input: isDispatched ? entryInput : input,
           ...(isDispatched ? { target: { name: tool.name, input } } : {}),

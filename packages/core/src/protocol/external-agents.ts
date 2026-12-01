@@ -1,3 +1,12 @@
+import {
+  isReasoningEffortLevel,
+  PERMISSION_PRESET_NAMES,
+  REASONING_EFFORT_LEVELS,
+  type PermissionPresetName,
+  type ReasoningEffortLevel,
+} from "./types.js";
+import type { TodoItem, TodoStatus } from "./todo.js";
+
 /** 用户声明的外部 ACP agent（ADR-0049 §4）；项目层永不生效。 */
 export interface ExternalAgentConfig {
   name: string;
@@ -84,6 +93,13 @@ export interface ExternalAgentProbeResult {
   durationMs: number;
   agentInfo?: { name: string; version: string; title?: string | undefined } | undefined;
   authMethods?: { id: string; name: string; description?: string | undefined }[] | undefined;
+  /** session/new 返回的模型列表（若对方提供）；用于派生单模型支持的思考档位，不携带账号等级等扩展元数据 */
+  models?:
+    | {
+        currentModelId?: string | undefined;
+        availableModels: { modelId: string; name?: string | undefined }[];
+      }
+    | undefined;
   configOptions: {
     id: string;
     name: string;
@@ -93,6 +109,74 @@ export interface ExternalAgentProbeResult {
     /** description/group 原样转交对方给的展示信息，界面用来区分同名选项 */
     options: { value: string; name: string; description?: string; group?: string }[];
   }[];
+  error?: { code: string; message: string } | undefined;
+}
+
+/** 外部 agent 会话的权限预设映射项（ADR-0138 §3、§9）。 */
+export type ExternalAgentPresetMapping =
+  | {
+      kind: "configOption";
+      configId: string;
+      value: string;
+    }
+  | {
+      kind: "launchArgs";
+      args: readonly string[];
+    };
+
+/** 外部 agent 的清单工具入参映射（ADR-0138 §6、§9）。 */
+export interface ExternalAgentTodoToolSpec {
+  /** 外部 agent 的清单工具名（如 "update_steps"） */
+  toolName: string;
+  /** 入参里步骤数组的字段名（如 "steps"） */
+  itemsField: string;
+  /** 步骤文本字段名（如 "title"） */
+  contentField: string;
+  /** 步骤状态字段名（如 "status"） */
+  statusField: string;
+  /** 外部状态值 → Nocturne TodoStatus */
+  statusMap: Readonly<Record<string, TodoStatus>>;
+}
+
+/**
+ * 受管配方的外部 agent 会话声明（ADR-0138 §9）。
+ * 只有声明了 `session` 段的配方才能作为外部 agent 会话；Core、connector、视图全部按此数据驱动，
+ * 不按配方名写分支。
+ */
+export interface ExternalAgentSessionRecipe {
+  /** 模型选择对应的 ACP configOption id */
+  modelConfigId: string;
+  /** 思考档位对应的 ACP configOption id */
+  reasoningEffortConfigId?: string | undefined;
+  /** 支持的 Nocturne 预设 → ACP 配置项或进程启动参数；不在表中的预设不可选 */
+  presetMap: Readonly<Partial<Record<PermissionPresetName, ExternalAgentPresetMapping>>>;
+  /** 传给 session/new mcpServers[].name 的 Nocturne MCP 服务名 */
+  mcpServerName: string;
+  /** 外部 agent 呈现 MCP 工具名时的前缀格式（`{server}` 替换为 mcpServerName） */
+  mcpToolPrefixTemplate: string;
+  /** 清单工具名与入参映射；缺省时不做清单提取 */
+  todoTool?: ExternalAgentTodoToolSpec | undefined;
+  /** 模型列表获取方式：经 initialize + session/new 探测（零对话额度），按版本缓存 */
+  modelDiscovery: "acp_probe";
+}
+
+/** 外部 agent 会话模型选择器中的单个模型选项（ADR-0138 §1）。 */
+export interface ExternalAgentSessionModel {
+  id: string;
+  name: string;
+  description?: string | undefined;
+  reasoningEffort?: ReasoningEffortLevel[] | undefined;
+  defaultReasoningEffort?: ReasoningEffortLevel | undefined;
+}
+
+/** 模型选择器中已启用外部 agent 配方的一个分组（ADR-0138 §1）。 */
+export interface ExternalAgentSessionGroup {
+  recipe: string;
+  displayName: string;
+  defaultModel?: string | undefined;
+  allowedPresets: PermissionPresetName[];
+  models: ExternalAgentSessionModel[];
+  agentVersion?: string | undefined;
   error?: { code: string; message: string } | undefined;
 }
 
@@ -125,6 +209,8 @@ interface ExternalAgentRecipeBase {
    * 还会尝试通用的 ~/.local/bin 与 /usr/local/bin。
    */
   cliExtraDirs?: readonly string[] | undefined;
+  /** 可选：外部 agent 会话能力与协议映射（ADR-0138 §9）；仅声明此段的配方可作为会话运行 */
+  session?: ExternalAgentSessionRecipe | undefined;
 }
 
 /** 适配器型配方：经固定版本的 npm ACP 适配器桥接（ADR-0130 §3） */
@@ -244,11 +330,180 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     args: ["acp"],
     cliCommand: "agy acp",
     passEnv: [],
+    session: {
+      modelConfigId: "model",
+      reasoningEffortConfigId: "thought_level",
+      presetMap: {
+        "read-only": { kind: "configOption", configId: "mode", value: "plan" },
+        default: { kind: "configOption", configId: "mode", value: "default" },
+        "auto-edit": { kind: "configOption", configId: "mode", value: "accept-edits" },
+        bypass: { kind: "launchArgs", args: ["--dangerously-skip-permissions"] },
+      },
+      mcpServerName: "nocturne",
+      mcpToolPrefixTemplate: "mcp_{server}_",
+      todoTool: {
+        toolName: "update_steps",
+        itemsField: "steps",
+        contentField: "title",
+        statusField: "status",
+        statusMap: {
+          pending: "pending",
+          in_progress: "in_progress",
+          done: "completed",
+        },
+      },
+      modelDiscovery: "acp_probe",
+    },
   },
 ];
 
 export function externalAgentRecipe(name: string): ExternalAgentRecipe | undefined {
   return EXTERNAL_AGENT_RECIPES.find((recipe) => recipe.name === name);
+}
+
+export function externalAgentSessionRecipe(
+  name: string,
+): (ExternalAgentRecipe & { session: ExternalAgentSessionRecipe }) | undefined {
+  const recipe = externalAgentRecipe(name);
+  if (recipe?.session === undefined) return undefined;
+  return recipe as ExternalAgentRecipe & { session: ExternalAgentSessionRecipe };
+}
+
+/** 按全局预设顺序返回该配方允许的权限预设列表（ADR-0138 §3）。 */
+export function externalAgentAllowedPresets(
+  session: ExternalAgentSessionRecipe,
+): PermissionPresetName[] {
+  return PERMISSION_PRESET_NAMES.filter((name) => session.presetMap[name] !== undefined);
+}
+
+/** 指定预设需要附加到外部 agent 进程的启动参数（如 bypass）。 */
+export function externalAgentPresetLaunchArgs(
+  session: ExternalAgentSessionRecipe,
+  preset: string,
+): readonly string[] {
+  const mapping = session.presetMap[preset as PermissionPresetName];
+  return mapping?.kind === "launchArgs" ? mapping.args : [];
+}
+
+/** 指定预设对应的 ACP configOption 映射（如 read-only/default/auto-edit）。 */
+export function externalAgentPresetConfigOption(
+  session: ExternalAgentSessionRecipe,
+  preset: string,
+): { configId: string; value: string } | undefined {
+  const mapping = session.presetMap[preset as PermissionPresetName];
+  return mapping?.kind === "configOption"
+    ? { configId: mapping.configId, value: mapping.value }
+    : undefined;
+}
+
+/** 外部 agent 调用 Nocturne MCP 工具时呈现的工具名前缀（如 "mcp_nocturne_"）。 */
+export function externalAgentMcpToolPrefix(session: ExternalAgentSessionRecipe): string {
+  return session.mcpToolPrefixTemplate.replace("{server}", session.mcpServerName);
+}
+
+/** 若该工具名属于 Nocturne 注入给外部 agent 的 MCP 工具，返回原始 Nocturne 工具名。 */
+export function parseExternalAgentMcpToolName(
+  session: ExternalAgentSessionRecipe,
+  toolName: string | undefined,
+): string | undefined {
+  if (toolName === undefined) return undefined;
+  const prefix = externalAgentMcpToolPrefix(session);
+  if (!toolName.startsWith(prefix)) return undefined;
+  const inner = toolName.slice(prefix.length);
+  return inner.length > 0 ? inner : undefined;
+}
+
+/**
+ * 按配方的 todoTool 映射把外部 agent 清单工具的入参转为 Nocturne TodoItem[]（ADR-0138 §6）。
+ * 不匹配该配方的清单工具名或入参不合法时返回 undefined。
+ */
+export function externalAgentTodoItems(
+  session: ExternalAgentSessionRecipe,
+  toolName: string | undefined,
+  input: unknown,
+): TodoItem[] | undefined {
+  const spec = session.todoTool;
+  if (spec === undefined || toolName !== spec.toolName) return undefined;
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const rawItems = (input as Record<string, unknown>)[spec.itemsField];
+  if (!Array.isArray(rawItems)) return undefined;
+  const items: TodoItem[] = [];
+  for (const raw of rawItems) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    const rawText = record[spec.contentField];
+    const rawStatus = record[spec.statusField];
+    if (typeof rawText !== "string" || typeof rawStatus !== "string") continue;
+    const text = rawText.trim();
+    const status = spec.statusMap[rawStatus];
+    if (text === "" || status === undefined) continue;
+    items.push({ text, status });
+  }
+  return items;
+}
+
+/** 从 ACP probe（configOptions + 可选 models.availableModels）派生模型与思考档位选项。 */
+export function deriveExternalAgentModelsFromProbe(
+  session: ExternalAgentSessionRecipe,
+  probe: Pick<ExternalAgentProbeResult, "configOptions" | "models">,
+): { models: ExternalAgentSessionModel[]; defaultModel?: string | undefined } {
+  const modelOption = probe.configOptions.find((opt) => opt.id === session.modelConfigId);
+  const effortOption =
+    session.reasoningEffortConfigId !== undefined
+      ? probe.configOptions.find((opt) => opt.id === session.reasoningEffortConfigId)
+      : undefined;
+  const globalEfforts = (effortOption?.options ?? [])
+    .map((o) => o.value.trim().toLowerCase())
+    .filter(isReasoningEffortLevel);
+  const orderedGlobalEfforts = REASONING_EFFORT_LEVELS.filter((level) =>
+    globalEfforts.includes(level),
+  );
+  const rawDefaultEffort = effortOption?.currentValue.trim().toLowerCase();
+  const defaultEffort =
+    rawDefaultEffort !== undefined && isReasoningEffortLevel(rawDefaultEffort)
+      ? rawDefaultEffort
+      : undefined;
+  const availableModelIds = new Set(
+    (probe.models?.availableModels ?? []).map((entry) => entry.modelId),
+  );
+  const models: ExternalAgentSessionModel[] = (modelOption?.options ?? []).map((opt) => {
+    let efforts: ReasoningEffortLevel[] | undefined;
+    if (orderedGlobalEfforts.length > 0) {
+      if (availableModelIds.size > 0) {
+        const matched = orderedGlobalEfforts.filter((level) =>
+          availableModelIds.has(`${opt.value}-${level}`),
+        );
+        if (matched.length > 0) {
+          efforts = matched;
+        } else if (!availableModelIds.has(opt.value)) {
+          efforts = [...orderedGlobalEfforts];
+        }
+      } else {
+        efforts = [...orderedGlobalEfforts];
+      }
+    }
+    const modelDefaultEffort =
+      efforts !== undefined && efforts.length > 0
+        ? defaultEffort !== undefined && efforts.includes(defaultEffort)
+          ? defaultEffort
+          : efforts[efforts.length - 1]
+        : undefined;
+    return {
+      id: opt.value,
+      name: opt.name || opt.value,
+      ...(opt.description !== undefined ? { description: opt.description } : {}),
+      ...(efforts !== undefined && efforts.length > 0 ? { reasoningEffort: efforts } : {}),
+      ...(modelDefaultEffort !== undefined ? { defaultReasoningEffort: modelDefaultEffort } : {}),
+    };
+  });
+  const defaultModel =
+    modelOption?.currentValue && models.some((m) => m.id === modelOption.currentValue)
+      ? modelOption.currentValue
+      : models[0]?.id;
+  return {
+    models,
+    ...(defaultModel !== undefined ? { defaultModel } : {}),
+  };
 }
 
 /**

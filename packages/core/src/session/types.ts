@@ -16,6 +16,7 @@ import type {
   ModelRef,
   ReasoningEffort,
   RuntimeEvent,
+  SessionAgentMeta,
   SessionClient,
   SessionSchedule,
   SessionSuiteMeta,
@@ -43,6 +44,8 @@ export interface SessionMeta {
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097） */
   suite?: SessionSuiteMeta | undefined;
+  /** 外部 agent 会话元数据（ADR-0138 §1） */
+  agent?: SessionAgentMeta | undefined;
 }
 
 export interface SessionConfig {
@@ -223,6 +226,8 @@ export interface SessionSummary {
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097）；指挥会话默认不进列表，见 list 的 includeSuiteCoordinators */
   suite?: SessionSuiteMeta | undefined;
+  /** 外部 agent 会话元数据（ADR-0138 §1） */
+  agent?: SessionAgentMeta | undefined;
   /**
    * 首条 message.user 的首行文本（TUI 欢迎框"最近会话"摘要，v0.3）；
    * 无用户消息或日志损坏时缺省
@@ -248,6 +253,8 @@ export interface CreateSessionInput {
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097）；写入 session.created.suite */
   suite?: SessionSuiteMeta | undefined;
+  /** 外部 agent 会话元数据（ADR-0138 §1）；写入 session.created.agent */
+  agent?: SessionAgentMeta | undefined;
 }
 
 export interface LoadSessionOptions {

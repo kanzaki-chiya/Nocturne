@@ -12,3 +12,4 @@ export * from "./managed-worktrees.js";
 export * from "./project-key.js";
 export * from "./image-wasm.js";
 export * from "./watchdog.js";
+export * from "./local-ipc.js";

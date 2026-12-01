@@ -45,6 +45,19 @@ export function historySearchSnippet(
 }
 
 export function historySearchText(event: DurableEvent): string | undefined {
+  if (event.type === "external.update") {
+    const { sessionUpdate, content } = event.payload.update;
+    if (
+      sessionUpdate === "agent_message_chunk" &&
+      content !== null &&
+      typeof content === "object" &&
+      "text" in content &&
+      typeof content.text === "string"
+    ) {
+      return content.text;
+    }
+    return undefined;
+  }
   if (event.type === "message.user") {
     if (event.payload.ensembleQuietReminder === true) return undefined;
     const text = userEntryText(event.payload);

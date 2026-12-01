@@ -305,6 +305,7 @@ export const renderHtmlTool: ToolDefinition<RenderHtmlInput, RenderHtmlOutput> =
     },
   },
   traits: {
+    externalAgentExposed: true,
     mutates: false,
     concurrencySafe: true,
     mainSessionOnly: true,

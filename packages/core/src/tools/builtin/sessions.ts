@@ -3,12 +3,14 @@ import type { PermissionReply, QuestionAnswer } from "../../protocol/index.js";
 import type { ToolDefinition, ToolResult } from "../types.js";
 
 const common = {
+  externalAgentExposed: true,
   mutates: false,
   fileEffects: "none",
   concurrencySafe: true,
   topLevelOnly: true,
 } as const;
 const sessionMutation = {
+  externalAgentExposed: true,
   mutates: true,
   fileEffects: "none",
   concurrencySafe: false,

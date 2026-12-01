@@ -15,6 +15,8 @@ export interface PermissionReply {
   pattern?: string | undefined;
   /** 拒绝时可附带给模型的反馈 */
   feedback?: string | undefined;
+  /** 外部 agent 确认卡片选中的原始 optionId（ADR-0138 §3），原样回传给外部 agent */
+  externalOptionId?: string | undefined;
 }
 
 /**

@@ -206,6 +206,17 @@ const pageCommentsSchema = z.object({
   comments: z.array(pageCommentItemSchema).min(1),
 });
 
+const sessionAgentSchema = z.object({
+  recipe: z.string(),
+  externalSessionId: z.string().optional(),
+});
+
+const externalPermissionOptionSchema = z.object({
+  optionId: z.string(),
+  name: z.string(),
+  kind: z.string().optional(),
+});
+
 const messageQuoteSchema = z.object({
   text: z.string(),
   seq: z.number().int().positive().optional(),
@@ -315,8 +326,10 @@ const payloadSchemas = {
         threadId: z.string().optional(),
       })
       .optional(),
+    agent: sessionAgentSchema.optional(),
   }),
   "session.config_changed": z.object({
+    agent: sessionAgentSchema.optional(),
     model: modelRefSchema.optional(),
     permissionPreset: z.string().transform(normalizePermissionPreset).optional(),
     reasoningEffort: reasoningEffortSchema.optional(),
@@ -496,6 +509,7 @@ const payloadSchemas = {
   }),
   "tool.started": z.object({
     callId: z.string(),
+    externalToolCallId: z.string().optional(),
     name: z.string(),
     input: z.unknown().optional(),
     target: z
@@ -527,6 +541,16 @@ const payloadSchemas = {
       z.enum(["allow_once", "allow_session", "allow_project", "allow_always", "deny", "deny_stop"]),
     ),
     ruleSuggestion: z.object({ pattern: z.string() }).optional(),
+    externalOptions: z.array(externalPermissionOptionSchema).optional(),
+    externalTool: z
+      .object({
+        toolCallId: z.string(),
+        name: z.string().optional(),
+        title: z.string().optional(),
+        kind: z.string().optional(),
+        rawInput: z.unknown().optional(),
+      })
+      .optional(),
   }),
   "permission.reviewed": z.object({
     callId: z.string(),
@@ -548,6 +572,8 @@ const payloadSchemas = {
     remember: z.enum(["session", "project", "always", "pattern"]).optional(),
     grant: grantHitSchema.optional(),
     feedback: z.string().optional(),
+    externalOptionId: z.string().optional(),
+    externalOptionName: z.string().optional(),
   }),
   "tool.completed": z.object({
     callId: z.string(),
@@ -765,6 +791,18 @@ const payloadSchemas = {
     reasoningEffort: reasoningEffortSchema.optional(),
     profile: z.string().optional(),
   }),
+  "external.update": z.object({
+    recipe: z.string(),
+    update: z.record(z.string(), z.unknown()),
+  }),
+  "external.turn_completed": z.object({
+    recipe: z.string(),
+    stopReason: z.string(),
+    usage: usageSchema.optional(),
+    rawUsage: z.record(z.string(), z.unknown()).optional(),
+    error: errorInfoSchema.optional(),
+    recovered: z.boolean().optional(),
+  }),
 } satisfies Record<DurableType, z.ZodType>;
 
 // ── 事件信封 schema ────────────────────────────────────────
@@ -817,6 +855,8 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("suite.thread_resolved", payloadSchemas["suite.thread_resolved"]),
   envelope("suite.thread_reopened", payloadSchemas["suite.thread_reopened"]),
   envelope("suite.thread_model_changed", payloadSchemas["suite.thread_model_changed"]),
+  envelope("external.update", payloadSchemas["external.update"]),
+  envelope("external.turn_completed", payloadSchemas["external.turn_completed"]),
 ]);
 
 // ── 解析错误 ───────────────────────────────────────────────

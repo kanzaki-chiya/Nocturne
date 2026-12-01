@@ -162,6 +162,17 @@ export function formatQuestionReportBody(request: {
 }
 
 export function formatSessionFinal(events: readonly DurableEvent[], turnId: string): string {
+  if (events.some((event) => event.type === "external.turn_completed" && event.turnId === turnId)) {
+    return (
+      replaySessionView(events)
+        .entries.flatMap((entry) =>
+          entry.kind === "assistant" && entry.turnId === turnId && entry.text !== ""
+            ? [entry.text]
+            : [],
+        )
+        .join("\n\n") || "（本轮没有助手回复）"
+    );
+  }
   const messages = events.filter((e) => e.type === "message.assistant" && e.turnId === turnId);
   const last = messages.at(-1);
   const final =
@@ -386,8 +397,16 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         });
       }
     }
-    if (ev.type === "turn.completed" && ev.turnId) {
+    if ((ev.type === "turn.completed" || ev.type === "external.turn_completed") && ev.turnId) {
       const turnId = ev.turnId;
+      const reason =
+        ev.type === "turn.completed"
+          ? ev.payload.reason
+          : ev.payload.stopReason === "cancelled"
+            ? "aborted"
+            : ev.payload.error
+              ? "error"
+              : "done";
       const sources = active.get(id)?.get(turnId) ?? [];
       active.get(id)?.delete(turnId);
       const events = [...h.events()];
@@ -398,13 +417,9 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
             events,
             source,
             "final",
-            ev.payload.reason === "error"
-              ? "error"
-              : ev.payload.reason === "done"
-                ? "idle"
-                : "paused",
+            reason === "error" ? "error" : reason === "done" ? "idle" : "paused",
             formatSessionFinal(events, turnId),
-            ev.payload.reason,
+            reason,
           );
       });
     }
@@ -502,14 +517,23 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
       );
       const end = input
         ? events.find(
-            (e) => e.type === "turn.completed" && e.turnId === input.turnId && e.seq > input.seq,
+            (e) =>
+              (e.type === "turn.completed" || e.type === "external.turn_completed") &&
+              e.turnId === input.turnId &&
+              e.seq > input.seq,
           )
         : undefined;
-      if (end?.type === "turn.completed") {
+      if (end?.type === "turn.completed" || end?.type === "external.turn_completed") {
         const outcome =
           end.payload.recovered && end.payload.error?.code === "process_exited"
             ? "aborted"
-            : end.payload.reason;
+            : end.type === "turn.completed"
+              ? end.payload.reason
+              : end.payload.stopReason === "cancelled"
+                ? "aborted"
+                : end.payload.error
+                  ? "error"
+                  : "done";
         deliver(
           dispatch.targetSessionId,
           events,

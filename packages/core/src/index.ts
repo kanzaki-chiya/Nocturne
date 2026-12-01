@@ -12,8 +12,11 @@ import {
 import { createShellTool } from "./tools/builtin/shell.js";
 import { shellTaskTools } from "./tools/builtin/shell-tasks.js";
 import {
+  externalAgentAllowedPresets,
+  externalAgentSessionRecipe,
   replaySessionView,
   subjectKindSchema,
+  type ExternalAgentSessionGroup,
   type GrantWorkspace,
   type ProjectTrustDescription,
   type GrantsChangedPayload,
@@ -174,6 +177,7 @@ import {
   createJevSecurityReviewer,
   createGeminiDecisionReviewer,
   createReviewFacts,
+  isExternalPermissionPresetAllowed,
   projectNotesFrom,
   readTrustedRemotes,
   REVIEWER_SAMPLES,
@@ -186,6 +190,15 @@ import {
   type PermissionPolicy,
   type PermissionRespondOutcome,
 } from "./permission/index.js";
+import {
+  createExternalSessionModelsService,
+  type ExternalSessionModelsService,
+} from "./external-session-models.js";
+import {
+  createExternalAgentSessionController,
+  type ExternalAgentSessionController,
+  type SessionMcpCommandSpec,
+} from "./external-session-runtime.js";
 import {
   createPlatform,
   createShellResolver,
@@ -568,6 +581,15 @@ export interface RuntimeOptions {
   /** ADR-0049：外部 agent 连接器；Core 只负责委派、权限和共享并发限制。 */
   externalAgents?: ExternalAgentConnector | undefined;
   /**
+   * ADR-0138 §4：外部 agent 会话使用的单会话 stdio MCP 子命令（如 `[node, main.mjs, "session-mcp"]`）。
+   * 缺省时不向外部 agent 注入 Nocturne MCP 工具。
+   */
+  sessionMcpCommand?: SessionMcpCommandSpec | undefined;
+  /** 用于只读浏览外部 agent 会话的本地客户端。 */
+  externalSessionsReadOnly?: boolean | undefined;
+  /** 不经配置文件直接注入的外部 agent 条目（测试与嵌入方用） */
+  externalAgentConfigs?: readonly ExternalAgentConfig[] | undefined;
+  /**
    * ADR-0130：受管配方的一次性启用准备（发现本机 CLI、准备受管适配器）。
    * 实现负责下载/校验/布局；缺省时 prepareExternalAgent 返回 unavailable 错误。
    */
@@ -666,6 +688,8 @@ export interface CreateSessionOptions {
   branch?: { name: string; create?: boolean | undefined } | undefined;
   /** 仅本会话有效的宿主注入 MCP 服务器（ADR-0120 §3；进程内使用，RPC 不暴露） */
   sessionMcp?: SessionMcpInjection | undefined;
+  /** ADR-0138 §1：创建外部 agent 会话时指定受管配方；只能用于顶层会话 */
+  agent?: { recipe: string } | undefined;
 }
 
 import {
@@ -849,6 +873,15 @@ export interface RuntimeSession {
    * session.config_changed；未知 provider/model 拒绝 invalid_model。
    */
   setModel(model: string | ModelRef): Promise<void>;
+  /**
+   * ADR-0138 §1：把空顶层会话固定为外部 agent 会话；设定后不可修改。
+   * 已有消息或已是外部 agent 会话时拒绝 invalid_command。
+   */
+  setAgent(input: {
+    recipe: string;
+    model?: string | undefined;
+    reasoningEffort?: ReasoningEffort | undefined;
+  }): Promise<void>;
   /**
    * 切换权限预设（events.md 第 7 节，ADR-0036 修订）：Turn 进行中、
    * 压缩进行中都可切换，立即重建策略、从下一次权限求值起生效；
@@ -1060,6 +1093,13 @@ export interface Runtime {
   deleteExternalAgent(input: { name: string }): Promise<void>;
   setExternalAgentEnabled(input: { name: string; enabled: boolean }): Promise<void>;
   probeExternalAgent(input: ExternalAgentProbeInput): Promise<ExternalAgentProbeResult>;
+  /**
+   * ADR-0138 §1：列出已启用且支持会话模式的外部 agent 分组及其报告的模型与思考档位。
+   * 模型列表经 initialize + session/new 探测（零对话额度），按版本缓存。
+   */
+  listExternalAgentSessionGroups(input?: {
+    refresh?: boolean | undefined;
+  }): Promise<ExternalAgentSessionGroup[]>;
   /**
    * 受管配方的一次性启用（ADR-0130 §3）：发现本机 CLI、准备受管适配器、
    * 执行真实 ACP 握手，全部成功后保存启用条目；任一步失败不写入配置。
@@ -1747,7 +1787,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await runtime.resumeSession(id);
     },
     create: async (input) => {
-      const created = await runtime.createSession(input);
+      const ref = typeof input.model === "string" ? parseModelRef(input.model) : input.model;
+      const matchedRecipe = externalAgentSessionRecipe(ref.provider);
+      const isExternalDispatch =
+        matchedRecipe !== undefined &&
+        findEnabledExternalSessionAgent(matchedRecipe.name) !== undefined &&
+        !runtime
+          .listModels({ workspaceRoot: input.cwd })
+          .some((m) => m.ref.provider === ref.provider);
+      const created = await runtime.createSession({
+        ...input,
+        ...(isExternalDispatch ? { agent: { recipe: matchedRecipe.name } } : {}),
+      });
       if (input.title !== undefined) await runtime.renameSession(created.id, input.title);
       return created.id;
     },
@@ -1965,6 +2016,48 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   let settingsPending = Promise.resolve();
 
   const interactive = options.interactive === true;
+  const configuredExternalAgents = (): readonly ExternalAgentConfig[] =>
+    config !== undefined ? config.base.externalAgents : (options.externalAgentConfigs ?? []);
+  const findEnabledExternalSessionAgent = (recipeName: string): ExternalAgentConfig | undefined => {
+    const recipe = externalAgentSessionRecipe(recipeName);
+    if (recipe === undefined) return undefined;
+    return configuredExternalAgents().find(
+      (agent) => agent.enabled && agent.managedAdapter?.recipe === recipe.name,
+    );
+  };
+  const externalSessionModels: ExternalSessionModelsService = createExternalSessionModelsService({
+    platform,
+    nocturneHome,
+    connector: options.externalAgents,
+    listConfiguredAgents: configuredExternalAgents,
+  });
+  const makeExternalResolvedModel = (
+    ref: ModelRef,
+    efforts?: readonly ReasoningEffortLevel[],
+  ): ResolvedModel => {
+    const info: ModelInfo = {
+      ref,
+      displayName: ref.model,
+      capabilities: {
+        toolCalls: true,
+        parallelToolCalls: false,
+        imageInput: true,
+        promptCache: false,
+        editTool: "edit",
+        reasoning: (efforts?.length ?? 0) > 0 ? "visible" : "none",
+        ...(efforts !== undefined && efforts.length > 0 ? { reasoningEffort: [...efforts] } : {}),
+      },
+    };
+    const stubProvider: Provider = {
+      id: ref.provider,
+      type: "external-session",
+      models: () => [info],
+      stream() {
+        throw new Error("外部 agent 会话不经过 Nocturne Provider 推理循环");
+      },
+    };
+    return { provider: stubProvider, model: info };
+  };
 
   /**
    * 项目指令按会话的工作区/cwd 加载（ADR-0051：一个 Runtime 服务多个工作区）；
@@ -2912,6 +3005,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     const loadedSkills = new Map<string, string>();
     const installSkills = () => {
+      if (session.state().meta.agent !== undefined) return;
       catalog = skillCatalog(
         skillDiscovery.skills,
         config?.disabledSkills() ?? [],
@@ -3418,6 +3512,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         "ANTHROPIC_API_KEY",
         // 桌面浏览器启动凭证：后台入口读出即删，shell / 外部进程再拿不到
         "NOCTURNE_DESKTOP_BROWSER_BOOTSTRAP",
+        // 单会话外部 agent MCP 一次性令牌：绝不泄露给任何子 shell
+        "NOCTURNE_SESSION_MCP_TOKEN",
         ...Object.values(JEV_ENDPOINTS).map((entry) => entry.env),
         ...Object.values(GEMINI_DECISION_ENDPOINTS).map((entry) => entry.env),
         ...(() => {
@@ -3563,6 +3659,47 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     };
     warnUnavailableRoles(resolved?.modelRoles);
     let model: ResolvedModel;
+    let externalAgentController: ExternalAgentSessionController | undefined;
+    let cachedExternalEfforts: ReasoningEffortLevel[] | undefined;
+    const attachExternalAgentController = (recipeName: string): ExternalAgentSessionController => {
+      const ctrl = createExternalAgentSessionController({
+        recipeName,
+        session,
+        platform,
+        nocturneHome,
+        nocturneVersion: options.version ?? NOCTURNE_VERSION,
+        connector: options.externalAgents,
+        sessionMcpCommand: options.sessionMcpCommand,
+        getAgentConfig: findEnabledExternalSessionAgent,
+        currentCwd,
+        currentWorkspaceRoot,
+        interactive: sessionInteractive,
+        tools,
+        executor,
+        execEnv,
+        diagnostics,
+        closeSignal: sessionCloseController.signal,
+      });
+      externalAgentController = ctrl;
+      return ctrl;
+    };
+    const refreshExternalEfforts = async (
+      recipeName: string,
+      modelId: string,
+    ): Promise<ReasoningEffortLevel[] | undefined> => {
+      const live = externalAgentController?.availableReasoningEfforts();
+      if (live !== undefined) {
+        cachedExternalEfforts = live;
+        return live;
+      }
+      const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
+      const found = group?.models.find((item) => item.id === modelId);
+      if (found?.reasoningEffort !== undefined) {
+        cachedExternalEfforts = [...found.reasoningEffort];
+        return cachedExternalEfforts;
+      }
+      return cachedExternalEfforts;
+    };
     let providersDirty = false;
     /**
      * updateProviders 触发的会话级注册表重建（provider-setup.md 第 6 节）：
@@ -3583,6 +3720,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       );
       // 当前会话正在使用的 Provider 实例保留在最底层：新配置同 id 覆盖，
       // 配置里消失时旧实例继续供本会话使用（不重启会话、不换锁）
+      if (externalAgentController !== undefined) {
+        sessionRegistry = buildRegistry(entries);
+        warnUnavailableRoles(wsNew?.resolved.modelRoles ?? config.base.modelRoles);
+        return;
+      }
       const inUse = model.provider;
       sessionRegistry = buildRegistry(entries, [inUse]);
       warnUnavailableRoles(wsNew?.resolved.modelRoles ?? config.base.modelRoles);
@@ -3647,59 +3789,75 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           `可运行 /provider refresh ${m.ref.provider} 或在 config.json 的 models 中声明`,
       });
     };
-    try {
-      model = resolveSessionModel(session.state().config.model);
-      // ADR-0054 §3：恢复会话时会话模型已停用与「未知模型」同路——没有替代
-      // 模型时以 invalid_model 拒绝，带替代模型时先写 config_changed 再打开。
-      if (resume !== undefined && model.model.disabled !== undefined) {
-        throw new DisabledSessionModelError(model.model);
+    const initialAgentMeta = session.state().meta.agent;
+    if (initialAgentMeta !== undefined) {
+      if (externalAgentSessionRecipe(initialAgentMeta.recipe) === undefined) {
+        throw new RuntimeCommandError(
+          "invalid_command",
+          `外部 agent 配方 ${initialAgentMeta.recipe} 不支持会话模式`,
+        );
       }
-      // ADR-0026 §5：新建会话选到不可用模型即拒绝；恢复会话对协议不可识别
-      // 的模型允许打开（不可用由下一轮 submit 在发请求前以同一说明结束）。
-      if (resume === undefined && model.model.unavailable !== undefined) {
-        throw invalidModelError(model.model.unavailable.reason, model.model);
-      }
-      warnIfCapabilitiesDefaulted(model.model);
-      warnIfEffortClamped(model.model);
-    } catch (e) {
-      // 会话记录的模型无法解析：携带替代模型时先写 config_changed 再开放（sessions.md 4.2）
-      if (
-        (e instanceof UnknownModelError || e instanceof DisabledSessionModelError) &&
-        resume?.modelOverride !== undefined
-      ) {
-        const ref = parseModelRef(resume.modelOverride);
-        let replacement: ResolvedModel;
-        try {
-          replacement = resolveSessionModel(ref);
-        } catch (inner) {
+      attachExternalAgentController(initialAgentMeta.recipe);
+      const initialEfforts = await refreshExternalEfforts(
+        initialAgentMeta.recipe,
+        session.state().config.model.model,
+      );
+      model = makeExternalResolvedModel(session.state().config.model, initialEfforts);
+    } else {
+      try {
+        model = resolveSessionModel(session.state().config.model);
+        // ADR-0054 §3：恢复会话时会话模型已停用与「未知模型」同路——没有替代
+        // 模型时以 invalid_model 拒绝，带替代模型时先写 config_changed 再打开。
+        if (resume !== undefined && model.model.disabled !== undefined) {
+          throw new DisabledSessionModelError(model.model);
+        }
+        // ADR-0026 §5：新建会话选到不可用模型即拒绝；恢复会话对协议不可识别
+        // 的模型允许打开（不可用由下一轮 submit 在发请求前以同一说明结束）。
+        if (resume === undefined && model.model.unavailable !== undefined) {
+          throw invalidModelError(model.model.unavailable.reason, model.model);
+        }
+        warnIfCapabilitiesDefaulted(model.model);
+        warnIfEffortClamped(model.model);
+      } catch (e) {
+        // 会话记录的模型无法解析：携带替代模型时先写 config_changed 再开放（sessions.md 4.2）
+        if (
+          (e instanceof UnknownModelError || e instanceof DisabledSessionModelError) &&
+          resume?.modelOverride !== undefined
+        ) {
+          const ref = parseModelRef(resume.modelOverride);
+          let replacement: ResolvedModel;
+          try {
+            replacement = resolveSessionModel(ref);
+          } catch (inner) {
+            throw new RuntimeCommandError(
+              "invalid_model",
+              `替代模型同样无法解析：${inner instanceof Error ? inner.message : String(inner)}`,
+            );
+          }
+          // 替代模型是显式选择：不可用（含已停用）同样拒绝（ADR-0026 §5、ADR-0054）
+          if (replacement.model.unavailable !== undefined) {
+            throw invalidModelError(replacement.model.unavailable.reason, replacement.model);
+          }
+          await session.emit("session.config_changed", { model: ref });
+          model = replacement;
+          warnIfCapabilitiesDefaulted(replacement.model);
+        } else if (e instanceof DisabledSessionModelError) {
+          throw invalidModelError(
+            resume !== undefined ? `${e.message}；恢复时可指定替代模型` : e.message,
+            e.model,
+          );
+        } else if (e instanceof UnknownModelError) {
           throw new RuntimeCommandError(
             "invalid_model",
-            `替代模型同样无法解析：${inner instanceof Error ? inner.message : String(inner)}`,
+            resume !== undefined ? `${e.message}；恢复时可指定替代模型` : e.message,
           );
+        } else {
+          throw e;
         }
-        // 替代模型是显式选择：不可用（含已停用）同样拒绝（ADR-0026 §5、ADR-0054）
-        if (replacement.model.unavailable !== undefined) {
-          throw invalidModelError(replacement.model.unavailable.reason, replacement.model);
-        }
-        await session.emit("session.config_changed", { model: ref });
-        model = replacement;
-        warnIfCapabilitiesDefaulted(replacement.model);
-      } else if (e instanceof DisabledSessionModelError) {
-        throw invalidModelError(
-          resume !== undefined ? `${e.message}；恢复时可指定替代模型` : e.message,
-          e.model,
-        );
-      } else if (e instanceof UnknownModelError) {
-        throw new RuntimeCommandError(
-          "invalid_model",
-          resume !== undefined ? `${e.message}；恢复时可指定替代模型` : e.message,
-        );
-      } else {
-        throw e;
       }
     }
 
-    installSkills();
+    if (externalAgentController === undefined) installSkills();
     // 外部 agent 仅在根会话可用；恢复的子会话也不能暴露外部委派入口。
     const externalConnector = meta.parent === undefined ? options.externalAgents : undefined;
     let enabledExternalAgents: ExternalAgentConfig[] = [];
@@ -3907,6 +4065,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     };
 
     const installTask = (): void => {
+      if (externalAgentController !== undefined) return;
       enabledExternalAgents =
         externalConnector === undefined
           ? []
@@ -4828,6 +4987,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       input: SubmitInput,
       signal: AbortSignal,
     ): Promise<PreparedInput> => {
+      if (externalAgentController !== undefined) {
+        if (input.workMode !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持执行方式");
+        }
+        if (input.delegate !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持外部委派");
+        }
+        if (input.skill !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话请直接发送斜杠命令");
+        }
+      }
       if (input.skill !== undefined && input.delegate !== undefined)
         throw new RuntimeCommandError("invalid_command", "skill 与 delegate 互斥");
       // ADR-0076 §1：执行方式与技能、委派互斥，正文就是任务
@@ -5773,6 +5943,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       first: () => Promise<PreparedInput>,
     ): Promise<TurnEndReason> => {
       assertBranchNotSwitching();
+      if (options.externalSessionsReadOnly === true && session.state().meta.agent !== undefined) {
+        throw new RuntimeCommandError("invalid_command", "当前客户端只能查看外部 agent 会话");
+      }
       if (archiving) throw new RuntimeCommandError("session_busy", "会话正在归档");
       controller = ac;
       let settleTurn!: () => void;
@@ -5803,14 +5976,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           applyExternalAgents();
           // ADR-0026 §5：刷新后条目/模型可能变化——原位重解析拿到最新的
           // 协议与不可用标记（失败沿用旧解析，同一错误仍由 stream 路径报告）
-          try {
-            model = resolveSessionModel(session.state().config.model);
-          } catch {
-            // 保留旧解析
-          }
-          // 会话中的模型变为不可用时，本轮在发请求前以说明结束，不发 HTTP
-          if (model.model.unavailable !== undefined) {
-            throw invalidModelError(model.model.unavailable.reason, model.model);
+          if (externalAgentController === undefined) {
+            try {
+              model = resolveSessionModel(session.state().config.model);
+            } catch {
+              // 保留旧解析
+            }
+            // 会话中的模型变为不可用时，本轮在发请求前以说明结束，不发 HTTP
+            if (model.model.unavailable !== undefined) {
+              throw invalidModelError(model.model.unavailable.reason, model.model);
+            }
           }
           // 归档旁路在首个输入准备前删除；此时 controller 已占用，并发的
           // archiveSession 只能看到 busy，接续的下一轮不重复处理（ADR-0080）。
@@ -5821,6 +5996,27 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const prepared = await prepare();
           prepare = undefined;
           await recordBranch().catch(() => undefined);
+          if (externalAgentController !== undefined) {
+            void openArtifactConnector
+              ?.setSessionStatus(session.id, currentCwd(), "running")
+              .catch(() => undefined);
+            reason = await externalAgentController.runTurn(
+              prepared,
+              preparedContent(prepared),
+              ac.signal,
+            );
+            void openArtifactConnector
+              ?.setSessionStatus(session.id, currentCwd(), "idle")
+              .catch(() => undefined);
+            if (reason !== "done") pendingInputStore.pauseAll();
+            if (reason !== "done") break;
+            pendingInputStore.turnDone();
+            await drainQueue((input) => {
+              prepare = () => Promise.resolve(input);
+              return Promise.resolve();
+            });
+            continue;
+          }
           await applyWorkModeStart(prepared);
           const isNonUserMessage =
             prepared.subagent !== undefined ||
@@ -6194,6 +6390,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       if (
         resume !== undefined ||
         meta.parent !== undefined ||
+        session.state().meta.agent !== undefined ||
         event.type !== "message.user" ||
         event.payload.ensembleQuietReminder === true ||
         event.payload.suiteReport !== undefined ||
@@ -6254,6 +6451,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       assertBranchNotSwitching();
       if (isSuiteCoordinator) {
         throw new RuntimeCommandError("invalid_command", "组曲指挥会话不支持分叉");
+      }
+      if (session.state().meta.agent !== undefined) {
+        throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
       }
       if (busy() || compactController !== undefined)
         throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
@@ -6539,6 +6739,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async rewind(targetSeq, mode) {
         assertBranchNotSwitching();
         assertUsable();
+        if (externalAgentController !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持回退");
+        }
         if (busy() || compactController !== undefined)
           throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
         if (
@@ -6740,6 +6943,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       revokeGrant: (input) => runtime.revokeSessionGrant({ sessionId: session.id, ...input }),
       revokeAllGrants: () => runtime.revokeAllSessionGrants({ sessionId: session.id }),
       async respondPermission(requestId, reply) {
+        if (externalAgentController?.hasPendingPermission(requestId)) {
+          const extOutcome = await externalAgentController.respondPermission(requestId, reply);
+          if (extOutcome === "ok") return;
+          if (extOutcome === "invalid_reply") {
+            throw new RuntimeCommandError("invalid_reply", "权限回复与待确认请求不匹配");
+          }
+          throw new RuntimeCommandError("unknown_request", "没有等待中的权限请求");
+        }
         const outcome =
           gate.respondDetailed !== undefined
             ? await gate.respondDetailed(requestId, reply)
@@ -6999,6 +7210,39 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (busy() || compactController !== undefined) {
           throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
         }
+        if (externalAgentController !== undefined) {
+          const recipeName = externalAgentController.recipe.name;
+          const ref: ModelRef =
+            typeof input === "string" && !input.includes("/")
+              ? { provider: recipeName, model: input }
+              : parseModelRef(input);
+          if (ref.provider !== recipeName) {
+            throw new RuntimeCommandError(
+              "invalid_model",
+              `外部 agent 会话不能切换到 ${ref.provider}/${ref.model}`,
+            );
+          }
+          const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
+          const known = group?.models ?? [];
+          if (known.length > 0 && !known.some((m) => m.id === ref.model)) {
+            throw new RuntimeCommandError(
+              "invalid_model",
+              `${externalAgentController.recipe.displayName} 未声明模型 ${ref.model}`,
+            );
+          }
+          try {
+            await externalAgentController.applyModel(ref.model);
+          } catch (e) {
+            throw new RuntimeCommandError(
+              "invalid_model",
+              e instanceof Error ? e.message : String(e),
+            );
+          }
+          await session.emit("session.config_changed", { model: ref });
+          const nextEfforts = await refreshExternalEfforts(recipeName, ref.model);
+          model = makeExternalResolvedModel(ref, nextEfforts);
+          return;
+        }
         await rebuildProviders();
         const ref = parseModelRef(input);
         let resolved: ResolvedModel;
@@ -7043,6 +7287,99 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           });
         });
       },
+      async setAgent(input) {
+        assertUsable();
+        if (options.externalSessionsReadOnly === true) {
+          throw new RuntimeCommandError("invalid_command", "当前客户端不能新建外部 agent 会话");
+        }
+        if (busy() || compactController !== undefined) {
+          throw new RuntimeCommandError("session_busy", "会话正忙，不能切换会话类型");
+        }
+        const currentState = session.state();
+        if (currentState.meta.agent !== undefined || externalAgentController !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话类型已固定，不能更改");
+        }
+        if (
+          currentState.meta.parent !== undefined ||
+          currentState.meta.suite !== undefined ||
+          currentState.meta.forkedFrom !== undefined
+        ) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            "只有顶层空会话才能设定为外部 agent 会话",
+          );
+        }
+        const hasActivity = session
+          .durableEvents()
+          .some(
+            (ev) =>
+              ev.type === "message.user" ||
+              ev.type === "turn.started" ||
+              ev.type === "message.assistant" ||
+              ev.type === "external.update" ||
+              ev.type === "ensemble.created",
+          );
+        if (hasActivity) {
+          throw new RuntimeCommandError("invalid_command", "只能在空会话上设定外部 agent");
+        }
+        const recipe = externalAgentSessionRecipe(input.recipe);
+        if (recipe === undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            `外部 agent 配方 ${input.recipe} 不支持会话模式`,
+          );
+        }
+        if (findEnabledExternalSessionAgent(recipe.name) === undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            `外部 agent ${recipe.displayName} 未启用`,
+          );
+        }
+        const currentPreset = currentState.config.permissionPreset;
+        const allowedPresets = externalAgentAllowedPresets(recipe.session);
+        const nextPreset = isExternalPermissionPresetAllowed(recipe.session, currentPreset)
+          ? undefined
+          : allowedPresets.includes("default")
+            ? "default"
+            : allowedPresets[0];
+        const group = await externalSessionModels.getGroup(recipe.name).catch(() => undefined);
+        if (
+          busy() ||
+          session.state().meta.agent !== undefined ||
+          session.state().history.length > 0
+        ) {
+          throw new RuntimeCommandError("invalid_command", "只能在空会话上设定外部 agent");
+        }
+        const targetModelId = input.model ?? group?.defaultModel ?? group?.models[0]?.id ?? "";
+        if (targetModelId === "") {
+          throw new RuntimeCommandError("invalid_model", "缺少外部 agent 模型名");
+        }
+        if (
+          group !== undefined &&
+          group.models.length > 0 &&
+          !group.models.some((m) => m.id === targetModelId)
+        ) {
+          throw new RuntimeCommandError(
+            "invalid_model",
+            `${recipe.displayName} 未声明模型 ${targetModelId}`,
+          );
+        }
+        const ref: ModelRef = { provider: recipe.name, model: targetModelId };
+        await session.emit("session.config_changed", {
+          agent: { recipe: recipe.name },
+          model: ref,
+          ...(nextPreset !== undefined ? { permissionPreset: nextPreset } : {}),
+          ...(input.reasoningEffort !== undefined
+            ? { reasoningEffort: input.reasoningEffort }
+            : {}),
+        });
+        if (nextPreset !== undefined) {
+          policy = buildPolicy(nextPreset);
+        }
+        attachExternalAgentController(recipe.name);
+        const nextEfforts = await refreshExternalEfforts(recipe.name, targetModelId);
+        model = makeExternalResolvedModel(ref, nextEfforts);
+      },
       async setPermissionPreset(name) {
         name = normalizePermissionPreset(name);
         assertUsable();
@@ -7054,6 +7391,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             "invalid_command",
             `未知权限预设：${name}（可选：read-only | default | auto-edit | guarded | smart | bypass）`,
           );
+        }
+        if (externalAgentController !== undefined) {
+          const allowed = externalAgentAllowedPresets(externalAgentController.recipe.session);
+          if (!isExternalPermissionPresetAllowed(externalAgentController.recipe.session, name)) {
+            throw new RuntimeCommandError(
+              "invalid_command",
+              `外部 agent 会话不支持权限预设 ${name}（可选：${allowed.join(" | ")}）`,
+            );
+          }
+          await session.emit("session.config_changed", { permissionPreset: name });
+          policy = buildPolicy(name);
+          await externalAgentController.applyPreset(name, busy());
+          void syncOpenArtifactSession();
+          return;
         }
         await session.emit("session.config_changed", { permissionPreset: name });
         policy = buildPolicy(name);
@@ -7082,6 +7433,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return shellResolver.list();
       },
       visionInfo() {
+        if (externalAgentController !== undefined) {
+          return { imageInput: true, available: false, model: undefined };
+        }
         // ADR-0054：与提交走同一个重建入口的同步版本——会话级注册表只在空闲边界
         // 重建（rebuildProviders），热停用后到下一次提交前是旧的。这里按重建相同的
         // 组成（当前合并层条目 + 在用实例保留 + 最新停用集合）现场重建再解析，
@@ -7121,6 +7475,32 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       async setReasoningEffort(level) {
         assertUsable();
+        if (externalAgentController !== undefined) {
+          const normalized = level.trim().toLowerCase();
+          if (!isReasoningEffort(normalized)) {
+            throw new RuntimeCommandError(
+              "invalid_command",
+              `未知思考档位：${level}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
+            );
+          }
+          const available =
+            (await refreshExternalEfforts(
+              externalAgentController.recipe.name,
+              session.state().config.model.model,
+            )) ??
+            model.model.capabilities.reasoningEffort ??
+            [];
+          if (normalized === "off" || (available.length > 0 && !available.includes(normalized))) {
+            throw new RuntimeCommandError(
+              "invalid_command",
+              `模型 ${model.model.ref.provider}/${model.model.ref.model} 不支持档位 ${normalized}` +
+                `（可用：${available.length > 0 ? available.join(" | ") : "无"}）`,
+            );
+          }
+          await externalAgentController.applyEffort(normalized);
+          await session.emit("session.config_changed", { reasoningEffort: normalized });
+          return;
+        }
         // ADR-0018：允许 Turn 进行中调用，只改持久化意图、下一个 Turn
         // 生效（本 Turn 请求沿用 submit 时的快照）；
         // 空闲边界顺手应用 updateProviders 的注册表重建（档位集合随之刷新）
@@ -7152,6 +7532,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         await session.emit("session.config_changed", { reasoningEffort: normalized });
       },
       reasoningEffortInfo() {
+        if (externalAgentController !== undefined) {
+          const available =
+            externalAgentController.availableReasoningEfforts() ??
+            cachedExternalEfforts ??
+            model.model.capabilities.reasoningEffort ??
+            [];
+          const stored = session.state().config.reasoningEffort;
+          const current =
+            externalAgentController.currentReasoningEffort() ??
+            clampReasoningEffort(stored, available) ??
+            (available.length > 0 ? (available[available.length - 1] ?? "high") : "off");
+          return { current, effective: current, available: [...available] };
+        }
         const available = model.model.capabilities.reasoningEffort ?? [];
         const current =
           clampReasoningEffort(session.state().config.reasoningEffort, available) ?? "off";
@@ -7160,6 +7553,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async compact() {
         assertUsable();
         assertBranchNotSwitching();
+        if (externalAgentController !== undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            "外部 agent 会话不支持内置压缩，请使用外部 agent 的 /compact 命令",
+          );
+        }
         if (compactController !== undefined) {
           throw new RuntimeCommandError("compaction_in_progress", "已有压缩在进行中");
         }
@@ -7203,6 +7602,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       warnings,
       recovery: session.recovery,
       describeContext() {
+        if (externalAgentController !== undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            "外部 agent 会话不经过 Nocturne 上下文构建",
+          );
+        }
         const events = session.durableEvents();
         const specs = tools.specs(model.model.capabilities.editTool);
         const resolved = config?.resolvedSettings(environment.workspaceRoot);
@@ -7489,6 +7894,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await hookRunner.run("SessionEnd", { reason: "close" }).catch(() => undefined);
         }
         // 与打开失败共用的撤销步骤：Runtime 级登记、MCP 连接
+        await externalAgentController?.dispose();
         await runTeardown();
         await session.close();
       },
@@ -7778,6 +8184,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           () => undefined,
         );
         const agent = await operation;
+        await externalSessionModels.recordProbe(recipe.name, draft, probe);
         return {
           ok: true,
           durationMs: Date.now() - startedAt,
@@ -8208,7 +8615,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           configOptions: [],
           error: { code: "external_agent_unavailable", message: "未注入外部 agent connector" },
         };
-      return options.externalAgents.probe(entry, { nocturneHome });
+      const probe = await options.externalAgents.probe(entry, { nocturneHome });
+      const probedRecipe =
+        "name" in parsed
+          ? (await requireExternalAgentConfig().describeExternalAgents()).agents.find(
+              (candidate) => candidate.name.toLowerCase() === parsed.name.toLowerCase(),
+            )?.managedAdapter?.recipe
+          : entry.managedAdapter?.recipe;
+      if (probe.ok && probedRecipe !== undefined) {
+        await externalSessionModels.recordProbe(probedRecipe, entry, probe);
+      }
+      return probe;
+    },
+    listExternalAgentSessionGroups(input) {
+      return externalSessionModels.listGroups(input);
     },
     prepareExternalAgent(input) {
       const parsed = externalAgentInput(z.object({ name: z.string().min(1) }).strict(), input);
@@ -9200,7 +9620,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       );
       const defaults =
         config !== undefined ? (await config.forWorkspace(sessionRoot)).resolved : undefined;
-      const preset = normalizePermissionPreset(
+      let externalAgentMeta: { recipe: string } | undefined;
+      let preset = normalizePermissionPreset(
         opts.permissionPreset ?? defaults?.permissionPreset ?? DEFAULT_PERMISSION_PRESET,
       );
       if (!isPermissionPresetName(preset)) {
@@ -9208,6 +9629,55 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           "invalid_command",
           `未知权限预设：${preset}（可选：read-only | default | auto-edit | guarded | smart | bypass）`,
         );
+      }
+      let initialModelRef: ModelRef;
+      if (opts.agent !== undefined) {
+        if (options.externalSessionsReadOnly === true) {
+          throw new RuntimeCommandError("invalid_command", "当前客户端不能新建外部 agent 会话");
+        }
+        if (opts.parent !== undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            "外部 agent 会话只能是顶层会话，不能作为子代理、合奏成员或组曲线程",
+          );
+        }
+        const recipe = externalAgentSessionRecipe(opts.agent.recipe);
+        if (recipe === undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            `外部 agent 配方 ${opts.agent.recipe} 不支持会话模式`,
+          );
+        }
+        if (findEnabledExternalSessionAgent(recipe.name) === undefined) {
+          throw new RuntimeCommandError(
+            "invalid_command",
+            `外部 agent ${recipe.displayName} 未启用`,
+          );
+        }
+        if (!isExternalPermissionPresetAllowed(recipe.session, preset)) {
+          if (opts.permissionPreset !== undefined) {
+            const allowed = externalAgentAllowedPresets(recipe.session);
+            throw new RuntimeCommandError(
+              "invalid_command",
+              `外部 agent 会话不支持权限预设 ${preset}（可选：${allowed.join(" | ")}）`,
+            );
+          }
+          const allowed = externalAgentAllowedPresets(recipe.session);
+          preset = allowed.includes("default") ? "default" : (allowed[0] ?? "default");
+        }
+        initialModelRef =
+          typeof opts.model === "string" && !opts.model.includes("/")
+            ? { provider: recipe.name, model: opts.model }
+            : parseModelRef(opts.model);
+        if (initialModelRef.provider !== recipe.name) {
+          throw new RuntimeCommandError(
+            "invalid_model",
+            `外部 agent 会话模型必须属于 ${recipe.name}`,
+          );
+        }
+        externalAgentMeta = { recipe: recipe.name };
+      } else {
+        initialModelRef = parseModelRef(opts.model);
       }
       // 模型解析在 wrapSession 内进行（会话级注册表含项目层条目）；
       // 失败时关闭已创建的会话，避免遗留打开的日志
@@ -9231,13 +9701,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const session = await store.create({
         cwd: sessionCwd,
         workspaceRoot: sessionRoot,
-        model: parseModelRef(opts.model),
+        model: initialModelRef,
         permissionPreset: preset,
         nocturneVersion: options.version ?? NOCTURNE_VERSION,
         ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
         ...(opts.parent !== undefined ? { parent: opts.parent } : {}),
         ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
         ...(opts.client !== undefined ? { client: opts.client } : {}),
+        ...(externalAgentMeta !== undefined ? { agent: externalAgentMeta } : {}),
       });
       try {
         if (preparedWorktree !== undefined) {
@@ -9273,12 +9744,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (preparedWorktree?.createdWorktreeRoot !== undefined) {
           await maybePruneManagedWorktrees();
         }
-        // recent-models.json：新建会话记录初始模型（provider-setup.md 第 6 节）
-        void config?.recordRecentModel(session.state().config.model).catch((e: unknown) => {
-          diagnostics.record("config.recent_models_write_failed", {
-            error: e instanceof Error ? e.message : String(e),
+        // recent-models.json：新建普通会话记录初始模型（外部 agent 会话不写入普通模型列表）
+        if (externalAgentMeta === undefined) {
+          void config?.recordRecentModel(session.state().config.model).catch((e: unknown) => {
+            diagnostics.record("config.recent_models_write_failed", {
+              error: e instanceof Error ? e.message : String(e),
+            });
           });
-        });
+        }
         return wrapped;
       } catch (e) {
         await session.close().catch(() => undefined);
@@ -9695,6 +10168,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       try {
         if (source.state().meta.suite?.role === "coordinator") {
           throw new RuntimeCommandError("invalid_command", "组曲指挥会话不支持分叉");
+        }
+        if (source.state().meta.agent !== undefined) {
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
         }
         const target = forkOptions?.targetSeq;
         if (
@@ -10229,4 +10705,28 @@ export {
   type McpSearchOutput,
   type ToolDispatchResult,
   type ToolScope,
+  type ExternalAgentSessionHandle,
+  type ExternalSessionMcpServerSpec,
+  type ExternalSessionOpenOptions,
+  type ExternalSessionPermissionOutcome,
+  type ExternalSessionPermissionRequest,
+  type ExternalSessionPromptBlock,
+  type ExternalSessionPromptResult,
 } from "./tools/index.js";
+export type { SessionMcpCommandSpec } from "./external-session-runtime.js";
+export {
+  createExternalPermissionGate,
+  evaluateExternalPermissionRequest,
+  isExternalPermissionPresetAllowed,
+  type ExternalPermissionAutoDecision,
+  type ExternalPermissionGate,
+  type ExternalPermissionGateOptions,
+  type ExternalPermissionOutcome,
+  type ExternalPermissionRequestInput,
+} from "./permission/index.js";
+export {
+  createLocalIpcServer,
+  LocalIpcError,
+  type LocalIpcServer,
+  type LocalIpcServerOptions,
+} from "./platform/index.js";

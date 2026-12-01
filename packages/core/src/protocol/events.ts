@@ -37,6 +37,7 @@ import type {
   AgentDelegation,
   AssistantTiming,
   ContentBlock,
+  ExternalPermissionOption,
   FileRef,
   FinishReason,
   ImageAttachment,
@@ -50,6 +51,7 @@ import type {
   PermissionSubject,
   QuestionItem,
   ReasoningEffort,
+  SessionAgentMeta,
   SessionClient,
   SessionSchedule,
   SessionSuiteMeta,
@@ -78,9 +80,13 @@ export interface SessionCreatedPayload {
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097）；旧版本读到时忽略 */
   suite?: SessionSuiteMeta | undefined;
+  /** 外部 agent 会话元数据（ADR-0138 §1）；仅外部 agent 会话存在，旧版本读到时忽略 */
+  agent?: SessionAgentMeta | undefined;
 }
 
 export interface SessionConfigChangedPayload {
+  /** 外部 agent 会话设定或记录 externalSessionId（ADR-0138 §1、§2）；旧版本忽略 */
+  agent?: SessionAgentMeta | undefined;
   worktree?: { current: string; previous: string; branch?: string | undefined } | undefined;
   model?: ModelRef | undefined;
   permissionPreset?: string | undefined;
@@ -251,6 +257,8 @@ export interface MessageAssistantPayload {
 
 export interface ToolStartedPayload {
   callId: string;
+  /** 外部 agent 会话中经 MCP 回调时对应的外部 toolCallId（ADR-0138 §5），用于视图合并成一行 */
+  externalToolCallId?: string | undefined;
   name: string;
   /** 规范化后的输入 */
   input: unknown;
@@ -301,6 +309,18 @@ export interface PermissionRequestedPayload {
   reason: string;
   options: PermissionOption[];
   ruleSuggestion?: { pattern: string } | undefined;
+  /** 外部 agent 确认请求的原始选项（ADR-0138 §3）；存在时按钮只列这些选项 */
+  externalOptions?: ExternalPermissionOption[] | undefined;
+  /** 外部 agent 确认请求关联的工具元数据 */
+  externalTool?:
+    | {
+        toolCallId: string;
+        name?: string | undefined;
+        title?: string | undefined;
+        kind?: string | undefined;
+        rawInput?: unknown;
+      }
+    | undefined;
 }
 
 export interface PermissionReviewedPayload {
@@ -336,6 +356,10 @@ export interface PermissionResolvedPayload {
       }
     | undefined;
   feedback?: string | undefined;
+  /** 外部 agent 确认请求用户选中的原始 optionId（ADR-0138 §3） */
+  externalOptionId?: string | undefined;
+  /** 外部 agent 确认请求用户选中的选项展示名 */
+  externalOptionName?: string | undefined;
 }
 
 import type { ToolCallStatus } from "./types.js";
@@ -399,6 +423,23 @@ export interface TurnCompletedPayload {
   reason: TurnEndReason;
   steps: number;
   usage: Usage;
+  error?: { code: string; message: string } | undefined;
+  /** 恢复修复补写时为 true */
+  recovered?: boolean | undefined;
+}
+
+/** 外部 agent 推送的原始 session/update（ADR-0138 §5）。 */
+export interface ExternalUpdatePayload {
+  recipe: string;
+  update: Record<string, unknown>;
+}
+
+/** 外部 agent 单轮 session/prompt 的结束结果（ADR-0138 §5）。 */
+export interface ExternalTurnCompletedPayload {
+  recipe: string;
+  stopReason: string;
+  usage?: Usage | undefined;
+  rawUsage?: Record<string, unknown> | undefined;
   error?: { code: string; message: string } | undefined;
   /** 恢复修复补写时为 true */
   recovered?: boolean | undefined;
@@ -564,6 +605,8 @@ export interface DurablePayloadMap {
   "suite.thread_resolved": SuiteThreadResolvedPayload;
   "suite.thread_reopened": SuiteThreadReopenedPayload;
   "suite.thread_model_changed": SuiteThreadModelChangedPayload;
+  "external.update": ExternalUpdatePayload;
+  "external.turn_completed": ExternalTurnCompletedPayload;
 }
 
 export interface SubagentPendingPermission {
@@ -691,6 +734,8 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "suite.thread_resolved",
   "suite.thread_reopened",
   "suite.thread_model_changed",
+  "external.update",
+  "external.turn_completed",
 ];
 
 const DURABLE_TYPE_SET: ReadonlySet<string> = new Set(DURABLE_EVENT_TYPES);

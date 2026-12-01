@@ -1,0 +1,639 @@
+/**
+ * 外部 agent 会话运行时控制器（ADR-0138 §2、§3、§4、§5）。
+ *
+ * 每个外部 agent 会话持有独立实例：
+ * - 独立外部 agent 进程（首次发消息启动，常驻到会话关闭或应用退出；绝不共享或池化）；
+ * - 独立单会话本机 IPC 服务（供 `nctrn mcp-session` 凭一次性令牌回连，暴露声明了
+ *   `traits.externalAgentExposed` 的 Nocturne 工具，执行走现有 ToolExecutor 管线）；
+ * - 权限判定完全委托给权限层 `createExternalPermissionGate`（不在此处写放行分支）。
+ */
+import { randomBytes } from "node:crypto";
+import {
+  externalAgentPresetConfigOption,
+  externalAgentPresetLaunchArgs,
+  externalAgentSessionRecipe,
+  isReasoningEffortLevel,
+  parseExternalAgentMcpToolName,
+  REASONING_EFFORT_LEVELS,
+  type ContentBlock,
+  type Diagnostics,
+  type ExternalAgentConfig,
+  type ExternalAgentProbeResult,
+  type ExternalAgentRecipe,
+  type ExternalAgentSessionRecipe,
+  type PermissionReply,
+  type PreparedInput,
+  type ReasoningEffortLevel,
+  type TurnEndReason,
+} from "./protocol/index.js";
+import {
+  createLocalIpcServer,
+  LocalIpcError,
+  type LocalIpcServer,
+  type Platform,
+} from "./platform/index.js";
+import {
+  createExternalPermissionGate,
+  type ExternalPermissionGate,
+  type PermissionRespondOutcome,
+  type ToolEventSink,
+} from "./permission/index.js";
+import type { Session } from "./session/index.js";
+import type {
+  ExecutionEnvironment,
+  ExecutionScope,
+  ExternalAgentConnector,
+  ExternalAgentSessionHandle,
+  ExternalSessionMcpServerSpec,
+  ExternalSessionPromptBlock,
+  ToolExecutor,
+  ToolRegistry,
+} from "./tools/types.js";
+
+export interface SessionMcpCommandSpec {
+  command: string;
+  args: readonly string[];
+}
+
+export interface ExternalAgentSessionControllerOptions {
+  recipeName: string;
+  session: Session;
+  platform: Platform;
+  nocturneHome: string;
+  nocturneVersion: string;
+  connector: ExternalAgentConnector | undefined;
+  sessionMcpCommand: SessionMcpCommandSpec | undefined;
+  getAgentConfig: (recipeName: string) => ExternalAgentConfig | undefined;
+  currentCwd: () => string;
+  currentWorkspaceRoot: () => string;
+  interactive: () => boolean;
+  tools: ToolRegistry;
+  executor: ToolExecutor;
+  execEnv: ExecutionEnvironment;
+  diagnostics?: Diagnostics | undefined;
+  closeSignal: AbortSignal;
+}
+
+export interface ExternalAgentSessionController {
+  readonly recipe: ExternalAgentRecipe & { session: ExternalAgentSessionRecipe };
+  readonly alive: boolean;
+  availableReasoningEfforts(): ReasoningEffortLevel[] | undefined;
+  currentReasoningEffort(): ReasoningEffortLevel | undefined;
+  runTurn(
+    prepared: PreparedInput,
+    preparedBlocks: ContentBlock[],
+    signal: AbortSignal,
+  ): Promise<TurnEndReason>;
+  applyModel(modelId: string): Promise<void>;
+  applyEffort(effort: string): Promise<void>;
+  applyPreset(preset: string, busy: boolean): Promise<void>;
+  respondPermission(requestId: string, reply: PermissionReply): Promise<PermissionRespondOutcome>;
+  hasPendingPermission(requestId: string): boolean;
+  dispose(): Promise<void>;
+}
+
+interface TrackedExternalMcpCall {
+  toolCallId: string;
+  toolName: string;
+  rawInput?: unknown;
+  consumed: boolean;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function stripAgentWrapperArgs(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const copy = { ...(raw as Record<string, unknown>) };
+  delete copy.toolSummary;
+  return copy;
+}
+
+function mapStopReasonToTurnEnd(stopReason: string): TurnEndReason {
+  if (stopReason === "cancelled" || stopReason === "aborted") return "aborted";
+  if (stopReason === "max_tokens" || stopReason === "length") return "truncated";
+  if (stopReason === "refusal" || stopReason === "refused") return "refused";
+  if (stopReason === "error") return "error";
+  return "done";
+}
+
+function extractEffortsFromConfigOptions(
+  sessionRecipe: ExternalAgentSessionRecipe,
+  configOptions: ExternalAgentProbeResult["configOptions"],
+): ReasoningEffortLevel[] | undefined {
+  if (sessionRecipe.reasoningEffortConfigId === undefined) return undefined;
+  const opt = configOptions.find((item) => item.id === sessionRecipe.reasoningEffortConfigId);
+  if (opt === undefined) return undefined;
+  const levels = opt.options
+    .map((entry) => entry.value.trim().toLowerCase())
+    .filter(isReasoningEffortLevel);
+  return REASONING_EFFORT_LEVELS.filter((level) => levels.includes(level));
+}
+
+export function createExternalAgentSessionController(
+  options: ExternalAgentSessionControllerOptions,
+): ExternalAgentSessionController {
+  const selectedRecipe = externalAgentSessionRecipe(options.recipeName);
+  if (selectedRecipe === undefined) {
+    throw new Error(`配方 ${options.recipeName} 不支持外部 agent 会话`);
+  }
+  const recipe = selectedRecipe;
+  const sessionRecipe = recipe.session;
+  const { session, platform, nocturneHome, nocturneVersion, tools, executor, execEnv } = options;
+
+  const permGate: ExternalPermissionGate = createExternalPermissionGate({
+    sessionRecipe,
+    interactive: options.interactive,
+  });
+
+  const toolEventSink: ToolEventSink = {
+    async emit(type, payload, emitOpts) {
+      await session.emit(type, payload, emitOpts);
+    },
+    emitEphemeral(type, payload, emitOpts) {
+      session.emitEphemeral(type, payload, emitOpts);
+    },
+  };
+
+  let handle: ExternalAgentSessionHandle | undefined;
+  let currentLaunchArgs: readonly string[] = [];
+  let ipcServer: LocalIpcServer | undefined;
+  let ipcToken: string | undefined;
+  let activeTurnId: string | undefined;
+  let activeTurnSignal: AbortSignal | undefined;
+  let turnCounter = session.durableEvents().filter((event) => event.type === "turn.started").length;
+  let mcpCallCounter = 0;
+  let disposed = false;
+  let pendingRestartForPreset = false;
+
+  const trackedMcpCalls = new Map<string, TrackedExternalMcpCall[]>();
+
+  function trackUpdateForMcpCorrelation(update: Record<string, unknown>): void {
+    const kind = update.sessionUpdate;
+    if (kind !== "tool_call" && kind !== "tool_call_update") return;
+    const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+    const rawName = typeof update.name === "string" ? update.name : undefined;
+    const innerName = parseExternalAgentMcpToolName(sessionRecipe, rawName);
+    if (toolCallId === undefined || innerName === undefined) return;
+    const status = typeof update.status === "string" ? update.status : undefined;
+    const list = trackedMcpCalls.get(innerName) ?? [];
+    if (status === "completed" || status === "failed" || status === "cancelled") {
+      const next = list.filter((item) => item.toolCallId !== toolCallId);
+      if (next.length === 0) trackedMcpCalls.delete(innerName);
+      else trackedMcpCalls.set(innerName, next);
+      return;
+    }
+    const existing = list.find((item) => item.toolCallId === toolCallId);
+    const rawInput = update.rawInput ?? update.args;
+    if (existing !== undefined) {
+      if (rawInput !== undefined) existing.rawInput = rawInput;
+    } else {
+      list.push({ toolCallId, toolName: innerName, rawInput, consumed: false });
+      trackedMcpCalls.set(innerName, list);
+    }
+  }
+
+  function claimExternalToolCallId(toolName: string, args: unknown): string | undefined {
+    const list = trackedMcpCalls.get(toolName);
+    if (list === undefined || list.length === 0) return undefined;
+    const unconsumed = list.filter((item) => !item.consumed);
+    if (unconsumed.length === 0) return undefined;
+    let chosen: TrackedExternalMcpCall | undefined;
+    if (unconsumed.length > 1) {
+      const wanted = JSON.stringify(args ?? {});
+      chosen = unconsumed.find(
+        (item) => JSON.stringify(stripAgentWrapperArgs(item.rawInput) ?? {}) === wanted,
+      );
+    }
+    chosen ??= unconsumed[0];
+    if (chosen === undefined) return undefined;
+    chosen.consumed = true;
+    return chosen.toolCallId;
+  }
+
+  function exposedTools() {
+    return tools.list().filter((tool) => tool.traits.externalAgentExposed === true);
+  }
+
+  function buildExecutionScope(turnId: string, signal: AbortSignal): ExecutionScope {
+    const dirs = execEnv.currentDirectory?.() ?? {
+      cwd: options.currentCwd(),
+      workspaceRoot: options.currentWorkspaceRoot(),
+    };
+    return {
+      cwd: dirs.cwd,
+      workspaceRoot: dirs.workspaceRoot,
+      paths: platform.paths,
+      shell: execEnv.shell?.current(),
+      sessionId: session.id,
+      turnId,
+      signal,
+      platform: execEnv.platform,
+      gate: execEnv.gate,
+      readState: execEnv.readState,
+      events: toolEventSink,
+      checkpoint: execEnv.checkpoint,
+      onFilesWritten: execEnv.onFilesWritten,
+      attachmentsDir: execEnv.attachmentsDir,
+      attachments: execEnv.attachments,
+      hooks: execEnv.hooks,
+      diagnostics: execEnv.diagnostics,
+      shellEnvStrip: execEnv.shellEnvStrip,
+      askUser: execEnv.askUser,
+      schedule: execEnv.schedule,
+      notes: execEnv.notes,
+      history: execEnv.history,
+      pages: execEnv.pages,
+      sessions: execEnv.sessions,
+      projectPages: execEnv.projectPages,
+      pauseTimeouts: execEnv.pauseTimeouts,
+    };
+  }
+
+  async function ensureIpcServer(): Promise<ExternalSessionMcpServerSpec[]> {
+    if (options.sessionMcpCommand === undefined) return [];
+    if (ipcServer === undefined) {
+      ipcToken = randomBytes(32).toString("hex");
+      ipcServer = await createLocalIpcServer({
+        nocturneHome,
+        token: ipcToken,
+        async onRequest(method, params) {
+          if (method === "tools.list") {
+            return {
+              tools: exposedTools().map((tool) => ({
+                name: tool.name,
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+              })),
+            };
+          }
+          if (method === "tools.call") {
+            const req =
+              params !== null && typeof params === "object" && !Array.isArray(params)
+                ? (params as { name?: unknown; arguments?: unknown })
+                : undefined;
+            const toolName = typeof req?.name === "string" ? req.name : "";
+            const exposed = exposedTools().find((t) => t.name === toolName);
+            if (exposed === undefined) {
+              throw new LocalIpcError("unknown_tool", `工具 ${toolName} 未对外部 agent 暴露`);
+            }
+            const args = req?.arguments ?? {};
+            const externalToolCallId = claimExternalToolCallId(toolName, args);
+            const callId = externalToolCallId ?? `ext-mcp-${++mcpCallCounter}`;
+            const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
+            const signal = activeTurnSignal ?? options.closeSignal;
+            session.emitEphemeral("runtime.status", { status: "running_tool" }, { turnId });
+            try {
+              const execution = await executor.execute(
+                {
+                  callId,
+                  ...(externalToolCallId !== undefined ? { externalToolCallId } : {}),
+                  name: toolName,
+                  input: args,
+                },
+                buildExecutionScope(turnId, signal),
+              );
+              return {
+                status: execution.status,
+                isError: execution.status !== "ok",
+                modelContent: execution.result.modelContent,
+                ...(execution.result.status === "error" ? { error: execution.result.error } : {}),
+              };
+            } finally {
+              if (!signal.aborted && activeTurnId === turnId) {
+                session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
+              }
+            }
+          }
+          throw new LocalIpcError("unknown_method", `不支持的方法: ${method}`);
+        },
+      });
+    }
+    return [
+      {
+        name: sessionRecipe.mcpServerName,
+        command: options.sessionMcpCommand.command,
+        args: [...options.sessionMcpCommand.args],
+        env: {
+          NOCTURNE_SESSION_MCP_ENDPOINT: ipcServer.endpoint,
+          NOCTURNE_SESSION_MCP_TOKEN: ipcToken ?? "",
+        },
+      },
+    ];
+  }
+
+  function buildInitialConfigOptions(): { configId: string; value: string }[] {
+    const state = session.state();
+    const list: { configId: string; value: string }[] = [];
+    if (state.config.model.model.length > 0) {
+      list.push({ configId: sessionRecipe.modelConfigId, value: state.config.model.model });
+    }
+    if (
+      sessionRecipe.reasoningEffortConfigId !== undefined &&
+      state.config.reasoningEffort !== undefined &&
+      state.config.reasoningEffort !== "off"
+    ) {
+      list.push({
+        configId: sessionRecipe.reasoningEffortConfigId,
+        value: state.config.reasoningEffort,
+      });
+    }
+    const presetOpt = externalAgentPresetConfigOption(sessionRecipe, state.config.permissionPreset);
+    if (presetOpt !== undefined) {
+      list.push(presetOpt);
+    }
+    return list;
+  }
+
+  async function closeHandle(): Promise<void> {
+    const current = handle;
+    handle = undefined;
+    currentLaunchArgs = [];
+    if (current !== undefined) {
+      await current.close().catch(() => undefined);
+    }
+  }
+
+  async function ensureProcess(forceRestart = false): Promise<ExternalAgentSessionHandle> {
+    if (disposed) throw new Error("会话已关闭");
+    const state = session.state();
+    const desiredLaunchArgs = externalAgentPresetLaunchArgs(
+      sessionRecipe,
+      state.config.permissionPreset,
+    );
+    if (
+      !forceRestart &&
+      !pendingRestartForPreset &&
+      handle !== undefined &&
+      handle.alive &&
+      sameStringArray(currentLaunchArgs, desiredLaunchArgs)
+    ) {
+      return handle;
+    }
+    pendingRestartForPreset = false;
+    await closeHandle();
+
+    const agentConfig = options.getAgentConfig(recipe.name);
+    if (agentConfig?.enabled !== true) {
+      throw Object.assign(new Error(`外部 agent ${recipe.displayName} 未启用`), {
+        code: "external_agent_disabled",
+      });
+    }
+    if (options.connector?.openSession === undefined) {
+      throw Object.assign(new Error("外部 agent 会话连接器不可用"), {
+        code: "external_agent_unavailable",
+      });
+    }
+
+    const resumeSessionId = state.meta.agent?.externalSessionId;
+    const mcpServers = resumeSessionId === undefined ? await ensureIpcServer() : [];
+
+    const opened = await options.connector.openSession({
+      config: agentConfig,
+      extraArgs: desiredLaunchArgs,
+      cwd: options.currentCwd(),
+      mcpServers,
+      ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
+      initialConfigOptions: buildInitialConfigOptions(),
+      clientInfo: { name: "nocturne", version: nocturneVersion },
+      async onUpdate(update) {
+        if (disposed || session.health !== "ok") return;
+        trackUpdateForMcpCorrelation(update);
+        await session.emit(
+          "external.update",
+          { recipe: recipe.name, update },
+          activeTurnId !== undefined ? { turnId: activeTurnId } : {},
+        );
+        if (activeTurnId !== undefined) {
+          const kind = update.sessionUpdate;
+          if (kind === "tool_call" && update.status === "in_progress") {
+            session.emitEphemeral(
+              "runtime.status",
+              { status: "running_tool" },
+              { turnId: activeTurnId },
+            );
+          } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+            session.emitEphemeral(
+              "runtime.status",
+              { status: "thinking" },
+              { turnId: activeTurnId },
+            );
+          }
+        }
+      },
+      async onPermissionRequest(request) {
+        const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
+        const signal = activeTurnSignal ?? options.closeSignal;
+        return permGate.handleRequest(request, { turnId, events: toolEventSink }, signal);
+      },
+      onExit(info) {
+        if (handle?.alive === false) handle = undefined;
+        options.diagnostics?.record("external_session.process_exited", {
+          sessionId: session.id,
+          recipe: recipe.name,
+          exitCode: info.code,
+          signal: info.signal,
+        });
+      },
+    });
+
+    handle = opened;
+    currentLaunchArgs = [...desiredLaunchArgs];
+    if (resumeSessionId === undefined && opened.externalSessionId.length > 0) {
+      await session.emit("session.config_changed", {
+        agent: { recipe: recipe.name, externalSessionId: opened.externalSessionId },
+      });
+    }
+    return opened;
+  }
+
+  async function buildPromptBlocks(
+    prepared: PreparedInput,
+    blocks: ContentBlock[],
+  ): Promise<ExternalSessionPromptBlock[]> {
+    const out: ExternalSessionPromptBlock[] = [];
+    for (const block of blocks) {
+      if (block.type === "text" && block.text.length > 0) {
+        out.push({ type: "text", text: block.text });
+      }
+    }
+    const attachments = prepared.attachments ?? [];
+    if (attachments.length > 0 && execEnv.attachments !== undefined) {
+      for (const att of attachments) {
+        try {
+          const loaded = await execEnv.attachments.load(att);
+          if (loaded !== undefined) {
+            out.push({
+              type: "image",
+              data: Buffer.from(loaded).toString("base64"),
+              mimeType: att.mimeType,
+            });
+          }
+        } catch {
+          /* 读取失败不阻塞文本发送 */
+        }
+      }
+    }
+    if (out.length === 0) out.push({ type: "text", text: "" });
+    return out;
+  }
+
+  return {
+    recipe,
+    get alive() {
+      return handle?.alive === true;
+    },
+    availableReasoningEfforts() {
+      if (handle === undefined) return undefined;
+      return extractEffortsFromConfigOptions(sessionRecipe, handle.configOptions);
+    },
+    currentReasoningEffort() {
+      const value = handle?.configOptions.find(
+        (item) => item.id === sessionRecipe.reasoningEffortConfigId,
+      )?.currentValue;
+      return value !== undefined && isReasoningEffortLevel(value) ? value : undefined;
+    },
+
+    async runTurn(prepared, preparedBlocks, signal): Promise<TurnEndReason> {
+      turnCounter += 1;
+      const turnId = `turn-${turnCounter}-${randomBytes(4).toString("hex")}`;
+      const messageId = `msg-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+      await session.emit("turn.started", { turnIndex: turnCounter }, { turnId });
+      await session.emit(
+        "message.user",
+        {
+          messageId,
+          content: preparedBlocks,
+          ...(prepared.attachments?.length ? { attachments: prepared.attachments } : {}),
+          ...(prepared.files?.length ? { files: prepared.files } : {}),
+          ...(prepared.fileRefs?.length ? { fileRefs: prepared.fileRefs } : {}),
+          ...(prepared.quotes?.length ? { quotes: prepared.quotes } : {}),
+          ...(prepared.openArtifactWake !== undefined
+            ? { openArtifactWake: prepared.openArtifactWake }
+            : {}),
+          ...(prepared.dispatch !== undefined ? { dispatch: prepared.dispatch } : {}),
+          ...(prepared.sessionReport !== undefined
+            ? { sessionReport: prepared.sessionReport }
+            : {}),
+        },
+        { turnId },
+      );
+
+      activeTurnId = turnId;
+      activeTurnSignal = signal;
+      trackedMcpCalls.clear();
+      session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
+
+      try {
+        const promptBlocks = await buildPromptBlocks(prepared, preparedBlocks);
+        const procHandle = await ensureProcess();
+        const result = await procHandle.prompt(promptBlocks, signal);
+        await session.emit(
+          "external.turn_completed",
+          {
+            recipe: recipe.name,
+            stopReason: result.stopReason,
+            ...(result.usage !== undefined ? { usage: result.usage } : {}),
+            ...(result.rawUsage !== undefined ? { rawUsage: result.rawUsage } : {}),
+          },
+          { turnId },
+        );
+        await session.flush();
+        session.emitEphemeral("runtime.status", { status: "idle" });
+        return mapStopReasonToTurnEnd(result.stopReason);
+      } catch (err) {
+        const code =
+          typeof err === "object" &&
+          err !== null &&
+          "code" in err &&
+          typeof (err as { code?: unknown }).code === "string"
+            ? (err as { code: string }).code
+            : "external_agent_failed";
+        const message = err instanceof Error ? err.message : String(err);
+        if (session.health === "ok") {
+          await session
+            .emit(
+              "external.turn_completed",
+              {
+                recipe: recipe.name,
+                stopReason: signal.aborted ? "cancelled" : "error",
+                ...(!signal.aborted ? { error: { code, message } } : {}),
+              },
+              { turnId },
+            )
+            .catch(() => undefined);
+          await session.flush().catch(() => undefined);
+        }
+        if (!signal.aborted) {
+          session.emitEphemeral("runtime.error", { code, message });
+        }
+        session.emitEphemeral("runtime.status", { status: "idle" });
+        return signal.aborted ? "aborted" : "error";
+      } finally {
+        activeTurnId = undefined;
+        activeTurnSignal = undefined;
+        trackedMcpCalls.clear();
+        if (pendingRestartForPreset && !disposed) {
+          pendingRestartForPreset = false;
+          await closeHandle();
+        }
+      }
+    },
+
+    async applyModel(modelId: string): Promise<void> {
+      if (handle?.alive) {
+        await handle.setConfigOption(sessionRecipe.modelConfigId, modelId);
+      }
+    },
+
+    async applyEffort(effort: string): Promise<void> {
+      if (handle?.alive && sessionRecipe.reasoningEffortConfigId !== undefined) {
+        await handle.setConfigOption(sessionRecipe.reasoningEffortConfigId, effort);
+      }
+    },
+
+    async applyPreset(preset: string, busy: boolean): Promise<void> {
+      const nextLaunchArgs = externalAgentPresetLaunchArgs(sessionRecipe, preset);
+      if (!handle?.alive) return;
+      if (!sameStringArray(currentLaunchArgs, nextLaunchArgs)) {
+        if (busy) {
+          pendingRestartForPreset = true;
+          return;
+        }
+        // ADR-0138 §3：进出 bypass 重启外部 agent 进程并经 session/resume 接回
+        await ensureProcess(true);
+        return;
+      }
+      const opt = externalAgentPresetConfigOption(sessionRecipe, preset);
+      if (opt !== undefined) {
+        await handle.setConfigOption(opt.configId, opt.value);
+      }
+    },
+
+    respondPermission(requestId, reply) {
+      return permGate.respond(requestId, reply);
+    },
+
+    hasPendingPermission(requestId) {
+      return permGate.hasPending(requestId);
+    },
+
+    async dispose(): Promise<void> {
+      if (disposed) return;
+      disposed = true;
+      permGate.cancelAll();
+      await closeHandle();
+      const server = ipcServer;
+      ipcServer = undefined;
+      ipcToken = undefined;
+      if (server !== undefined) {
+        await server.close().catch(() => undefined);
+      }
+    },
+  };
+}
