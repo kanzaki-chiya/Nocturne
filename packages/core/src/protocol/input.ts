@@ -18,8 +18,11 @@ import type { WorkModeSnapshot } from "./work-modes.js";
 import type { PageCommentsSnapshot } from "./page-comments.js";
 import type { OpenArtifactWakeSnapshot } from "./open-artifact.js";
 import type { MessageQuote } from "./quotes.js";
+import type { SessionDispatchSource, SessionReportDelivery } from "./session-dispatch.js";
 
 export interface PreparedInput {
+  dispatch?: SessionDispatchSource | undefined;
+  sessionReport?: SessionReportDelivery | undefined;
   subagent?: SubagentResult | undefined;
   backgroundShell?: BackgroundShellResult | undefined;
   ensemble?: EnsemblePostDelivery | undefined;

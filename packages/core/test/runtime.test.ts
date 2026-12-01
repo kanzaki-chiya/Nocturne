@@ -946,13 +946,14 @@ describe("上下文与运行时命令（Phase 2）", () => {
     // 剩余估算仍在 (P, S) 内时同一窗口接着摘要，低于 P 时只修剪。
     const cases = [
       // 修剪后估算约 25.5k（仍在 P 以上且低于 S）→ 同一窗口接着摘要
-      { assistantTokens: 23_500, expect: ["prune", "summary"] },
+      { retainedTokens: 25_500, expect: ["prune", "summary"] },
       // 修剪后估算约 20k（低于 P）→ 只修剪
-      { assistantTokens: 18_000, expect: ["prune"] },
+      { retainedTokens: 20_000, expect: ["prune"] },
     ];
     for (const c of cases) {
       const ws = makeTmpDir("nct-rt-escalate-");
       writeFileSync(path.join(ws, "big.txt"), "z".repeat(28_000));
+      const assistantText = { type: "text_delta" as const, text: "" };
       const provider = new FakeProvider({
         models: [
           {
@@ -964,7 +965,7 @@ describe("上下文与运行时命令（Phase 2）", () => {
         ],
         scripts: [
           [
-            { type: "text_delta", text: "汉".repeat(c.assistantTokens) },
+            assistantText,
             { type: "tool_call", toolCallId: "r1", name: "read", input: { path: "big.txt" } },
             { type: "finish", reason: "tool_calls" },
           ],
@@ -985,8 +986,17 @@ describe("上下文与运行时命令（Phase 2）", () => {
       });
       const { runtime } = await makeRuntime(undefined, ws, { provider });
       const session = await makeSession(runtime);
+      // 工具集增长会增加固定请求体积。按既定 P/S 边界布置保留量，
+      // 而非固定助手字数，确保两个 fixture 仍分别落在 P 上下。
+      assistantText.text = "汉".repeat(
+        c.retainedTokens - session.describeContext().report.estimatedTokens,
+      );
       const events = collect(session);
-      expect(await session.submit({ text: "读文件" })).toBe("done");
+      const reason = await session.submit({ text: "读文件" });
+      expect(
+        reason,
+        JSON.stringify(events.filter((event) => event.type === "turn.completed")),
+      ).toBe("done");
       const kinds = events
         .filter((e) => e.type === "context.compacted")
         .map((e) => (e.type === "context.compacted" ? e.payload.kind : ""));

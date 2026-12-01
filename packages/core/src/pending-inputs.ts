@@ -52,6 +52,17 @@ export class PendingInputs {
     return this.entries.length;
   }
 
+  /** Runtime 派发管理器读取来源元数据；不向客户端暴露内部输入。 */
+  dispatches(): { source: NonNullable<PreparedInput["dispatch"]>; paused: boolean }[] {
+    return this.entries.flatMap((entry) =>
+      entry.input?.dispatch ? [{ source: entry.input.dispatch, paused: entry.paused }] : [],
+    );
+  }
+
+  dispatchFor(id: string): PreparedInput["dispatch"] {
+    return this.entries.find((entry) => entry.id === id)?.input?.dispatch;
+  }
+
   snapshot(): PendingInputsSnapshot {
     const items: PendingInputItem[] = this.entries.map((entry) => {
       // 压缩条目没有输入内容：展示文本固定为 /compact（ADR-0123 修订）
@@ -112,7 +123,11 @@ export class PendingInputs {
       input,
       paused:
         forcePaused ||
-        ((mode === "subagent" || mode === "shell" || mode === "ensemble" || mode === "suite") &&
+        ((mode === "subagent" ||
+          mode === "shell" ||
+          mode === "ensemble" ||
+          mode === "suite" ||
+          mode === "session") &&
           this.paused),
       createdAt: new Date().toISOString(),
     };
@@ -160,7 +175,8 @@ export class PendingInputs {
           entry.mode === "subagent" ||
           entry.mode === "shell" ||
           entry.mode === "ensemble" ||
-          entry.mode === "suite") &&
+          entry.mode === "suite" ||
+          entry.mode === "session") &&
         !entry.paused,
     );
     if (taken.length === 0) return [];
@@ -185,6 +201,7 @@ export class PendingInputs {
         entry.mode !== "shell" &&
         entry.mode !== "ensemble" &&
         entry.mode !== "suite" &&
+        entry.mode !== "session" &&
         entry.mode !== "compact"
       )
         entry.mode = "queue";
@@ -204,7 +221,8 @@ export class PendingInputs {
       entry.mode === "subagent" ||
       entry.mode === "shell" ||
       entry.mode === "ensemble" ||
-      entry.mode === "suite"
+      entry.mode === "suite" ||
+      entry.mode === "session"
     )
       return "readonly";
     // ADR-0076 §1：带执行方式的条目只能排队，不能转成插话
@@ -249,6 +267,7 @@ export class PendingInputs {
         entry.mode !== "shell" &&
         entry.mode !== "ensemble" &&
         entry.mode !== "suite" &&
+        entry.mode !== "session" &&
         entry.mode !== "compact"
       )
         entry.mode = "queue";
@@ -260,6 +279,18 @@ export class PendingInputs {
   /** 清空指定模式的条目（例如停止 Ensemble 时移除未送达帖子） */
   dropMode(mode: PendingInputMode): void {
     const dropped = this.entries.filter((entry) => entry.mode === mode);
+    if (dropped.length === 0) return;
+    for (const entry of dropped) this.remove(entry);
+    this.publish();
+  }
+
+  /** 回退时移除派发已经作废、尚未写入消息日志的回报。 */
+  dropSessionReports(keepDispatchIds: ReadonlySet<string>): void {
+    const dropped = this.entries.filter(
+      (entry) =>
+        entry.input?.sessionReport !== undefined &&
+        !keepDispatchIds.has(entry.input.sessionReport.dispatchId),
+    );
     if (dropped.length === 0) return;
     for (const entry of dropped) this.remove(entry);
     this.publish();

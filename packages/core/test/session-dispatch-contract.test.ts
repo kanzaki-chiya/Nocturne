@@ -13,6 +13,7 @@ import {
   type DurableEvent,
   type PermissionPresetName,
 } from "../src/protocol/index.js";
+import { formatSessionFinal, formatSessionReport } from "../src/session-dispatch.js";
 
 const fixtures = JSON.parse(
   readFileSync(new URL("./fixtures/session-dispatch.json", import.meta.url), "utf8"),
@@ -136,5 +137,49 @@ describe("shared permission preset ordering", () => {
         expect(lowerPermissionPreset(a, b)).toBe(order[Math.min(i, j)]);
       }
     }
+  });
+});
+
+describe("会话回报格式", () => {
+  it("保留整个最终消息的全部文本块，只压缩此前过程到 300 字", () => {
+    const assistant = (seq: number, texts: string[]): DurableEvent<"message.assistant"> => ({
+      type: "message.assistant",
+      sessionId: "target",
+      seq,
+      time: "2026-11-30T00:00:00Z",
+      turnId: "target-turn",
+      payload: {
+        messageId: `assistant-${seq}`,
+        model: { provider: "fake", model: "fake-1" },
+        toolCalls: [],
+        finishReason: "stop",
+        content: texts.map((text) => ({ type: "text", text })),
+      },
+    });
+    const conclusion = "第一部分最终结论".repeat(100);
+    const second = "第二部分最终结论";
+    expect(
+      formatSessionFinal(
+        [assistant(1, ["过".repeat(500)]), assistant(2, [conclusion, second])],
+        "target-turn",
+      ),
+    ).toBe(`${"过".repeat(300)}…\n\n${conclusion}\n${second}`);
+  });
+
+  it("中文超长正文按 UTF-8 小于等于 64KB，闭合格式与全文提示仍保留", () => {
+    const output = formatSessionReport(
+      "target",
+      [fixtures.created],
+      { fromSessionId: "source", dispatchId: "dispatch-1" },
+      "final",
+      "idle",
+      "多字节中文🙂".repeat(20_000),
+      "done",
+    );
+    const text = output.content[0]?.type === "text" ? output.content[0].text : "";
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
+    expect(text).toMatch(/^<session-report .* outcome="done">\n/);
+    expect(text).toMatch(/…\n<\/session-report>\n可用 session_read 读取全文。$/);
+    expect(text).not.toContain("�");
   });
 });

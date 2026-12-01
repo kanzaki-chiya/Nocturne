@@ -313,6 +313,7 @@ import {
   type PreparedInput,
 } from "./protocol/index.js";
 import { PendingInputs, type PendingInputPatch } from "./pending-inputs.js";
+import { createSessionDispatchManager, type DispatchSessionHandle } from "./session-dispatch.js";
 import { validateSettingsPatch } from "./config/settings.js";
 import {
   discoverProjectSubagents,
@@ -653,7 +654,7 @@ export interface CreateSessionOptions {
   parent?: { sessionId: string; callId: string } | undefined;
   /** 定时任务来源（ADR-0064）：写入 `session.created.schedule`，只由调度器传 */
   schedule?: SessionSchedule | undefined;
-  /** 外部 agent 来源（ADR-0074 §5）：写入 `session.created.client`，只由 RPC 服务端在 `agent` 连接上填入 */
+  /** 调用来源写入 `session.created.client`：RPC agent 连接传 agent；session_start 派发创建时由 Runtime 标记为发起会话。 */
   client?: SessionClient | undefined;
   /** 新会话目标分支（ADR-0085）：定位已有工作树或在 `<repo>-wt/<branch>` 创建工作树并切入 */
   branch?: { name: string; create?: boolean | undefined } | undefined;
@@ -1729,6 +1730,44 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     emitOpenArtifactNotice?(summary: string): void;
   }
   const openSessions = new Map<string, OpenSessionHooks>();
+  const dispatchSessions = new Map<string, { runtime: RuntimeSession; usable: () => boolean }>();
+  const dispatchManager = createSessionDispatchManager({
+    read: async (id) => {
+      assertSafeSessionId(id);
+      return (await readLogReadonly(fs, paths.join(sessionsDir, `${id}.jsonl`), id)).events;
+    },
+    list: (cwd) => store.list({ cwd, includeSuiteCoordinators: true }),
+    open: async (id) => {
+      await runtime.resumeSession(id);
+    },
+    create: async (input) => {
+      const created = await runtime.createSession(input);
+      if (input.title !== undefined) await runtime.renameSession(created.id, input.title);
+      return created.id;
+    },
+    trust: async (cwd) => {
+      const canonical = await platform.resolveReal(cwd);
+      if (!config || !(await config.forWorkspace(canonical)).projectConfig.trusted)
+        throw Object.assign(
+          new Error("session_start 只能使用已信任工作区，请由用户先信任该工作区"),
+          { code: "workspace_untrusted" },
+        );
+      return canonical;
+    },
+    defaults: (cwd) => ({
+      model: runtime.defaultModel({ workspaceRoot: cwd }),
+      permissionPreset: config?.resolvedSettings(cwd).permissionPreset ?? DEFAULT_PERMISSION_PRESET,
+    }),
+    models: (cwd) => ({
+      models: runtime.listModels({ workspaceRoot: cwd }),
+      defaultModel: runtime.defaultModel({ workspaceRoot: cwd }),
+    }),
+    warning: (error) => {
+      diagnostics.record("session.dispatch_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
   /** 因 Open Artifact 评论唤醒而从磁盘临时恢复的会话：若客户端随后 resumeSession 直接交接，否则空闲后自动关闭释放锁 */
   const wakeOpenedSessions = new Map<string, RuntimeSession>();
   const openArtifactConnector = options.openArtifact;
@@ -2715,6 +2754,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const tools: ToolRegistry = createToolRegistry();
     // ADR-0064 第 7 节：定时任务发起的会话不提供改写定时任务的工具（按特性，不按名字）
     for (const tool of builtinTools()) {
+      if (meta.parent !== undefined && tool.traits.topLevelOnly === true) continue;
       if (meta.schedule !== undefined && tool.traits.mutatesSchedule === true) continue;
       if (residentChild?.preset === "explore" && tool.traits.mutates) continue;
       if (isSuiteCoordinator && tool.traits.editTool !== undefined) continue;
@@ -5811,6 +5851,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             prepared.pageCommentScreenshotIndices,
             prepared.quotes,
             prepared.openArtifactWake,
+            prepared.dispatch,
+            prepared.sessionReport,
           );
           void openArtifactConnector
             ?.setSessionStatus(session.id, currentCwd(), "idle")
@@ -6735,8 +6777,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           assertInputQueueAllowed();
           const mode = pendingInputStore.modeOf(id);
           const result = pendingInputStore.shellResult(id);
+          const dispatch = pendingInputStore.dispatchFor(id);
           if (pendingInputStore.cancel(id) === "consumed")
             throw new RuntimeCommandError("input_consumed", "这条待发输入已经发出");
+          if (dispatch) dispatchManager.cancelPending(session.id, dispatch);
           if (result) await session.emit("shell.result_discarded", result);
           // ADR-0123 修订：撤回排队中的压缩 = 压缩从未执行，挂着的 compact()
           // 按 compaction_interrupted 结算（与中断同一收束语义）
@@ -7309,6 +7353,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return () => idleListeners.delete(listener);
       },
       async close() {
+        if (dispatchManager.deferClose(session.id)) return;
         idleListeners.clear();
         detach();
         closing = true;
@@ -7417,6 +7462,68 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     // 内部 Session 句柄只留给各包测试：非导出 Symbol 键，不在 RuntimeSession 类型里
     Object.defineProperty(runtimeSession, INTERNAL_SESSION, { value: session });
+    if (meta.parent === undefined) {
+      const dispatchHandle: DispatchSessionHandle = {
+        id: session.id,
+        events: () => session.durableEvents(),
+        preset: () => session.state().config.permissionPreset,
+        cwd: currentCwd,
+        client: () => meta.client,
+        record: async (dispatch) => {
+          await session.emit("session.dispatched", dispatch);
+        },
+        deliver: async (prompt, source) => {
+          assertUsable();
+          const prepared = await prepareInput({ text: prompt }, new AbortController().signal);
+          prepared.dispatch = source;
+          pendingInputStore.add("queue", prepared);
+          pendingInputStore.resume();
+          void pumpQueue().catch((error: unknown) => {
+            pendingInputStore.pauseAll();
+            runtimeHooks.applyFailed("dispatch", error);
+          });
+        },
+        report: (input, paused) => {
+          if (closing || session.health !== "ok") return;
+          pendingInputStore.add("session", input, paused);
+          if (!paused)
+            void pumpQueue().catch(() => {
+              pendingInputStore.pauseAll();
+            });
+        },
+        dropReports: (keep) => {
+          pendingInputStore.dropSessionReports(keep);
+        },
+        pendingDispatches: () => pendingInputStore.dispatches(),
+        interrupt: () => {
+          runtimeSession.interrupt();
+        },
+        answer: (id, reply) => runtimeSession.respondQuestion(id, reply),
+        respond: (id, reply, childSessionId) =>
+          childSessionId === undefined
+            ? runtimeSession.respondPermission(id, reply)
+            : runtimeSession.respondSubagentPermission(childSessionId, id, reply),
+        close: () => runtimeSession.close(),
+        isIdle: () => runtimeSession.isIdle(),
+        onIdle: (listener) => runtimeSession.onIdle(listener),
+      };
+      execEnv.sessions = dispatchManager.access(dispatchHandle);
+      const dispatchSession = {
+        runtime: runtimeSession,
+        usable: () => !closing && session.health === "ok",
+      };
+      dispatchSessions.set(session.id, dispatchSession);
+      teardown.push(() => {
+        if (dispatchSessions.get(session.id) === dispatchSession)
+          dispatchSessions.delete(session.id);
+      });
+      teardown.push(dispatchManager.attach(dispatchHandle, resume !== undefined));
+      teardown.push(
+        session.subscribe((event) => {
+          dispatchManager.event(session.id, event);
+        }),
+      );
+    }
     return runtimeSession;
   }
 
@@ -7883,6 +7990,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     stopScheduler: () => scheduler.stop(),
     close: async () => {
+      await dispatchManager.shutdown();
       const wakeSessions = [...wakeOpenedSessions.values()];
       wakeOpenedSessions.clear();
       await Promise.all([
@@ -9082,6 +9190,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     },
     async resumeSession(id, resumeOpts) {
+      const dispatchOpened = dispatchSessions.get(id);
+      if (dispatchOpened?.usable() && resumeOpts?.validate === undefined) {
+        dispatchManager.claim(id);
+        return dispatchOpened.runtime;
+      }
       // 携带 validate 的恢复要求独占并校验目标：从进入 Core 起只走取锁、校验、
       // 包装的路径，不查询/打开/借用共享成员（ADR-0127 第二阶段收尾）——共享成员
       // 快路径返回的是托管 proxy，会跳过 validate；且 openOrGetMemberBySessionId
