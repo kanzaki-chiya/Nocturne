@@ -116,6 +116,44 @@ function externalModelGroups(groups: readonly ExternalAgentSessionGroup[]): Choi
     }));
 }
 
+function useExternalModelGroups(
+  runtime: RpcRuntime | undefined,
+  enabled: boolean,
+  providersVersion: number,
+) {
+  const [groups, setGroups] = useState<ExternalAgentSessionGroup[]>([]);
+  const [retry, setRetry] = useState(0);
+  const failed = useRef(false);
+  useEffect(() => {
+    if (runtime === undefined || !enabled) return;
+    let active = true;
+    failed.current = false;
+    void Promise.resolve()
+      .then(() => runtime.listExternalAgentSessionGroups())
+      .then(
+        (loaded) => {
+          if (!active) return;
+          failed.current = loaded.some(
+            (group) => group.error !== undefined && group.models.length === 0,
+          );
+          setGroups(loaded);
+        },
+        () => {
+          if (active) failed.current = true;
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [runtime, enabled, providersVersion, retry]);
+  return {
+    groups: enabled ? groups : [],
+    onOpen: () => {
+      if (failed.current) setRetry((value) => value + 1);
+    },
+  };
+}
+
 function sessionPresetOptions(recipe: string | undefined) {
   const session = recipe === undefined ? undefined : externalAgentSessionRecipe(recipe)?.session;
   return session === undefined
@@ -170,24 +208,11 @@ export function useSessionControls(
   const cacheKey = workspaceCacheKey(workspace);
   const externalRecipe = view.meta?.agent?.recipe;
   const empty = view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
-  const [externalGroups, setExternalGroups] = useState<ExternalAgentSessionGroup[]>([]);
-  useEffect(() => {
-    if (observed || ((!allowExternalSelection || !empty) && externalRecipe === undefined)) return;
-    let active = true;
-    void Promise.resolve()
-      .then(() => runtime.listExternalAgentSessionGroups())
-      .then(
-        (groups) => {
-          if (active) setExternalGroups(groups);
-        },
-        () => {
-          if (active) setExternalGroups([]);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [runtime, observed, allowExternalSelection, empty, externalRecipe, providersVersion]);
+  const { groups: externalGroups, onOpen: openModelSelector } = useExternalModelGroups(
+    runtime,
+    !observed && ((allowExternalSelection && empty) || externalRecipe !== undefined),
+    providersVersion,
+  );
 
   const refresh = useSessionRefresh(session, !replaying, async (isCurrent) => {
     const targetWorkspace = workspace;
@@ -338,6 +363,7 @@ export function useSessionControls(
     ?.models.find((item) => item.id === model?.model);
   const modelLabel = externalModel?.name ?? currentModel?.displayName ?? model?.model;
   const modelControl: ChoiceControl = {
+    onOpen: openModelSelector,
     value: model === undefined ? undefined : refKey(model),
     label: modelLabel ?? "模型 —",
     icon: model === undefined ? "box_3" : modelIconKey(currentModel?.ref ?? model),
@@ -490,7 +516,11 @@ export function useDraftControls(
     configured: ModelRef | undefined;
     settings: SettingItem[];
   } | null>(null);
-  const [externalGroups, setExternalGroups] = useState<ExternalAgentSessionGroup[]>([]);
+  const { groups: externalGroups, onOpen: openModelSelector } = useExternalModelGroups(
+    runtime,
+    readSettings,
+    providersVersion,
+  );
   const [picked, setPicked] = useState<{
     model?: string;
     effort?: string;
@@ -501,24 +531,6 @@ export function useDraftControls(
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const settingsLabel = readSettings ? undefined : "默认";
-
-  useEffect(() => {
-    if (runtime === undefined || !readSettings) return;
-    let active = true;
-    void Promise.resolve()
-      .then(() => runtime.listExternalAgentSessionGroups())
-      .then(
-        (groups) => {
-          if (active) setExternalGroups(groups);
-        },
-        () => {
-          if (active) setExternalGroups([]);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [runtime, readSettings, providersVersion]);
 
   useEffect(() => {
     if (runtime === undefined) return;
@@ -594,6 +606,7 @@ export function useDraftControls(
   const draftModelLabel = externalModel?.name ?? model?.displayName ?? model?.ref.model;
   const controls: ComposerControls = {
     model: {
+      onOpen: openModelSelector,
       value: modelKey,
       label: draftModelLabel ?? "模型 —",
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),

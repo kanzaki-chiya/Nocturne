@@ -161,6 +161,37 @@ export function toolMeta(name: string, subjects?: ToolEntry["subjects"]): { labe
   return { label: name };
 }
 
+const externalToolNames: Readonly<Partial<Record<string, string>>> = {
+  read: "read",
+  edit: "edit",
+  delete: "edit",
+  move: "edit",
+  execute: "shell",
+  search: "grep",
+  fetch: "web_fetch",
+  think: "思考",
+  switch_mode: "切换模式",
+};
+
+export function externalToolName(kind: string): string {
+  return externalToolNames[kind] ?? "操作";
+}
+
+export function externalToolTarget(kind: string, input: unknown): string {
+  if (input === null || typeof input !== "object") return "";
+  const args = input as Record<string, unknown>;
+  switch (kind) {
+    case "execute":
+      return firstNonEmptyLine(args.CommandLine ?? args.Command ?? args.command);
+    case "search":
+      return firstNonEmptyLine(args.Query ?? args.Pattern ?? args.query ?? args.pattern);
+    case "fetch":
+      return firstNonEmptyLine(args.Url ?? args.URL ?? args.url);
+    default:
+      return "";
+  }
+}
+
 /** 从成功的 `note_write` 工具条目提取更新后的完整笔记列表。 */
 export function noteItemsFromEntry(
   entry: Pick<ToolEntry, "name" | "target" | "status" | "result">,

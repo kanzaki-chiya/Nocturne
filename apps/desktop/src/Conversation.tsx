@@ -203,6 +203,8 @@ import {
   sessionSubjectDetail,
   sessionSubjectLabel,
   sessionToolSummary,
+  externalToolName,
+  externalToolTarget,
   toolMeta,
 } from "./tool-meta";
 import { TurnChangesCard } from "./TurnChangesCard";
@@ -2764,6 +2766,12 @@ function toolArgumentValue(
   sessionTitles?: ReadonlyMap<string, string>,
 ): { text: string; path: boolean; mono: boolean } {
   const plain = (value: string, mono = false) => ({ text: value, path: false, mono });
+  const externalPath = entry.externalPaths?.[0];
+  if (externalPath !== undefined)
+    return { text: displayPath(externalPath, cwd), path: true, mono: true };
+  if (entry.externalKind !== undefined) {
+    return plain(externalToolTarget(entry.externalKind, entry.input), true);
+  }
   const input = inputOf(entry);
   const name = effectiveToolName(entry);
   const ensembleArg = ensembleToolSummary(name, input);
@@ -3706,13 +3714,22 @@ function ToolRow({
     }
   }, [searchExpand]);
   const shownName = effectiveToolName(entry);
-  const meta = toolMeta(shownName, entry.subjects);
+  const label =
+    entry.externalTodos !== undefined
+      ? toolMeta("todo_write").label
+      : entry.externalKind === undefined
+        ? toolMeta(shownName, entry.subjects).label
+        : entry.externalKind === "other"
+          ? (entry.externalTitle ?? toolMeta(shownName).label)
+          : toolMeta(externalToolName(entry.externalKind)).label;
   const subagent = subagentRowInfo(entry);
-  const todos = todoItemsFromCompletion({
-    name: entry.name ?? "",
-    status: entry.status,
-    output: entry.result?.output,
-  });
+  const todos =
+    entry.externalTodos ??
+    todoItemsFromCompletion({
+      name: entry.name ?? "",
+      status: entry.status,
+      output: entry.result?.output,
+    });
   const summary = todos === undefined ? undefined : todoSummary(todos);
   const notes = noteItemsFromEntry(entry);
   const noteSummary = noteWriteSummary(entry);
@@ -3879,9 +3896,7 @@ function ToolRow({
             <ToolLine
               open={isOpen}
               disabled={preparing}
-              label={
-                subagent.profile !== undefined ? "子代理" : (entry.externalTitle ?? meta.label)
-              }
+              label={subagent.profile !== undefined ? "子代理" : label}
               profile={subagent.profile}
               arg={
                 file === undefined
@@ -4675,7 +4690,52 @@ const permissionReplies: Record<PermissionOption, PermissionReply> = {
   deny_stop: { decision: "deny", stop: true },
 };
 
+const externalPermissionLabels: Readonly<Partial<Record<string, string>>> = {
+  allow_once: permissionLabels.allow_once,
+  allow_always: permissionLabels.allow_always,
+  reject_once: permissionLabels.deny,
+};
+
+function externalPermissionSubjects(tool: PendingPermission["externalTool"]): PermissionSubject[] {
+  switch (tool?.kind) {
+    case "read":
+    case "edit":
+    case "delete":
+    case "move": {
+      const kind = tool.kind === "read" ? "read" : "edit";
+      return (tool.paths ?? []).map((target) => ({ kind, target }));
+    }
+    case "execute":
+    case "fetch": {
+      const target = externalToolTarget(tool.kind, tool.rawInput);
+      const kind = tool.kind === "execute" ? "shell" : "network";
+      return target === "" ? [] : [{ kind, target }];
+    }
+    default:
+      return [];
+  }
+}
+
 function permissionOperation(pending: PendingPermission): string {
+  if (pending.externalOptions !== undefined) {
+    const tool = pending.externalTool;
+    switch (tool?.kind) {
+      case "read":
+        return operationForSubjectKind("read");
+      case "edit":
+      case "delete":
+      case "move":
+        return operationForSubjectKind("edit");
+      case "execute":
+        return operationForSubjectKind("shell");
+      case "fetch":
+        return operationForSubjectKind("network");
+      case "other":
+        return tool.title ?? (tool.name === undefined ? "操作" : toolMeta(tool.name).label);
+      default:
+        return tool?.kind === undefined ? "操作" : toolMeta(externalToolName(tool.kind)).label;
+    }
+  }
   return operationForSubjectKind(pending.subjects[0]?.kind, pending.toolName ?? "操作");
 }
 
@@ -4994,7 +5054,14 @@ export function PermissionCard({
   const sourceText = [source?.profile, source?.taskSummary]
     .filter((part): part is string => part !== undefined && part !== "")
     .join(" · ");
-  const hover = [pending.reason, pending.review?.reason].filter(Boolean).join("；");
+  const hover =
+    pending.externalOptions === undefined
+      ? [pending.reason, pending.review?.reason].filter(Boolean).join("；")
+      : undefined;
+  const subjects =
+    pending.externalOptions === undefined
+      ? pending.subjects
+      : externalPermissionSubjects(pending.externalTool);
   const networks = pending.subjects.filter((subject) => subject.kind === "network");
   const renderActionButton = (item: PermissionActionItem, allowIndex?: number) => {
     if (item.kind === "rule") {
@@ -5053,9 +5120,7 @@ export function PermissionCard({
     <section className="ask v2" aria-label="权限确认" aria-busy={busy} tabIndex={-1} ref={cardRef}>
       <div className="ask-t" title={hover}>
         <Icon name="safe_shield" size={ICON_MD} className="ask-ico" />
-        <span className="ask-op">
-          {pending.externalOptions === undefined ? operation : pending.reason}
-        </span>
+        <span className="ask-op">{operation}</span>
         {sourceText !== "" && (
           <span className="ask-source" title={sourceText}>
             {sourceText}
@@ -5068,9 +5133,9 @@ export function PermissionCard({
           </span>
         )}
       </div>
-      {pending.subjects.length > 0 ? (
+      {subjects.length > 0 ? (
         <ul className="ask-subjects">
-          {pending.subjects.map((subject, index) => {
+          {subjects.map((subject, index) => {
             if (subject.kind === "app") {
               const name = subject.appUnresolved
                 ? subject.app?.pid !== undefined
@@ -5143,7 +5208,13 @@ export function PermissionCard({
           {pending.externalOptions.map((option) => (
             <Button
               key={option.optionId}
-              variant={option.kind === "allow_once" ? "primary" : "default"}
+              variant={
+                option.kind === "allow_once"
+                  ? "primary"
+                  : option.kind === "reject_once"
+                    ? "ghost"
+                    : "default"
+              }
               disabled={busy}
               onClick={() => {
                 void reply({
@@ -5152,7 +5223,7 @@ export function PermissionCard({
                 });
               }}
             >
-              {option.name}
+              {externalPermissionLabels[option.kind ?? ""] ?? option.name}
             </Button>
           ))}
         </div>

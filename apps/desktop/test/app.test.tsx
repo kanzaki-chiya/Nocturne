@@ -30,6 +30,7 @@ function replayHost(
   seedReplay?: (sessionId: string) => object[],
   /** 新建会话在 subscribe 时不发假回放（更贴近真实 Core） */
   emptyNewSession = false,
+  seedTurnChanges?: (sessionId: string) => object[],
 ) {
   const channels = new Map<number, (message: BackendMessage) => void>();
   /** 被 deferRpc 扣下的请求：respond 把结果发回客户端，reject 模拟拒收 */
@@ -476,8 +477,10 @@ function replayHost(
           result = [{ path: "src/main.ts", kind: "file" }];
           break;
         case "session.mcpServers":
-        case "session.turnChanges":
           result = [];
+          break;
+        case "session.turnChanges":
+          result = id === undefined ? [] : (seedTurnChanges?.(id) ?? []);
           break;
         case "session.submit":
           // 与真实服务端一致：先写持久 message.user 事件（视图随即出现新消息），再返回响应
@@ -894,6 +897,201 @@ it("用户消息操作：复制、编辑并重发（仅对话）、重发与忙�
     expect(button.title).toBe("请先等待或按 Esc 中断");
   }
   expect((screen.getByRole("button", { name: "复制" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("外部会话隐藏回退、分叉和编辑重发，并复用工具行与确认卡片的标签", async () => {
+  const agent = { recipe: "antigravity" };
+  const nativeEdit = {
+    toolCallId: "native-edit",
+    name: "edit_file",
+    kind: "edit",
+    title: "File notes.txt",
+    locations: [{ path: "Z:/qa-gamma/notes.txt" }],
+    rawInput: { Path: "Z:/qa-gamma/notes.txt", Target: "old", Replacement: "new" },
+  };
+  const steps = { steps: [{ title: "检查文件", status: "done" }] };
+  const update = (sessionUpdate: string, fields: object) => ({
+    type: "external.update",
+    payload: { recipe: agent.recipe, update: { sessionUpdate, ...fields } },
+  });
+  const host = replayHost(
+    [],
+    undefined,
+    undefined,
+    undefined,
+    (id) =>
+      id !== "gamma"
+        ? []
+        : [
+            {
+              type: "session.created",
+              payload: {
+                formatVersion: 1,
+                nocturneVersion: "0.72.0",
+                cwd: "Z:/qa-gamma",
+                workspaceRoot: "Z:/qa-gamma",
+                model: { provider: "antigravity", model: "fake" },
+                permissionPreset: "default",
+                agent,
+              },
+            },
+            { type: "turn.started", payload: { turnIndex: 1 } },
+            update("tool_call", { ...nativeEdit, status: "in_progress" }),
+            update("tool_call_update", {
+              toolCallId: nativeEdit.toolCallId,
+              status: "completed",
+              content: [
+                {
+                  type: "diff",
+                  path: "/Z:/qa-gamma/notes.txt",
+                  oldText: "old\n",
+                  newText: "new\n",
+                },
+              ],
+            }),
+            update("tool_call", {
+              toolCallId: "read",
+              name: "read_file",
+              kind: "read",
+              title: "File readme.txt",
+              locations: [{ path: "Z:/qa-gamma/readme.txt" }],
+              status: "completed",
+            }),
+            update("tool_call", {
+              toolCallId: "shell",
+              name: "run_command",
+              kind: "execute",
+              title: "Run command",
+              rawInput: { CommandLine: "echo ok" },
+              status: "completed",
+            }),
+            update("tool_call", {
+              toolCallId: "steps",
+              name: "update_steps",
+              title: "Run update_steps",
+              kind: "other",
+              rawInput: steps,
+              status: "completed",
+            }),
+            update("tool_call", {
+              toolCallId: "note",
+              name: "mcp_nocturne_note_write",
+              title: "Run mcp_nocturne_note_write",
+              kind: "other",
+              status: "in_progress",
+            }),
+            {
+              type: "tool.started",
+              payload: {
+                callId: "note",
+                externalToolCallId: "note",
+                name: "note_write",
+                input: { add: ["记一条笔记"] },
+                subjects: [],
+                permission: { action: "allow", source: "rule" },
+              },
+            },
+            {
+              type: "tool.completed",
+              payload: {
+                callId: "note",
+                name: "note_write",
+                status: "ok",
+                modelContent: "笔记已保存",
+              },
+            },
+            update("tool_call", {
+              toolCallId: "other",
+              name: "unknown_tool",
+              title: "Run unknown_tool",
+              kind: "other",
+              status: "completed",
+            }),
+            {
+              type: "external.turn_completed",
+              payload: { recipe: agent.recipe, stopReason: "end_turn" },
+            },
+            {
+              type: "permission.requested",
+              payload: {
+                requestId: "external-confirm",
+                callId: "confirm-edit",
+                subjects: [],
+                reason: "File notes.txt",
+                options: [],
+                externalTool: {
+                  toolCallId: "confirm-edit",
+                  kind: "edit",
+                  title: "File notes.txt",
+                  paths: ["/Z:/qa-gamma/notes.txt"],
+                },
+                externalOptions: [
+                  { optionId: "allow", name: "Allow", kind: "allow_once" },
+                  { optionId: "allow-future", name: "Always Allow", kind: "allow_always" },
+                  { optionId: "deny", name: "Deny", kind: "reject_once" },
+                  { optionId: "deny-future", name: "Always Deny", kind: "reject_always" },
+                ],
+              },
+            },
+          ],
+    false,
+    (id) =>
+      id === "gamma"
+        ? [
+            {
+              seq: 1,
+              files: [{ path: "notes.txt", status: "modified", restorable: true, external: false }],
+              untrackedCalls: 0,
+            },
+          ]
+        : [],
+  );
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^gamma (?:会话|正文)/ }));
+  const stream = await screen.findByRole("region", { name: "会话消息" });
+  await within(stream).findByText("gamma 正文");
+  expect(within(stream).getByRole("button", { name: "复制" })).toBeTruthy();
+  for (const name of ["撤销", "分叉", "编辑并重发", "重发"]) {
+    expect(within(stream).queryByRole("button", { name: new RegExp(name) })).toBeNull();
+  }
+  expect(within(stream).queryByLabelText(/本轮文件更改/)).toBeNull();
+  const edit = within(screen.getByRole("article", { name: "工具 edit_file" }));
+  expect(edit.getByText("编辑")).toBeTruthy();
+  expect(edit.getByText("notes.txt")).toBeTruthy();
+  expect(edit.queryByText(/File notes/)).toBeNull();
+  expect(
+    within(screen.getByRole("article", { name: "工具 read_file" })).getByText("读取"),
+  ).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "工具 run_command" })).getByText("命令"),
+  ).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "工具 update_steps" })).getByText("任务清单"),
+  ).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "工具 note_write" })).getByText("笔记"),
+  ).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "工具 unknown_tool" })).getByText(
+      "Run unknown_tool",
+    ),
+  ).toBeTruthy();
+  const card = within(screen.getByRole("region", { name: "权限确认" }));
+  expect(card.getByText("修改文件")).toBeTruthy();
+  expect(card.getByText("notes.txt")).toBeTruthy();
+  expect(card.queryByText("File notes.txt")).toBeNull();
+  expect(card.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "允许一次",
+    "始终允许",
+    "拒绝",
+    "Always Deny",
+  ]);
+  fireEvent.click(card.getByRole("button", { name: "允许一次" }));
+  await waitFor(() =>
+    expect(
+      host.calls.find((call) => call.method === "session.respondPermission")?.params,
+    ).toMatchObject({ reply: { decision: "allow", externalOptionId: "allow" } }),
+  );
 });
 
 it("空状态选择模型/档位/预设后，首条消息把选择传给 createSession", async () => {

@@ -115,6 +115,7 @@ export interface ChoiceControl {
   disabled?: string;
   /** 菜单底部说明 */
   note?: string;
+  onOpen?: () => void;
   onSelect: (value: string) => void | Promise<void>;
 }
 
@@ -1290,7 +1291,7 @@ export function Composer({
 
   const chip = (
     kind: "model" | "effort" | "preset" | "dir",
-    control: { label: string; disabled?: string },
+    control: { label: string; disabled?: string; onOpen?: () => void },
     content: ReactNode,
     tip?: string,
   ) => (
@@ -1306,6 +1307,7 @@ export function Composer({
       aria-haspopup="menu"
       aria-expanded={openMenu === kind}
       onClick={() => {
+        if (openMenu !== kind) control.onOpen?.();
         setMenuExclusive(openMenu === kind ? null : kind);
       }}
     >

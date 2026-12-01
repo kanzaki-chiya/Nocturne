@@ -104,6 +104,48 @@ it("Antigravity 只出现在空会话与已选定的会话，预设和模型使�
   clearModelCatalogCache();
 });
 
+it("模型列表未探测到时，下次打开模型选择器重试", async () => {
+  const missing = {
+    recipe: "antigravity",
+    displayName: "Antigravity",
+    models: [],
+    error: { code: "timeout", message: "Fixture timeout" },
+  };
+  const listExternalAgentSessionGroups = vi
+    .fn()
+    .mockResolvedValueOnce([missing])
+    .mockResolvedValue([
+      {
+        recipe: missing.recipe,
+        displayName: missing.displayName,
+        models: [{ id: "fixture-model", name: "Fixture" }],
+      },
+    ]);
+  const runtime = {
+    listModels: async () => [model("local", "ordinary")],
+    listRecentModels: async () => [],
+    defaultModel: async () => ({ provider: "local", model: "ordinary" }),
+    describeSettings: async () => [],
+    listExternalAgentSessionGroups,
+  } as unknown as RpcRuntime;
+  const draft = renderHook(() => useDraftControls(runtime, undefined));
+  await waitFor(() =>
+    expect(draft.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+      "local",
+    ]),
+  );
+  expect(listExternalAgentSessionGroups).toHaveBeenCalledTimes(1);
+  act(() => {
+    draft.result.current.controls.model.onOpen?.();
+  });
+  await waitFor(() =>
+    expect(draft.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+      "local",
+      "Antigravity",
+    ]),
+  );
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
