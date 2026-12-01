@@ -72,12 +72,24 @@ export async function runSessionMcpStdioServer(options: {
       return { content: [{ type: "text", text: result.modelContent }], isError: result.isError };
     });
     const transport = new StdioServerTransport();
-    await server.connect(transport);
-    await new Promise<void>((resolve) => {
-      server.onclose = resolve;
-      socket.once("close", resolve);
-    });
-    await server.close();
+    const { promise: closed, resolve } = Promise.withResolvers<undefined>();
+    const finish = () => {
+      resolve(undefined);
+    };
+    process.stdin.once("end", finish);
+    process.stdin.once("close", finish);
+    socket.once("close", finish);
+    server.onclose = finish;
+    try {
+      await server.connect(transport);
+      if (process.stdin.readableEnded || socket.destroyed) finish();
+      await closed;
+    } finally {
+      process.stdin.off("end", finish);
+      process.stdin.off("close", finish);
+      socket.off("close", finish);
+      await server.close();
+    }
   } finally {
     lines.close();
     fail();

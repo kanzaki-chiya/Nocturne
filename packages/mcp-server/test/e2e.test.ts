@@ -1,7 +1,11 @@
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -45,6 +49,93 @@ beforeAll(() => {
     },
   );
 }, 120_000);
+
+it("session-mcp 通过会话端点列出工具，并在 stdin EOF 后退出", async () => {
+  const name = `nct-session-mcp-${randomUUID()}`;
+  const endpoint =
+    process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(tmpdir(), name);
+  const token = randomUUID();
+  const received: string[] = [];
+  const server = createServer((socket) => {
+    let authed = false;
+    const lines = createInterface({ input: socket });
+    lines.on("line", (line) => {
+      const request = JSON.parse(line) as {
+        id: number;
+        method: string;
+        params?: { token: string };
+      };
+      received.push(request.method);
+      if (request.method === "auth") authed = request.params?.token === token;
+      const result =
+        request.method === "tools.list"
+          ? {
+              tools: [{ name: "note_write", inputSchema: { type: "object" } }],
+            }
+          : {};
+      const response = authed ? { result } : { error: { message: "unauthenticated" } };
+      socket.write(`${JSON.stringify({ id: request.id, ...response })}\n`);
+    });
+  });
+  server.listen(endpoint);
+  await once(server, "listening");
+  const child = spawn(process.execPath, [cliDist, "session-mcp"], {
+    env: {
+      ...process.env,
+      NOCTURNE_SESSION_MCP_ENDPOINT: endpoint,
+      NOCTURNE_SESSION_MCP_TOKEN: token,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const timeout = AbortSignal.timeout(5_000);
+  const exited = once(child, "exit", { signal: timeout });
+  void exited.catch(() => undefined);
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const stdout = createInterface({ input: child.stdout, signal: timeout });
+  const responses = stdout[Symbol.asyncIterator]();
+  const send = (message: Record<string, unknown>) => {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  };
+  try {
+    send({
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "fixture", version: "1" },
+      },
+    });
+    const hello = await responses.next();
+    expect(JSON.parse(hello.value as string)).toMatchObject({
+      id: 1,
+      result: { serverInfo: { name: "nocturne" } },
+    });
+    send({ method: "notifications/initialized" });
+    send({ id: 2, method: "tools/list", params: {} });
+    const listing = await responses.next();
+    expect(JSON.parse(listing.value as string)).toMatchObject({
+      id: 2,
+      result: { tools: [{ name: "note_write" }] },
+    });
+    expect(received).toEqual(["auth", "tools.list"]);
+    child.stdin.end();
+    expect(await exited).toEqual([0, null]);
+    expect(stderr.includes(token)).toBe(false);
+  } finally {
+    stdout.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await new Promise<void>((resolve) =>
+      server.close(() => {
+        resolve();
+      }),
+    );
+  }
+}, 10_000);
 
 describe("nctrn mcp 端到端测试 (真实子进程 + 本机管道)", () => {
   const cleanups: (() => Promise<void>)[] = [];
