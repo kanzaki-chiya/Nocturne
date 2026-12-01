@@ -73,6 +73,8 @@ import type { TranscriptItem } from "./components/transcript.js";
 import type { LaidLine, LineBlock } from "./viewport.js";
 
 const SAFE = 4;
+/** Code Mode 嵌套工具行的缩进（ADR-0137 §7） */
+const NESTED_INDENT = "  ";
 
 function budget(width: number): number {
   return Math.max(1, width - SAFE);
@@ -214,6 +216,28 @@ export function layoutEntry(
   theme: ThemePalette = palettes.dark,
   options: LayoutOptions = {},
 ): LaidLine[] {
+  // ADR-0137：Code Mode 嵌套调用按普通工具行排版，整体缩进到所属 execute 之下
+  if (entry.kind === "tool" && entry.parentCallId !== undefined) {
+    const nested = { ...entry, parentCallId: undefined };
+    return layoutEntry(
+      nested,
+      Math.max(1, width - NESTED_INDENT.length),
+      ascii,
+      parts,
+      now,
+      expanded,
+      diffExpanded,
+      theme,
+      options,
+    ).map((line) => ({
+      ...line,
+      text: `${NESTED_INDENT}${line.text}`,
+      ...(line.segments !== undefined
+        ? { segments: [{ text: NESTED_INDENT }, ...line.segments] }
+        : {}),
+      copyIndent: (line.copyIndent ?? 0) + NESTED_INDENT.length,
+    }));
+  }
   const out = layoutEntryBody(
     entry,
     width,

@@ -113,6 +113,45 @@ describe("事件渲染（cli.md 第 5 节）", () => {
     expect(dispatchedEv[0]?.text).toBe('● mcp__github__search_issues({"q":"bug"})');
   });
 
+  it("Code Mode 嵌套调用（ADR-0137）：按普通工具行渲染，缩进两格，不改所属 execute 的行", () => {
+    const started = (callId: string, name: string, parentCallId?: string) =>
+      renderEvent(
+        durable("tool.started", {
+          callId,
+          name,
+          input: name === "execute" ? { code: "return 1" } : { pattern: "x" },
+          subjects: [],
+          permission: { action: "allow", source: "rule" },
+          ...(parentCallId !== undefined ? { parentCallId } : {}),
+        }),
+        "interactive",
+      );
+    const completed = (callId: string, name: string, parentCallId?: string) =>
+      renderEvent(
+        durable("tool.completed", {
+          callId,
+          name,
+          status: "ok",
+          modelContent: "",
+          durationMs: 3,
+          ...(parentCallId !== undefined ? { parentCallId } : {}),
+        }),
+        "interactive",
+      );
+    const lines = [
+      ...started("x", "execute"),
+      ...started("x-n1", "grep", "x"),
+      ...completed("x-n1", "grep", "x"),
+      ...completed("x", "execute"),
+    ].map((part) => part.text);
+    expect(lines).toEqual([
+      '● execute({"code":"return 1"})',
+      '  ● grep({"pattern":"x"})',
+      expect.stringMatching(/^ {2}└ .*ok.*（3ms）$/) as unknown as string,
+      expect.stringMatching(/^└ .*ok.*（3ms）$/) as unknown as string,
+    ]);
+  });
+
   it("tool.completed：ok 与 denied 形态", () => {
     const ok = renderEvent(
       durable("tool.completed", {

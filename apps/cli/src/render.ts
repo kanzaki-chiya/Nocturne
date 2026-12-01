@@ -161,6 +161,25 @@ export function renderEvent(ev: RuntimeEvent, mode: RenderMode): Rendered[] {
   const out = (text: string): Rendered => ({ channel: "stdout", text, stream: true });
   const aux = (text: string): Rendered => ({ channel: side, text });
 
+  // ADR-0137：Code Mode 嵌套调用按普通工具行渲染，缩进到所属 execute 之下
+  if (
+    (ev.type === "tool.started" || ev.type === "tool.completed") &&
+    ev.payload.parentCallId !== undefined
+  ) {
+    const plain = { ...ev, payload: { ...ev.payload, parentCallId: undefined } } as RuntimeEvent;
+    return renderEvent(plain, mode).map((r) =>
+      r.stream === true
+        ? r
+        : {
+            ...r,
+            text: r.text
+              .split("\n")
+              .map((line) => `  ${line}`)
+              .join("\n"),
+          },
+    );
+  }
+
   switch (ev.type) {
     case "message.user":
       return [

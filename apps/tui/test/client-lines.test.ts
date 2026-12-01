@@ -37,6 +37,29 @@ describe("本地提示行定位", () => {
     expect(expanded).toContain("technical admission reason");
     expect(subagentModel({ ...entry, input: { profile: "default" } })).toBe("");
   });
+  it("Code Mode 嵌套调用（ADR-0137）：普通工具行整体缩进两格，复制时去掉缩进", () => {
+    const entry = (parentCallId?: string) =>
+      ({
+        kind: "tool",
+        key: "t:x-n1",
+        callId: "x-n1",
+        name: "grep",
+        status: "ok",
+        input: { pattern: "hello" },
+        subjects: [],
+        liveOutput: "",
+        result: { status: "ok", modelContent: "a.txt" },
+        ...(parentCallId !== undefined ? { parentCallId } : {}),
+      }) as unknown as ToolEntry;
+    const plain = layoutEntry(entry(), 80, false);
+    const nested = layoutEntry(entry("x"), 80, false);
+    expect(nested).toHaveLength(plain.length);
+    expect(nested.map((l) => l.text)).toEqual(
+      layoutEntry(entry(), 78, false).map((l) => `  ${l.text}`),
+    );
+    expect(nested.every((l) => (l.copyIndent ?? 0) >= 2)).toBe(true);
+    expect(nested.map((l) => l.key)).toEqual(plain.map((l) => l.key));
+  });
   it("task 摘要显示实际执行模型，旧结果和普通工具保持兼容", () => {
     const entry = { name: "task", result: { output: { model: "fake/child" } } } as ToolEntry;
     expect(subagentModel(entry)).toBe(" [fake/child]");
