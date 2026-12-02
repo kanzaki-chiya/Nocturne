@@ -123,8 +123,19 @@ describe("desktop usage", () => {
     expect(within(table).getAllByRole("row")[1]?.textContent).toContain("expensive");
     // 未计价排在已计价（含 $0）之后，即使输入更多
     expect(within(table).getAllByRole("row").at(-1)?.textContent).toContain("unpriced");
-    fireEvent.click(screen.getByRole("button", { name: "按输入" }));
+    // 桌面：分组标题右侧没有排序分段，点表头「输入」「预估费用」排序
+    expect(screen.queryByRole("group", { name: "模型排序" })).toBeNull();
+    const costHead = within(table).getByRole("columnheader", { name: "预估费用" });
+    const inputHead = within(table).getByRole("columnheader", { name: "输入" });
+    expect(costHead.getAttribute("aria-sort")).toBe("descending");
+    expect(inputHead.getAttribute("aria-sort")).toBe("none");
+    fireEvent.click(within(inputHead).getByRole("button", { name: "输入" }));
     expect(within(table).getAllByRole("row")[1]?.textContent).toContain("large-input");
+    expect(inputHead.getAttribute("aria-sort")).toBe("descending");
+    expect(costHead.getAttribute("aria-sort")).toBe("none");
+    fireEvent.click(within(costHead).getByRole("button", { name: "预估费用" }));
+    expect(within(table).getAllByRole("row")[1]?.textContent).toContain("expensive");
+    fireEvent.click(within(inputHead).getByRole("button", { name: "输入" }));
     const unpriced = within(table)
       .getByRole("rowheader", { name: /unpriced/ })
       .closest("tr");
@@ -163,8 +174,20 @@ describe("desktop usage", () => {
     fireEvent.mouseLeave(cell);
     expect(cell.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText(`${today}，12 万 tokens，约 $10.00，30 轮`)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "费用" }));
+    // 桌面：着色分段在热力图下方图例行，分组标题行没有控件
+    const toggle = screen.getByRole("group", { name: "热力图着色" });
+    expect(toggle.closest(".usage-legend-row")).not.toBeNull();
+    expect(toggle.closest(".ghead")).toBeNull();
+    fireEvent.click(within(toggle).getByRole("button", { name: "费用" }));
     expect(cell.className).toContain("usage-level-4");
+  });
+  it("页头只有范围分段和刷新图标按钮", async () => {
+    await mount();
+    const header = screen.getByRole("banner");
+    const refresh = within(header).getByRole("button", { name: "刷新" });
+    expect(refresh.classList.contains("ib")).toBe(true);
+    expect(refresh.getAttribute("title")).toBe("刷新");
+    expect(refresh.textContent).toBe("");
   });
   it("keeps previous content during loading/errors and retries", async () => {
     let reply: ((value: UsageStats | RpcFail) => void) | undefined;
@@ -346,6 +369,9 @@ describe("phone usage", () => {
     fireEvent.click(modelBtn);
     expect(modelBtn.getAttribute("aria-expanded")).toBe("false");
     expect(document.querySelector(".usage-detail")).toBeNull();
+    // 手机版式不变：着色与排序分段仍在分组标题右侧
+    expect(screen.getByRole("group", { name: "热力图着色" }).closest(".ghead")).not.toBeNull();
+    expect(screen.getByRole("group", { name: "模型排序" }).closest(".ghead")).not.toBeNull();
   });
   it("uses 刷新 as refresh button aria-label and disables it while loading", async () => {
     let reply: ((value: UsageStats) => void) | undefined;

@@ -11,6 +11,8 @@ export interface DataColumn<Row> {
   muted?: boolean | undefined;
   /** 表头无障碍名称（表头文字为空时） */
   label?: string | undefined;
+  /** 可排序列的当前排序（表头 aria-sort） */
+  sort?: "ascending" | "descending" | "none" | undefined;
   /** 列类名（同时作用于表头与单元格，如窄容器下隐藏次要列） */
   colClassName?: string | undefined;
   className?: ((row: Row) => string | undefined) | undefined;
@@ -66,7 +68,13 @@ export function DataTable<Row>({
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.key} scope="col" className={headClass(c)} aria-label={c.label}>
+              <th
+                key={c.key}
+                scope="col"
+                className={headClass(c)}
+                aria-label={c.label}
+                aria-sort={c.sort}
+              >
                 {c.header}
               </th>
             ))}

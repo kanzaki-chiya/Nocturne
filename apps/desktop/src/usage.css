@@ -151,10 +151,29 @@
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
+.usage-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
 .usage-legend {
   display: flex;
   align-items: center;
   gap: 3px;
+}
+.tbl-sort {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tbl-sort:hover,
+[aria-sort="descending"] > .tbl-sort,
+[aria-sort="ascending"] > .tbl-sort {
+  color: var(--a-text);
 }
 .usage-legend i {
   width: 10px;

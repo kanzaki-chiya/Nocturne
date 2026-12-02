@@ -37,7 +37,7 @@ export const formatUsageCost = (n: number): string =>
 const dateKey = (d: Date): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-function Activity({ stats, range }: { stats: UsageStats; range: Range }) {
+function Activity({ stats, range, phone }: { stats: UsageStats; range: Range; phone: boolean }) {
   const [mode, setMode] = useState<"tokens" | "cost">("tokens");
   const [hover, setHover] = useState<DailyUsageStats | undefined>();
   const [pinned, setPinned] = useState<DailyUsageStats | undefined>();
@@ -76,32 +76,26 @@ function Activity({ stats, range }: { stats: UsageStats; range: Range }) {
         ]
       : [],
   );
+  const toggle = (
+    <SegmentedControl
+      className="usage-toggle"
+      aria-label="热力图着色"
+      size="sm"
+      value={mode}
+      options={[
+        { value: "tokens", label: "Tokens" },
+        { value: "cost", label: "费用" },
+      ]}
+      onChange={setMode}
+    />
+  );
   // 与下一个月份标签间隔不到 3 列时不显示，避免首尾窄列标签挤在一起
   const months = rawMonths.filter((m, i) => {
     const next = rawMonths[i + 1];
     return next === undefined || next.column - m.column >= 3;
   });
   return (
-    <SettingsGroup
-      title="每日活跃"
-      count="近一年"
-      plain
-      action={
-        <>
-          <SegmentedControl
-            className="usage-toggle"
-            aria-label="热力图着色"
-            size="sm"
-            value={mode}
-            options={[
-              { value: "tokens", label: "Tokens" },
-              { value: "cost", label: "费用" },
-            ]}
-            onChange={setMode}
-          />
-        </>
-      }
-    >
+    <SettingsGroup title="每日活跃" count="近一年" plain action={phone ? toggle : undefined}>
       <div className="usage-heat-scroll" ref={scrollRef}>
         <div
           className="usage-months"
@@ -164,12 +158,15 @@ function Activity({ stats, range }: { stats: UsageStats; range: Range }) {
         <span className="usage-day-detail" aria-live="polite">
           {selected ? describe(selected) : null}
         </span>
-        <span className="usage-legend">
-          少{" "}
-          {[0, 1, 2, 3, 4].map((n) => (
-            <i key={n} className={`usage-level-${n}`} />
-          ))}{" "}
-          多
+        <span className="usage-legend-row">
+          <span className="usage-legend">
+            少{" "}
+            {[0, 1, 2, 3, 4].map((n) => (
+              <i key={n} className={`usage-level-${n}`} />
+            ))}{" "}
+            多
+          </span>
+          {!phone && toggle}
         </span>
       </div>
     </SettingsGroup>
@@ -405,9 +402,14 @@ export function UsageView({
                     options={rangeOptions}
                     onChange={onRange}
                   />
-                  <Button disabled={loading} onClick={onRefresh}>
-                    {loading ? "读取中…" : "刷新"}
-                  </Button>
+                  <IconButton
+                    aria-label="刷新"
+                    title={loading ? "读取中…" : "刷新"}
+                    disabled={loading}
+                    onClick={onRefresh}
+                  >
+                    <Icon name="refresh_2" size={ICON_MD} />
+                  </IconButton>
                 </>
               }
             />
@@ -498,7 +500,7 @@ export function UsageView({
                     </div>
                   </div>
                 )}
-                <Activity stats={stats} range={range} />
+                <Activity stats={stats} range={range} phone={phone} />
                 <SettingsGroup title="Token 构成与费用" plain>
                   <div className="usage-composition-bar" aria-hidden="true">
                     {composition.map((c) => (
@@ -532,16 +534,18 @@ export function UsageView({
                   count={stats.models.length}
                   plain
                   action={
-                    <SegmentedControl
-                      aria-label="模型排序"
-                      size="sm"
-                      value={sort}
-                      options={[
-                        { value: "cost", label: "按费用" },
-                        { value: "input", label: "按输入" },
-                      ]}
-                      onChange={setSort}
-                    />
+                    phone ? (
+                      <SegmentedControl
+                        aria-label="模型排序"
+                        size="sm"
+                        value={sort}
+                        options={[
+                          { value: "cost", label: "按费用" },
+                          { value: "input", label: "按输入" },
+                        ]}
+                        onChange={setSort}
+                      />
+                    ) : undefined
                   }
                 >
                   {phone ? (
@@ -644,7 +648,18 @@ export function UsageView({
                         },
                         {
                           key: "in",
-                          header: "输入",
+                          header: (
+                            <button
+                              type="button"
+                              className="tbl-sort"
+                              onClick={() => {
+                                setSort("input");
+                              }}
+                            >
+                              输入
+                            </button>
+                          ),
+                          sort: sort === "input" ? "descending" : "none",
                           numeric: true,
                           render: (m) => formatUsageTokens(m.inputTokens),
                         },
@@ -662,7 +677,18 @@ export function UsageView({
                         },
                         {
                           key: "cost",
-                          header: "预估费用",
+                          header: (
+                            <button
+                              type="button"
+                              className="tbl-sort"
+                              onClick={() => {
+                                setSort("cost");
+                              }}
+                            >
+                              预估费用
+                            </button>
+                          ),
+                          sort: sort === "cost" ? "descending" : "none",
                           numeric: true,
                           render: (m) => (m.pricing ? formatUsageCost(m.cost.total) : "—"),
                         },
