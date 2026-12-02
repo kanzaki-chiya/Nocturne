@@ -59,12 +59,12 @@
 
 - **版本号**：新增 `scripts/release-version.mjs <version>`，一次改齐所有 `package.json`、`tauri.conf.json`、`Cargo.toml` 的版本号，以及 npm 包模板里的版本号。流水线会检查标签与这些版本号是否全部一致，不一致就失败。
 - **对外日志**：`CHANGELOG.md` 照现有格式手写。发布脚本从中提取当前版本那一节，作为 GitHub Release 的说明和 `latest.json` 的 `notes`。
-- **触发**：推送 `v*` 标签后，GitHub Actions 的 `.github/workflows/release.yml` 先确认该提交的 CI 已通过，再在 `windows-latest` 上构建草稿。当前操作顺序见 [workflow.md §8.1](../development/workflow.md#81-常规发布顺序)。
-  1. `pnpm install --frozen-lockfile`，校验版本号并启动发布构建（内含 `pnpm build`）；
+- **触发**：推送 `v*` 标签后，GitHub Actions 的 `.github/workflows/release.yml` 在 `windows-latest` 上依次执行：
+  1. `pnpm install --frozen-lockfile`，然后跑完整检查：typecheck、lint、format:check、depcheck、build、test；
   2. `bundle-nctrn` 生成单文件，用 `npm pack` 打出 `nctrn-<version>.tgz`；
   3. 下载并校验 Node，`cargo test`，带更新签名密钥执行 `tauri build`；
   4. 冒烟：在干净目录 `npm i -g ./nctrn-<version>.tgz`，运行 `nctrn --version`，并完成一次 `rpc --stdio` 握手；
-  5. 创建或复用 **草稿（draft）** GitHub Release，上传 `Nocturne_<version>_x64-setup.exe`、`.sig`、`latest.json` 和 `nctrn-<version>.tgz`。
+  5. 创建一个 **草稿（draft）** GitHub Release，上传 `Nocturne_<version>_x64-setup.exe`、`.sig`、`latest.json` 和 `nctrn-<version>.tgz`。
 - 另有一个 `ubuntu-latest` 和 `macos-latest` 任务，只对第 2 步的 tgz 做第 4 步的安装冒烟，不阻塞 Windows 产物，但失败要在 Release 说明里注明。
 - **人工把关，与公开解耦**：流水线只生成草稿，不做任何公开动作。
   - 维护者下载草稿里的产物检查，确认后手动把草稿发布为正式 Release。发布之后 `latest.json` 才会出现在 `releases/latest` 下。
@@ -74,7 +74,7 @@
   - 优先使用 npm 的「受信发布」（Trusted Publishing，GitHub Actions OIDC），不在 secrets 里存长期 token。
   - 受信发布要求包已经存在、并在包设置里绑定仓库和 workflow，所以首个版本由维护者在本机 `npm publish` 一次，之后改由 workflow 发布。
   - 公开仓库后再加 `--provenance`。
-- **私有仓库的额度**：私有仓库的 Actions 用的是免费分钟数，Windows 运行器按两倍计费。发布流水线只在打标签时运行。日常 CI 不在本 ADR 范围内。
+- **私有仓库的额度**：私有仓库的 Actions 用的是免费分钟数，Windows 运行器按两倍计费。发布流水线只在打标签时运行，日常提交不跑 CI。日常 CI 不在本 ADR 范围内。
 
 ### 5. 文档
 
@@ -138,3 +138,7 @@ Node 24.15.0 在 Windows 上大量建立出站连接时，libuv 的 TCP 连接�
 - 桌面端分发与自动更新不受影响。
 
 macOS 桌面包的发布门槛见 [ADR-0110](ADR-0110-macos-desktop.md)。覆盖 Apple Silicon 和 Intel 的通用包见 [ADR-0135](ADR-0135-macos-universal.md)。
+
+### 2026-12-02：发布检查与草稿重跑
+
+第 4 节的发布流水线复用同一提交的 `ci.yml` 和 `macos.yml` 检查结果，两者均通过后才开始构建，发布阶段不重跑检查。流水线可创建草稿或复用同标签的现有草稿，重跑会覆盖草稿中的同名资产。操作顺序见 [workflow.md §8.1](../development/workflow.md#81-常规发布顺序)。

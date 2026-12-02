@@ -121,7 +121,7 @@ jobs:
           update_draft_notes "- Windows 中继 tgz 冒烟：通过"
 
       - name: 保存 Windows 更新清单
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-update-manifest
           path: release/${{ env.VERSION }}/latest.json
@@ -205,7 +205,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - run: bash scripts/smoke-desktop-macos.sh "$PWD/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Nocturne.app" "$RUNNER_TEMP/nocturne.png"
       - if: env.ATTACH == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-update-manifest
           path: ${{ runner.temp }}

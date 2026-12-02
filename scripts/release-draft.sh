@@ -22,18 +22,32 @@ require_draft_release() {
 }
 
 update_draft_notes() {
-  local notes entry prefix
+  local start=$'\n<!-- nocturne-release-results:start -->\n'
+  local end=$'\n<!-- nocturne-release-results:end -->'
+  local notes before results='' after=$'\n' entry prefix
   require_draft_release || return
-  notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body') || return
+  # 用尾字符保护正文末尾的换行，避免 Bash 命令替换将其剥掉。
+  notes=$(gh release view "$GITHUB_REF_NAME" --json body --jq '(.body // "") + "."') || return
+  notes=${notes%.}
+  before=$notes
+  if [[ "$notes" == *"$start"*"$end"* ]]; then
+    before=${notes%%"$start"*}
+    results=${notes#*"$start"}
+    after=${results#*"$end"}
+    results=${results%%"$end"*}
+  elif [[ -n "$before" && "$before" != *$'\n' ]]; then
+    before+=$'\n'
+  fi
   for entry in "$@"; do
     prefix="${entry%%：*}："
-    notes=$(awk -v prefix="$prefix" -v entry="$entry" '
+    results=$(printf '%s' "$results" | awk -v prefix="$prefix" -v entry="$entry" '
       index($0, prefix) == 1 { if (!found++) print entry; next }
       { print }
-      END { if (!found) { if (NR && length($0)) print ""; print entry } }
-    ' <<< "$notes") || return
+      END { if (!found) print entry }
+    ') || return
   done
-  printf '%s\n' "$notes" > "$RUNNER_TEMP/release-notes.md" || return
+  printf '%s%s%s%s%s' "$before" "$start" "$results" "$end" "$after" \
+    > "$RUNNER_TEMP/release-notes.md" || return
   require_draft_release || return
   gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
 }
