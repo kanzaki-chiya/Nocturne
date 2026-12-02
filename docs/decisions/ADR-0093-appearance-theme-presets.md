@@ -61,3 +61,7 @@ RPC 新增易失的 `runtime.settingsChanged` 通知，参数为 `{}`，设置�
 ### 2026-11-30
 
 - 覆盖主区的非设置页面（Artifacts 网格、组曲列表页、定时任务页等）同样跟随内容宽度（`--w-page`：720 / 960 / 不限），修订见 [ADR-0134](ADR-0134-artifacts-library.md)。
+
+### 2026-12-03
+
+- 由 [ADR-0141](ADR-0141-settings-cards-accent.md) 修订工作台种子与派生变量：工作台强调色改为浅色 `#416195`、深色 `#96b5da`（`--a-on-accent` 深色 `#101826`），其余预设与自定义主题强调色不变；`deriveTheme` 新增输出 `--a-mark`（等于该主题强调色）、`--a-btn-hover`（`mix(text, bg, 0.12)`）、`--a-ctl-border`（浅 `0.112` / 深 `0.124`）与 `--a-seg-on`（浅 `bg` / 深 `mix(bg, text, 0.18)`）。

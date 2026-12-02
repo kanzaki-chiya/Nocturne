@@ -593,7 +593,7 @@ export function MemoryPage({
                         />
                       )}
                       {data.otherProjects.length > 0 && (
-                        <SettingsGroup title="其他项目" count={data.otherProjects.length} plain>
+                        <SettingsGroup title="其他项目" count={data.otherProjects.length}>
                           {data.otherProjects.map((proj) => (
                             <SettingsListRow
                               key={proj.key}
@@ -710,7 +710,7 @@ function MemoryScopeGroup({
     <SettingsGroup
       title={title}
       count={overview.entries.length}
-      plain
+      plain={overview.entries.length === 0}
       action={
         <IconButton
           size="sm"
@@ -824,7 +824,7 @@ export function MemoryEntryDetail({
         </div>
       )}
       <div className="sbody">
-        <SettingsGroup title="概况" plain>
+        <SettingsGroup title="概况">
           <SettingsRow label="类型">{MEMORY_TYPE_LABEL[detail?.type ?? meta.type]}</SettingsRow>
           <SettingsRow label="位置">
             <code>{memoryFilePath(dir, name)}</code>

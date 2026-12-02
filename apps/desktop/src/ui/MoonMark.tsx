@@ -24,7 +24,7 @@ export interface MoonMarkProps {
   size: number;
 }
 
-/** 扫描线新月品牌标志；颜色读取 --a-accent 与 --a-accentAlt，随深浅主题自动切换。 */
+/** 扫描线新月品牌标志；颜色读取 --a-mark 与 --a-accentAlt，随深浅主题自动切换。 */
 export function MoonMark({ size }: MoonMarkProps) {
   const uid = useId();
   const gradId = `${uid}-g`;
@@ -40,7 +40,7 @@ export function MoonMark({ size }: MoonMarkProps) {
           x2="786"
           y2="802"
         >
-          <stop offset=".1" stopColor="var(--a-accent)" />
+          <stop offset=".1" stopColor="var(--a-mark)" />
           <stop offset=".9" stopColor="var(--a-accentAlt)" />
         </linearGradient>
         <clipPath id={clipId}>

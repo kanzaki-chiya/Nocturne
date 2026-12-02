@@ -302,7 +302,7 @@ export function SubagentProfilesPage({
             </p>
           )}
           <div className="sbody">
-            <SettingsGroup plain>
+            <SettingsGroup>
               <SettingsRow label="名称">
                 <span className="val mono">{currentProjectAgent.id}</span>
               </SettingsRow>
@@ -353,7 +353,7 @@ export function SubagentProfilesPage({
             </p>
           )}
           <div className="sbody">
-            <SettingsGroup plain>
+            <SettingsGroup>
               <SettingsRow label="名称">
                 <span className="val mono">{agent.id}</span>
               </SettingsRow>
@@ -456,7 +456,7 @@ export function SubagentProfilesPage({
           </div>
         ))}
         <div className="sbody">
-          <SettingsGroup title="内置档位" count={profiles.length + 1} plain>
+          <SettingsGroup title="内置档位" count={profiles.length + 1}>
             <SettingsListRow
               key={defaultEntry.name}
               name={defaultEntry.name}
@@ -506,7 +506,7 @@ export function SubagentProfilesPage({
             })}
           </SettingsGroup>
           {activeProjectAgents.length > 0 && (
-            <SettingsGroup title="项目" count={activeProjectAgents.length} plain>
+            <SettingsGroup title="项目" count={activeProjectAgents.length}>
               {activeProjectAgents.map((agent) => (
                 <SettingsListRow
                   key={agent.id}
@@ -527,7 +527,6 @@ export function SubagentProfilesPage({
               key={plugin.id}
               title={plugin.displayName ?? plugin.name}
               count={pluginAgents.length}
-              plain
             >
               {pluginAgents.map((agent) => {
                 const modelItem = items.find(

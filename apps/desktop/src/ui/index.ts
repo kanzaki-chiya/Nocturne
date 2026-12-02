@@ -41,5 +41,6 @@ export {
 } from "./SegmentedControl";
 export { SettingsGroup, type SettingsGroupProps } from "./SettingsGroup";
 export { SettingsListRow, type SettingsListRowProps } from "./SettingsListRow";
+export { SettingsOpenRow, type SettingsOpenRowProps } from "./SettingsOpenRow";
 export { SettingsRow, type SettingsRowProps } from "./SettingsRow";
 export { Switch, type SwitchProps } from "./Switch";

@@ -35,7 +35,7 @@ import {
 import { Scrim } from "./ProvidersPage";
 import { refKey, shellGroups } from "./session-controls";
 import { modelKeyText } from "./model-ref";
-import { ChoiceMenu } from "./Menu";
+import { ChoiceMenu, Menu, MenuItem } from "./Menu";
 import type {
   DecisionModelConfig,
   GeminiDecisionEndpoint,
@@ -72,7 +72,6 @@ import {
 import { GitSettingsSection, WorktreeSettingsSection } from "./GitWorktreeSettings";
 import {
   Button,
-  Checkbox,
   DataTable,
   Field,
   ICON_MD,
@@ -82,6 +81,7 @@ import {
   PageHeader,
   SegmentedControl,
   SettingsGroup,
+  SettingsOpenRow,
   SettingsRow,
   Switch,
 } from "./ui";
@@ -239,6 +239,23 @@ function DownloadRows({ host, prefs }: { host: DownloadsHost; prefs: PrefsStore 
   const shown = settings.dir ?? defaultDir ?? "";
   return (
     <>
+      <SettingsOpenRow
+        label="保存位置"
+        value={shown}
+        mono
+        valueTitle={shown}
+        error={error ?? undefined}
+        onClick={() => {
+          void host.pickFolder().then(
+            (dir) => {
+              if (dir !== null) apply({ ...settings, dir });
+            },
+            (e: unknown) => {
+              setError(errText(e));
+            },
+          );
+        }}
+      />
       <SettingsRow label="每次询问保存位置">
         <Switch
           aria-label="每次询问保存位置"
@@ -247,26 +264,6 @@ function DownloadRows({ host, prefs }: { host: DownloadsHost; prefs: PrefsStore 
             apply({ ...settings, ask });
           }}
         />
-      </SettingsRow>
-      <SettingsRow label="保存位置" error={error ?? undefined}>
-        <span className="val mono" title={shown}>
-          {shown}
-        </span>
-        <Button
-          size="sm"
-          onClick={() => {
-            void host.pickFolder().then(
-              (dir) => {
-                if (dir !== null) apply({ ...settings, dir });
-              },
-              (e: unknown) => {
-                setError(errText(e));
-              },
-            );
-          }}
-        >
-          更改…
-        </Button>
       </SettingsRow>
     </>
   );
@@ -397,6 +394,8 @@ export function SettingsPage({
   prefs?: PrefsStore | undefined;
   /** 自动更新设置（ADR-0050）；桌面端总有 */
   update?: {
+    /** 当前应用版本（来自 host.appVersion()；取不到时省略） */
+    version?: string | undefined;
     /** 自动检查更新开关（默认开） */
     autoUpdate: boolean;
     /** 写本机 prefs；返回 false 表示写不进存储 */
@@ -480,6 +479,8 @@ export function SettingsPage({
   const activeThemePreset = localPreset;
   const activeCustomThemes = localCustomThemes;
   const [wsBusy, setWsBusy] = useState(false);
+  const [wsMenu, setWsMenu] = useState(false);
+  const wsTrigger = useRef<HTMLButtonElement>(null);
   const [shells, setShells] = useState<
     Awaited<ReturnType<NonNullable<typeof client>["runtime"]["listShells"]>>
   >([]);
@@ -791,214 +792,214 @@ export function SettingsPage({
               <p className="desc">加载中…</p>
             )}
             {section === "general" && items !== null && (
-              <>
-                <SettingsGroup title="权限">
-                  <SettingsRow
+              <SettingsGroup title="权限与执行">
+                <SettingsRow
+                  label="默认权限预设"
+                  overrideTitle={settingOverrideTitle(presetItem)}
+                  error={errs("permissions.preset")}
+                >
+                  <Dropdown
                     label="默认权限预设"
-                    overrideTitle={settingOverrideTitle(presetItem)}
-                    error={errs("permissions.preset")}
+                    value={pendingPreset ?? presetItem?.saved ?? ""}
+                    options={[
+                      {
+                        value: "",
+                        label: "跟随默认",
+                        tag: presetItem?.effective ?? "—",
+                      },
+                      ...presetOptions(),
+                    ]}
+                    onChange={(v) => {
+                      setPendingPreset(v);
+                      void save("permissions.preset", "默认权限预设", {
+                        "permissions.preset": v === "" ? null : (v as PermissionPresetName),
+                      }).finally(() => {
+                        setPendingPreset(null);
+                      });
+                    }}
+                  />
+                </SettingsRow>
+                <SettingsOpenRow
+                  label="安全审查"
+                  value={reviewerText(reviewerCfg, decisionModelCfg)}
+                  overrideTitle={settingOverrideTitle(reviewerItem)}
+                  error={errs("permission.reviewer")}
+                  onClick={() => {
+                    setDialog("reviewer");
+                  }}
+                />
+                <SettingsRow
+                  label="目标核对"
+                  overrideTitle={settingOverrideTitle(goalCheckItem)}
+                  error={errs("goalCheck")}
+                >
+                  <SegmentedControl
+                    aria-label="目标核对"
+                    value={goalCheckBackend}
+                    disabled={pendingGoalCheck !== null}
+                    options={GOAL_CHECK_OPTIONS}
+                    onChange={(next) => {
+                      void pickGoalCheck(next);
+                    }}
+                  />
+                </SettingsRow>
+                {goalCheckBackend === "decision" && decisionModelCfg === undefined && (
+                  <SettingsOpenRow
+                    label="决策模型"
+                    value="未设置"
+                    onClick={() => {
+                      onOpenModels?.();
+                    }}
+                  />
+                )}
+                {shellItem !== undefined && (
+                  <SettingsRow
+                    label="Shell"
+                    overrideTitle={settingOverrideTitle(shellItem)}
+                    error={errs("shell")}
                   >
-                    <Dropdown
-                      label="默认权限预设"
-                      value={pendingPreset ?? presetItem?.saved ?? ""}
-                      options={[
-                        {
-                          value: "",
-                          label: "跟随默认",
-                          tag: presetItem?.effective ?? "—",
-                        },
-                        ...presetOptions(),
-                      ]}
-                      onChange={(v) => {
-                        setPendingPreset(v);
-                        void save("permissions.preset", "默认权限预设", {
-                          "permissions.preset": v === "" ? null : (v as PermissionPresetName),
-                        }).finally(() => {
-                          setPendingPreset(null);
+                    {shellItem.source === "env" ||
+                    shellItem.source === "user" ||
+                    shellItem.source === "project" ? (
+                      <>
+                        <span className={shellItem.effective !== undefined ? "val mono" : "val"}>
+                          {shellItem.effective ?? "自动"}
+                        </span>
+                        <span className="val dim">
+                          {shellItem.source === "env"
+                            ? "由环境变量 NOCTURNE_SHELL 指定"
+                            : `由${LAYER_TEXT[shellItem.source]}指定`}
+                        </span>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        ref={shellTrigger}
+                        className="dd"
+                        aria-label="Shell"
+                        aria-haspopup="menu"
+                        aria-expanded={shellMenu}
+                        disabled={shellBusy}
+                        onClick={() => {
+                          if (shellMenu) {
+                            setShellMenu(false);
+                            return;
+                          }
+                          setRowErr("shell", null);
+                          void client?.runtime
+                            .listShells()
+                            .then((detected) => {
+                              setShells(detected);
+                              setShellMenu(true);
+                            })
+                            .catch((e: unknown) => {
+                              setRowErr("shell", errText(e));
+                            });
+                        }}
+                      >
+                        <span className="dd-label">
+                          {shellItem.saved ?? shellItem.effective ?? "自动"}
+                        </span>
+                        <Icon name="down_small" size={ICON_SM} className="ic" />
+                      </button>
+                    )}
+                    {shellMenu && (
+                      <ChoiceMenu
+                        anchor={shellTrigger.current}
+                        label="Shell"
+                        control={{
+                          value: shellItem.saved ?? "auto",
+                          groups: shellGroups(
+                            shells,
+                            shellItem.effective === "auto" || shellItem.effective === undefined
+                              ? (shells.find((item) => item.available && item.kind !== "powershell")
+                                  ?.kind ?? "—")
+                              : shellItem.effective,
+                          ),
+                          onSelect: async (value) => {
+                            if (!client) return;
+                            setShellBusy(true);
+                            setRowErr("shell", null);
+                            try {
+                              await commitSettings(() => client.runtime.setShellSetting(value));
+                              onConfigSaved?.();
+                            } catch (e) {
+                              setRowErr("shell", errText(e));
+                            } finally {
+                              setShellBusy(false);
+                            }
+                          },
+                        }}
+                        onClose={() => {
+                          setShellMenu(false);
+                        }}
+                      />
+                    )}
+                  </SettingsRow>
+                )}
+                <SettingsOpenRow
+                  label="压缩阈值"
+                  value={thresholdText(thresholdItem?.effective, pruneLimitItem?.effective)}
+                  overrideTitle={settingOverrideTitle(
+                    pruneLimitItem?.overridden ? pruneLimitItem : thresholdItem,
+                  )}
+                  error={errs("compaction.threshold")}
+                  onClick={() => {
+                    setDialog("threshold");
+                  }}
+                />
+              </SettingsGroup>
+            )}
+            {section === "general" && (
+              <SettingsGroup title="文件">
+                <SettingsOpenRow
+                  label="普通对话工作区"
+                  value={wsBusy ? "切换中…" : (workspace ?? "未就绪")}
+                  mono={!wsBusy && workspace !== null}
+                  valueTitle={workspace ?? undefined}
+                  disabled={wsBusy || workspace === null}
+                  error={errs("workspace")}
+                  buttonRef={wsTrigger}
+                  ariaHasPopup={workspaceOverridden ? "menu" : undefined}
+                  ariaExpanded={workspaceOverridden ? wsMenu : undefined}
+                  onClick={() => {
+                    if (workspaceOverridden) {
+                      setWsMenu((open) => !open);
+                      return;
+                    }
+                    void pickFolder().then((dir) => {
+                      if (dir !== null) void changeWorkspace(dir);
+                    });
+                  }}
+                />
+                {wsMenu && workspaceOverridden && !wsBusy && (
+                  <Menu
+                    anchor={wsTrigger.current}
+                    align="right"
+                    label="普通对话工作区"
+                    onClose={() => {
+                      setWsMenu(false);
+                    }}
+                  >
+                    <MenuItem
+                      label="更改…"
+                      onSelect={() => {
+                        setWsMenu(false);
+                        void pickFolder().then((dir) => {
+                          if (dir !== null) void changeWorkspace(dir);
                         });
                       }}
                     />
-                  </SettingsRow>
-                </SettingsGroup>
-
-                <SettingsGroup title="执行">
-                  <SettingsRow
-                    label="安全审查"
-                    overrideTitle={settingOverrideTitle(reviewerItem)}
-                    error={errs("permission.reviewer")}
-                  >
-                    <span className="val">{reviewerText(reviewerCfg, decisionModelCfg)}</span>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setDialog("reviewer");
-                      }}
-                    >
-                      编辑
-                    </Button>
-                  </SettingsRow>
-                  <SettingsRow
-                    label="目标核对"
-                    overrideTitle={settingOverrideTitle(goalCheckItem)}
-                    error={errs("goalCheck")}
-                  >
-                    {goalCheckBackend === "decision" && decisionModelCfg === undefined && (
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          onOpenModels?.();
-                        }}
-                      >
-                        设置 › 模型
-                      </Button>
-                    )}
-                    <SegmentedControl
-                      aria-label="目标核对"
-                      value={goalCheckBackend}
-                      disabled={pendingGoalCheck !== null}
-                      options={GOAL_CHECK_OPTIONS}
-                      onChange={(next) => {
-                        void pickGoalCheck(next);
+                    <MenuItem
+                      label="恢复默认"
+                      {...(defaultWorkspace ? { title: defaultWorkspace } : {})}
+                      onSelect={() => {
+                        setWsMenu(false);
+                        void changeWorkspace(null);
                       }}
                     />
-                  </SettingsRow>
-                  {shellItem !== undefined && (
-                    <SettingsRow
-                      label="Shell"
-                      overrideTitle={settingOverrideTitle(shellItem)}
-                      error={errs("shell")}
-                    >
-                      {shellItem.source === "env" ||
-                      shellItem.source === "user" ||
-                      shellItem.source === "project" ? (
-                        <>
-                          <span className={shellItem.effective !== undefined ? "val mono" : "val"}>
-                            {shellItem.effective ?? "自动"}
-                          </span>
-                          <span className="val dim">
-                            {shellItem.source === "env"
-                              ? "由环境变量 NOCTURNE_SHELL 指定"
-                              : `由${LAYER_TEXT[shellItem.source]}指定`}
-                          </span>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          ref={shellTrigger}
-                          className="dd"
-                          aria-label="Shell"
-                          aria-haspopup="menu"
-                          aria-expanded={shellMenu}
-                          disabled={shellBusy}
-                          onClick={() => {
-                            if (shellMenu) {
-                              setShellMenu(false);
-                              return;
-                            }
-                            setRowErr("shell", null);
-                            void client?.runtime
-                              .listShells()
-                              .then((detected) => {
-                                setShells(detected);
-                                setShellMenu(true);
-                              })
-                              .catch((e: unknown) => {
-                                setRowErr("shell", errText(e));
-                              });
-                          }}
-                        >
-                          <span className="dd-label">
-                            {shellItem.saved ?? shellItem.effective ?? "自动"}
-                          </span>
-                          <Icon name="down_small" size={ICON_SM} className="ic" />
-                        </button>
-                      )}
-                      {shellMenu && (
-                        <ChoiceMenu
-                          anchor={shellTrigger.current}
-                          label="Shell"
-                          control={{
-                            value: shellItem.saved ?? "auto",
-                            groups: shellGroups(
-                              shells,
-                              shellItem.effective === "auto" || shellItem.effective === undefined
-                                ? (shells.find(
-                                    (item) => item.available && item.kind !== "powershell",
-                                  )?.kind ?? "—")
-                                : shellItem.effective,
-                            ),
-                            onSelect: async (value) => {
-                              if (!client) return;
-                              setShellBusy(true);
-                              setRowErr("shell", null);
-                              try {
-                                await commitSettings(() => client.runtime.setShellSetting(value));
-                                onConfigSaved?.();
-                              } catch (e) {
-                                setRowErr("shell", errText(e));
-                              } finally {
-                                setShellBusy(false);
-                              }
-                            },
-                          }}
-                          onClose={() => {
-                            setShellMenu(false);
-                          }}
-                        />
-                      )}
-                    </SettingsRow>
-                  )}
-                  <SettingsRow
-                    label="压缩阈值"
-                    overrideTitle={settingOverrideTitle(
-                      pruneLimitItem?.overridden ? pruneLimitItem : thresholdItem,
-                    )}
-                    error={errs("compaction.threshold")}
-                  >
-                    <span className="val">
-                      {thresholdText(thresholdItem?.effective, pruneLimitItem?.effective)}
-                    </span>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setDialog("threshold");
-                      }}
-                    >
-                      编辑
-                    </Button>
-                  </SettingsRow>
-                </SettingsGroup>
-              </>
-            )}
-            {section === "general" && (
-              <SettingsGroup title="普通对话">
-                <SettingsRow label="工作区" error={errs("workspace")}>
-                  <span className={workspace !== null ? "val mono" : "val"} title={workspace ?? ""}>
-                    {workspace ?? "未就绪"}
-                  </span>
-                  <Button
-                    size="sm"
-                    disabled={wsBusy || workspace === null}
-                    onClick={() => {
-                      void pickFolder().then((dir) => {
-                        if (dir !== null) void changeWorkspace(dir);
-                      });
-                    }}
-                  >
-                    {wsBusy ? "切换中…" : "更改…"}
-                  </Button>
-                  {workspaceOverridden && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={wsBusy}
-                      title={defaultWorkspace ?? undefined}
-                      onClick={() => void changeWorkspace(null)}
-                    >
-                      恢复默认
-                    </Button>
-                  )}
-                </SettingsRow>
+                  </Menu>
+                )}
                 <SettingsRow label="默认打开方式" error={errs("fileOpener")}>
                   <Dropdown
                     label="默认打开方式"
@@ -1024,33 +1025,11 @@ export function SettingsPage({
                     }}
                   />
                 </SettingsRow>
+                {downloads !== undefined && prefs !== undefined && (
+                  <DownloadRows host={downloads} prefs={prefs} />
+                )}
               </SettingsGroup>
             )}
-            {section === "general" && downloads !== undefined && prefs !== undefined && (
-              <SettingsGroup title="下载">
-                <DownloadRows host={downloads} prefs={prefs} />
-              </SettingsGroup>
-            )}
-            {section === "general" && update !== undefined && (
-              <SettingsGroup title="更新">
-                <SettingsRow label="自动检查更新" error={errs("autoUpdate")}>
-                  <Switch
-                    checked={update.autoUpdate}
-                    aria-label="自动检查更新"
-                    onChange={(next) => {
-                      const ok = update.onAutoUpdateChange(next);
-                      setRowErr("autoUpdate", ok ? null : "本机存储不可写，开关只在本次运行内生效");
-                    }}
-                  />
-                </SettingsRow>
-                <SettingsRow label="检查更新" error={errs("updateCheck")}>
-                  <Button size="sm" disabled={updBusy} onClick={() => void runUpdateCheck()}>
-                    {updBusy ? "检查中…" : "检查更新"}
-                  </Button>
-                </SettingsRow>
-              </SettingsGroup>
-            )}
-
             {section === "general" && items !== null && (
               <SettingsGroup title="通知">
                 <SettingsRow
@@ -1074,42 +1053,62 @@ export function SettingsPage({
                   overrideTitle={notifyEventsOverrideTitle()}
                   error={errs(...NOTIFY_EVENT_KEYS)}
                 >
-                  <Checkbox
-                    checked={notifyEvents.attention}
-                    aria-label="需要确认"
-                    disabled={!notifyEnabled}
-                    onChange={(next) => {
-                      void save("notifications.events.attention", "需要确认", {
-                        "notifications.events.attention": next,
-                      });
+                  <Dropdown
+                    label="通知内容"
+                    values={[
+                      ...(notifyEvents.attention ? ["notifications.events.attention"] : []),
+                      ...(notifyEvents.error ? ["notifications.events.error"] : []),
+                      ...(notifyEvents.done ? ["notifications.events.done"] : []),
+                    ]}
+                    disabled={!notifyEnabled ? "通知已关闭" : undefined}
+                    options={[
+                      {
+                        value: "notifications.events.attention",
+                        label: "需要确认（权限、提问）",
+                        triggerLabel: "需要确认",
+                      },
+                      {
+                        value: "notifications.events.error",
+                        label: "出错停止",
+                        triggerLabel: "出错停止",
+                      },
+                      {
+                        value: "notifications.events.done",
+                        label: "完成",
+                        triggerLabel: "完成",
+                      },
+                    ]}
+                    onChange={(nextValues: string[]) => {
+                      const prevSet = new Set([
+                        ...(notifyEvents.attention ? ["notifications.events.attention"] : []),
+                        ...(notifyEvents.error ? ["notifications.events.error"] : []),
+                        ...(notifyEvents.done ? ["notifications.events.done"] : []),
+                      ]);
+                      const nextSet = new Set(nextValues);
+                      const eventEntries: readonly {
+                        key: (typeof NOTIFY_EVENT_KEYS)[number];
+                        label: string;
+                      }[] = [
+                        { key: "notifications.events.attention", label: "需要确认" },
+                        { key: "notifications.events.error", label: "出错停止" },
+                        { key: "notifications.events.done", label: "完成" },
+                      ];
+                      for (const entry of eventEntries) {
+                        const had = prevSet.has(entry.key);
+                        const has = nextSet.has(entry.key);
+                        if (had !== has) {
+                          const patch: SettingsPatch =
+                            entry.key === "notifications.events.attention"
+                              ? { "notifications.events.attention": has }
+                              : entry.key === "notifications.events.error"
+                                ? { "notifications.events.error": has }
+                                : { "notifications.events.done": has };
+                          void save(entry.key, entry.label, patch);
+                          break;
+                        }
+                      }
                     }}
-                  >
-                    需要确认（权限、提问）
-                  </Checkbox>
-                  <Checkbox
-                    checked={notifyEvents.error}
-                    aria-label="出错停止"
-                    disabled={!notifyEnabled}
-                    onChange={(next) => {
-                      void save("notifications.events.error", "出错停止", {
-                        "notifications.events.error": next,
-                      });
-                    }}
-                  >
-                    出错停止
-                  </Checkbox>
-                  <Checkbox
-                    checked={notifyEvents.done}
-                    aria-label="完成"
-                    disabled={!notifyEnabled}
-                    onChange={(next) => {
-                      void save("notifications.events.done", "完成", {
-                        "notifications.events.done": next,
-                      });
-                    }}
-                  >
-                    完成
-                  </Checkbox>
+                  />
                 </SettingsRow>
                 <SettingsRow
                   label="提醒触发时长"
@@ -1174,7 +1173,32 @@ export function SettingsPage({
                 </SettingsRow>
               </SettingsGroup>
             )}
-
+            {section === "general" && update !== undefined && (
+              <SettingsGroup title="更新">
+                <SettingsRow label="自动检查更新" error={errs("autoUpdate")}>
+                  <Switch
+                    checked={update.autoUpdate}
+                    aria-label="自动检查更新"
+                    onChange={(next) => {
+                      const ok = update.onAutoUpdateChange(next);
+                      setRowErr("autoUpdate", ok ? null : "本机存储不可写，开关只在本次运行内生效");
+                    }}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  label={
+                    update.version !== undefined && update.version !== ""
+                      ? `版本 ${update.version}`
+                      : "检查更新"
+                  }
+                  error={errs("updateCheck")}
+                >
+                  <Button size="sm" disabled={updBusy} onClick={() => void runUpdateCheck()}>
+                    {updBusy ? "检查中…" : "检查更新"}
+                  </Button>
+                </SettingsRow>
+              </SettingsGroup>
+            )}
             {section === "general" && items !== null && (
               <SettingsGroup title="实验">
                 <SettingsRow label="Code Mode" error={errs("experimental.codeMode")}>
@@ -1287,6 +1311,7 @@ export function SettingsPage({
             {section === "appearance" && (
               <SettingsGroup
                 title="主题"
+                plain
                 action={
                   <div className="theme-head-actions">
                     <button
@@ -1319,16 +1344,18 @@ export function SettingsPage({
                   </div>
                 }
               >
-                <SettingsRow label="模式">
-                  <SegmentedControl
-                    aria-label="模式"
-                    options={THEMES}
-                    value={theme}
-                    onChange={(value) => {
-                      onThemeChange(value);
-                    }}
-                  />
-                </SettingsRow>
+                <div className="card">
+                  <SettingsRow label="模式">
+                    <SegmentedControl
+                      aria-label="模式"
+                      options={THEMES}
+                      value={theme}
+                      onChange={(value) => {
+                        onThemeChange(value);
+                      }}
+                    />
+                  </SettingsRow>
+                </div>
                 <ThemeCards
                   value={activeThemePreset}
                   mode={theme}
@@ -1455,7 +1482,7 @@ export function SettingsPage({
                     />
                   </SettingsRow>
                 </SettingsGroup>
-                <SettingsGroup title="预览">
+                <SettingsGroup title="预览" plain>
                   <AppearancePreview />
                 </SettingsGroup>
               </>

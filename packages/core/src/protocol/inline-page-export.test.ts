@@ -28,6 +28,8 @@ describe("inline-page-export（独立 HTML 与兼容样式注入）", () => {
   it("兼容层包含浅色与深色 12 个零特异度变量及基础样式", () => {
     expect(Object.keys(INLINE_PAGE_THEMES.light)).toHaveLength(12);
     expect(Object.keys(INLINE_PAGE_THEMES.dark)).toHaveLength(12);
+    expect(INLINE_PAGE_THEMES.light["--accent"]).toBe("#416195");
+    expect(INLINE_PAGE_THEMES.dark["--accent"]).toBe("#96b5da");
     expect(INLINE_PAGE_COMPAT_STYLE).toContain(
       ":where(:root) { color-scheme: light; --bg: #ffffff;",
     );

@@ -261,7 +261,7 @@ export function SubagentProfileEditor({
   }));
 
   const runSection = (
-    <SettingsGroup title="运行" plain>
+    <SettingsGroup title="运行">
       <Field label="模型">
         <Dropdown
           label="档位模型"
@@ -447,7 +447,7 @@ export function SubagentProfileEditor({
             void mutate(() => onSave(profilePatch(name, draft)));
           }}
         >
-          <SettingsGroup plain>
+          <SettingsGroup>
             <Field label="名称" htmlFor={nameId}>
               <input
                 id={nameId}
@@ -489,7 +489,7 @@ export function SubagentProfileEditor({
       ) : (
         <div className="form settings-subpage-form profile-editor">
           {!isDefault && (
-            <SettingsGroup plain>
+            <SettingsGroup>
               <Field label="描述" htmlFor={descId}>
                 <textarea
                   id={descId}

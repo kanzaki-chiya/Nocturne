@@ -24,6 +24,8 @@ export interface DropdownOption {
   value: string;
   /** 选项名（预设名、档位名等，原文） */
   label: string;
+  /** 触发器上的简称（省略时与 label 相同） */
+  triggerLabel?: string;
   /** 右侧的中文名 */
   tag?: string;
   /** 名字下面的一行说明，只在展开的列表里显示（触发器只显示选中项名字） */
@@ -38,12 +40,10 @@ export interface DropdownOption {
   style?: CSSProperties;
 }
 
-export interface DropdownProps {
+interface DropdownBaseProps {
   /** 无障碍名称（触发器与列表共用） */
   label: string;
-  value: string | undefined;
   options: readonly DropdownOption[];
-  onChange: (value: string) => void;
   /** field：设置页的输入框式触发器（`.dd`）；pill：状态栏胶囊，内容由 children 给出 */
   variant?: "field" | "pill";
   /** field 触发器变体：flat 无边框（页头、工具条）；lg 表单里整行宽、大号 */
@@ -74,33 +74,49 @@ export interface DropdownProps {
   labelStyle?: CSSProperties;
 }
 
+export type DropdownProps =
+  | (DropdownBaseProps & {
+      value: string | undefined;
+      values?: never;
+      onChange: (value: string) => void;
+    })
+  | (DropdownBaseProps & {
+      values: readonly string[];
+      value?: never;
+      onChange: (values: string[]) => void;
+    });
+
 const MENU_GAP = 6;
 const MENU_MARGIN = 8;
 const MENU_MIN_WIDTH = 300;
 /** 可搜索的长列表（几百项）不铺满窗口，靠搜索与滚动定位 */
 const SEARCH_MAX_HEIGHT = 420;
 
-export function Dropdown({
-  label,
-  value,
-  options,
-  onChange,
-  variant = "field",
-  appearance = "default",
-  mono = false,
-  children,
-  triggerClassName,
-  openClassName,
-  heading,
-  note,
-  footer,
-  disabled,
-  placeholder = "—",
-  title,
-  searchable = false,
-  emptyText = "没有匹配的选项",
-  labelStyle,
-}: DropdownProps) {
+export function Dropdown(props: DropdownProps) {
+  const {
+    label,
+    options,
+    variant = "field",
+    appearance = "default",
+    mono = false,
+    children,
+    triggerClassName,
+    openClassName,
+    heading,
+    note,
+    footer,
+    disabled,
+    placeholder = "—",
+    title,
+    searchable = false,
+    emptyText = "没有匹配的选项",
+    labelStyle,
+  } = props;
+  const isMulti = props.values !== undefined;
+  const selectedSet = isMulti ? new Set(props.values) : undefined;
+  const isSelected = (optionValue: string) =>
+    selectedSet !== undefined ? selectedSet.has(optionValue) : optionValue === props.value;
+
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -116,7 +132,15 @@ export function Dropdown({
   );
   const ordered = [...filtered.filter((o) => o.risk !== true), ...filtered.filter((o) => o.risk)];
   const firstRisk = ordered.findIndex((o) => o.risk === true);
-  const current = options.find((o) => o.value === value);
+  const current = isMulti ? undefined : options.find((o) => o.value === props.value);
+  const triggerText = isMulti
+    ? (() => {
+        const labels = options
+          .filter((o) => selectedSet?.has(o.value) === true)
+          .map((o) => o.triggerLabel ?? o.label);
+        return labels.length > 0 ? labels.join("、") : "无";
+      })()
+    : (current?.triggerLabel ?? current?.label ?? placeholder);
   const enabled = (i: number) => ordered[i] !== undefined && ordered[i].disabled === undefined;
 
   const close = useCallback((refocus: boolean) => {
@@ -129,7 +153,7 @@ export function Dropdown({
     if (disabled !== undefined) return;
     setQuery("");
     const initial = [...options.filter((o) => o.risk !== true), ...options.filter((o) => o.risk)];
-    const at = initial.findIndex((o) => o.value === value);
+    const at = initial.findIndex((o) => isSelected(o.value) && o.disabled === undefined);
     setActive(at >= 0 ? at : initial.findIndex((o) => o.disabled === undefined));
     setOpen(true);
   };
@@ -137,8 +161,21 @@ export function Dropdown({
   const choose = (i: number) => {
     const option = ordered[i];
     if (option === undefined || option.disabled !== undefined) return;
+    if (props.values !== undefined) {
+      const has = selectedSet?.has(option.value) === true;
+      const optionValues = new Set(options.map((o) => o.value));
+      const extras = props.values.filter((v) => !optionValues.has(v));
+      const next = [
+        ...options
+          .filter((o) => (o.value === option.value ? !has : selectedSet?.has(o.value) === true))
+          .map((o) => o.value),
+        ...extras,
+      ];
+      props.onChange(next);
+      return;
+    }
     close(true);
-    if (option.value !== value) onChange(option.value);
+    if (option.value !== props.value) props.onChange(option.value);
   };
 
   const step = (from: number, delta: 1 | -1): number => {
@@ -310,7 +347,7 @@ export function Dropdown({
         ) : (
           <>
             <span className={`dd-label${mono ? " mono" : ""}`} style={labelStyle}>
-              {current?.label ?? placeholder}
+              {triggerText}
             </span>
             <Icon name="down_small" size={ICON_SM} className="ic" />
           </>
@@ -334,36 +371,44 @@ export function Dropdown({
               onKeyDown={keyboard}
             />
           )}
-          <div id={listId} role="listbox" aria-label={label}>
-            {ordered.map((o, i) => (
-              <Fragment key={o.value}>
-                <div
-                  id={`${id}-opt-${i}`}
-                  role="option"
-                  aria-selected={o.value === value}
-                  aria-disabled={o.disabled !== undefined || undefined}
-                  title={o.disabled}
-                  className={`ddo${o.value === value ? " on" : ""}${i === active ? " act" : ""}${o.risk === true ? " risk" : ""}${(i === firstRisk && i > 0) || (i > 0 && ordered[i - 1]?.group !== o.group) ? " sep" : ""}`}
-                  onPointerMove={() => {
-                    if (o.disabled === undefined && active !== i) setActive(i);
-                  }}
-                  onMouseDown={(e) => {
-                    // 不让触发器失焦：选择后焦点仍在触发器上
-                    e.preventDefault();
-                  }}
-                  onClick={() => {
-                    choose(i);
-                  }}
-                >
-                  <span className="ck" aria-hidden="true">
-                    {o.value === value ? "✓" : ""}
-                  </span>
-                  <b style={o.style}>{o.label}</b>
-                  {o.tag !== undefined && <span className="tg">{o.tag}</span>}
-                  {o.description !== undefined && <span className="ds">{o.description}</span>}
-                </div>
-              </Fragment>
-            ))}
+          <div
+            id={listId}
+            role="listbox"
+            aria-label={label}
+            aria-multiselectable={isMulti || undefined}
+          >
+            {ordered.map((o, i) => {
+              const selected = isSelected(o.value);
+              return (
+                <Fragment key={o.value}>
+                  <div
+                    id={`${id}-opt-${i}`}
+                    role="option"
+                    aria-selected={selected}
+                    aria-disabled={o.disabled !== undefined || undefined}
+                    title={o.disabled}
+                    className={`ddo${selected ? " on" : ""}${i === active ? " act" : ""}${o.risk === true ? " risk" : ""}${(i === firstRisk && i > 0) || (i > 0 && ordered[i - 1]?.group !== o.group) ? " sep" : ""}`}
+                    onPointerMove={() => {
+                      if (o.disabled === undefined && active !== i) setActive(i);
+                    }}
+                    onMouseDown={(e) => {
+                      // 不让触发器失焦：选择后焦点仍在触发器上
+                      e.preventDefault();
+                    }}
+                    onClick={() => {
+                      choose(i);
+                    }}
+                  >
+                    <span className="ck" aria-hidden="true">
+                      {selected ? "✓" : ""}
+                    </span>
+                    <b style={o.style}>{o.label}</b>
+                    {o.tag !== undefined && <span className="tg">{o.tag}</span>}
+                    {o.description !== undefined && <span className="ds">{o.description}</span>}
+                  </div>
+                </Fragment>
+              );
+            })}
             {ordered.length === 0 && emptyText !== null && <p className="ddm-n">{emptyText}</p>}
           </div>
           {note !== undefined && <p className="ddm-n">{note}</p>}

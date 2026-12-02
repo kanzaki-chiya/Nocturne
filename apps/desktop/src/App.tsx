@@ -475,6 +475,7 @@ export function App({ host }: { host: DesktopHost }) {
   const settingsRef = useRef<HTMLDivElement>(null);
   // ── 自动更新（ADR-0050）：提示不打断会话，装前确认运行中的 Turn ──
   const appVersionRef = useRef<string | undefined>(undefined);
+  const [appVersion, setAppVersion] = useState<string | undefined>(undefined);
   const updateSvc = useMemo(
     () =>
       createUpdateService({
@@ -880,7 +881,9 @@ export function App({ host }: { host: DesktopHost }) {
     updateBooted.current = true;
     void (async () => {
       try {
-        appVersionRef.current = await host.appVersion();
+        const currentVersion = await host.appVersion();
+        appVersionRef.current = currentVersion;
+        setAppVersion(currentVersion);
       } catch {
         // 版本号取不到不阻塞更新流程（pendingUpdate 的版本过滤跳过）
       }
@@ -2768,6 +2771,7 @@ export function App({ host }: { host: DesktopHost }) {
                         downloads={browserDownloads}
                         prefs={prefs}
                         update={{
+                          version: appVersion,
                           autoUpdate: p.autoUpdate !== false,
                           onAutoUpdateChange: (enabled) => {
                             // 默认开：开启时清掉显式值，关闭才写 false

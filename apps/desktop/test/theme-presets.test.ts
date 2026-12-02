@@ -266,6 +266,51 @@ describe("主题预设", () => {
     expect(vars["--a-accent"]).toBe("#999999");
   });
 
+  it("ADR-0141：工作台新强调色与 deriveTheme 新增 --a-mark / --a-btn-hover / --a-ctl-border / --a-seg-on", () => {
+    expect(PRESETS[0].light.accent).toBe("#416195");
+    expect(PRESETS[0].dark.accent).toBe("#96b5da");
+    expect(previewThemeVars("workbench", "light")["--a-accent"]).toBe("#416195");
+    expect(previewThemeVars("workbench", "dark")["--a-accent"]).toBe("#96b5da");
+    expect(previewThemeVars("workbench", "dark")["--a-on-accent"]).toBe("#101826");
+    // 夜曲保持原紫色强调色不变
+    expect(PRESETS[1].light.accent).toBe("#5d50b0");
+    expect(PRESETS[1].dark.accent).toBe("#a8a5ec");
+
+    const mixSrgb = (a: string, b: string, ratio: number) =>
+      "#" +
+      [0, 2, 4]
+        .map((offset) => {
+          const av = Number.parseInt(a.slice(1 + offset, 3 + offset), 16);
+          const bv = Number.parseInt(b.slice(1 + offset, 3 + offset), 16);
+          return Math.max(0, Math.min(255, Math.round(av + (bv - av) * ratio)))
+            .toString(16)
+            .padStart(2, "0");
+        })
+        .join("");
+
+    const lightPaper = deriveTheme(PRESETS[2].light, "light");
+    expect(lightPaper["--a-mark"]).toBe(PRESETS[2].light.accent);
+    expect(lightPaper["--a-btn-hover"]).toBe(
+      mixSrgb(PRESETS[2].light.text, PRESETS[2].light.bg, 0.12),
+    );
+    expect(lightPaper["--a-ctl-border"]).toBe(
+      mixSrgb(PRESETS[2].light.bg, PRESETS[2].light.text, 0.112),
+    );
+    expect(lightPaper["--a-seg-on"]).toBe(PRESETS[2].light.bg);
+
+    const darkNocturne = deriveTheme(PRESETS[1].dark, "dark");
+    expect(darkNocturne["--a-mark"]).toBe(PRESETS[1].dark.accent);
+    expect(darkNocturne["--a-btn-hover"]).toBe(
+      mixSrgb(PRESETS[1].dark.text, PRESETS[1].dark.bg, 0.12),
+    );
+    expect(darkNocturne["--a-ctl-border"]).toBe(
+      mixSrgb(PRESETS[1].dark.bg, PRESETS[1].dark.text, 0.124),
+    );
+    expect(darkNocturne["--a-seg-on"]).toBe(
+      mixSrgb(PRESETS[1].dark.bg, PRESETS[1].dark.text, 0.18),
+    );
+  });
+
   it("首屏 applyStoredAppearance 应用缓存的自定义主题三色，损坏或失配时回退工作台", () => {
     localStorage.setItem(
       PREFS_KEY,

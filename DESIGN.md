@@ -22,14 +22,14 @@
 
 - **定义位置**：`design/tokens.json` 的 `color` 分组，由 `apps/desktop/src/tokens.css` 导出深浅模式。
 - **主题预设与自定义主题**：工作台、夜曲、纸面、青瓷、松烟的种子色、效果图出处、推算规则、对比度下限与手机同步见 [ADR-0093](docs/decisions/ADR-0093-appearance-theme-presets.md)；自定义主题的单面三色 OKLCH 双面推算、亮暗双面卡片、编辑/导入/导出浮窗与首帧缓存见 [ADR-0094](docs/decisions/ADR-0094-custom-themes.md)。预设与自定义主题在运行时覆盖颜色 token，工作台恢复原 token；迷你卡片左半亮面、右半暗面使用相同推算结果，无须固定预览色豁免。
-- **工作台单层平铺与中性灰选中态**（[ADR-0092](docs/decisions/ADR-0092-desktop-redesign-workbench.md)）：保持强调色、语义色、分类色与代码高亮不变；中性色表面与选中态（`--a-sel`、`--a-sel-strong`）转为纯粹中性灰。主区（`--a-bg`）与标题栏/侧栏（`--a-side`）处于同一平面，只靠 `1px` `--a-border` 细线分隔，不再使用浮起卡片包裹主区。
+- **工作台单层平铺、强调色与中性灰选中态**（[ADR-0092](docs/decisions/ADR-0092-desktop-redesign-workbench.md)、[ADR-0141](docs/decisions/ADR-0141-settings-cards-accent.md)）：工作台强调色取品牌渐变 50% 处（浅色 `#416195`、深色 `#96b5da`，深色 `--a-on-accent` `#101826`），品牌标志渐变起点改用 `--a-mark`（工作台为 `#5d50b0` / `#a8a5ec`，其他主题等于各自强调色），`--a-cat1` 保持原值且 `--cm-keyword` 改引 `--a-cat1`；语义色、其余分类色与代码高亮不变；中性色表面与选中态（`--a-sel`、`--a-sel-strong`）为纯粹中性灰。主区（`--a-bg`）与标题栏/侧栏（`--a-side`）处于同一平面，只靠 `1px` `--a-border` 细线分隔，设置导航下的页面采用 `--a-side` 画布与分组卡片。
 - **表面与文字**：
-  - 表面层次：`--a-bg`（主画布）、`--a-side`（标题栏、侧栏与设置导航）、`--a-panel`（浮层、菜单、对话框、输入框）、`--a-raised`（悬停底、次级块、代码块表头）、`--a-input`（表单输入底）、`--a-code-bg`（代码块底）、`--a-overlay`（浮层遮罩）、`--a-qr-bg`（二维码底）。
+  - 表面层次：`--a-bg`（主画布）、`--a-side`（标题栏、侧栏、设置导航与设置区画布）、`--a-panel`（浮层、菜单、对话框、设置分组卡片、输入框）、`--a-raised`（悬停底、次级块、设置区默认按钮与分段轨道、代码块表头）、`--a-input`（表单输入底）、`--a-code-bg`（代码块底）、`--a-overlay`（浮层遮罩）、`--a-qr-bg`（二维码底）。
   - 文字层次：`--a-text`（正文与标题）、`--a-secondary`（次要正文、未选中导航、按钮文字）、`--a-muted`（分组标题、辅助标签）、`--a-faint`（占位符、装饰分隔、禁用灰字）。工作台使用既定中性色；其他预设按 ADR-0093 的种子色取值。
 - **强调与状态**：
-  - 强调色：`--a-accent`、`--a-accent-hover`、`--a-accentAlt`、`--a-on-accent`、`--a-accent-subtle`、`--a-accent-border`、`--a-focus-ring`；选中态：`--a-sel`、`--a-sel-strong`、`--a-multi-sel`、`--a-multi-sel-strong`。
-  - 实心主按钮（发送）：`--a-btn`（指向 `--a-text`）与 `--a-on-btn`（指向 `--a-bg`），组件不直接引用 `--a-text`。
-  - 边框与控件：`--a-border`、`--a-border-strong`、`--a-switch-off`、`--a-switch-knob`、`--a-scroll`、`--a-scrollThumbHover`。
+  - 强调色：`--a-accent`、`--a-accent-hover`、`--a-accentAlt`、`--a-mark`、`--a-on-accent`、`--a-accent-subtle`、`--a-accent-border`、`--a-focus-ring`；选中态：`--a-sel`、`--a-sel-strong`、`--a-multi-sel`、`--a-multi-sel-strong`。
+  - 实心主按钮（`.btn-primary` 与发送按钮，适用全部主题与手机网页）：`--a-btn`（指向 `--a-text`）、`--a-btn-hover`（工作台浅 `#2a2a2d` / 深 `#d2d2d4`，其余主题由 `deriveTheme` 推算 `mix(text, bg, 0.12)`）与 `--a-on-btn`（指向 `--a-bg`），组件不直接引用 `--a-text`。
+  - 边框与控件：`--a-border`、`--a-border-strong`、`--a-ctl-border`（设置区与对话框下拉描边）、`--a-seg-on`（设置区与对话框分段控件选中块底色）、`--a-switch-off`、`--a-switch-knob`、`--a-scroll`、`--a-scrollThumbHover`。
   - 语义色：`--a-success` / `--a-success-bg`、`--a-warning` / `--a-warning-bg`、`--a-error` / `--a-error-bg` / `--a-error-border`。
   - 分类、热力图与代码高亮：`--a-cat1`..`--a-cat5`、`--a-termYellow` / `--a-termYellowBright`、`--cm-*`（CodeMirror 与 `.syntax-*` 代码高亮共用）；热力图五档由 `--a-accent` 与 `--a-panel` 按比例混色。
 - **底色与描边规则**：
@@ -98,6 +98,9 @@
 | `--radius-send` | 桌面端输入框实心发送/中断按钮专用圆角（`7px`） |
 | `--radius-3` | 对话框、弹层、菜单面板、用户气泡、提示卡、diff 卡片、手机卡片与抽屉（`8px`） |
 | `--radius-composer` | 输入框外框与权限确认卡圆角（`10px`） |
+| `--radius-card-inner` | 设置页分组卡片首末行背景贴合圆角（`11px`） |
+| `--radius-card` | 设置页分组卡片圆角（`12px`） |
+| `--radius-dialog` | 模态对话框 `.dlg` 圆角（`14px`） |
 | `--radius-pill` | 胶囊标签、开关轨道、状态圆点、圆形图标按钮 |
 
 - **阴影**（定义于 `design/tokens.json` 的 `shadow` 分组）：
@@ -113,22 +116,22 @@
 共享基础控件样式集中在 [`apps/desktop/src/ui.css`](apps/desktop/src/ui.css)，尺寸 token 定义在 `design/tokens.json` 的 `control` 分组。
 
 - **按钮（`.btn`）**：默认高度 `--ctl-h-md`、圆角 `--radius-2`、字号 `--fs-2`、字重 `--fw-medium`。
-  - 默认 `.btn`：描边次按钮（`--a-border-strong` 描边、透明底）；
-  - `.btn-primary`：实心强调色主按钮（同一区域最多一个）；
+  - 默认 `.btn`：描边次按钮（`--a-border-strong` 描边、透明底）；在设置导航下的页面与 `.dlg` 对话框中改为 `--a-raised` 底、无描边、圆角 `--radius-3`（`8px`）、内边距 `0 12px`，悬停 `--a-sel-strong` 底；
+  - `.btn-primary`：实心主按钮（`--a-btn` / `--a-on-btn`，悬停 `--a-btn-hover`，适用全部主题与手机网页；同一区域最多一个）；
   - `.btn-ghost`：无边框弱按钮；
   - `.btn-danger`：常规态与次按钮相同，悬停变红；
   - `.btn-danger-text`：无边框、常态错误色文字，悬停 `--a-error-bg` 底（用于权限确认卡「拒绝并停止」等需要明确警示但不与主操作争重的破坏性选项）；
   - `.btn-danger-solid`：破坏性确认弹窗内的实心红按钮；
   - 尺寸变体：`.btn-sm`（`--ctl-h-sm`）、`.btn-lg`（`--ctl-h-lg`），触控端按钮高度用 `--ctl-h-touch`。
-- **`src/ui/` 组件**：各页面一律用这组组件（`Button`、`IconButton`、`Icon`、`Switch`、`Checkbox`、`SegmentedControl`、`Badge`），不单独写局部按钮、开关、复选框、分段控件或徽标样式。`IconButton` 必填 `aria-label`；`Button` 的 `danger-solid` 只用于最后一步确认，另有 `ghost-danger` 与 `danger-text` 变体。
+- **`src/ui/` 组件**：各页面一律用这组组件（`Button`、`IconButton`、`Icon`、`Switch`、`Checkbox`、`SegmentedControl`、`Badge`、`SettingsGroup`、`SettingsRow`、`SettingsOpenRow`、`SettingsListRow`），不单独写局部按钮、开关、复选框、分段控件或徽标样式。`IconButton` 必填 `aria-label`；`Button` 的 `danger-solid` 只用于最后一步确认，另有 `ghost-danger` 与 `danger-text` 变体。`SettingsOpenRow` 用于整行可点的打开/编辑项：左标签、右侧可选当前值与 `right_small` 箭头（`--a-faint`），悬停底 `--a-side`，底层为 `<button>`（可用名称为标签，值供读屏读取），错误与警告置于按钮外部。
 - **图标（`<Icon>`）**：界面图标统一使用 MingCute 线性图标（`mingcute_icon` 2.9.72，`_line.svg` 填充路径），由公共组件 `apps/desktop/src/ui/Icon.tsx`（`<Icon name="..." size={...} />`）渲染，继承 `currentColor`，默认 `aria-hidden`。桌面端三档尺寸定义在 `design/tokens.json` 的 `control` 分组：侧栏导航、设置页导航、工具栏和图标按钮用 `--icon-md`（`ICON_MD`，16px），部分较大场景保留 `--icon-lg`（`ICON_LG`，18px），小字旁边（工具行、标签、下拉箭头、折叠箭头）用 `--icon-sm`（`ICON_SM`，14px）；手机网页沿用现有显示尺寸。窗口控制按钮、品牌标记、数据图形及终端和代码查看器内部内容除外。
 - **图标按钮（`.ib`）**：宽高 `--ctl-h-md`（`.ib.sm` 为 `--ctl-h-sm`），圆角 `--radius-2`，激活态加 `.on` 或 `aria-pressed="true"`。图标按钮的 `title` 与 `aria-label` 只写动作名，不写状态或行为解释。
 - **折叠箭头（`.fold-arrow`）**：统一使用 `<Icon name="right_small" size={ICON_SM} className="fold-arrow" />` 配合 CSS `transform: rotate(...)` 过渡（对话流内用户触发的 `<details>` 为 `--dur-fold`），不混用文本三角字符或 `summary::before` 伪元素。折叠时朝右（`0deg`）；展开时指向展开出的内容——按钮在内容上方时朝下（`.fold-arrow.down` 或 `details[open] > summary > .fold-arrow`，`90deg`），按钮在内容下方时朝上（`.fold-arrow.up`，`-90deg`）。下拉触发器统一使用 `<Icon name="down_small" size={ICON_SM} />`，不算折叠箭头。
 - **待发队列（`.pending-inputs`）**：压在输入框上沿，每条待发输入单行（`.pi-row`）：弱化色箭头、单行省略的正文，右侧图标按钮依次为立即发送（只有运行中的排队条目才有）、编辑、取消；子代理结果条目只有取消。不写模式标签。
-- **开关（`.switch`）**：`button[role="switch"][aria-checked]`，尺寸 `--switch-w` × `--switch-h`（`32px × 18px`），打开时轨道用强调色 `--a-accent`，圆钮 `--switch-knob`。立即生效的布尔设置用开关；进表单点「保存」才生效的布尔字段用复选框 `.check`。
-- **分段控件（`.seg`）**：2–4 个互斥短选项，选中项 `[aria-pressed="true"]` / `[aria-selected="true"]` / `[aria-checked="true"]` 用 `--a-sel-strong` 底。
-- **下拉与输入框（`.dd`、`.input`、`.textarea`）**：默认高度 `--ctl-h-md`（`28px`；`.lg` 为 `--ctl-h-lg`），下拉触发器 `.dd` 采用透明底与 `1px solid var(--a-border)` 描边；机器值加 `.mono`，宽度档位 `.sm-w`（`--w-field-sm`）、`.md-w`（`--w-field-md`）。
-- **菜单、对话框与浮层（`Menu`、`.ddm`、`.dlg`、`.ovpop`、`.qopen`、`.search-dialog`）**：统一使用 `--radius-3` 圆角、`1px solid var(--a-border)` 描边与 `--a-panel` 底色；菜单项与下拉项高 `--item-h`（`30px`），焦点与选中底色 `--a-sel`；`MenuItem` 仅在传入 `checked` 时渲染 `.menu-ck` 勾选列（无 `icon` 时在最前，带 `icon` 时移至行尾并保留固定宽度）：默认是单选项（`menuitemradio`，菜单打开时焦点落在选中项上）；再加 `toggle` 是独立开关（`menuitemcheckbox`，如「文件」菜单的「自动换行」），不抢初始焦点，普通菜单图标贴左对齐；模型菜单每项名字前显示 `16px` 品牌或通用图标（`box_3`，手机网页模型菜单内为 `14px`），思考档位与权限菜单不显示图标。
+- **开关（`.switch`）**：`button[role="switch"][aria-checked]`，尺寸 `--switch-w` × `--switch-h`（`32px × 20px`），圆钮 `--switch-knob`（`16px`），关闭态轨道 `--a-switch-off`、圆钮 `--a-switch-knob`（工作台两面 `#ffffff`），打开时轨道用强调色 `--a-accent`、圆钮 `--a-on-accent`。立即生效的布尔设置用开关；进表单点「保存」才生效的布尔字段用复选框 `.check`。
+- **分段控件（`.seg`）**：2–4 个互斥短选项，默认选中项 `[aria-pressed="true"]` / `[aria-selected="true"]` / `[aria-checked="true"]` 用 `--a-sel-strong` 底；在设置导航下的页面与 `.dlg` 对话框中，轨道改为 `--a-raised`、无描边、圆角 `--radius-3`（`8px`），选中块用 `--a-seg-on`、`--shadow-seg` 与圆角 `--radius-2`（`6px`）。
+- **下拉与输入框（`.dd`、`.input`、`.textarea`）**：默认高度 `--ctl-h-md`（`28px`；`.lg` 为 `--ctl-h-lg`），下拉触发器 `.dd` 默认采用透明底与 `1px solid var(--a-border)` 描边；在设置导航下的页面与 `.dlg` 对话框中改为 `--a-panel` 底、`1px solid var(--a-ctl-border)` 描边、圆角 `--radius-3`（`8px`）、内边距 `0 8px 0 12px`，悬停 `--a-raised` 底，聚焦与展开沿用 `--a-accent` 与 `--shadow-focus`。`Dropdown` 支持多选模式（`values` / `onChange(values)`，`aria-multiselectable`，选中项打勾且选择后保持列表打开，触发器以「、」连接已选项，空选显示「无」）。机器值加 `.mono`，宽度档位 `.sm-w`（`--w-field-sm`）、`.md-w`（`--w-field-md`）。
+- **菜单、对话框与浮层（`Menu`、`.ddm`、`.dlg`、`.ovpop`、`.qopen`、`.search-dialog`）**：弹层与菜单使用 `--radius-3`（`8px`）圆角、`.dlg` 对话框使用 `--radius-dialog`（`14px`）圆角，统一 `1px solid var(--a-border)` 描边与 `--a-panel` 底色；菜单项与下拉项高 `--item-h`（`30px`），焦点与选中底色 `--a-sel`；`MenuItem` 仅在传入 `checked` 时渲染 `.menu-ck` 勾选列（无 `icon` 时在最前，带 `icon` 时移至行尾并保留固定宽度）：默认是单选项（`menuitemradio`，菜单打开时焦点落在选中项上）；再加 `toggle` 是独立开关（`menuitemcheckbox`，如「文件」菜单的「自动换行」），不抢初始焦点，普通菜单图标贴左对齐；模型菜单每项名字前显示 `16px` 品牌或通用图标（`box_3`，手机网页模型菜单内为 `14px`），思考档位与权限菜单不显示图标。
 - **徽标（`.badge`）与覆盖警告**：`.badge` 用于状态标签（`.accent`、`.warn`、`.err`、`.ok`）和「只读」。除覆盖警告和只读徽标外不显示配置来源；被更高层覆盖的设置值用 `--a-warning` 色，现有覆盖警告只放在值的 `title`，不加徽标或可见说明。Shell 行既有的「由…指定」保留。
 
 ---
@@ -137,24 +140,24 @@
 
 页面模板如下，布局宽度由 `design/tokens.json` 的 `layout` 分组控制：
 
-1. **设置导航与单栏设置页**（常规、模型、远程、外观、浏览器、电脑操控、已归档的会话）：
+1. **设置导航与单栏设置页**（常规、外观、模型、Git、工作树、浏览器、电脑操控、远程、Open Artifact、已归档的会话等，`SettingsDeck` 作用域，[ADR-0141](docs/decisions/ADR-0141-settings-cards-accent.md)）：
    - 设置导航（`.snav`）与侧栏共用一套样式：行高 `--item-h`（`30px`）、图标加名称、选中底 `--a-sel`，顶部为「← 返回」与 `Esc` 键帽提示，底部不放说明文字；
-   - 外层 `.spage` 滚动，内套 `.readable`（`max-width: var(--w-readable)` `880px`，水平居中，顶部留白 `32px` `--space-8`）；
-   - 顶栏 `.phead`（高 `--h-page-head`，标题 `--fs-5`、`--fw-semibold`、`letter-spacing: -0.01em`），正文 `.sbody`（分组间距 `--space-8`）；
-   - 每组 `.group` 去掉外层卡片框，分组上方（含首组）以 `1px solid var(--a-border)` 分隔，`.ghead` 标题用 `--fs-1`、`--fw-medium`、`letter-spacing: 0.02em`、`--a-muted`；`.card` 仅作内容容器，内部设置行 `.srow` 最小高 `--row-h`（`48px`）、左 `.lab` 右 `.ctl`，行间以 `1px solid var(--a-border)` 分隔。
+   - 外层 `.spage` 滚动，画布 `--a-side`，内套 `.readable`（`max-width: var(--w-settings)` `720px`，水平居中，顶部留白 `32px` `--space-8`）；
+   - 顶栏 `.phead`（标题 `--fs-5`、`--fw-semibold`、`letter-spacing: -0.01em`、左内边距 `17px` `--space-card-head`），正文 `.sbody`（分组间距 `28px` `--space-7`）；
+   - 每组 `.group` 的 `.ghead` 标题用 `--fs-1`（`12px`）、`--fw-regular`（`400`）、`--a-muted`，左内边距 `17px`、下距 `10px`（`--space-2-5`），与卡片内行文字同一竖线；`.card` 为内容卡片（`--a-panel` 底、`1px solid var(--a-border)`、圆角 `12px` `--radius-card`），内部设置行 `.srow` / `.sopen-row` 最小高 `52px`（`--settings-row-h`）、左右内边距 `16px`（`--space-4`），行间 `1px dashed var(--a-border)` 虚线不触卡片边，首行上方与末行下方无线。表格、图表、空状态、主题卡片网格与外观预览不套卡片。定时任务、组曲、Artifacts 库与手机网页复用的授权/用量页不在 `SettingsDeck` 内，沿用原版式。
 2. **主从设置页**（服务商）：
-   - 服务商页保留居中双栏卡片（`.spage` > `.readable` 宽 `880px` > `.phead` > `.md-frame` > `.md.framed`）：卡片带 `1px solid var(--a-border)` 描边、`--radius-3` 圆角与 `--a-panel` 底色，撑满页头以下剩余高度（底部留 `--space-8`）；左栏 `.md-list` 宽 `220px`（内边距 `--space-2`）、右栏 `.md-detail`（内边距 `--space-5` `--space-6` `--space-6`，`.inner` 铺满右栏不限 `680px`），左右各自独立滚动，按卡片宽度（`< 640px`）上下堆叠。定时任务页（`SchedulePage`）是 `.spage` 内的居中单栏（`.sched-col`，`max-width: var(--w-page)`，随内容宽度取 `720px` / `960px` / 不限），列表与详情在同一栏里切换，见 [ADR-0064](docs/decisions/ADR-0064-scheduled-tasks.md) 2026-11-30 修订。详情分组去掉外层卡片框，行高 `48px`，表格统一表头与行线；名字单行省略，完整名字放 `title`。服务商左栏行与详情标题前显示 `16px` 品牌或通用图标（`cloud`，行内状态点移至最右），添加选择页 `30px` 方块内居中显示 `18px` 图标（自定义类保留「+」）。
+   - 服务商页保留居中双栏卡片（`.spage` > `.readable` 保持 `880px` `--w-readable` > `.phead` > `.md-frame` > `.md.framed`）：卡片带 `1px solid var(--a-border)` 描边、`--radius-3` 圆角与 `--a-panel` 底色，撑满页头以下剩余高度（底部留 `--space-8`）；左栏 `.md-list` 宽 `220px`（内边距 `--space-2`）、右栏 `.md-detail`（内边距 `--space-5` `--space-6` `--space-6`，`.inner` 铺满右栏不限 `680px`），左右各自独立滚动，按卡片宽度（`< 640px`）上下堆叠。服务商右栏 `.md-detail` 内的分组不套卡片，只保留虚线行线。定时任务页（`SchedulePage`）是 `.spage` 内的居中单栏（`.sched-col`，`max-width: var(--w-page)`，随内容宽度取 `720px` / `960px` / 不限），列表与详情在同一栏里切换，见 [ADR-0064](docs/decisions/ADR-0064-scheduled-tasks.md) 2026-11-30 修订。名字单行省略，完整名字放 `title`。服务商左栏行与详情标题前显示 `16px` 品牌或通用图标（`cloud`，行内状态点移至最右），添加选择页 `30px` 方块内居中显示 `18px` 图标（自定义类保留「+」）。
    - 新增按钮在页头右侧，主操作在右栏详情顶栏；删除收入「更多」菜单，禁用条件与来源 `title` 保留。
-3. **列表页**（子代理、技能、MCP、桌面授权）：
-   - 使用 `.spage` > `.readable`（`880px` 居中）> `PageHeader` 与自上而下的 `SettingsGroup`，无双栏卡片。`SettingsListRow` 最小高 `56px`、上下内边距 `8px`、底边 `1px solid var(--a-border)`；悬停底 `--a-raised` 左右各外扩 `10px`、圆角 `6px`。组标题与行线沿用设置页。
+3. **列表页**（子代理、外部 Agent、记忆、技能、MCP、插件、Hook、桌面授权）：
+   - 使用 `.spage` > `.readable`（`720px` 居中）> `PageHeader` 与自上而下的分组卡片（`SettingsGroup`）。`SettingsListRow` 放进与设置行同款卡片，最小高 `56px`、左右内边距 `16px`、行间 `1px` 虚线不触卡片边；悬停底 `--a-side` 铺满卡片宽度，首末行跟随卡片圆角（`11px` `--radius-card-inner`），行内按钮悬停态仍清晰可辨。
    - 左侧名称 `13px`、`--a-text`，可用等宽字并带徽标；第二行 `12px`、`--a-muted`、单行省略，等宽时 `11.5px`。停用名称用 `--a-faint`。右侧依次为状态或文字、开关、`14px` `right_small` 箭头（`--a-faint`）。左侧文字由按钮包裹，开关是兄弟元素；点击空白也打开详情，点击开关只启停。
    - 点击条目、新建、编辑进入独立子页面。`PageHeader.crumb` 显示「父页面 › 当前名称」，父页面按钮用 `--a-muted`、悬停 `--a-text`，分隔符 `--a-faint`，字号沿用页标题，徽标和路径放 `extra`；点击父页面返回列表，不增加 Esc 返回。
    - 详情右侧放启用、已有的测试连接与 `IconButton`「更多」菜单（横排三点）；菜单沿用原操作名称，删除项危险色且前有分隔线。只读条目不提供编辑与删除菜单。
-   - 子页面表单左标签、右控件，文本输入、多行输入与键值编辑器宽 `400px` 靠右，下拉、开关、分段控件保持自身宽度靠右；行最小高 `48px`、设置行线，底部按钮靠右依次为取消、原有的测试连接、保存。描述框从单行随内容增高。
+   - 子页面表单左标签、右控件，文本输入、多行输入与键值编辑器宽 `400px` 靠右，下拉、开关、分段控件保持自身宽度靠右；行最小高 `52px`、行间虚线，底部按钮靠右依次为取消、原有的测试连接、保存。描述框从单行随内容增高。
    - 已有子代理档位即改即存：选择项与开关变更即保存，描述失焦且有变化才保存（清空则恢复），超时失焦或回车保存（清空不设）；失败恢复已保存值，成功沿用 toast。新建档位仍有取消与保存；默认档位仅模型可改。
    - 全部滚动区共用无箭头的细滚动条，隐藏滚动条的区域保留 `scrollbar-width: none`。手机授权沿用原页面结构。
 4. **数据页**（用量、后台日志）：
-   - 同样套用 `.spage` > `.readable`（`max-width: var(--w-readable)` `880px` 居中，顶部留白与常规页一致），表格统一表头与 `1px solid var(--a-border)` 行线（`.tbl`）；后台日志页的日志框撑满下方剩余高度，长行在框内换行。
+   - 同样套用 `.spage`（画布 `--a-side`）> `.readable`（保持 `max-width: var(--w-readable)` `880px` 居中，顶部留白与常规页一致），表格、图表与日志框不套卡片，表格统一表头与 `1px solid var(--a-border)` 行线（`.tbl`）；后台日志页的日志框撑满下方剩余高度，长行在框内换行。
 5. **对话区与侧面板**：
    - 对话消息流与输入框最大宽度 `--w-thread`（`720px`），消息条目间距 `--space-3`（`12px`）；侧面板默认宽度 `520px`（`PANEL_DEFAULT_WIDTH`，可拖拽调宽）；左侧栏宽度 `--w-sidebar`（设置导航 `--w-settings-nav`）；
    - 用户消息气泡（`.u-bubble`）使用 `--a-raised` 底色与 `--radius-3` 圆角；

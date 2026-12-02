@@ -378,7 +378,7 @@ export function GrantsPage({
                   </div>
                 )}
                 <div className="sbody">
-                  <SettingsGroup title="项目信任" plain>
+                  <SettingsGroup title="项目信任">
                     <SettingsRow label={<GrantTrustStatus item={current} />}>
                       {current.hasProjectConfig && (
                         <Button
@@ -413,7 +413,6 @@ export function GrantsPage({
                   <SettingsGroup
                     title="项目授权"
                     count={grants.length}
-                    plain
                     action={
                       grants.length > 0 ? (
                         <Button
@@ -487,7 +486,7 @@ export function GrantsPage({
                   </div>
                 )}
                 <div className="sbody">
-                  <SettingsGroup title="工作区" count={workspaces.length} plain>
+                  <SettingsGroup title="工作区" count={workspaces.length}>
                     {workspaces.length > 0 ? (
                       workspaces.map((item) => (
                         <SettingsListRow

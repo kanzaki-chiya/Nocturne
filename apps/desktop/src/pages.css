@@ -19,6 +19,9 @@
   min-width: 0;
   background: var(--a-bg);
 }
+.settings-deck .settings-over {
+  background: var(--a-side);
+}
 .mainpane {
   display: flex;
   flex-direction: column;
@@ -327,7 +330,7 @@
   overflow-y: auto;
   background: var(--a-panel);
   border: 1px solid var(--a-border);
-  border-radius: var(--radius-3);
+  border-radius: var(--radius-dialog);
   box-shadow: var(--shadow-dialog);
   display: grid;
 }

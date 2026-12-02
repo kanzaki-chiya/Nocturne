@@ -146,19 +146,28 @@ function props(
     downloads?: DownloadsHost;
     prefs?: PrefsStore;
     update?: {
+      version?: string | undefined;
       autoUpdate: boolean;
       onAutoUpdateChange: (enabled: boolean) => boolean;
       onCheck: () => Promise<CheckResult>;
     };
+    workspace?: string | null;
+    defaultWorkspace?: string | null;
+    workspaceOverridden?: boolean;
+    onWorkspaceChange?: (dir: string | null) => Promise<string | undefined>;
+    pickFolder?: () => Promise<string | null>;
   },
 ) {
   return {
     section: overrides?.section ?? ("general" as const),
     client,
     theme: overrides?.theme ?? ("system" as const),
-    workspace: "C:\\Users\\me\\Nocturne",
-    defaultWorkspace: "C:\\Users\\me\\Nocturne",
-    workspaceOverridden: false,
+    workspace: overrides?.workspace !== undefined ? overrides.workspace : "C:\\Users\\me\\Nocturne",
+    defaultWorkspace:
+      overrides?.defaultWorkspace !== undefined
+        ? overrides.defaultWorkspace
+        : "C:\\Users\\me\\Nocturne",
+    workspaceOverridden: overrides?.workspaceOverridden ?? false,
     ...(overrides?.downloads !== undefined ? { downloads: overrides.downloads } : {}),
     ...(overrides?.prefs !== undefined ? { prefs: overrides.prefs } : {}),
     ...(overrides?.update !== undefined ? { update: overrides.update } : {}),
@@ -166,8 +175,8 @@ function props(
     fileOpener: overrides?.fileOpener ?? ("panel" as const),
     editors: overrides?.editors ?? { vscode: true, cursor: false },
     onFileOpenerChange: overrides?.onFileOpenerChange ?? (() => true),
-    onWorkspaceChange: () => Promise.resolve(undefined),
-    pickFolder: () => Promise.resolve(null),
+    onWorkspaceChange: overrides?.onWorkspaceChange ?? (() => Promise.resolve(undefined)),
+    pickFolder: overrides?.pickFolder ?? (() => Promise.resolve(null)),
     providersVersion: 0,
     notifications: overrides?.notifications ?? { sendTest: () => Promise.resolve({ shown: true }) },
     onConfigSaved: overrides?.onConfigSaved ?? noop,
@@ -178,6 +187,11 @@ function props(
 /** 设置行是以标签命名的 group（SettingsRow） */
 function row(label: string): HTMLElement {
   return screen.getByRole("group", { name: label });
+}
+
+/** 打开行是以标签命名的 button（SettingsOpenRow） */
+function openRow(label: string): HTMLButtonElement {
+  return screen.getByRole("button", { name: label }) as HTMLButtonElement;
 }
 
 /** 样例检查结果表的数据行（不含表头） */
@@ -445,7 +459,7 @@ describe("SettingsPage", () => {
     await server.initialize();
     render(<SettingsPage {...props(server.client)} />);
     await screen.findByText("85%");
-    const ov = row("压缩阈值").querySelector<HTMLElement>(".ctl.overridden");
+    const ov = openRow("压缩阈值").querySelector<HTMLElement>(".ctl.overridden");
     expect(ov?.className).toBe("ctl overridden");
     expect(ov?.getAttribute("title")).toBe("保存的值被更高层（项目配置）覆盖，改了也不生效");
     expect(ov?.textContent).toContain("85%");
@@ -477,10 +491,10 @@ describe("SettingsPage", () => {
     await server.initialize();
     render(<SettingsPage {...props(server.client)} />);
     await screen.findByText(threshold === "400000" ? "400k" : "80%");
-    expect(row("压缩阈值").querySelector(".val")?.textContent).toBe(
+    expect(openRow("压缩阈值").querySelector(".val")?.textContent).toBe(
       threshold === "400000" ? "400k" : "80%",
     );
-    expect(row("安全审查").querySelector(".val")?.textContent).toBe(
+    expect(openRow("安全审查").querySelector(".val")?.textContent).toBe(
       "opencode-go · deepseek-v4.1-flash",
     );
     expect(document.body.textContent).not.toContain(".json");
@@ -614,7 +628,7 @@ describe("SettingsPage", () => {
     await server1.initialize();
     const first = render(<SettingsPage {...props(server1.client)} onOpenModels={onOpenModels} />);
     await screen.findByText("安全审查");
-    fireEvent.click(row("安全审查").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("安全审查"));
     const rvDlg1 = await screen.findByRole("dialog", { name: "安全审查" });
     fireEvent.click(within(rvDlg1).getByRole("button", { name: "决策模型" }));
     fireEvent.click(within(rvDlg1).getByRole("button", { name: "保存" }));
@@ -654,7 +668,7 @@ describe("SettingsPage", () => {
     await server2.initialize();
     render(<SettingsPage {...props(server2.client)} />);
     await screen.findByText("安全审查");
-    fireEvent.click(row("安全审查").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("安全审查"));
     const rvDlg2 = await screen.findByRole("dialog", { name: "安全审查" });
     fireEvent.click(within(rvDlg2).getByRole("button", { name: "决策模型" }));
     expect(within(rvDlg2).getByText("gemini-decision-1")).toBeTruthy();
@@ -720,7 +734,7 @@ describe("SettingsPage", () => {
       return found;
     };
 
-    it("常规页在安全审查之后显示目标核对分段，无说明文字；选小模型直接保存不弹披露；选决策模型未设时显示跳转按钮", async () => {
+    it("常规页在安全审查之后显示目标核对分段，无说明文字；选小模型直接保存不弹披露；选决策模型未设时紧跟决策模型打开行", async () => {
       const onOpenModels = vi.fn();
       let current: SettingItem[] = [...ITEMS, goalCheckItem("off")];
       const server = fakeServer(
@@ -744,10 +758,10 @@ describe("SettingsPage", () => {
       );
       await screen.findByText("目标核对");
       const gcRow = goalCheckRow();
-      const rvRow = row("安全审查");
+      const rvRow = openRow("安全审查").parentElement as HTMLElement;
       expect(rvRow.nextElementSibling).toBe(gcRow);
       expect(gcRow.querySelector(".desc")).toBeNull();
-      expect(within(gcRow).queryByRole("button", { name: "设置 › 模型" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "设置 › 模型" })).toBeNull();
 
       // 选小模型：直接保存，不弹披露
       fireEvent.click(within(gcRow).getByRole("button", { name: "小模型" }));
@@ -759,7 +773,7 @@ describe("SettingsPage", () => {
       });
       expect(screen.queryByRole("dialog")).toBeNull();
 
-      // 未设置决策模型时选决策模型：保存并显示「设置 › 模型」跳转按钮
+      // 未设置决策模型时选决策模型：保存并在紧邻下一行显示「决策模型」打开行（值「未设置」）
       server.calls.length = 0;
       fireEvent.click(within(gcRow).getByRole("button", { name: "决策模型" }));
       await waitFor(() => {
@@ -768,7 +782,10 @@ describe("SettingsPage", () => {
           backend: "decision",
         });
       });
-      const jump = await within(gcRow).findByRole("button", { name: "设置 › 模型" });
+      const dmOpenRow = gcRow.nextElementSibling as HTMLElement;
+      expect(dmOpenRow.classList.contains("sopen-row")).toBe(true);
+      const jump = within(dmOpenRow).getByRole("button", { name: "决策模型" });
+      expect(jump.querySelector(".val")?.textContent).toBe("未设置");
       fireEvent.click(jump);
       expect(onOpenModels).toHaveBeenCalledOnce();
       expect(container.querySelector(".srow .desc")).toBeNull();
@@ -956,7 +973,7 @@ describe("SettingsPage", () => {
       await server.initialize();
       render(<SettingsPage {...props(server.client)} />);
       await screen.findByText("安全审查");
-      fireEvent.click(row("安全审查").querySelector("button") ?? document.body);
+      fireEvent.click(openRow("安全审查"));
       await screen.findByRole("dialog", { name: "安全审查" });
       return server;
     }
@@ -966,8 +983,10 @@ describe("SettingsPage", () => {
       await server.initialize();
       render(<SettingsPage {...props(server.client)} />);
       await screen.findByText("安全审查");
-      expect(row("安全审查").textContent).not.toContain("smart 下除只读命令外的操作先交给它判断");
-      expect(row("安全审查").textContent).not.toContain("规则拦下的操作");
+      expect(openRow("安全审查").textContent).not.toContain(
+        "smart 下除只读命令外的操作先交给它判断",
+      );
+      expect(openRow("安全审查").textContent).not.toContain("规则拦下的操作");
       server.close();
     });
 
@@ -1140,7 +1159,7 @@ describe("SettingsPage", () => {
     const view = render(<SettingsPage {...props(server.client)} />);
     await screen.findByText("默认权限预设");
     const groups = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(groups()).toEqual(["权限", "执行", "普通对话", "通知", "实验"]);
+    expect(groups()).toEqual(["权限与执行", "文件", "通知", "实验"]);
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
     expect(screen.queryByText("默认值对新会话生效")).toBeNull();
     expect(screen.queryByText("视觉模型")).toBeNull();
@@ -1255,12 +1274,83 @@ describe("SettingsPage", () => {
     await server.initialize();
     render(<SettingsPage {...props(server.client)} />);
     await screen.findByRole("switch", { name: "通知" });
-    // 「完成」未勾：阈值行变灰（disabled 带原因），事件行本身可用（总开关开着）
+    // 「完成」未勾：阈值行变灰（disabled 带原因），事件下拉本身可用且只显示已选项
     expect(screen.getByRole("group", { name: "通知内容" })).toBeTruthy();
-    expect(screen.getByRole("checkbox", { name: "需要确认" }).hasAttribute("disabled")).toBe(false);
+    const eventsCombo = screen.getByRole("combobox", { name: "通知内容" });
+    expect(eventsCombo.hasAttribute("disabled")).toBe(false);
+    expect(eventsCombo.textContent).toBe("需要确认、出错停止");
     expect(screen.getByRole("combobox", { name: "提醒触发时长" }).getAttribute("title")).toBe(
       "未勾选「完成」",
     );
+    server.close();
+  });
+
+  it("通知内容多选下拉：切换单项只提交变化的那个键且保持列表打开", async () => {
+    const state: Record<string, boolean> = {
+      "notifications.events.attention": true,
+      "notifications.events.error": true,
+      "notifications.events.done": false,
+    };
+    const buildItems = (): SettingItem[] => [
+      ...ITEMS,
+      {
+        key: "notifications.enabled",
+        effective: "true",
+        source: "settings",
+        saved: "true",
+        overridden: false,
+      },
+      ...(
+        [
+          "notifications.events.attention",
+          "notifications.events.error",
+          "notifications.events.done",
+        ] as const
+      ).map((key) => ({
+        key,
+        effective: String(state[key]),
+        source: "settings" as const,
+        saved: String(state[key]),
+        overridden: false,
+      })),
+    ];
+    const patches: Record<string, unknown>[] = [];
+    const server = fakeServer(
+      handlers({
+        "runtime.describeSettings": () => buildItems(),
+        "runtime.updateSettings": (params: Record<string, unknown>) => {
+          const patch = params.patch as Record<string, boolean>;
+          patches.push(patch);
+          for (const [k, v] of Object.entries(patch)) state[k] = v;
+          return buildItems();
+        },
+      }),
+    );
+    await server.initialize();
+    render(<SettingsPage {...props(server.client)} />);
+    const combo = await screen.findByRole("combobox", { name: "通知内容" });
+    expect(combo.textContent).toBe("需要确认、出错停止");
+    fireEvent.click(combo);
+    const list = screen.getByRole("listbox", { name: "通知内容" });
+    expect(list.getAttribute("aria-multiselectable")).toBe("true");
+
+    // 勾选「完成」：只提交 notifications.events.done，列表保持打开
+    fireEvent.click(screen.getByRole("option", { name: "完成" }));
+    await waitFor(() => {
+      expect(patches).toEqual([{ "notifications.events.done": true }]);
+    });
+    expect(screen.getByRole("listbox", { name: "通知内容" })).toBeTruthy();
+    expect(combo.textContent).toBe("需要确认、出错停止、完成");
+
+    // 取消「需要确认（权限、提问）」：只提交 notifications.events.attention
+    fireEvent.click(screen.getByRole("option", { name: "需要确认（权限、提问）" }));
+    await waitFor(() => {
+      expect(patches).toEqual([
+        { "notifications.events.done": true },
+        { "notifications.events.attention": false },
+      ]);
+    });
+    expect(combo.textContent).toBe("出错停止、完成");
     server.close();
   });
 
@@ -1321,8 +1411,8 @@ describe("SettingsPage", () => {
     const master = await screen.findByRole("switch", { name: "通知" });
     expect(master.getAttribute("aria-checked")).toBe("false");
     expect(master.textContent).toBe("");
-    // 总开关关闭：三事件复选、阈值、提示音、测试按钮全禁用
-    expect(screen.getByRole("checkbox", { name: "需要确认" }).hasAttribute("disabled")).toBe(true);
+    // 总开关关闭：通知内容下拉、阈值、提示音、测试按钮全禁用
+    expect(screen.getByRole("combobox", { name: "通知内容" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "发送测试通知" }).hasAttribute("disabled")).toBe(
       true,
     );
@@ -1510,7 +1600,7 @@ it("压缩阈值对话框支持同时编辑摘要阈值与修剪上限（ADR-006
   await server.initialize();
   render(<SettingsPage {...props(server.client)} />);
   await screen.findByText("压缩阈值");
-  fireEvent.click(within(row("压缩阈值")).getByRole("button", { name: "编辑" }));
+  fireEvent.click(openRow("压缩阈值"));
   await screen.findByRole("dialog", { name: "压缩阈值" });
   const thresholdInput = screen.getByLabelText("摘要阈值");
   const pruneInput = screen.getByLabelText("修剪上限");
@@ -1524,7 +1614,7 @@ it("压缩阈值对话框支持同时编辑摘要阈值与修剪上限（ADR-006
   expect(call?.params).toEqual({
     patch: { "compaction.threshold": "80%", "compaction.pruneLimit": 150000 },
   });
-  expect(row("压缩阈值").textContent).toContain("修剪上限 150000");
+  expect(openRow("压缩阈值").textContent).toContain("修剪上限 150000");
   server.close();
 });
 
@@ -1639,14 +1729,12 @@ describe("General > Download", () => {
     const { host, sets } = downloadsHost();
     const { storage } = mountGeneral(host);
     const regions = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    const plainIdx = regions.indexOf("普通对话");
-    const dlIdx = regions.indexOf("下载");
+    const fileIdx = regions.indexOf("文件");
     const updIdx = regions.indexOf("更新");
-    expect(plainIdx).toBeGreaterThanOrEqual(0);
-    expect(dlIdx).toBeGreaterThan(plainIdx);
-    expect(updIdx).toBeGreaterThan(dlIdx);
+    expect(fileIdx).toBeGreaterThanOrEqual(0);
+    expect(updIdx).toBeGreaterThan(fileIdx);
 
-    const group = screen.getByRole("region", { name: "下载" });
+    const group = screen.getByRole("region", { name: "文件" });
     const ask = within(group).getByRole("switch", { name: "每次询问保存位置" });
     expect(ask.getAttribute("aria-checked")).toBe("true");
     expect(await within(group).findByText("C:\\Users\\me\\Downloads")).toBeTruthy();
@@ -1658,11 +1746,11 @@ describe("General > Download", () => {
   it("关掉询问、更改保存位置：写 prefs 并同步外壳；打开询问时清掉字段", async () => {
     const { host, sets } = downloadsHost();
     const { prefs } = mountGeneral(host);
-    const group = screen.getByRole("region", { name: "下载" });
+    const group = screen.getByRole("region", { name: "文件" });
     const ask = within(group).getByRole("switch", { name: "每次询问保存位置" });
     fireEvent.click(ask);
     expect(prefs.get().downloadAsk).toBe(false);
-    fireEvent.click(within(group).getByRole("button", { name: "更改…" }));
+    fireEvent.click(within(group).getByRole("button", { name: "保存位置" }));
     expect(await within(group).findByText("D:\\dl")).toBeTruthy();
     expect(prefs.get().downloadDir).toBe("D:\\dl");
     fireEvent.click(ask);
@@ -1680,8 +1768,8 @@ describe("General > Download", () => {
   it("选目录时取消不改；外壳报错写在行内", async () => {
     const { host } = downloadsHost(null);
     const { prefs } = mountGeneral(host);
-    const group = screen.getByRole("region", { name: "下载" });
-    fireEvent.click(within(group).getByRole("button", { name: "更改…" }));
+    const group = screen.getByRole("region", { name: "文件" });
+    fireEvent.click(within(group).getByRole("button", { name: "保存位置" }));
     await waitFor(() => {
       expect(host.pickFolder).toHaveBeenCalled();
     });
@@ -1695,9 +1783,112 @@ describe("General > Download", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("同步失败");
   });
 
-  it("没有内置浏览器时不显示这一组", () => {
+  it("没有内置浏览器时不显示保存位置与每次询问两行", () => {
     mountGeneral(undefined);
-    expect(screen.queryByRole("region", { name: "下载" })).toBeNull();
+    const group = screen.getByRole("region", { name: "文件" });
+    expect(within(group).queryByRole("button", { name: "保存位置" })).toBeNull();
+    expect(within(group).queryByRole("switch", { name: "每次询问保存位置" })).toBeNull();
+  });
+
+  it("普通对话工作区：未改过直接选目录；改过后点击弹菜单含更改与恢复默认；未就绪与切换中禁用", async () => {
+    const pickFolder = vi.fn(async () => "D:\\next-ws");
+    let resolveChange: ((err: string | undefined) => void) | undefined;
+    const onWorkspaceChange = vi.fn(
+      () =>
+        new Promise<string | undefined>((resolve) => {
+          resolveChange = resolve;
+        }),
+    );
+    const view = render(
+      <SettingsPage
+        {...props(undefined as unknown as RpcClient, {
+          workspace: null,
+          workspaceOverridden: false,
+          pickFolder,
+          onWorkspaceChange,
+        })}
+      />,
+    );
+    // 未就绪时值显示「未就绪」并禁用
+    const unreadyBtn = openRow("普通对话工作区");
+    expect(unreadyBtn.disabled).toBe(true);
+    expect(unreadyBtn.querySelector(".val")?.textContent).toBe("未就绪");
+
+    // 没改过时点击直接选目录，切换中显示「切换中…」并禁用
+    view.rerender(
+      <SettingsPage
+        {...props(undefined as unknown as RpcClient, {
+          workspace: "C:\\Users\\me\\Nocturne",
+          workspaceOverridden: false,
+          pickFolder,
+          onWorkspaceChange,
+        })}
+      />,
+    );
+    fireEvent.click(openRow("普通对话工作区"));
+    await waitFor(() => {
+      expect(pickFolder).toHaveBeenCalledTimes(1);
+      expect(onWorkspaceChange).toHaveBeenCalledWith("D:\\next-ws");
+    });
+    expect(openRow("普通对话工作区").disabled).toBe(true);
+    expect(openRow("普通对话工作区").querySelector(".val")?.textContent).toBe("切换中…");
+    resolveChange?.(undefined);
+    await waitFor(() => {
+      expect(openRow("普通对话工作区").disabled).toBe(false);
+    });
+
+    // 改过后点击弹出 Menu：「更改…」「恢复默认」
+    onWorkspaceChange.mockClear();
+    onWorkspaceChange.mockResolvedValue(undefined);
+    view.rerender(
+      <SettingsPage
+        {...props(undefined as unknown as RpcClient, {
+          workspace: "D:\\next-ws",
+          defaultWorkspace: "C:\\Users\\me\\Nocturne",
+          workspaceOverridden: true,
+          pickFolder,
+          onWorkspaceChange,
+        })}
+      />,
+    );
+    fireEvent.click(openRow("普通对话工作区"));
+    const menu = await screen.findByRole("menu", { name: "普通对话工作区" });
+    expect(within(menu).getByRole("menuitem", { name: "更改…" })).toBeTruthy();
+    const restoreItem = within(menu).getByRole("menuitem", { name: "恢复默认" });
+    fireEvent.click(restoreItem);
+    await waitFor(() => {
+      expect(onWorkspaceChange).toHaveBeenCalledWith(null);
+    });
+  });
+
+  it("更新组：有版本时标签显示「版本 x.y.z」，无版本时显示「检查更新」", () => {
+    const view = render(
+      <SettingsPage
+        {...props(undefined as unknown as RpcClient, {
+          update: {
+            version: "0.73.0",
+            autoUpdate: true,
+            onAutoUpdateChange: () => true,
+            onCheck: async () => ({ kind: "latest" }),
+          },
+        })}
+      />,
+    );
+    expect(row("版本 0.73.0")).toBeTruthy();
+    expect(within(row("版本 0.73.0")).getByRole("button", { name: "检查更新" })).toBeTruthy();
+
+    view.rerender(
+      <SettingsPage
+        {...props(undefined as unknown as RpcClient, {
+          update: {
+            autoUpdate: true,
+            onAutoUpdateChange: () => true,
+            onCheck: async () => ({ kind: "latest" }),
+          },
+        })}
+      />,
+    );
+    expect(row("检查更新")).toBeTruthy();
   });
 
   it("存过的设置重新进入页面时还原", async () => {

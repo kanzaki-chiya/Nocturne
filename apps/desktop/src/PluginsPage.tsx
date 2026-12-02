@@ -443,7 +443,7 @@ export function PluginsPage({
                     </div>
                   )}
                 </div>
-                <SettingsGroup title="概况" plain>
+                <SettingsGroup title="概况">
                   <SettingsRow label="位置">
                     <code>{plugin.root}</code>
                   </SettingsRow>
@@ -500,7 +500,7 @@ export function PluginsPage({
                   </SettingsGroup>
                 )}
                 {plugin.unsupported.length > 0 && (
-                  <SettingsGroup title="不运行" plain count={plugin.unsupported.length}>
+                  <SettingsGroup title="不运行" count={plugin.unsupported.length}>
                     {plugin.unsupported.map((item, i) => (
                       <SettingsRow
                         key={`${item.point}-${item.reason}-${i}`}
@@ -566,7 +566,6 @@ export function PluginsPage({
                     return (
                       <SettingsGroup
                         key={group.key}
-                        plain
                         title={group.title}
                         count={groupPlugins.length}
                       >

@@ -51,7 +51,7 @@ describe("MoonMark", () => {
       expect(svg.querySelectorAll("rect")).toHaveLength(13);
       const stops = svg.querySelectorAll("linearGradient stop");
       expect(stops).toHaveLength(2);
-      expect(stops[0]?.getAttribute("stop-color")).toBe("var(--a-accent)");
+      expect(stops[0]?.getAttribute("stop-color")).toBe("var(--a-mark)");
       expect(stops[1]?.getAttribute("stop-color")).toBe("var(--a-accentAlt)");
     }
     const g0 = svgs[0]?.querySelector("linearGradient")?.getAttribute("id");

@@ -615,7 +615,6 @@ export function McpPage({
                     return (
                       <SettingsGroup
                         key={group}
-                        plain
                         title={group === "app" ? undefined : "只读"}
                         count={group === "app" ? undefined : items.length}
                       >
@@ -667,7 +666,7 @@ export function McpPage({
                     );
                   })}
                   {pluginServers.length > 0 && (
-                    <SettingsGroup plain title="来自插件" count={pluginServers.length}>
+                    <SettingsGroup title="来自插件" count={pluginServers.length}>
                       {pluginServers.map(({ plugin, server }) => {
                         const liveItem = live.find(
                           (s) => s.name === server.id && s.state !== "stopped",

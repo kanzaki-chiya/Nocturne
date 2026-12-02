@@ -196,7 +196,7 @@ export function SkillsPage({
                 </div>
               )}
               <div className="sbody">
-                <SettingsGroup title="概况" plain>
+                <SettingsGroup title="概况">
                   <SettingsRow label="位置">
                     <code title={entryTitle}>{skillDisplayPath(skill)}</code>
                   </SettingsRow>
@@ -283,7 +283,7 @@ export function SkillsPage({
                   </div>
                 </SettingsGroup>
                 {skill.ignored.length > 0 && (
-                  <SettingsGroup title="写法" plain count={skill.ignored.length}>
+                  <SettingsGroup title="写法" count={skill.ignored.length}>
                     {skill.ignored.map((item, i) => (
                       <SettingsRow key={`${item.syntax}-${i}`} label={<code>{item.syntax}</code>}>
                         <span className="skill-warn">{item.reason}</span>
@@ -399,7 +399,6 @@ export function SkillsPage({
                     return (
                       <SettingsGroup
                         key={layer}
-                        plain
                         count={filtered.length}
                         title={
                           layer === "user" ? (

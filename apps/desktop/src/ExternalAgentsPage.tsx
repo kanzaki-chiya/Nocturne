@@ -459,12 +459,12 @@ export function ExternalAgentsPage({
         ))}
         <div className="sbody">
           {orderedAgents.length > 0 && (
-            <SettingsGroup plain>
+            <SettingsGroup>
               {orderedAgents.map((agent) => {
                 const failure = failures[agent.name];
                 const row = renderListRow(agent);
                 return (
-                  <div key={agent.name}>
+                  <div key={agent.name} className="ext-agent-item">
                     {row}
                     {failure !== undefined && failureGuidance(agent, failure)}
                   </div>
@@ -626,7 +626,7 @@ export function ExternalAgentsPage({
         )}
         {failure !== undefined && failureGuidance(agent, failure)}
         <div className="sbody">
-          <SettingsGroup plain>
+          <SettingsGroup>
             <SettingsRow label={`启用 ${managed.displayName}`}>
               <Switch
                 aria-label={`启用 ${managed.displayName}`}
@@ -639,7 +639,7 @@ export function ExternalAgentsPage({
               />
             </SettingsRow>
           </SettingsGroup>
-          <SettingsGroup title="连接" plain>
+          <SettingsGroup title="连接">
             {managed.adapterPackage !== undefined ? (
               <>
                 <SettingsRow label="ACP 适配器">
@@ -681,7 +681,7 @@ export function ExternalAgentsPage({
             </SettingsRow>
           </SettingsGroup>
           {modelOption !== undefined && modelOption.options.length > 0 && (
-            <SettingsGroup title="模型" count={modelOption.options.length} plain>
+            <SettingsGroup title="模型" count={modelOption.options.length}>
               {modelOption.options.map((option) => (
                 <SettingsRow key={option.value} label={option.name}>
                   <span className="val mono">{option.value}</span>
@@ -1022,7 +1022,7 @@ function ExternalAgentForm({
           void run(true);
         }}
       >
-        <SettingsGroup plain>
+        <SettingsGroup>
           {!replace && (
             <Field label="从预设填入">
               <Dropdown
@@ -1119,7 +1119,7 @@ function ExternalAgentForm({
             </SettingsRow>
           </fieldset>
         </SettingsGroup>
-        <SettingsGroup title="会话配置项" plain>
+        <SettingsGroup title="会话配置项">
           {result?.ok &&
             result.configOptions.map((option) => (
               <Field

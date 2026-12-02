@@ -181,3 +181,22 @@
   border-color: var(--a-accent);
   box-shadow: var(--shadow-focus);
 }
+
+:is(.settings-deck, .dlg) .dd:not(.flat) {
+  background: var(--a-panel);
+  border-color: var(--a-ctl-border);
+  border-radius: var(--radius-3);
+  padding: 0 var(--space-2) 0 var(--ctl-px-md);
+}
+:is(.settings-deck, .dlg) .dd:not(.flat, .lg) {
+  height: var(--ctl-h-md);
+}
+:is(.settings-deck, .dlg) .dd:not(.flat):hover:not(:disabled) {
+  background: var(--a-raised);
+  border-color: var(--a-ctl-border);
+}
+:is(.settings-deck, .dlg) .dd:not(.flat):focus-visible,
+:is(.settings-deck, .dlg) .dd:not(.flat)[aria-expanded="true"] {
+  border-color: var(--a-accent);
+  box-shadow: var(--shadow-focus);
+}

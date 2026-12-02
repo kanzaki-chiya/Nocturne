@@ -140,7 +140,7 @@ export function HooksPage({
                 );
               })}
               {pluginHooks.length > 0 && (
-                <SettingsGroup plain title="来自插件" count={pluginHooks.length}>
+                <SettingsGroup title="来自插件" count={pluginHooks.length}>
                   {pluginHooks.map((plugin) => (
                     <SettingsListRow
                       key={plugin.id}

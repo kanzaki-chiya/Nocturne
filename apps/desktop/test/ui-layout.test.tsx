@@ -19,6 +19,7 @@ import {
   PageHeader,
   SettingsGroup,
   SettingsListRow,
+  SettingsOpenRow,
   SettingsRow,
   Switch,
 } from "../src/ui";
@@ -408,6 +409,49 @@ describe("设置页骨架组件 (src/ui)", () => {
 
     rerender(<EmptyState inline>还没有项目授权</EmptyState>);
     expect(screen.getByText("还没有项目授权").className).toBe("inline-empty");
+  });
+
+  it("SettingsOpenRow：底层为 button，名称为标签且值可供读屏读取，支持禁用与按钮外错误/警告", () => {
+    const onClick = vi.fn();
+    const { container, rerender } = render(
+      <SettingsOpenRow
+        label="安全审查"
+        value="关闭"
+        overrideTitle="保存的值被更高层覆盖"
+        warning="需要注意"
+        error="保存失败"
+        onClick={onClick}
+      />,
+    );
+    const btn = screen.getByRole("button", { name: "安全审查" });
+    expect(btn.tagName).toBe("BUTTON");
+    // 值通过 aria-describedby 可被读屏读到
+    const describedBy = btn.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe("关闭");
+    // 覆盖警告样式与 title
+    const ctl = btn.querySelector(".ctl");
+    expect(ctl?.classList.contains("overridden")).toBe(true);
+    expect(ctl?.getAttribute("title")).toBe("保存的值被更高层覆盖");
+    // 错误与警告在按钮外部
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe("保存失败");
+    expect(btn.contains(alert)).toBe(false);
+    const warn = screen.getByText("需要注意");
+    expect(btn.contains(warn)).toBe(false);
+    expect(container.querySelector(".sopen-row")?.classList.contains("bad")).toBe(true);
+    // 点击与键盘聚焦
+    btn.focus();
+    expect(document.activeElement).toBe(btn);
+    fireEvent.click(btn);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    // 禁用态不触发
+    rerender(<SettingsOpenRow label="普通对话工作区" value="未就绪" disabled onClick={onClick} />);
+    const disabledBtn = screen.getByRole("button", { name: "普通对话工作区" });
+    expect((disabledBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(disabledBtn);
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 });
 

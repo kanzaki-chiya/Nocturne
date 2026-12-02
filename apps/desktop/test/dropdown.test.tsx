@@ -199,4 +199,75 @@ describe("Dropdown", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("多选：aria-multiselectable、触发器以顿号连接与空选显示「无」、选择后保持打开且键盘一致", () => {
+    const onChange = vi.fn();
+    const multiOptions: DropdownOption[] = [
+      { value: "attention", label: "需要确认（权限、提问）", triggerLabel: "需要确认" },
+      { value: "error", label: "出错停止" },
+      { value: "done", label: "完成" },
+    ];
+    function MultiHarness() {
+      const [values, setValues] = useState<string[]>(["attention", "done"]);
+      return (
+        <>
+          <Dropdown
+            label="通知内容"
+            values={values}
+            options={multiOptions}
+            onChange={(next) => {
+              setValues(next);
+              onChange(next);
+            }}
+          />
+          <button type="button">外部</button>
+        </>
+      );
+    }
+    render(<MultiHarness />);
+    const trigger = screen.getByRole("combobox", { name: "通知内容" });
+    expect(trigger.textContent).toBe("需要确认、完成");
+
+    // 键盘 ↓ 打开，列表带 aria-multiselectable，选项显示完整文案
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const list = screen.getByRole("listbox", { name: "通知内容" });
+    expect(list.getAttribute("aria-multiselectable")).toBe("true");
+    const opts = screen.getAllByRole("option");
+    expect(opts.map((o) => o.querySelector("b")?.textContent)).toEqual([
+      "需要确认（权限、提问）",
+      "出错停止",
+      "完成",
+    ]);
+    expect(opts[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(opts[1]?.getAttribute("aria-selected")).toBe("false");
+    expect(opts[2]?.getAttribute("aria-selected")).toBe("true");
+    expect(activeOption(trigger)).toBe(opts[0]);
+
+    // 空格取消第一项：列表不关闭，触发器更新
+    fireEvent.keyDown(trigger, { key: " " });
+    expect(onChange).toHaveBeenLastCalledWith(["done"]);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(trigger.textContent).toBe("完成");
+
+    // ↓ 移到「出错停止」回车勾选：列表仍不关闭
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    expect(activeOption(trigger)).toBe(opts[1]);
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith(["error", "done"]);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(trigger.textContent).toBe("出错停止、完成");
+
+    // 鼠标依次取消其余两项：都未选时显示「无」，列表仍打开
+    fireEvent.click(screen.getByRole("option", { name: /出错停止/ }));
+    fireEvent.click(screen.getByRole("option", { name: /完成/ }));
+    expect(onChange).toHaveBeenLastCalledWith([]);
+    expect(trigger.textContent).toBe("无");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+
+    // Esc 关闭并焦点回到触发器
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
 });

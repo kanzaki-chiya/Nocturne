@@ -34,7 +34,7 @@
 
 | 界面名 | 进入方式 | 主组件文件 | 测试文件 | `pnpm shot` 步骤 / CDP 定位 |
 |---|---|---|---|---|
-| 常规 | 侧栏底部点「设置」默认页，或设置导航「基础设置」组点「常规」 | `apps/desktop/src/SettingsPage.tsx` | `apps/desktop/test/settings.test.tsx` | `await click('text=设置'); await waitFor('nav[aria-label="设置"]'); await waitFor('section[aria-label="常规"]');` |
+| 常规 | 侧栏底部点「设置」默认页，或设置导航「基础设置」组点「常规」 | `apps/desktop/src/SettingsPage.tsx`、`apps/desktop/src/ui/SettingsOpenRow.tsx`、`apps/desktop/src/Dropdown.tsx` | `apps/desktop/test/settings.test.tsx`、`apps/desktop/test/dropdown.test.tsx`、`apps/desktop/test/ui-layout.test.tsx` | `await click('text=设置'); await waitFor('nav[aria-label="设置"]'); await waitFor('section[aria-label="常规"]');` |
 | 外观 | 设置导航「基础设置」组点「外观」 | `apps/desktop/src/SettingsPage.tsx`、`apps/desktop/src/ThemeCards.tsx`、`apps/desktop/src/AppearancePreview.tsx` | `apps/desktop/test/appearance-page.test.tsx`、`apps/desktop/test/theme-presets.test.ts` | `await click('text=设置'); await click('text=外观'); await waitFor('.theme-strip');` |
 | 新建主题 / 编辑主题 / 导入主题 / 导出主题 | 设置 › 外观主题区点新建、编辑、导入或导出 | `apps/desktop/src/CustomThemeDialog.tsx` | `apps/desktop/test/custom-theme.test.tsx` | `await click('text=设置'); await click('text=外观'); await waitFor('[role="dialog"][aria-label="新建主题"]');` |
 | 服务商 | 设置导航「基础设置」组点「服务商」 | `apps/desktop/src/ProvidersPage.tsx`、`apps/desktop/src/ModelSettingsDialog.tsx` | `apps/desktop/test/providers.test.tsx`、`apps/desktop/test/provider-toggle.test.tsx` | `await click('text=设置'); await click('text=服务商'); await waitFor('[data-testid="providers-page"]');` |
