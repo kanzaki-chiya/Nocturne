@@ -17,6 +17,8 @@
 
 外部会话跳过 Nocturne 的上下文构建、压缩、修剪与循环提醒。Nocturne 使用自身工具执行器承载通过 `session/new` 注入的会话级 MCP 服务。细节见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)，投影见 [派生视图](../protocols/view.md#外部-agent-会话)。
 
+运行中插话、结构化提问与额度读取由配方声明。参见 [ADR-0138 第 10–12 节](../decisions/ADR-0138-external-agent-sessions.md#10-运行中插话)。
+
 ## 2. 事件日志
 
 - 每个会话一个 JSONL 文件，每行一个**持久化事件**，以换行符结束。第一行永远是 `session.created`。

@@ -118,6 +118,7 @@ OpenCode Zen / Go 预设、Responses 协议与会话标识请求头方案见 [AD
 目标完成时独立抽查工具证据与清单覆盖见 [ADR-0119](decisions/ADR-0119-goal-check.md)。
 
 外部 agent 经 MCP 驱动 Nocturne 会话（`nctrn mcp` 桥、本机管道、配对与范围）见 [ADR-0074](decisions/ADR-0074-mcp-server-for-outside-agents.md)。
+外部 agent 会话的 ACP 生命周期、插话、提问和订阅额度见 [ADR-0138](decisions/ADR-0138-external-agent-sessions.md)。
 `nctrn acp` 让外部宿主运行 Nocturne 的入口与分期能力见 [ADR-0120](decisions/ADR-0120-acp-agent-stdio.md) 与 [ADR-0127](decisions/ADR-0127-acp-capability-roadmap.md)。
 
 托管工作树的保留、清理和恢复策略见 [ADR-0121](decisions/ADR-0121-managed-worktree-retention.md)。

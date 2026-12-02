@@ -9,8 +9,10 @@
 - `session.created`、`session.config_changed` 可带 `agent: { recipe, externalSessionId? }`。其中 `recipe` 在空会话上设定，外部进程返回会话 ID 后追加 `externalSessionId`。
 - `external.update` 的 payload 为 `{ recipe, update }`，`update` 保留 ACP `session/update` 通知的更新对象。初始化阶段可以没有 `turnId`。新事件类型由旧读端以 `session_log_newer` 拒绝，`formatVersion` 沿用原值。
 - `external.turn_completed` 的 payload 为 `{ recipe, stopReason, usage?, rawUsage?, error?, recovered? }`，记录 `session/prompt` 的结束原因、归一化与原始用量，或连接失败及恢复结算。用户输入、轮次起点继续使用 `message.user` 和 `turn.started`。
-- agy 原生工具调用仅在 `external.update` 中出现。Nocturne 的会话级 MCP 工具仍通过正常执行器写入 `tool.started`、`tool.completed`，`tool.started.externalToolCallId` 记录可匹配的 ACP 工具 ID。
+- agy 原生工具调用由 `external.update` 记录。Nocturne 的会话级 MCP 工具仍通过正常执行器写入 `tool.started`、`tool.completed`，`tool.started.externalToolCallId` 记录可匹配的 ACP 工具 ID。
 - 外部确认的 `permission.requested` 可带 `externalOptions` 和 `externalTool`，其中 `externalTool.paths` 来自该请求的 `toolCall.locations[].path`。`permission.resolved` 可带 `externalOptionId` 和 `externalOptionName`。
+
+`external.question` 记录外部表单结算，字段为 `{ requestId, toolCallId?, message, questions, action, answers? }`。`action` 为 `accept`、`decline` 或 `cancel`，`answers` 按题排序，元素为 `{ declined: true }` 或 `{ selected, text? }`。等待复用瞬时 `question.requested`，外部表单带 `external: true`。题目可声明 `allowText: false` 和 `allowAttachments: false`。
 
 ## 1. 核心结论
 

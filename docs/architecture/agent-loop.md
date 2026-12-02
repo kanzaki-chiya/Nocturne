@@ -12,6 +12,8 @@
 
 MVP 中会话同一时间只有一个 Turn。Turn 进行中再次 `submit` 仍会被拒绝（`session_busy`）；运行中追加指令（插话）与输入排队改用 `session.enqueueInput`（[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md)）。CLI 在 Turn 期间只接受中断；插话与排队由桌面、手机和 TUI 提供。待发输入是 Runtime 内存状态，不进日志。
 
+支持插话的外部配方通过同一会话的并发 ACP prompt 送达。参见 [ADR-0138 第 10 节](../decisions/ADR-0138-external-agent-sessions.md#10-运行中插话)。
+
 ## 2. 伪代码
 
 以下为设计说明，不是实现代码。所有 `emit` 持久化事件都会等待日志写入完成；写入失败时抛出 `PersistenceError`，处理见第 3.6 节。

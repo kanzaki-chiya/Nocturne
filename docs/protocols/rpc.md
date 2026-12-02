@@ -98,6 +98,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `turnChangeDiff` | `{ seq, path }` → `TurnChangeDiff`（`{ diff, approximate? }`）；seq 为正整数、path 非空字符串，形状错误 invalid_params；无可用历史差异 invalid_command |
 | `state` | → `SessionState` 去掉 `history` 与 `unsettledCalls`（历史由持久事件折叠得到；后者是进程内 Map） |
 | `describeContext` | → `BuiltContext` 去掉发给模型的整份 `request`，只留报告与判定 |
+| `readExternalQuota` | → `ExternalSessionQuota` 或 `null`，读取当前外部会话额度。仅限本地，缓存见 [ADR-0138 第 12 节](../decisions/ADR-0138-external-agent-sessions.md#12-订阅额度) |
 | `reasoningEffortInfo` / `shellInfo` / `listShells` / `visionInfo` / `mcpServers` / `fileIndex` | 只读查询，结果同进程内 |
 | `readAppResource` | `{ pluginId, serverId, uri }` → `{ uri, mimeType: "text/html;profile=mcp-app", html, bytes }`；**仅本机开放**（[ADR-0101](../decisions/ADR-0101-mcp-apps-host.md)），从已启用插件对应服务器按需读取 `ui://` 页面（≤ 8 MiB） |
 | `callAppTool` | `{ pluginId, serverId, tool, arguments? }` → `{ content, structuredContent?, isError? }`；**仅本机开放**（[ADR-0101](../decisions/ADR-0101-mcp-apps-host.md)），由权限层按 `callerSource: "app"` 判定，只放行同服务器 `visibility` 含 `"app"` 的只读工具，不写会话日志、不触发 Hook；越权报 `app_tool_not_allowed` |

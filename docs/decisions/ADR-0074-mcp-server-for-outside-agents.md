@@ -58,7 +58,7 @@ Nocturne 目前只是 MCP 客户端（[ADR-0011](ADR-0011-mcp-client.md)）。�
 | `nocturne_read_session` | 只读 | `{ sessionId, turns? }`，打开并订阅，用 `protocol/view` 折叠，返回最近 `turns`（缺省 3）轮的用户消息与最终回复文本（不含思考与工具细节，工具调用只列一行名称和结果状态），以及当前状态 |
 | `nocturne_list_models` | 只读 | 可用模型与默认模型 |
 | `nocturne_start_session` | 可运行 | `{ cwd, prompt, title?, model?, reasoningEffort?, permissionPreset?, wait?, timeoutSeconds? }`，新建会话并提交首条消息；`wait: false` 仅返回排队状态（`sessionId`、`title`、`status`、`queuedInputs`、`message`，改名失败时附 `renameError`），`wait: true` 同 `nocturne_wait` |
-| `nocturne_send` | 可运行 | `{ sessionId, prompt, wait?, timeoutSeconds? }`，走 `enqueueInput` 的 `queue` 模式：**从不打断**，会话忙时排到下一轮，空闲时立即开始；`wait: false` 仅返回排队状态，`wait: true` 同 `nocturne_wait` |
+| `nocturne_send` | 可运行 | `{ sessionId, prompt, mode?, wait?, timeoutSeconds? }`，默认 `queue`，会话忙时排到下一轮。`mode: "steer"` 走 `enqueueInput` 的插话入口。`wait: false` 仅返回排队状态，`wait: true` 同 `nocturne_wait` |
 | `nocturne_wait` | 可运行 | `{ sessionId?, sessionIds?, timeoutSeconds? }`（缺省 300，上限 600），等单个或多个会话当前这一轮结束 |
 | `nocturne_interrupt` | 可运行 | `{ sessionId }` |
 

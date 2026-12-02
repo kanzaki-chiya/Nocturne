@@ -12,6 +12,8 @@
 
 原生工具行保存 `externalKind`、`externalTitle` 与 `externalPaths`。路径取 `locations`，文件 diff 到达后使用其路径。配方映射出的清单保存在对应工具行的 `externalTodos`，并入 Nocturne MCP 执行事件时清除 agy 的行标题、类型和路径。等待外部确认时，`pendingPermission.externalTool` 保存操作字段及路径。
 
+外部插话的 `message.user(steer: true)` 结束当前助手段，随后的文本另起一行。`external.question` 按 `toolCallId` 合并原生工具行，投影为 `ask_user` 问答。等待期间 `pendingQuestion.external` 为 `true`。
+
 ## 1. 定位与边界
 
 - **纯函数、无 I/O**：只依赖 `protocol` 的类型；不触碰文件系统、网络、时钟。遵守 protocol 的全部依赖红线（modules.md §6）。

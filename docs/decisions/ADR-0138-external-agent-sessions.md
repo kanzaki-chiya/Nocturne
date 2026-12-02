@@ -1,6 +1,6 @@
-# ADR-0138：外部 agent 会话（一期：Antigravity）
+# ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -87,14 +87,16 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 
 ### 6. 功能对照
 
-| 功能 | 一期 |
+| 功能 | 状态 |
 |---|---|
 | 消息、思考、工具调用、diff 显示 | 做，由 `external.update` 渲染 |
 | 确认卡片、中断、图片、@文件、重开后继续 | 做 |
 | 切换 agy 模型、思考档位、权限预设 | 做（第 1、3 节） |
 | 清单面板 | 做。配方声明清单工具名与入参映射（agy 为 `update_steps`） |
 | 会话标题 | 做，取 `session_info_update` |
-| 用量 | 每轮 token 记入用量统计，费用记 0；上下文条用 `usage_update`。订阅额度用 `agy -p /usage` 读取，放二期 |
+| 用量 | 每轮 token 记入用量统计，费用记 0；上下文条用 `usage_update`。订阅额度见第 12 节 |
+| 插话 | 见第 10 节 |
+| 提问 | 见第 11 节 |
 | 斜杠命令 | 输入框列出 agy 报告的 `available_commands`，原样发给 agy；`/compact`、`/goal` 等由 agy 自己执行 |
 | 会话间派发 | 可以作为派发目标；也可以经第 4 节的工具派发出去 |
 | 回退、分叉、编辑重发 | 不做，相关入口在外部 agent 会话里隐藏 |
@@ -103,8 +105,8 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 ### 7. 客户端
 
 - 桌面端：模型选择器分组、预设选择器的四档、对话渲染、清单面板、输入框斜杠命令。界面上不写任何说明文字。
-- 手机端：由同一套事件派生视图，能查看、发消息、回复确认；一期不支持新建。
-- TUI、CLI：一期能列出、查看这类会话；不支持新建，也不能在里面发消息。
+- 手机端：可查看、发送、插话、回复确认与提问，新建入口在桌面端。
+- TUI、CLI：可列出和查看。外部提问由桌面、手机和 MCP 桥作答。
 
 ### 8. 硬性约束（条款边界）
 
@@ -128,15 +130,57 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 一期只给 `antigravity` 配方写这一段。
 
+### 10. 运行中插话
+
+- 配方 `session.steering: "concurrent_prompt"` 声明后，Turn 运行中的插话以同一会话的另一个 `session/prompt` 发出。没有声明的配方保持原行为，等 Turn 结束后再发。
+- 只取 `steer` 与 `session` 两类待发条目，按提交顺序发送。排队条目仍等 Turn 以 `done` 结束。首个 `session/prompt` 发出之前到达的插话，在它发出之后发送。
+- 插话写成 `message.user(steer: true)`，保留附件、`@` 引用、派发与回报字段。一个 Turn 只有一组 `turn.started` 和 `external.turn_completed`。
+- Turn 内所有已取出的插话与在途的 `session/prompt` 都收束后，Turn 才结束。收束之后到达的插话走现有空闲路径，开新 Turn。
+- 中断只发一次 `session/cancel`，共用一个宽限期。
+- 插话请求失败时 Turn 继续，报 `external_steer_failed` 警告，不自动重发。消息留在日志中。
+- 首个请求失败时按原规则以错误结束，同时取消其余在途请求。
+- 用量与 `stopReason` 的合并方式：agy 1.5.22 的首个请求提前返回，插话请求到轮末返回最终状态。取最后发出的成功请求的 `stopReason`，用户中断为 `cancelled`。多份用量重叠未核实，取 token 总量最大的一份。
+- 命中「等待确认时插话」的处理：等待权限时 agy 返回 `-32603` 并要求先答复权限或提问。插话等 ACP 答复写入连接后发送。
+
+### 11. 提问
+
+- 配方 `session.elicitation: "form"` 声明后，`initialize` 才声明 `clientCapabilities.elicitation.form`，不声明 `url`。
+- `elicitation/create` 转为现有的 `question.requested`，经同一个 `QuestionBroker` 等待回复，桌面、手机和 MCP 桥使用现有入口。没有能回答的客户端时回 `cancel`。
+- ADR-0032 的题数和选项数上限只约束 `ask_user` 的工具入参，不约束外部表单。
+- `QuestionItem` 新增可选字段 `allowText: false`（选项题不接受文字补充）和 `allowAttachments: false`（不接受附件）。缺省时行为不变。表单题一律不接受附件；选项题默认 `allowText: false`。实测配对的 `<field>_other` 可接受自由文字，直接回填越界选项时 agy 未获得答案。独立自由文本表单由通用映射支持，agy 原生工具独立发出该题型未核实。
+- 字段映射：
+
+| 表单字段 | 题目 | 回填 |
+|---|---|---|
+| `string`，无选项 | 自由文本 | 文本 |
+| `string` + `oneOf` / `enum` | 单选，显示 title，重名时显示 `title (const)` | const |
+| `array` + `items.anyOf` / `enum` | 多选 | const 数组 |
+| `boolean` | 单选「是」「否」 | true / false |
+| `number` / `integer` | 自由文本 | 数字 |
+| 其他类型 | 不支持 | 见下 |
+
+- 题干取 `description`，没有时取 `title`，再没有时取 `message`。多题且 `message` 不等于任何题干时，`message` 放在第一题题干之前。`title` 不超过 12 字符且不等于题干时作 `header`。
+- 没答的非必填字段不写进 `content`，由 agent 用自己的默认值。必填没答、数字不合法或不满足 `minimum`、`maximum`、`pattern`、`minLength`、`maxLength`、`format`、`minItems`、`maxItems` 时，用同一份表单重新提问。
+- 全部拒绝，或必填题被拒绝，回 `decline`。只有非必填题被拒绝时，其余题回 `accept`。
+- 含不支持字段的表单，或作用域不是当前会话的请求，回 `cancel` 并报 `external_question_unsupported` 警告。
+- 同一会话的多个表单逐个显示。中断、关闭、进程退出时，等待中的请求回 `cancel`。无活动 Turn 时的处理与第 3 节的确认请求相同。
+- 结算后写持久事件 `external.question`：`requestId`、`toolCallId?`、`message`、`questions`、`action`、`answers?`。重开会话后由它显示问题与回答。降级行为与第 5 节相同。
+
+### 12. 订阅额度
+
+- 配方 `session.quota: { args, format }` 声明读取命令与输出格式。命令由 Runtime 在临时目录启动，预算 30 秒。输出解析在 `packages/acp`，按 `format` 选择，Core 只处理归一化结果：`groups[{ name, windows[{ label, remainingPercent }] }]`。
+- 只有命令不产生 token 用量、也不新建对话时才声明此项。agy 1.5.18 的 `agy -p /usage --output-format json` 报告空会话 ID、零轮次与零 token，退出码为 0，ACP 会话列表前后相同。
+- 打开上下文弹层时读取，60 秒内复用，没有轮询。弹层打开期间 Turn 结束时，缓存过期则重读一次。失败或没有额度数据时不显示。
+- 不写入会话日志，不记录原始输出和账号信息。远程通道不开放。
+
 ## 后果
 
 - Antigravity 的订阅模型可以在 Nocturne 里合规使用。代价是这类会话不在 Nocturne 循环的掌控范围内，回退、Hooks、权限预设对原生工具都不起作用。
-- 新增一种会话类型、两种事件和一个 MCP 子命令。将来 Codex、Claude Code 等配方补上 `session` 段即可接入，不改 Core。
+- 新增一种会话类型、三种持久事件和一个 MCP 子命令。将来 Codex、Claude Code 等配方补上 `session` 段即可接入，不改 Core。
 - 降级到旧版 Runtime 后，外部 agent 会话无法打开。
 
-## 不做（一期）
+## 不做
 
 - 回退、分叉、编辑重发。
-- 订阅额度显示。
 - TUI、CLI、手机端新建会话。
 - 其他配方。
