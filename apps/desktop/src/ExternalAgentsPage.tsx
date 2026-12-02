@@ -17,7 +17,7 @@ import type {
 import { Dropdown } from "./Dropdown";
 import { BrandIcon } from "./BrandIcon";
 import { externalAgentIcon } from "./brand-icons";
-import { Menu, MenuItem } from "./Menu";
+import { MoreMenu } from "./MoreMenu";
 import { ConfirmDialog } from "./ProvidersPage";
 import { externalAgentSlashConflict } from "./commands";
 import { formatTime, probeCache, type ProbeRecord } from "./external-agent-probe";
@@ -29,7 +29,6 @@ import {
   ICON_MD,
   ICON_SM,
   Icon,
-  IconButton,
   PageHeader,
   SettingsGroup,
   SettingsListRow,
@@ -152,8 +151,6 @@ export function ExternalAgentsPage({
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [deleting, setDeleting] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const moreRef = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
   // 每个受管 agent 的准备状态：进行中（禁用开关）或最近一次失败（引导重试）
   const [preparing, setPreparing] = useState<Record<string, boolean>>({});
@@ -325,7 +322,6 @@ export function ExternalAgentsPage({
 
   const openList = () => {
     setError("");
-    setMenuOpen(false);
     setDeleting(false);
     setView({ kind: "list" });
   };
@@ -538,7 +534,6 @@ export function ExternalAgentsPage({
           }
           onOpen={() => {
             setError("");
-            setMenuOpen(false);
             setView({ kind: "agent", name: agent.name });
           }}
           {...(cmdText !== undefined ? { title: cmdText } : {})}
@@ -588,7 +583,6 @@ export function ExternalAgentsPage({
         }
         onOpen={() => {
           setError("");
-          setMenuOpen(false);
           setView({ kind: "agent", name: agent.name });
         }}
       />
@@ -726,58 +720,35 @@ export function ExternalAgentsPage({
                     );
                 }}
               />
-              <Button disabled={!client || busy} onClick={() => void probeAgent(agent.name)}>
-                {busy ? "处理中…" : "测试连接"}
-              </Button>
-              {agent.editable && (
-                <>
-                  <IconButton
-                    ref={moreRef}
-                    aria-label="更多"
-                    aria-haspopup="menu"
-                    aria-expanded={menuOpen}
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuOpen((open) => !open);
-                    }}
-                  >
-                    <Icon name="more" size={ICON_MD} />
-                  </IconButton>
-                  {menuOpen && (
-                    <Menu
-                      anchor={moreRef.current}
-                      align="right"
-                      className="more-menu"
-                      label="更多"
-                      onClose={() => {
-                        setMenuOpen(false);
-                      }}
-                    >
-                      <MenuItem
-                        label="编辑"
-                        onSelect={() => {
-                          setMenuOpen(false);
-                          setError("");
-                          setView({
-                            kind: "agentForm",
-                            config: configOf(agent),
-                            replace: true,
-                          });
-                        }}
-                      />
-                      <hr className="menu-sep" />
-                      <MenuItem
-                        danger
-                        label="删除"
-                        onSelect={() => {
-                          setMenuOpen(false);
-                          setDeleting(true);
-                        }}
-                      />
-                    </Menu>
-                  )}
-                </>
-              )}
+              <MoreMenu
+                items={[
+                  {
+                    label: busy ? "处理中…" : "测试连接",
+                    disabled: !client || busy,
+                    onSelect: () => void probeAgent(agent.name),
+                  },
+                  agent.editable && {
+                    label: "编辑",
+                    disabled: busy,
+                    onSelect: () => {
+                      setError("");
+                      setView({
+                        kind: "agentForm",
+                        config: configOf(agent),
+                        replace: true,
+                      });
+                    },
+                  },
+                  agent.editable && {
+                    label: "删除",
+                    danger: true,
+                    disabled: busy,
+                    onSelect: () => {
+                      setDeleting(true);
+                    },
+                  },
+                ]}
+              />
             </>
           }
         />

@@ -202,6 +202,19 @@ async function openForm(name = "test-provider") {
   fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "sk-test" } });
 }
 
+/** 详情页头「更多」菜单里的项；看完用 closeMenu() 关闭 */
+function menuItem(name: string): HTMLButtonElement {
+  if (screen.queryByRole("menu") === null)
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  const el = screen.getByRole("menuitem", { name });
+  if (!(el instanceof HTMLButtonElement)) throw new Error(`${name} 不是按钮`);
+  return el;
+}
+
+function closeMenu() {
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+}
+
 function button(name: string): HTMLButtonElement {
   const el = screen.getByRole("button", { name });
   if (!(el instanceof HTMLButtonElement)) throw new Error(`${name} 不是按钮`);
@@ -258,9 +271,12 @@ describe("ProvidersPage 列表与详情", () => {
     expect(screen.queryByText("已停用")).toBeNull();
     expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
     expect(screen.queryByRole("button", { name: "换密钥" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
-    expect(button("刷新")).toBeTruthy();
-    expect(button("删除")).toBeTruthy();
+    // 页头只有开关与「更多」；刷新、删除在菜单里
+    expect(screen.queryByRole("button", { name: "刷新" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
+    expect(menuItem("刷新")).toBeTruthy();
+    expect(menuItem("删除")).toBeTruthy();
+    closeMenu();
 
     await screen.findByText("Claude Sonnet 4");
     expect(
@@ -333,10 +349,11 @@ describe("ProvidersPage 列表与详情", () => {
     await server.initialize();
     render(<ProvidersPage {...pageProps({ client: server.client })} />);
     await screen.findByText("Claude Sonnet 4");
-    expect(button("刷新")).toBeTruthy();
-    const delBtn = button("删除");
+    expect(menuItem("刷新")).toBeTruthy();
+    const delBtn = menuItem("删除");
     expect(delBtn.disabled).toBe(false);
-    expect(delBtn.classList.contains("btn-danger")).toBe(true);
+    expect(delBtn.classList.contains("danger")).toBe(true);
+    closeMenu();
     expect((screen.getByLabelText("协议") as HTMLInputElement).readOnly).toBe(true);
     const urlInput = screen.getByLabelText("服务地址") as HTMLInputElement;
     expect(urlInput.readOnly).toBe(true);
@@ -418,9 +435,10 @@ describe("ProvidersPage 列表与详情", () => {
       <ProvidersPage {...pageProps({ client: server.client, inUse: new Set(["openrouter"]) })} />,
     );
     await screen.findByText("没有模型");
-    let delBtn = button("删除");
+    let delBtn = menuItem("删除");
     expect(delBtn.disabled).toBe(true);
     expect(delBtn.getAttribute("title")).toBe("当前会话正在使用，不能删除");
+    closeMenu();
     fireEvent.click(
       within(screen.getByRole("navigation", { name: "服务商列表" })).getByRole("button", {
         name: /^local/,
@@ -429,9 +447,10 @@ describe("ProvidersPage 列表与详情", () => {
     await waitFor(() => {
       expect(screen.getByText("只读").getAttribute("title")).toBe("来自 config.json，请修改该文件");
     });
-    delBtn = button("删除");
+    delBtn = menuItem("删除");
     expect(delBtn.getAttribute("title")).toBe("来自 config.json，请修改该文件");
     expect(delBtn.disabled).toBe(true);
+    closeMenu();
     expect((screen.getByLabelText("协议") as HTMLInputElement).readOnly).toBe(true);
     const urlInput = screen.getByLabelText("服务地址") as HTMLInputElement;
     expect(urlInput.readOnly).toBe(true);
@@ -443,7 +462,7 @@ describe("ProvidersPage 列表与详情", () => {
     server.close();
   });
 
-  it("页头「删除」按钮调用 removeSetupProvider", async () => {
+  it("页头「更多」里的「删除」调用 removeSetupProvider", async () => {
     const server = fakeServer(
       withInit({
         "provider.describeProviders": { providers: [PROVIDER] },
@@ -456,7 +475,7 @@ describe("ProvidersPage 列表与详情", () => {
     await server.initialize();
     render(<ProvidersPage {...pageProps({ client: server.client })} />);
     await screen.findByText("没有模型");
-    fireEvent.click(button("删除"));
+    fireEvent.click(menuItem("删除"));
     const dlg = await screen.findByRole("dialog", { name: "删除 openrouter？" });
     fireEvent.click(within(dlg).getByRole("button", { name: "删除" }));
     await waitFor(() => {
@@ -569,7 +588,7 @@ describe("添加服务商", () => {
     server.close();
   });
 
-  it("自定义预设不显示会话标识请求头与字段说明/可选/改用环境变量/粘贴密钥，获取模型在标题行右侧", async () => {
+  it("自定义预设不显示会话标识请求头与字段说明/可选/改用环境变量/粘贴密钥，获取模型是模型组第一条打开行", async () => {
     const server = fakeServer(
       withInit({
         "provider.describeProviders": { providers: [] },
@@ -622,11 +641,14 @@ describe("添加服务商", () => {
     ).toBeNull();
     const fetchBtn = button("获取模型");
     expect(fetchBtn.getAttribute("title")).toBeNull();
-    expect(fetchBtn.parentElement?.classList.contains("ghead")).toBe(true);
-    expect(fetchBtn.parentElement?.querySelector("h2")?.textContent).toBe("模型");
+    expect(fetchBtn.classList.contains("sopen-btn")).toBe(true);
+    const group = fetchBtn.closest("section.group") as HTMLElement;
+    expect(group.querySelector(".ghead")?.textContent).toBe("模型");
+    expect(group.querySelector(".ghead button")).toBeNull();
+    expect(group.querySelector(".ghead")?.nextElementSibling).toBe(fetchBtn.closest(".sopen-row"));
     fireEvent.click(fetchBtn);
     await screen.findByRole("region", { name: "模型 · 120 个" });
-    expect(fetchBtn.parentElement?.querySelector("h2")?.textContent).toBe("模型 · 120 个");
+    expect(group.querySelector("h2")?.textContent).toBe("模型 · 120 个");
     expect(page.textContent).not.toContain("已获取");
     expect(page.textContent).not.toContain("重新获取");
     server.close();

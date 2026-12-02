@@ -41,7 +41,7 @@ const desc = (plugins: PluginOverview[], warnings: string[] = []): PluginsDescri
   warnings,
 });
 
-it("按宿主分组渲染，空组不显示，changed 行显示「已更改」与「重新确认」", async () => {
+it("按宿主分组渲染，空组不显示，changed 行显示「已更改」，只留开关", async () => {
   const codexOn = plugin({
     id: "codex:active@mkt",
     name: "active",
@@ -86,7 +86,7 @@ it("按宿主分组渲染，空组不显示，changed 行显示「已更改」�
 
   expect(within(codexRegion).getByText("Changed Codex")).toBeTruthy();
   expect(within(codexRegion).getByText("已更改")).toBeTruthy();
-  expect(within(codexRegion).getByRole("button", { name: "重新确认" })).toBeTruthy();
+  expect(within(codexRegion).queryByRole("button", { name: "重新确认" })).toBeNull();
   expect(
     within(codexRegion)
       .getByRole("switch", { name: "启用 Changed Codex" })
@@ -184,7 +184,7 @@ it("打开 Switch 先弹确认对话框并列出 hook、技能与不运行项；
   f.close();
 });
 
-it("点「重新确认」弹出启用对话框并重新信任，关闭 Switch 不弹对话框直接停用", async () => {
+it("已更改插件在列表打开开关即弹出启用对话框并重新信任，关闭 Switch 不弹对话框直接停用", async () => {
   let state: PluginOverview["state"] = "changed";
   const target = plugin({ state: "changed" });
   const f = fakeServer(
@@ -199,13 +199,17 @@ it("点「重新确认」弹出启用对话框并重新信任，关闭 Switch �
   await f.initialize();
   render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} />);
 
-  fireEvent.click(await screen.findByRole("button", { name: "重新确认" }));
+  await screen.findByText("已更改");
+  expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: "启用 Helper Plugin" }));
   const dlg = screen.getByRole("dialog", { name: "启用 Helper Plugin" });
   fireEvent.click(within(dlg).getByRole("button", { name: "启用" }));
   expect(await screen.findByRole("status")).toHaveProperty("textContent", "✓ 已启用 Helper Plugin");
 
   await waitFor(() => {
-    expect(screen.queryByRole("button", { name: "重新确认" })).toBeNull();
+    expect(
+      screen.getByRole("switch", { name: "启用 Helper Plugin" }).getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   fireEvent.click(screen.getByRole("switch", { name: "启用 Helper Plugin" }));
@@ -218,6 +222,25 @@ it("点「重新确认」弹出启用对话框并重新信任，关闭 Switch �
     { id: target.id, enabled: false },
   ]);
 
+  f.close();
+});
+
+it("已更改插件详情页头是开关 + 更多，「重新确认」在更多菜单里", async () => {
+  const target = plugin({ state: "changed" });
+  const f = fakeServer(withInit({ "plugins.describePlugins": desc([target]) }));
+  await f.initialize();
+  render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Helper Plugin"));
+  const header = await screen.findByRole("banner");
+  expect(within(header).queryByRole("button", { name: "重新确认" })).toBeNull();
+  const more = within(header).getByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "重新确认",
+    "在资源管理器中打开",
+  ]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "重新确认" }));
+  expect(screen.getByRole("dialog", { name: "启用 Helper Plugin" })).toBeTruthy();
   f.close();
 });
 
@@ -253,7 +276,11 @@ it("点击行进入详情页展示概况、Hook、技能、不运行与警告，
   expect(screen.getByRole("region", { name: "不运行 · 1" }).textContent).toContain("不支持的点位");
   expect(screen.getByText("1 条警告，查看")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "在资源管理器中打开" }));
+  const header = screen.getByRole("banner");
+  expect(within(header).getByRole("switch", { name: "启用 Helper Plugin" })).toBeTruthy();
+  expect(within(header).queryByRole("button", { name: "在资源管理器中打开" })).toBeNull();
+  fireEvent.click(within(header).getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在资源管理器中打开" }));
   expect(openDirectory).toHaveBeenCalledWith(item.root);
 
   fireEvent.click(screen.getByRole("button", { name: "插件" }));
@@ -791,15 +818,22 @@ it("本地插件卸载确认流程：仅 local 显示卸载；取消不调 RPC�
   await f.initialize();
   render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} />);
 
-  // 内置插件详情页不显示「卸载」
+  // 内置插件详情页的更多菜单不含「卸载」
   fireEvent.click(await screen.findByText("Word 文档"));
   await screen.findByRole("region", { name: "概况" });
-  expect(screen.queryByRole("button", { name: "卸载" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  expect(screen.queryByRole("menuitem", { name: "卸载" })).toBeNull();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
-  // 返回列表进入本地插件详情页：显示「卸载」
+  // 返回列表进入本地插件详情页：更多菜单里有危险色「卸载」，前有分隔线
   fireEvent.click(screen.getByRole("button", { name: "插件" }));
   fireEvent.click(await screen.findByText("本地工具箱"));
-  fireEvent.click(await screen.findByRole("button", { name: "卸载" }));
+  const more = await screen.findByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  const uninstall = screen.getByRole("menuitem", { name: "卸载" });
+  expect(uninstall.className).toContain("danger");
+  expect(uninstall.previousElementSibling?.classList.contains("menu-sep")).toBe(true);
+  fireEvent.click(uninstall);
 
   const dlg = screen.getByRole("dialog", { name: "卸载 本地工具箱？" });
   expect(dlg.querySelector(".db")).toBeNull();
@@ -808,7 +842,8 @@ it("本地插件卸载确认流程：仅 local 显示卸载；取消不调 RPC�
   expect(f.calls.filter((c) => c.method === "plugins.uninstallPlugin")).toHaveLength(0);
 
   // 确认卸载：调 RPC、回到列表、显示 toast
-  fireEvent.click(screen.getByRole("button", { name: "卸载" }));
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "卸载" }));
   const dlg2 = screen.getByRole("dialog", { name: "卸载 本地工具箱？" });
   fireEvent.click(within(dlg2).getByRole("button", { name: "卸载" }));
 
@@ -992,8 +1027,11 @@ it("「创建插件」按钮在插件创建器启用时可触发 plugin-creator 
     />,
   );
 
-  // 1. 插件创建器开启时，「创建插件」在「安装插件…」旁且可点击
-  expect(await screen.findByRole("button", { name: "安装插件…" })).toBeTruthy();
+  // 1. 插件创建器开启时，页头是「创建插件」+「更多」，「安装插件…」在更多菜单里
+  expect(screen.queryByRole("button", { name: "安装插件…" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+  expect(screen.getByRole("menuitem", { name: "安装插件…" })).toBeTruthy();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   const createBtn = (await screen.findByRole("button", { name: "创建插件" })) as HTMLButtonElement;
   await waitFor(() => {
     expect(createBtn.disabled).toBe(false);

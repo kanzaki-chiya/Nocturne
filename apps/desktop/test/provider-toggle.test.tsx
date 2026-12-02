@@ -170,6 +170,15 @@ describe("ProvidersPage 启停", () => {
     );
   });
 
+  /** 「全部启用 / 全部停用」在详情页头「更多」菜单里：等菜单项可用再点 */
+  async function pick(name: string) {
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    await waitFor(() =>
+      expect((screen.getByRole("menuitem", { name }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name }));
+  }
+
   it("模型开关与全部启用 / 停用；有搜索词时只作用于筛选结果", async () => {
     // 逐个模型的停用状态随开关变化（与 Core 一致：listModels 的 disabled 反映最新设置）
     const off = new Set<string>(["m2"]);
@@ -204,7 +213,7 @@ describe("ProvidersPage 启停", () => {
     expect(m2.disabled).toBe(false);
 
     // 全部停用：只作用于当前启用的 m1、m3
-    fireEvent.click(screen.getByRole("button", { name: "全部停用" }));
+    await pick("全部停用");
     await waitFor(() =>
       expect(last(server.calls, "provider.setModelsEnabled")).toEqual({
         provider: "ocx",
@@ -214,7 +223,7 @@ describe("ProvidersPage 启停", () => {
     );
 
     // 全部启用：此时三个都已停用
-    fireEvent.click(await screen.findByRole("button", { name: "全部启用" }));
+    await pick("全部启用");
     await waitFor(() =>
       expect(last(server.calls, "provider.setModelsEnabled")).toEqual({
         provider: "ocx",
@@ -242,7 +251,7 @@ describe("ProvidersPage 启停", () => {
 
     // 搜索：按钮改为「启用筛选结果 / 停用筛选结果」，只作用于筛出的 m2
     fireEvent.change(screen.getByLabelText("搜索模型"), { target: { value: "m2" } });
-    fireEvent.click(await screen.findByRole("button", { name: "启用筛选结果" }));
+    await pick("启用筛选结果");
     await waitFor(() =>
       expect(last(server.calls, "provider.setModelsEnabled")).toEqual({
         provider: "ocx",
@@ -250,7 +259,7 @@ describe("ProvidersPage 启停", () => {
         enabled: true,
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "停用筛选结果" }));
+    await pick("停用筛选结果");
     await waitFor(() =>
       expect(last(server.calls, "provider.setModelsEnabled")).toEqual({
         provider: "ocx",

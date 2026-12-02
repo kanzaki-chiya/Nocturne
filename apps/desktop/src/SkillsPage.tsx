@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
 import type { SkillOverview, SkillsDescription } from "@nocturne/core/protocol";
 import { projectName } from "./session-tree";
+import { MoreMenu } from "./MoreMenu";
 import { isMacOS } from "./platform";
 import { Scrim } from "./ProvidersPage";
 import type { SkillImportCommit, SkillImportPreview } from "./rpc-types";
@@ -351,16 +352,32 @@ export function SkillsPage({
                         }}
                       />
                     )}
-                    <Button
-                      size="sm"
-                      disabled={client === undefined || pickFolder === undefined}
-                      title={pickFolder === undefined ? "当前宿主不支持选择文件夹" : undefined}
-                      onClick={() => {
-                        setImportOpen(true);
-                      }}
-                    >
-                      导入技能…
-                    </Button>
+                    {empty ? (
+                      <Button
+                        size="sm"
+                        disabled={client === undefined || pickFolder === undefined}
+                        title={pickFolder === undefined ? "当前宿主不支持选择文件夹" : undefined}
+                        onClick={() => {
+                          setImportOpen(true);
+                        }}
+                      >
+                        导入技能…
+                      </Button>
+                    ) : (
+                      <MoreMenu
+                        items={[
+                          {
+                            label: "导入技能…",
+                            disabled: client === undefined || pickFolder === undefined,
+                            title:
+                              pickFolder === undefined ? "当前宿主不支持选择文件夹" : undefined,
+                            onSelect: () => {
+                              setImportOpen(true);
+                            },
+                          },
+                        ]}
+                      />
+                    )}
                   </>
                 }
               />

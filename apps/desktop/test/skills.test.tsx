@@ -555,6 +555,28 @@ it("导入技能：选择文件夹→预检→改名/跳过→结果与停用", 
   });
 });
 
+it("有技能时页头是搜索框 + 更多，导入技能在更多菜单里", async () => {
+  const f = fakeServer(withInit({ "skills.describeSkills": data([skill()]) }));
+  await f.initialize();
+  render(
+    <SkillsPage
+      client={f.client}
+      workspaceRoot={undefined}
+      version={0}
+      openDirectory={vi.fn()}
+      openUrl={vi.fn()}
+      pickFolder={vi.fn(async () => null)}
+    />,
+  );
+  const header = await screen.findByRole("banner");
+  await within(header).findByRole("textbox", { name: "搜索技能" });
+  expect(within(header).queryByRole("button", { name: "导入技能…" })).toBeNull();
+  const more = within(header).getByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "导入技能…" }));
+  expect(await screen.findByRole("dialog", { name: "导入技能" })).toBeTruthy();
+});
+
 it("导入技能：无工作区时项目目标置灰", async () => {
   const f = fakeServer(withInit({ "skills.describeSkills": data([]) }));
   await f.initialize();

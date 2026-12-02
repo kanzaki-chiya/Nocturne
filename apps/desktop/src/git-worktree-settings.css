@@ -99,13 +99,6 @@
   gap: var(--space-2);
   flex: none;
 }
-.wt-acts .ib[aria-pressed="true"] {
-  color: var(--a-accent);
-  background: transparent;
-}
-.wt-acts .ib[aria-pressed="true"]:hover {
-  background: var(--a-raised);
-}
 .wt-row.doomed .wt-branch {
   color: var(--a-secondary);
 }

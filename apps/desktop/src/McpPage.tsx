@@ -8,7 +8,7 @@ import type {
   PluginOverview,
 } from "@nocturne/core/protocol";
 import { Dropdown } from "./Dropdown";
-import { Menu, MenuItem, MenuSeparator } from "./Menu";
+import { MoreMenu } from "./MoreMenu";
 import { Scrim } from "./ProvidersPage";
 import {
   overviewValues,
@@ -25,10 +25,8 @@ import {
   Field,
   Form,
   FormFooter,
-  ICON_MD,
   ICON_SM,
   Icon,
-  IconButton,
   PageHeader,
   SegmentedControl,
   SettingsGroup,
@@ -199,9 +197,7 @@ export function McpPage({
   const [importing, setImporting] = useState(false);
   const [queue, setQueue] = useState<McpDraft[]>([]);
   const [deleting, setDeleting] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const seqRef = useRef(0);
-  const moreRef = useRef<HTMLButtonElement>(null);
 
   const nextSeq = () => {
     seqRef.current += 1;
@@ -291,7 +287,6 @@ export function McpPage({
   };
 
   const backToList = () => {
-    setMenuOpen(false);
     setDeleting(false);
     setError("");
     setQueue([]);
@@ -299,7 +294,6 @@ export function McpPage({
   };
 
   const openDetail = (id: string) => {
-    setMenuOpen(false);
     setError("");
     setQueue([]);
     setView({ kind: "detail", id });
@@ -338,7 +332,6 @@ export function McpPage({
   const add = () => {
     setQueue([]);
     setError("");
-    setMenuOpen(false);
     setView({
       kind: "create",
       seq: nextSeq(),
@@ -430,62 +423,36 @@ export function McpPage({
                         toggleEnabled(current, next);
                       }}
                     />
-                    <Button
-                      disabled={busy || !current.trusted}
-                      title={
-                        !current.trusted ? "项目尚未信任，请先在「授权」页信任此工作区" : undefined
-                      }
-                      onClick={() => void probe(current)}
-                    >
-                      {busy ? "测试中…" : "测试连接"}
-                    </Button>
-                    {current.editable && (
-                      <>
-                        <IconButton
-                          ref={moreRef}
-                          aria-label="更多"
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpen}
-                          onClick={() => {
-                            setMenuOpen((open) => !open);
-                          }}
-                        >
-                          <Icon name="more" size={ICON_MD} />
-                        </IconButton>
-                        {menuOpen && (
-                          <Menu
-                            anchor={moreRef.current}
-                            align="right"
-                            label="更多"
-                            onClose={() => {
-                              setMenuOpen(false);
-                            }}
-                          >
-                            <MenuItem
-                              label="编辑"
-                              onSelect={() => {
-                                setMenuOpen(false);
-                                setError("");
-                                setView({
-                                  kind: "edit",
-                                  id: current.id,
-                                  draft: draftOf(current),
-                                });
-                              }}
-                            />
-                            <MenuSeparator />
-                            <MenuItem
-                              label="删除"
-                              danger
-                              onSelect={() => {
-                                setMenuOpen(false);
-                                setDeleting(true);
-                              }}
-                            />
-                          </Menu>
-                        )}
-                      </>
-                    )}
+                    <MoreMenu
+                      items={[
+                        {
+                          label: busy ? "测试中…" : "测试连接",
+                          disabled: busy || !current.trusted,
+                          title: !current.trusted
+                            ? "项目尚未信任，请先在「授权」页信任此工作区"
+                            : undefined,
+                          onSelect: () => void probe(current),
+                        },
+                        current.editable && {
+                          label: "编辑",
+                          onSelect: () => {
+                            setError("");
+                            setView({
+                              kind: "edit",
+                              id: current.id,
+                              draft: draftOf(current),
+                            });
+                          },
+                        },
+                        current.editable && {
+                          label: "删除",
+                          danger: true,
+                          onSelect: () => {
+                            setDeleting(true);
+                          },
+                        },
+                      ]}
+                    />
                   </>
                 }
               />
@@ -567,18 +534,20 @@ export function McpPage({
                 title="MCP"
                 actions={
                   <>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setImporting(true);
-                      }}
-                    >
-                      从 JSON 导入
-                    </Button>
                     <Button variant="primary" size="sm" onClick={add} disabled={!client}>
                       <Icon name="add" size={ICON_SM} />
                       添加服务器
                     </Button>
+                    <MoreMenu
+                      items={[
+                        {
+                          label: "从 JSON 导入",
+                          onSelect: () => {
+                            setImporting(true);
+                          },
+                        },
+                      ]}
+                    />
                   </>
                 }
               />

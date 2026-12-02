@@ -7,6 +7,7 @@ import { BrandIcon } from "./BrandIcon";
 import { providerIcon } from "./brand-icons";
 import { LoginWaitCard } from "./LoginWaitCard";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
+import { MoreMenu } from "./MoreMenu";
 import type { LoginCompleted, LoginStarted, RpcClient, RpcProvider } from "@nocturne/rpc/client";
 import { RpcError } from "@nocturne/rpc/client";
 import { refKey } from "./session-controls";
@@ -38,6 +39,7 @@ import {
   PageHeader,
   SegmentedControl,
   SettingsGroup,
+  SettingsOpenRow,
   Switch,
   ICON_MD,
   ICON_SM,
@@ -735,32 +737,61 @@ function ProviderDetail({
                 else void disable({ kind: "provider" });
               }}
             />
-            <Button
-              disabled={busy !== null}
-              onClick={() => void run("refresh", () => client.provider.refreshUpstreamLimits(p.id))}
-            >
-              {busy === "refresh" ? "刷新中…" : "刷新"}
-            </Button>
-            {auth === "account" && p.managed && (
-              <Button
-                disabled={busy !== null}
-                onClick={() => {
-                  setDialog("logout");
-                }}
-              >
-                退出登录
-              </Button>
-            )}
-            <Button
-              variant="danger"
-              disabled={busy !== null || deleteBlocked !== null}
-              title={deleteBlocked ?? undefined}
-              onClick={() => {
-                setDialog("remove");
-              }}
-            >
-              删除
-            </Button>
+            <MoreMenu
+              items={[
+                {
+                  label: busy === "refresh" ? "刷新中…" : "刷新",
+                  disabled: busy !== null,
+                  onSelect: () =>
+                    void run("refresh", () => client.provider.refreshUpstreamLimits(p.id)),
+                },
+                auth === "account" &&
+                  p.managed && {
+                    label: "退出登录",
+                    disabled: busy !== null,
+                    onSelect: () => {
+                      setDialog("logout");
+                    },
+                  },
+                {
+                  label: q === "" ? "全部启用" : "启用筛选结果",
+                  disabled:
+                    off ||
+                    busy !== null ||
+                    !filtered.some((m) => disabledByModel[m.modelId] === "model"),
+                  onSelect: () =>
+                    void applyModelsEnabled(
+                      filtered
+                        .filter((m) => disabledByModel[m.modelId] === "model")
+                        .map((m) => m.modelId),
+                      true,
+                    ),
+                },
+                {
+                  label: q === "" ? "全部停用" : "停用筛选结果",
+                  disabled:
+                    off ||
+                    busy !== null ||
+                    !filtered.some((m) => disabledByModel[m.modelId] !== "model"),
+                  onSelect: () =>
+                    void disable({
+                      kind: "models",
+                      ids: filtered
+                        .filter((m) => disabledByModel[m.modelId] !== "model")
+                        .map((m) => m.modelId),
+                    }),
+                },
+                {
+                  label: "删除",
+                  danger: true,
+                  disabled: busy !== null || deleteBlocked !== null,
+                  title: deleteBlocked ?? undefined,
+                  onSelect: () => {
+                    setDialog("remove");
+                  },
+                },
+              ]}
+            />
           </>
         }
       />
@@ -840,58 +871,16 @@ function ProviderDetail({
                 ? `${modelOnCount} / ${models.length}`
                 : `${models.length} 个`
         }
-        action={
-          <>
-            <input
-              className="input md-w"
-              placeholder="搜索模型"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-              }}
-              aria-label="搜索模型"
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={
-                off ||
-                busy !== null ||
-                !filtered.some((m) => disabledByModel[m.modelId] === "model")
-              }
-              onClick={() =>
-                void applyModelsEnabled(
-                  filtered
-                    .filter((m) => disabledByModel[m.modelId] === "model")
-                    .map((m) => m.modelId),
-                  true,
-                )
-              }
-            >
-              {q === "" ? "全部启用" : "启用筛选结果"}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={
-                off ||
-                busy !== null ||
-                !filtered.some((m) => disabledByModel[m.modelId] !== "model")
-              }
-              onClick={() =>
-                void disable({
-                  kind: "models",
-                  ids: filtered
-                    .filter((m) => disabledByModel[m.modelId] !== "model")
-                    .map((m) => m.modelId),
-                })
-              }
-            >
-              {q === "" ? "全部停用" : "停用筛选结果"}
-            </Button>
-          </>
-        }
       >
+        <input
+          className="input md-w provider-model-search"
+          placeholder="搜索模型"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+          }}
+          aria-label="搜索模型"
+        />
         {filtered.length > 0 && (
           <DataTable
             aria-label="模型"
@@ -2263,16 +2252,15 @@ function PresetForm({
           title="模型"
           plain
           count={fetchState.kind === "ok" ? `${fetchState.result.modelCount} 个` : undefined}
-          action={
-            fetchState.kind === "busy" ? (
-              <Button onClick={cancelFetch}>取消获取</Button>
-            ) : (
-              <Button disabled={credential === null} onClick={() => void fetchModels()}>
-                获取模型
-              </Button>
-            )
-          }
         >
+          <SettingsOpenRow
+            label={fetchState.kind === "busy" ? "取消获取" : "获取模型"}
+            disabled={fetchState.kind !== "busy" && credential === null}
+            onClick={() => {
+              if (fetchState.kind === "busy") cancelFetch();
+              else void fetchModels();
+            }}
+          />
           <div aria-live="polite">
             {fetchState.kind === "ok" && fetchState.result.models.length > 0 && (
               <>

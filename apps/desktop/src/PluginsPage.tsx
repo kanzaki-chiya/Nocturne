@@ -14,6 +14,7 @@ import type {
 } from "@nocturne/core/protocol";
 import { useDataUriBlobUrl } from "./data-uri";
 import { Menu, MenuItem } from "./Menu";
+import { MoreMenu } from "./MoreMenu";
 import { isMacOS } from "./platform";
 import { Scrim } from "./ProvidersPage";
 import {
@@ -23,7 +24,6 @@ import {
   ICON_MD,
   ICON_SM,
   Icon,
-  IconButton,
   PageHeader,
   SettingsGroup,
   SettingsListRow,
@@ -346,17 +346,6 @@ export function PluginsPage({
                 }}
                 actions={
                   <>
-                    {plugin.state === "changed" && (
-                      <Button
-                        size="sm"
-                        disabled={busy || !client}
-                        onClick={() => {
-                          openConfirm(plugin);
-                        }}
-                      >
-                        重新确认
-                      </Button>
-                    )}
                     <Switch
                       checked={plugin.state === "on"}
                       aria-label={`启用 ${pluginLabel(plugin)}`}
@@ -365,26 +354,31 @@ export function PluginsPage({
                         handleToggle(plugin);
                       }}
                     />
-                    <IconButton
-                      aria-label={isMacOS() ? "在访达中显示" : "在资源管理器中打开"}
-                      title={isMacOS() ? "在访达中显示" : "在资源管理器中打开"}
-                      onClick={() => void attempt(() => openDirectory(plugin.root))}
-                    >
-                      <Icon name="folder" size={ICON_MD} />
-                    </IconButton>
-                    {isLocalNocturnePlugin(plugin) && (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busy || !client}
-                        onClick={() => {
-                          setError("");
-                          setUninstalling(plugin);
-                        }}
-                      >
-                        卸载
-                      </Button>
-                    )}
+                    <MoreMenu
+                      items={[
+                        plugin.state === "changed" && {
+                          label: "重新确认",
+                          disabled: busy || !client,
+                          onSelect: () => {
+                            openConfirm(plugin);
+                          },
+                        },
+                        {
+                          label: isMacOS() ? "在访达中显示" : "在资源管理器中打开",
+                          title: isMacOS() ? "在访达中显示" : "在资源管理器中打开",
+                          onSelect: () => void attempt(() => openDirectory(plugin.root)),
+                        },
+                        isLocalNocturnePlugin(plugin) && {
+                          label: "卸载",
+                          danger: true,
+                          disabled: busy || !client,
+                          onSelect: () => {
+                            setError("");
+                            setUninstalling(plugin);
+                          },
+                        },
+                      ]}
+                    />
                   </>
                 }
               />
@@ -521,7 +515,31 @@ export function PluginsPage({
                 actions={
                   pickFolder !== undefined || onTrySkill !== undefined ? (
                     <>
-                      {pickFolder !== undefined && (
+                      {onTrySkill !== undefined ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={busy || !client || !canCreatePlugin}
+                            onClick={() => {
+                              onTrySkill(PLUGIN_CREATOR_SKILL);
+                            }}
+                          >
+                            创建插件
+                          </Button>
+                          <MoreMenu
+                            items={[
+                              pickFolder !== undefined && {
+                                label: "安装插件…",
+                                disabled: busy || !client,
+                                onSelect: () => {
+                                  void installLocal();
+                                },
+                              },
+                            ]}
+                          />
+                        </>
+                      ) : (
                         <Button
                           size="sm"
                           disabled={busy || !client}
@@ -530,18 +548,6 @@ export function PluginsPage({
                           }}
                         >
                           安装插件…
-                        </Button>
-                      )}
-                      {onTrySkill !== undefined && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy || !client || !canCreatePlugin}
-                          onClick={() => {
-                            onTrySkill(PLUGIN_CREATOR_SKILL);
-                          }}
-                        >
-                          创建插件
                         </Button>
                       )}
                     </>
@@ -591,36 +597,14 @@ export function PluginsPage({
                                 ) : undefined
                               }
                               toggle={
-                                p.state === "changed" ? (
-                                  <>
-                                    <Button
-                                      size="sm"
-                                      disabled={busy || !client}
-                                      onClick={() => {
-                                        openConfirm(p);
-                                      }}
-                                    >
-                                      重新确认
-                                    </Button>
-                                    <Switch
-                                      checked={false}
-                                      aria-label={`启用 ${label}`}
-                                      disabled={busy || !client}
-                                      onChange={() => {
-                                        handleToggle(p);
-                                      }}
-                                    />
-                                  </>
-                                ) : (
-                                  <Switch
-                                    checked={p.state === "on"}
-                                    aria-label={`启用 ${label}`}
-                                    disabled={busy || !client}
-                                    onChange={() => {
-                                      handleToggle(p);
-                                    }}
-                                  />
-                                )
+                                <Switch
+                                  checked={p.state === "on"}
+                                  aria-label={`启用 ${label}`}
+                                  disabled={busy || !client}
+                                  onChange={() => {
+                                    handleToggle(p);
+                                  }}
+                                />
                               }
                               disabled={p.state === "off"}
                               onOpen={() => {

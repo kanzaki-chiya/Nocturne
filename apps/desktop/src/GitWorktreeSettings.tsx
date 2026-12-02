@@ -13,6 +13,7 @@ import {
   type WorktreeRecoverySnapshot,
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
+import { MoreMenu } from "./MoreMenu";
 import { Scrim } from "./ProvidersPage";
 import { isMacOS } from "./platform";
 import type { SettingItem, SettingsPatch } from "./rpc-types";
@@ -27,6 +28,7 @@ import {
   IconButton,
   SegmentedControl,
   SettingsGroup,
+  SettingsOpenRow,
   SettingsRow,
   Switch,
 } from "./ui";
@@ -904,17 +906,15 @@ export function WorktreeSettingsSection({
               }
             }}
           />
-          <Button
-            size="sm"
-            disabled={disabled || (desc?.effectiveSubagentRoot ?? "") === ""}
-            onClick={() => {
-              const target = desc?.effectiveSubagentRoot ?? "";
-              if (target !== "") void openDir(target, "worktree.subagentRoot");
-            }}
-          >
-            打开
-          </Button>
         </SettingsRow>
+        <SettingsOpenRow
+          label="打开"
+          disabled={disabled || (desc?.effectiveSubagentRoot ?? "") === ""}
+          onClick={() => {
+            const target = desc?.effectiveSubagentRoot ?? "";
+            if (target !== "") void openDir(target, "worktree.subagentRoot");
+          }}
+        />
       </SettingsGroup>
 
       <SettingsGroup title="创建">
@@ -1079,6 +1079,7 @@ export function WorktreeSettingsSection({
                           {item.branch}
                         </span>
                         {worktreeStateBadge(item)}
+                        {item.pinned && <Badge>已置顶</Badge>}
                         {isDoomed && <Badge>将自动删除</Badge>}
                       </div>
                       <span className="wt-src" title={item.sourceTitle}>
@@ -1090,46 +1091,41 @@ export function WorktreeSettingsSection({
                       </span>
                     </div>
                     <div className="wt-acts">
-                      <IconButton
-                        aria-pressed={item.pinned}
-                        aria-label={item.pinned ? "取消置顶" : "置顶"}
-                        title={item.pinned ? "取消置顶" : "置顶，自动清理时保留"}
-                        disabled={busyId === item.id || cleaning}
-                        onClick={() => {
-                          void togglePin(item);
-                        }}
-                      >
-                        <Icon name="pin" size={ICON_MD} />
-                      </IconButton>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          void openDir(item.path);
-                        }}
-                      >
-                        打开目录
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={!item.sourceExists || onOpenSession === undefined}
-                        title={item.sourceExists ? undefined : "来源会话已不存在"}
-                        onClick={() => {
-                          onOpenSession?.(item.sourceSessionId, item.projectPath);
-                        }}
-                      >
-                        回到会话
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={active || busyId === item.id || cleaning}
-                        title={active ? "使用中，不能删除" : undefined}
-                        onClick={() => {
-                          requestDelete(item);
-                        }}
-                      >
-                        删除
-                      </Button>
+                      <MoreMenu
+                        items={[
+                          {
+                            label: item.pinned ? "取消置顶" : "置顶",
+                            title: item.pinned ? "取消置顶" : "置顶，自动清理时保留",
+                            disabled: busyId === item.id || cleaning,
+                            onSelect: () => {
+                              void togglePin(item);
+                            },
+                          },
+                          {
+                            label: "打开目录",
+                            onSelect: () => {
+                              void openDir(item.path);
+                            },
+                          },
+                          {
+                            label: "回到会话",
+                            disabled: !item.sourceExists || onOpenSession === undefined,
+                            title: item.sourceExists ? undefined : "来源会话已不存在",
+                            onSelect: () => {
+                              onOpenSession?.(item.sourceSessionId, item.projectPath);
+                            },
+                          },
+                          {
+                            label: "删除",
+                            danger: true,
+                            disabled: active || busyId === item.id || cleaning,
+                            title: active ? "使用中，不能删除" : undefined,
+                            onSelect: () => {
+                              requestDelete(item);
+                            },
+                          },
+                        ]}
+                      />
                     </div>
                   </div>
                 );
@@ -1172,14 +1168,6 @@ export function WorktreeSettingsSection({
               <div className="wt-acts">
                 <Button
                   size="sm"
-                  onClick={() => {
-                    void openDir(snap.snapshotDir);
-                  }}
-                >
-                  打开目录
-                </Button>
-                <Button
-                  size="sm"
                   disabled={restoringId === snap.id}
                   onClick={() => {
                     void restoreSnapshot(snap);
@@ -1187,6 +1175,16 @@ export function WorktreeSettingsSection({
                 >
                   {restoringId === snap.id ? "恢复中…" : "恢复"}
                 </Button>
+                <MoreMenu
+                  items={[
+                    {
+                      label: "打开目录",
+                      onSelect: () => {
+                        void openDir(snap.snapshotDir);
+                      },
+                    },
+                  ]}
+                />
               </div>
             </div>
           ))}

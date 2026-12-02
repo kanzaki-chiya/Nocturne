@@ -331,23 +331,48 @@ describe("工作树设置页", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("需要绝对路径");
     expect(sessionRootInput.value).toBe("");
 
-    // 子代理「打开」按钮调用 onOpenDirectory
-    fireEvent.click(screen.getByRole("button", { name: "打开" }));
+    // 子代理根目录：输入框一行，下面一条打开行「打开」调用 onOpenDirectory
+    const subagentInput = screen.getByRole("textbox", { name: "子代理" });
+    const openRow = screen.getByRole("button", { name: "打开" });
+    expect(openRow.classList.contains("sopen-btn")).toBe(true);
+    expect(subagentInput.closest(".srow")?.contains(openRow)).toBe(false);
+    fireEvent.click(openRow);
     expect(onOpenDirectory).toHaveBeenCalledWith(desc.effectiveSubagentRoot);
 
-    // 置顶
+    // 工作树行只有「更多」：置顶、打开目录、回到会话、删除都在菜单里
     const mergedRow = screen.getByText("nocturne/old-merged").closest(".wt-row") as HTMLElement;
-    fireEvent.click(within(mergedRow).getByRole("button", { name: "置顶" }));
-    await waitFor(() => expect(pinnedCalls).toContainEqual({ id: "session:3", pinned: true }));
-
-    // 使用中工作树的删除按钮禁用
-    const activeRow = screen.getByText("nocturne/active-branch").closest(".wt-row") as HTMLElement;
     expect(
-      (within(activeRow).getByRole("button", { name: "删除" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+      within(mergedRow)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["更多"]);
+    const mergedMore = within(mergedRow).getByRole("button", { name: "更多" });
+    fireEvent.click(mergedMore);
+    expect(screen.getAllByRole("menuitem").map((b) => b.textContent)).toEqual([
+      "置顶",
+      "打开目录",
+      "回到会话",
+      "删除",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "置顶" }));
+    await waitFor(() => expect(pinnedCalls).toContainEqual({ id: "session:3", pinned: true }));
+    expect(document.activeElement).toBe(mergedMore);
+
+    // 打开目录
+    fireEvent.click(mergedMore);
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开目录" }));
+    await waitFor(() => expect(onOpenDirectory).toHaveBeenCalledTimes(2));
+
+    // 使用中工作树的删除菜单项禁用，并带危险色
+    const activeRow = screen.getByText("nocturne/active-branch").closest(".wt-row") as HTMLElement;
+    fireEvent.click(within(activeRow).getByRole("button", { name: "更多" }));
+    const activeDelete = screen.getByRole("menuitem", { name: "删除" }) as HTMLButtonElement;
+    expect(activeDelete.disabled).toBe(true);
+    expect(activeDelete.title).toBe("使用中，不能删除");
+    expect(activeDelete.className).toContain("danger");
 
     // 回到会话
-    fireEvent.click(within(activeRow).getByRole("button", { name: "回到会话" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "回到会话" }));
     expect(onOpenSession).toHaveBeenCalledWith("sess-1", "D:\\code\\nocturne");
 
     // 清理预览弹窗：打开 -> 仅显示非使用中项 -> 勾选并确认清理
@@ -365,15 +390,22 @@ describe("工作树设置页", () => {
 
     // 手动删除确认弹窗 + 「不再询问」
     const aheadRow = screen.getByText("nocturne/20261125-a1b2c3").closest(".wt-row") as HTMLElement;
-    fireEvent.click(within(aheadRow).getByRole("button", { name: "删除" }));
+    fireEvent.click(within(aheadRow).getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
     const delDialog = await screen.findByRole("alertdialog", { name: "删除工作树？" });
     fireEvent.click(within(delDialog).getByRole("checkbox", { name: "不再询问" }));
     fireEvent.click(within(delDialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(patches).toContainEqual({ "worktree.askBeforeDelete": false }));
     await waitFor(() => expect(deletedCalls).toContainEqual(["subagent:2"]));
 
-    // 恢复快照按钮
-    fireEvent.click(screen.getByRole("button", { name: "恢复" }));
+    // 恢复快照：「恢复」可见，「打开目录」在更多菜单
+    const restore = screen.getByRole("button", { name: "恢复" });
+    const snapRow = restore.closest(".wt-row") as HTMLElement;
+    expect(within(snapRow).queryByRole("button", { name: "打开目录" })).toBeNull();
+    fireEvent.click(within(snapRow).getByRole("button", { name: "更多" }));
+    expect(screen.getByRole("menuitem", { name: "打开目录" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(restore);
     await waitFor(() => expect(restoredCalls).toEqual(["snap-1"]));
 
     // 自动删除开关关闭时禁用保留数量输入框
@@ -429,11 +461,12 @@ describe("工作树设置页", () => {
       expect(deletedCalls).toHaveLength(0);
       expect(document.activeElement).toBe(cleanTrigger);
 
-      // 2) 删除确认弹窗：打开后默认聚焦「取消」，Esc 仅关弹窗不触发删除也不关设置，且还焦给行内删除按钮
+      // 2) 删除确认弹窗：打开后默认聚焦「取消」，Esc 仅关弹窗不触发删除也不关设置，且还焦给行内「更多」
       const row = screen.getByText("nocturne/20261125-a1b2c3").closest(".wt-row") as HTMLElement;
-      const delTrigger = within(row).getByRole("button", { name: "删除" });
+      const delTrigger = within(row).getByRole("button", { name: "更多" });
       delTrigger.focus();
       fireEvent.click(delTrigger);
+      fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
       const delDialog = await screen.findByRole("alertdialog", { name: "删除工作树？" });
       const delCancel = within(delDialog).getByRole("button", { name: "取消" });
       expect(document.activeElement).toBe(delCancel);
@@ -447,6 +480,7 @@ describe("工作树设置页", () => {
 
       // 3) 再次打开并快速双击「删除」：同步 ref 拦截，仅发出一次 worktrees.delete
       fireEvent.click(delTrigger);
+      fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
       const delDialog2 = await screen.findByRole("alertdialog", { name: "删除工作树？" });
       const confirmBtn = within(delDialog2).getByRole("button", { name: "删除" });
       fireEvent.click(confirmBtn);

@@ -176,7 +176,7 @@ describe("外部 agent 设置页", () => {
     ]);
   });
 
-  it("列表行点行进详情、面包屑返列表、行内开关不导航；不可编辑无更多菜单", async () => {
+  it("列表行点行进详情、面包屑返列表、行内开关不导航；不可编辑的更多菜单只有测试连接", async () => {
     let agents = [managed, manual];
     const f = fakeServer(
       withInit({
@@ -227,7 +227,7 @@ describe("外部 agent 设置页", () => {
     fireEvent.click(screen.getByRole("button", { name: "外部 Agent" }));
     await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
 
-    // 只读外部 agent：列表排在后，进详情无更多菜单，开关禁用并保留来源 title
+    // 只读外部 agent：列表排在后，进详情的更多菜单只有测试连接，开关禁用并保留来源 title
     fireEvent.click(screen.getByRole("button", { name: /manual/ }));
     await screen.findByRole("heading", { level: 1, name: /manual/ });
     expect(document.querySelector("p.desc")).toBeNull();
@@ -236,10 +236,14 @@ describe("外部 agent 设置页", () => {
     const sw = screen.getByRole("switch", { name: "启用 agent" }) as HTMLButtonElement;
     expect(sw.disabled).toBe(true);
     expect(sw.getAttribute("title")).toBe("来自 home/config.json，请修改该文件");
-    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
+    const more = screen.getByRole("button", { name: "更多" });
+    fireEvent.click(more);
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["测试连接"]);
 
     // 探测连接：最近测试组显示结果、时间、登录方式（无 description）与可配置选项数
-    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    expect(document.activeElement).toBe(more);
     await screen.findByText("Local login");
     expect(screen.queryByText(/ignored desc/)).toBeNull();
     const probeRegion = screen.getByRole("region", { name: "最近测试" });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
 import type { Grant, GrantWorkspace, ProjectTrustDescription } from "@nocturne/core/protocol";
+import { MoreMenu } from "./MoreMenu";
 import { ConfirmDialog } from "./ProvidersPage";
 import {
   Badge,
@@ -371,6 +372,20 @@ export function GrantsPage({
                     },
                   }}
                   extra={<span className="grant-detail-path">{current.workspace}</span>}
+                  actions={
+                    <MoreMenu
+                      items={[
+                        grants.length > 0 && {
+                          label: "全部撤销",
+                          danger: true,
+                          disabled: busy || !client,
+                          onSelect: () => {
+                            setConfirmAll(true);
+                          },
+                        },
+                      ]}
+                    />
+                  }
                 />
                 {error && (
                   <div className="desc err" role="alert">
@@ -410,35 +425,7 @@ export function GrantsPage({
                       )}
                     </SettingsRow>
                   </SettingsGroup>
-                  <SettingsGroup
-                    title="项目授权"
-                    count={grants.length}
-                    action={
-                      grants.length > 0 ? (
-                        <Button
-                          size="sm"
-                          variant={confirmAll ? "danger-solid" : "ghost-danger"}
-                          disabled={busy || !client}
-                          onClick={() => {
-                            if (!confirmAll) {
-                              setConfirmAll(true);
-                              return;
-                            }
-                            if (client)
-                              void mutate(
-                                () =>
-                                  client.runtime.revokeAllGrants({
-                                    workspace: current.workspace,
-                                  }),
-                                "已撤销全部项目授权",
-                              );
-                          }}
-                        >
-                          {confirmAll ? "确认全部撤销" : "全部撤销"}
-                        </Button>
-                      ) : undefined
-                    }
-                  >
+                  <SettingsGroup title="项目授权" count={grants.length}>
                     {grants.length > 0 ? (
                       grants.map((g) => (
                         <div className="grant-item" key={`${g.kind}:${g.match ?? ""}:${g.target}`}>
@@ -521,6 +508,23 @@ export function GrantsPage({
         <div className="toast3" role="status">
           {notice}
         </div>
+      )}
+      {!remote && confirmAll && current && client && (
+        <ConfirmDialog
+          title="全部撤销"
+          confirmLabel="确认全部撤销"
+          danger
+          onClose={() => {
+            setConfirmAll(false);
+          }}
+          onConfirm={async () => {
+            await mutate(
+              () => client.runtime.revokeAllGrants({ workspace: current.workspace }),
+              "已撤销全部项目授权",
+            );
+            setConfirmAll(false);
+          }}
+        />
       )}
       {description && current && client && (
         <ConfirmDialog

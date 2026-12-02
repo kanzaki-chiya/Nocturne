@@ -39,6 +39,53 @@ describe("MCP JSON 导入", () => {
 });
 
 describe("MCP 设置页", () => {
+  it("页头只有「添加服务器」和「更多」，从 JSON 导入在更多菜单里", async () => {
+    const f = fakeServer(
+      withInit({
+        "mcp.describeMcpServers": {
+          servers: [
+            {
+              id: "up",
+              origin: "app",
+              editable: true,
+              trusted: true,
+              path: "home/mcp.json",
+              transport: "http",
+              enabled: true,
+              url: "https://example.com/mcp",
+              headers: [],
+              startupTimeoutMs: 15000,
+              callTimeoutMs: 60000,
+            },
+          ],
+          warnings: [],
+        },
+        "provider.describeProviderSetup": { credential: { backend: { available: true } } },
+      }),
+    );
+    await f.initialize();
+    render(
+      <McpPage
+        client={f.client}
+        workspaceRoot={undefined}
+        version={0}
+        onChanged={() => undefined}
+      />,
+    );
+    await screen.findByText("up");
+    const header = screen.getByRole("banner");
+    expect(
+      within(header)
+        .getAllByRole("button")
+        .map((b) => b.textContent || b.getAttribute("aria-label")),
+    ).toEqual(["添加服务器", "更多"]);
+    const more = within(header).getByRole("button", { name: "更多" });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "从 JSON 导入" }));
+    expect(await screen.findByRole("dialog", { name: "从 JSON 导入" })).toBeTruthy();
+    f.close();
+  });
+
   it("状态点和状态格取当前会话的连接状态，手动测试结果优先", async () => {
     const server = (id: string, enabled = true) => ({
       id,
@@ -112,7 +159,8 @@ describe("MCP 设置页", () => {
     fireEvent.click(screen.getByRole("button", { name: "MCP" }));
 
     fireEvent.click(screen.getByText("up"));
-    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
     await waitFor(() => expect(statusText()).toContain("测试失败"));
     fireEvent.click(screen.getByRole("button", { name: "MCP" }));
     await waitFor(() => expect(dots()).toEqual(["warn", "warn", ""]));
@@ -236,7 +284,8 @@ describe("MCP 设置页", () => {
     );
     await screen.findByText("managed");
     fireEvent.click(screen.getByText("managed"));
-    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
     const originalError = "连接失败，请检查服务器配置";
     await screen.findByTitle(originalError);
     const statusRegion = screen.getByRole("region", { name: "状态" });
@@ -307,7 +356,10 @@ describe("MCP 设置页", () => {
     const detailSwitch = screen.getByRole("switch");
     expect(detailSwitch.hasAttribute("disabled")).toBe(true);
     expect(detailSwitch.getAttribute("title")).toBe("来自 home/config.json，请修改该文件");
-    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    // 只读条目：更多菜单只有测试连接，没有编辑与删除
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["测试连接"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(screen.queryByText(/只读：在 home\/config\.json 中定义/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "MCP" }));

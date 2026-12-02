@@ -149,15 +149,22 @@ it("工作区列表展示全路径、三种信任状态点和非零授权数，�
   expect(within(emptyGroup).getByText("—")).toBeTruthy();
   expect(screen.queryByText(/还没有工作区授权记录/)).toBeNull();
 });
-it("全部撤销需二次确认，刷新不重置确认", async () => {
+it("全部撤销在详情页头「更多」里，确认框确认后执行，刷新不关闭确认", async () => {
   const h = fixture();
   render(<GrantsPage client={h.client} />);
   await project();
   await screen.findByText("git status");
-  fireEvent.click(screen.getByRole("button", { name: "全部撤销" }));
+  const group = screen.getByRole("region", { name: /^项目授权/ });
+  expect(within(group).queryByRole("button", { name: "全部撤销" })).toBeNull();
+  const more = within(screen.getByRole("banner")).getByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  const item = screen.getByRole("menuitem", { name: "全部撤销" });
+  expect(item.className).toContain("danger");
+  fireEvent.click(item);
+  const dialog = screen.getByRole("dialog", { name: "全部撤销" });
   expect(h.runtime.revokeAllGrants).not.toHaveBeenCalled();
   await act(async () => h.notify());
-  fireEvent.click(screen.getByRole("button", { name: "确认全部撤销" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认全部撤销" }));
   await waitFor(() =>
     expect(h.runtime.revokeAllGrants).toHaveBeenCalledWith({ workspace: "Z:/nocturne" }),
   );
