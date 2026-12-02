@@ -532,15 +532,13 @@
 .theme-strip-wrap {
   position: relative;
 }
-.srow + .theme-strip-wrap {
-  border-top: 1px solid var(--a-border);
-}
 .theme-strip {
   display: flex;
   flex-wrap: nowrap;
   gap: var(--space-3);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
+  scroll-padding-inline: var(--space-1);
   padding: var(--space-4) var(--space-1);
   scrollbar-width: none;
 }

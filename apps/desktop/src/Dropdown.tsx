@@ -153,7 +153,9 @@ export function Dropdown(props: DropdownProps) {
     if (disabled !== undefined) return;
     setQuery("");
     const initial = [...options.filter((o) => o.risk !== true), ...options.filter((o) => o.risk)];
-    const at = initial.findIndex((o) => isSelected(o.value) && o.disabled === undefined);
+    const at = isMulti
+      ? initial.findIndex((o) => isSelected(o.value) && o.disabled === undefined)
+      : initial.findIndex((o) => o.value === props.value);
     setActive(at >= 0 ? at : initial.findIndex((o) => o.disabled === undefined));
     setOpen(true);
   };

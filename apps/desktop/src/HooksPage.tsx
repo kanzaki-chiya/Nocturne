@@ -134,7 +134,7 @@ export function HooksPage({
                 const items = hooks.filter((h) => h.point === point);
                 if (items.length === 0) return null;
                 return (
-                  <SettingsGroup key={point} plain title={point} count={items.length}>
+                  <SettingsGroup key={point} title={point} count={items.length}>
                     <HookList hooks={items} />
                   </SettingsGroup>
                 );

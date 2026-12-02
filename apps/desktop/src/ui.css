@@ -894,6 +894,22 @@
   border-color: transparent;
   background: var(--a-error-bg);
 }
+.settings-deck
+  :is(.phead, .ghead)
+  .btn:not(.btn-primary, .btn-danger, .btn-danger-solid, .btn-ghost, .btn-danger-text) {
+  background: var(--a-panel);
+  border-color: var(--a-ctl-border);
+  color: var(--a-text);
+}
+.settings-deck
+  :is(.phead, .ghead)
+  .btn:not(.btn-primary, .btn-danger, .btn-danger-solid, .btn-ghost, .btn-danger-text):hover:not(
+    :disabled
+  ) {
+  background: var(--a-raised);
+  border-color: var(--a-ctl-border);
+  color: var(--a-text);
+}
 :is(.settings-deck, .dlg) .seg {
   background: var(--a-raised);
   border: 0;
@@ -1130,6 +1146,24 @@
 .settings-deck .md-detail .ghead {
   padding-left: 0;
 }
+.settings-deck
+  .md-detail
+  .ghead
+  .btn:not(.btn-primary, .btn-danger, .btn-danger-solid, .btn-ghost, .btn-danger-text) {
+  background: var(--a-raised);
+  border-color: transparent;
+  color: var(--a-text);
+}
+.settings-deck
+  .md-detail
+  .ghead
+  .btn:not(.btn-primary, .btn-danger, .btn-danger-solid, .btn-ghost, .btn-danger-text):hover:not(
+    :disabled
+  ) {
+  background: var(--a-sel-strong);
+  border-color: transparent;
+  color: var(--a-text);
+}
 .settings-deck .md-detail .card {
   background: transparent;
   border: 0;
@@ -1141,6 +1175,32 @@
 .settings-deck .md-detail .card > .srow + .srow::after {
   left: 0;
   right: 0;
+}
+.settings-deck :is(.empty, .inline-empty, .sbody > p.desc) {
+  padding-inline: var(--space-card-head);
+}
+.settings-deck .memory-warnings {
+  margin-inline: var(--space-card-head);
+}
+.settings-deck .remote-trust {
+  padding-inline: var(--space-card-head);
+}
+.settings-deck .card :is(.empty, .inline-empty),
+.settings-deck .card > p.desc {
+  padding-inline: var(--space-4);
+}
+.settings-deck .card .memory-warnings {
+  margin-inline: var(--space-4);
+}
+.settings-deck .md-detail :is(.empty, .inline-empty, .inner > p.desc) {
+  padding-inline: var(--space-1);
+}
+.settings-deck .usage-page .spage:not(.flush) .phead,
+.settings-deck .usage-page .ghead {
+  padding-left: 0;
+}
+.settings-deck .usage-page :is(.empty, .inline-empty, .sbody > p.desc) {
+  padding-inline: 0;
 }
 
 /* ---------- 状态点与单行省略 ---------- */

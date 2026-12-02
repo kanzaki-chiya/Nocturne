@@ -270,4 +270,21 @@ describe("Dropdown", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("打开列表的初始高亮：单选保留选中项（即便禁用），多选跳过禁用项", () => {
+    const opts: DropdownOption[] = [
+      { value: "a", label: "选项 A", disabled: "不可用" },
+      { value: "b", label: "选项 B" },
+    ];
+    const single = render(<Dropdown label="单选" value="a" options={opts} onChange={vi.fn()} />);
+    const singleTrigger = screen.getByRole("combobox", { name: "单选" });
+    fireEvent.click(singleTrigger);
+    expect(activeOption(singleTrigger)).toBe(screen.getAllByRole("option")[0]);
+    single.unmount();
+
+    render(<Dropdown label="多选" values={["a"]} options={opts} onChange={vi.fn()} />);
+    const multiTrigger = screen.getByRole("combobox", { name: "多选" });
+    fireEvent.click(multiTrigger);
+    expect(activeOption(multiTrigger)).toBe(screen.getAllByRole("option")[1]);
+  });
 });

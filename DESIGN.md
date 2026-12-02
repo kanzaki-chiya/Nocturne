@@ -116,7 +116,7 @@
 共享基础控件样式集中在 [`apps/desktop/src/ui.css`](apps/desktop/src/ui.css)，尺寸 token 定义在 `design/tokens.json` 的 `control` 分组。
 
 - **按钮（`.btn`）**：默认高度 `--ctl-h-md`、圆角 `--radius-2`、字号 `--fs-2`、字重 `--fw-medium`。
-  - 默认 `.btn`：描边次按钮（`--a-border-strong` 描边、透明底）；在设置导航下的页面与 `.dlg` 对话框中改为 `--a-raised` 底、无描边、圆角 `--radius-3`（`8px`）、内边距 `0 12px`，悬停 `--a-sel-strong` 底；
+  - 默认 `.btn`：描边次按钮（`--a-border-strong` 描边、透明底）；在设置导航下的页面与 `.dlg` 对话框中改为 `--a-raised` 底、无描边、圆角 `--radius-3`（`8px`）、内边距 `0 12px`，悬停 `--a-sel-strong` 底；直接位于设置画布（页头、分组标题）上的默认按钮改用 `--a-panel` 底加 `1px solid var(--a-ctl-border)` 描边，悬停 `--a-raised` 底（卡片、服务商右栏、对话框内以及 `.btn-primary` / `.btn-ghost` / 危险类不变）；
   - `.btn-primary`：实心主按钮（`--a-btn` / `--a-on-btn`，悬停 `--a-btn-hover`，适用全部主题与手机网页；同一区域最多一个）；
   - `.btn-ghost`：无边框弱按钮；
   - `.btn-danger`：常规态与次按钮相同，悬停变红；
@@ -157,7 +157,7 @@
    - 已有子代理档位即改即存：选择项与开关变更即保存，描述失焦且有变化才保存（清空则恢复），超时失焦或回车保存（清空不设）；失败恢复已保存值，成功沿用 toast。新建档位仍有取消与保存；默认档位仅模型可改。
    - 全部滚动区共用无箭头的细滚动条，隐藏滚动条的区域保留 `scrollbar-width: none`。手机授权沿用原页面结构。
 4. **数据页**（用量、后台日志）：
-   - 同样套用 `.spage`（画布 `--a-side`）> `.readable`（保持 `max-width: var(--w-readable)` `880px` 居中，顶部留白与常规页一致），表格、图表与日志框不套卡片，表格统一表头与 `1px solid var(--a-border)` 行线（`.tbl`）；后台日志页的日志框撑满下方剩余高度，长行在框内换行。
+   - 同样套用 `.spage`（画布 `--a-side`）> `.readable`（保持 `max-width: var(--w-readable)` `880px` 居中，顶部留白与常规页一致），表格、图表与日志框不套卡片，表格统一表头与 `1px solid var(--a-border)` 行线（`.tbl`）；桌面用量页无卡片，页标题、分组标题、总览与下方图表/表格均左对齐到内容左边线；后台日志页的日志框撑满下方剩余高度，长行在框内换行。
 5. **对话区与侧面板**：
    - 对话消息流与输入框最大宽度 `--w-thread`（`720px`），消息条目间距 `--space-3`（`12px`）；侧面板默认宽度 `520px`（`PANEL_DEFAULT_WIDTH`，可拖拽调宽）；左侧栏宽度 `--w-sidebar`（设置导航 `--w-settings-nav`）；
    - 用户消息气泡（`.u-bubble`）使用 `--a-raised` 底色与 `--radius-3` 圆角；
