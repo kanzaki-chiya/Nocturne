@@ -158,6 +158,16 @@ export interface ExternalAgentSessionRecipe {
   todoTool?: ExternalAgentTodoToolSpec | undefined;
   /** 模型列表获取方式：经 initialize + session/new 探测（零对话额度），按版本缓存 */
   modelDiscovery: "acp_probe";
+  quota?: ExternalSessionQuotaSpec | undefined;
+}
+
+export interface ExternalSessionQuotaSpec {
+  args: readonly string[];
+  format: "usage_command_json";
+}
+
+export interface ExternalSessionQuota {
+  groups: { name: string; windows: { label: string; remainingPercent: number }[] }[];
 }
 
 /** 外部 agent 会话模型选择器中的单个模型选项（ADR-0138 §1）。 */
@@ -353,6 +363,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
         },
       },
       modelDiscovery: "acp_probe",
+      quota: { args: ["-p", "/usage", "--output-format", "json"], format: "usage_command_json" },
     },
   },
 ];

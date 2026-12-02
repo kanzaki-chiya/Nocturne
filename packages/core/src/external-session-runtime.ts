@@ -21,6 +21,7 @@ import {
   type ExternalAgentProbeResult,
   type ExternalAgentRecipe,
   type ExternalAgentSessionRecipe,
+  type ExternalSessionQuota,
   type PermissionReply,
   type PreparedInput,
   type ReasoningEffortLevel,
@@ -79,6 +80,7 @@ export interface ExternalAgentSessionController {
   readonly alive: boolean;
   availableReasoningEfforts(): ReasoningEffortLevel[] | undefined;
   currentReasoningEffort(): ReasoningEffortLevel | undefined;
+  readQuota(): Promise<ExternalSessionQuota | null>;
   runTurn(
     prepared: PreparedInput,
     preparedBlocks: ContentBlock[],
@@ -169,6 +171,13 @@ export function createExternalAgentSessionController(
   let mcpCallCounter = 0;
   let disposed = false;
   let pendingRestartForPreset = false;
+  let quotaCache:
+    | {
+        key: string;
+        promise: Promise<ExternalSessionQuota | null>;
+        expiresAt: number;
+      }
+    | undefined;
 
   const trackedMcpCalls = new Map<string, TrackedExternalMcpCall[]>();
 
@@ -502,6 +511,32 @@ export function createExternalAgentSessionController(
         (item) => item.id === sessionRecipe.reasoningEffortConfigId,
       )?.currentValue;
       return value !== undefined && isReasoningEffortLevel(value) ? value : undefined;
+    },
+    readQuota() {
+      const config = options.getAgentConfig(recipe.name);
+      const spec = sessionRecipe.quota;
+      const connector = options.connector;
+      if (
+        disposed ||
+        options.closeSignal.aborted ||
+        config === undefined ||
+        spec === undefined ||
+        connector?.readSessionQuota === undefined
+      ) {
+        return Promise.resolve(null);
+      }
+      const key = JSON.stringify([config.command, config.env]);
+      if (quotaCache?.key === key && Date.now() < quotaCache.expiresAt) return quotaCache.promise;
+      const entry = {
+        key,
+        promise: connector.readSessionQuota(config, spec, options.closeSignal).catch(() => null),
+        expiresAt: Infinity,
+      };
+      quotaCache = entry;
+      void entry.promise.then(() => {
+        entry.expiresAt = Date.now() + 60_000;
+      });
+      return entry.promise;
     },
 
     async runTurn(prepared, preparedBlocks, signal): Promise<TurnEndReason> {

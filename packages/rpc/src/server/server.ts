@@ -3184,6 +3184,7 @@ class Connection implements HubPeer {
         };
       },
       "session.reasoningEffortInfo": (p) => this.session(p).session.reasoningEffortInfo(),
+      "session.readExternalQuota": (p) => this.session(p).session.readExternalQuota(),
       "session.shellInfo": (p) => this.session(p).session.shellInfo(),
       "session.listShells": (p) => this.session(p).session.listShells(),
       "session.visionInfo": (p) => this.session(p).session.visionInfo(),

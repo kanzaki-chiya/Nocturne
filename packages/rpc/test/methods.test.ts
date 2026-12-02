@@ -378,6 +378,7 @@ describe("session.* 方法映射", () => {
     expect(context).not.toHaveProperty("request");
     expect(context).toMatchObject({ overBudget: false, mustCompact: false });
     expect(context.report).toBeDefined();
+    expect(await session.readExternalQuota()).toBeNull();
 
     expect(await session.reasoningEffortInfo()).toMatchObject({ current: "off", available: [] });
     expect(await session.visionInfo()).toMatchObject({ imageInput: true });

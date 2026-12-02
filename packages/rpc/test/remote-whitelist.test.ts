@@ -107,6 +107,7 @@ describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
       "session.callAppTool",
       "session.listAppSurfaces",
       "session.readAppResource",
+      "session.readExternalQuota",
       "session.setAgent",
       "session.setShell",
     ]);

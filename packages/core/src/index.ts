@@ -17,6 +17,7 @@ import {
   replaySessionView,
   subjectKindSchema,
   type ExternalAgentSessionGroup,
+  type ExternalSessionQuota,
   type GrantWorkspace,
   type ProjectTrustDescription,
   type GrantsChangedPayload,
@@ -942,6 +943,8 @@ export interface RuntimeSession {
   compact(): Promise<void>;
   /** 当前上下文构建结果与报告（cli.md /context 命令的数据来源） */
   describeContext(): BuiltContext;
+  /** 外部会话的订阅额度，只供本机上下文弹层读取。 */
+  readExternalQuota(): Promise<ExternalSessionQuota | null>;
   /** 本会话 MCP 服务器状态（mcp.md 第 5 节；未配置/未启用时为空数组） */
   mcpServers(): readonly McpServerStatus[];
   /** 读取本会话插件 MCP 服务器的 ui:// 页面资源（ADR-0101 第 2、7 节；仅本地开放） */
@@ -7606,6 +7609,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       warnings,
       recovery: session.recovery,
+      readExternalQuota: () => externalAgentController?.readQuota() ?? Promise.resolve(null),
       describeContext() {
         if (externalAgentController !== undefined) {
           throw new RuntimeCommandError(

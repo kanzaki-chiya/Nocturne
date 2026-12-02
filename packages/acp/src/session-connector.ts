@@ -23,6 +23,7 @@ import type {
   Platform,
   Usage,
 } from "@nocturne/core";
+import { externalSessionEnv } from "./session-env.js";
 
 const DEFAULT_CANCEL_GRACE_MS = 2_000;
 
@@ -201,24 +202,11 @@ export async function openExternalAgentSession(
   cancelGraceMs = DEFAULT_CANCEL_GRACE_MS,
 ): Promise<ExternalAgentSessionHandle> {
   const { config } = options;
-  const env =
-    config.env === undefined
-      ? undefined
-      : Object.fromEntries(
-          Object.entries(config.env).map(([key, value]) => [
-            key,
-            value.replaceAll(
-              /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-              (_match, name: string) => platform.env(name) ?? "",
-            ),
-          ]),
-        );
-
   const launchArgs = [...config.args, ...(options.extraArgs ?? [])];
   const proc: PipeProcess = platform.process.spawnPipe(config.command, launchArgs, {
     cwd: options.cwd,
     envMode: "minimal",
-    env,
+    env: externalSessionEnv(platform, config),
   });
 
   let alive = true;

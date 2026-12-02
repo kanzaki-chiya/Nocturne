@@ -7,7 +7,11 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { sessionCacheUsageSoFar, type SessionView } from "@nocturne/core/protocol";
+import {
+  sessionCacheUsageSoFar,
+  type ExternalSessionQuota,
+  type SessionView,
+} from "@nocturne/core/protocol";
 import type { ContextSummary, RpcSession } from "@nocturne/rpc/client";
 import { ContextPanel, number, percent } from "./context-panel";
 import { useSessionRefresh } from "./use-session-refresh";
@@ -37,6 +41,7 @@ export function ContextUsage({
   const [localPanel, setLocalPanel] = useState<StatusPanel | null>(null);
   const open = (panel === undefined ? localPanel : panel) === "context";
   const [context, setContext] = useState<ContextSummary | null>(null);
+  const [quota, setQuota] = useState<ExternalSessionQuota | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -106,6 +111,18 @@ export function ContextUsage({
   }, [change]);
   const external = view.meta?.agent !== undefined;
   const externalUsage = view.externalContextUsage;
+  const refreshQuota = useSessionRefresh(
+    session,
+    open && !replaying && external,
+    async (isCurrent) => {
+      const result = await session.readExternalQuota().catch(() => null);
+      if (isCurrent()) setQuota(result);
+    },
+  );
+  const lastTurnIndex = view.lastTurn?.turnIndex;
+  useEffect(() => {
+    void refreshQuota();
+  }, [open, replaying, external, lastTurnIndex, refreshQuota]);
   const refresh = useSessionRefresh(session, !replaying && !external, async (isCurrent) => {
     setLoading(true);
     setError(null);
@@ -123,6 +140,7 @@ export function ContextUsage({
   }, [refresh, replaying, view.entries.length, view.status]);
   useEffect(() => {
     setContext(null);
+    setQuota(null);
     setLocalPanel(null);
   }, [session]);
   useEffect(() => {
@@ -196,6 +214,20 @@ export function ContextUsage({
               </span>
             </div>
           )}
+          {external &&
+            quota?.groups.flatMap((group, groupIndex) =>
+              group.windows.map((window, windowIndex) => (
+                <div
+                  className="context-usage-footer"
+                  key={String(groupIndex) + ":" + String(windowIndex)}
+                >
+                  <span>
+                    {group.name} {window.label}
+                  </span>
+                  <span>剩余 {window.remainingPercent}%</span>
+                </div>
+              )),
+            )}
           <div className="context-usage-footer">
             <span>累计 {number.format(usage.inputTokens + usage.outputTokens)} tokens</span>
             <span>缓存 {cache === null ? "—" : `${cache}%`}</span>

@@ -5,6 +5,8 @@ import type {
   ImageAttachment,
   InlinePageMeta,
   ExternalAgentProbeResult,
+  ExternalSessionQuota,
+  ExternalSessionQuotaSpec,
   McpProbeResult,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
@@ -1127,4 +1129,9 @@ export interface ExternalAgentConnector {
   ): Promise<ExternalAgentProbeResult>;
   /** 启动并持有单个外部 agent 会话进程（ADR-0138 §2） */
   openSession?(options: ExternalSessionOpenOptions): Promise<ExternalAgentSessionHandle>;
+  readSessionQuota?(
+    config: ExternalAgentConfig,
+    spec: ExternalSessionQuotaSpec,
+    signal: AbortSignal,
+  ): Promise<ExternalSessionQuota | null>;
 }

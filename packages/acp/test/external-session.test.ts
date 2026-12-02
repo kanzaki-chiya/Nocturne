@@ -76,6 +76,9 @@ async function setup(args: string[] = [], trackHooks = false) {
   assert(acp.openSession !== undefined);
   const openSession = vi.fn(acp.openSession);
   const probe = vi.fn(acp.probe);
+  const readSessionQuota = vi
+    .fn<NonNullable<typeof acp.readSessionQuota>>()
+    .mockResolvedValue(null);
   const normal = vi.fn(() => [
     { type: "text_delta" as const, text: "Local response" },
     { type: "finish" as const, reason: "stop" as const },
@@ -86,7 +89,7 @@ async function setup(args: string[] = [], trackHooks = false) {
     sessionsDir: path.join(home, "sessions"),
     interactive: true,
     providers: [new FakeProvider({ handler: normal })],
-    externalAgents: { ...acp, openSession, probe },
+    externalAgents: { ...acp, openSession, probe, readSessionQuota },
     sessionMcpCommand: { command: process.execPath, args: ["unused-stdio-entry"] },
   });
   const trace = async () =>
@@ -118,8 +121,38 @@ async function setup(args: string[] = [], trackHooks = false) {
     sessions.push(session);
     return session;
   };
-  return { runtime, openSession, probe, create, normal, trace, hookPath };
+  return { runtime, openSession, probe, readSessionQuota, create, normal, trace, hookPath };
 }
+
+it("额度只读取外部会话，并合并并发查询与六十秒内的重读", async () => {
+  const f = await setup();
+  const local = await f.runtime.createSession({ model: "fake/fake-1" });
+  sessions.push(local);
+  const session = await f.create();
+  const quota = {
+    groups: [{ name: "Models", windows: [{ label: "每周", remainingPercent: 72 }] }],
+  };
+  f.readSessionQuota.mockResolvedValueOnce(quota);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+  try {
+    await expect(local.readExternalQuota()).resolves.toBeNull();
+    expect(f.readSessionQuota).not.toHaveBeenCalled();
+    await expect(
+      Promise.all([session.readExternalQuota(), session.readExternalQuota()]),
+    ).resolves.toEqual([quota, quota]);
+    clock.mockReturnValue(69_999);
+    await expect(session.readExternalQuota()).resolves.toEqual(quota);
+    expect(f.readSessionQuota).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(70_000);
+    await expect(session.readExternalQuota()).resolves.toBeNull();
+    expect(f.readSessionQuota).toHaveBeenCalledTimes(2);
+    expect(f.openSession).not.toHaveBeenCalled();
+    await expect(session.readExternalQuota()).resolves.toBeNull();
+    expect(f.readSessionQuota).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it("模型探测失败可重试，已有成功缓存时保留上次结果", async () => {
   const f = await setup();

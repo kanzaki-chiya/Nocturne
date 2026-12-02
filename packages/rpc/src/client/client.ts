@@ -26,6 +26,7 @@ import {
   type SessionReadSnapshot,
   type SessionSnapshotObserver,
   type SessionView,
+  type ExternalSessionQuota,
   type RuntimeEvent,
   type PageModelInput,
   type PagePermissionReply,
@@ -312,6 +313,7 @@ export interface RpcSession {
   rewind(targetSeq: number, mode: RewindMode): Promise<SessionRewoundPayload["files"]>;
   state(): Promise<SessionStateSummary>;
   describeContext(): Promise<ContextSummary>;
+  readExternalQuota(): Promise<ExternalSessionQuota | null>;
   reasoningEffortInfo(): Promise<RpcResult<"session.reasoningEffortInfo">>;
   shellInfo(): Promise<RpcResult<"session.shellInfo">>;
   listShells(): Promise<RpcResult<"session.listShells">>;
@@ -1178,6 +1180,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       rewind: (targetSeq, mode) => call("session.rewind", { ...p, targetSeq, mode }),
       state: () => call("session.state", p),
       describeContext: () => call("session.describeContext", p),
+      readExternalQuota: () => call("session.readExternalQuota", p),
       reasoningEffortInfo: () => call("session.reasoningEffortInfo", p),
       shellInfo: () => call("session.shellInfo", p),
       listShells: () => call("session.listShells", p),

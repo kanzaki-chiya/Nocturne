@@ -18,6 +18,7 @@ import type {
   UpdateSuiteInput,
 } from "@nocturne/core";
 import type {
+  ExternalSessionQuota,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
   OpenArtifactSitesRequest,
@@ -1138,6 +1139,7 @@ export interface RpcMethods {
   };
   "session.state": { params: SessionParams; result: SessionStateSummary };
   "session.describeContext": { params: SessionParams; result: ContextSummary };
+  "session.readExternalQuota": { params: SessionParams; result: ExternalSessionQuota | null };
   "session.reasoningEffortInfo": { params: SessionParams; result: Ret<"reasoningEffortInfo"> };
   "session.shellInfo": { params: SessionParams; result: Ret<"shellInfo"> };
   "session.listShells": { params: SessionParams; result: Ret<"listShells"> };
@@ -1457,6 +1459,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "session.rewind": true,
   "session.state": true,
   "session.describeContext": true,
+  "session.readExternalQuota": true,
   "session.reasoningEffortInfo": true,
   "session.shellInfo": true,
   "session.listShells": true,

@@ -35,6 +35,7 @@ import { stripVTControlCharacters } from "node:util";
 import { probeAgent } from "./probe.js";
 import { permissionOutcome, permissionSubjects } from "./permissions.js";
 import { openExternalAgentSession } from "./session-connector.js";
+import { readExternalSessionQuota } from "./session-quota.js";
 
 const CANCEL_GRACE_MS = 250;
 const CLIENT_VERSION = NOCTURNE_VERSION;
@@ -189,6 +190,9 @@ export function createAcpConnector(
     },
     async openSession(options) {
       return openExternalAgentSession(platform, options, diagnostics);
+    },
+    readSessionQuota(config, spec, signal) {
+      return readExternalSessionQuota(platform, config, spec, signal);
     },
   };
 }

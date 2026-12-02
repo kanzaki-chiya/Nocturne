@@ -202,6 +202,7 @@ export const SESSION_METHODS: Record<
   reasoningEffortInfo: "session.reasoningEffortInfo",
   compact: "session.compact",
   describeContext: "session.describeContext",
+  readExternalQuota: "session.readExternalQuota",
   mcpServers: "session.mcpServers",
   readAppResource: "session.readAppResource",
   callAppTool: "session.callAppTool",

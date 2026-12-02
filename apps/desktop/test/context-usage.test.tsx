@@ -41,6 +41,7 @@ function fixture() {
   const api = {
     id: "session-one",
     describeContext: vi.fn(async () => context),
+    readExternalQuota: vi.fn<RpcSession["readExternalQuota"]>().mockResolvedValue(null),
     readAttachment: vi
       .fn<RpcSession["readAttachment"]>()
       .mockRejectedValue(new Error("附件文件缺失")),
@@ -53,6 +54,35 @@ function fixture() {
 }
 
 describe("上下文 breakdown", () => {
+  it("打开外部会话弹层时显示额度，空结果省略，普通会话不查询", async () => {
+    const f = fixture();
+    const local = render(<ContextUsage session={f.session} view={f.view} panel="context" />);
+    expect(f.api.readExternalQuota).not.toHaveBeenCalled();
+    local.unmount();
+
+    const view = { ...f.view, meta: { agent: { recipe: "antigravity" } } } as SessionView;
+    view.externalContextUsage = { used: 100, size: 200 };
+    f.api.readExternalQuota.mockResolvedValueOnce({
+      groups: [{ name: "Gemini Models", windows: [{ label: "每周", remainingPercent: 72 }] }],
+    });
+    const mounted = render(<ContextUsage session={f.session} view={view} panel="context" />);
+    await screen.findByText("剩余 72%");
+    expect(screen.getByText("Gemini Models 每周")).toBeTruthy();
+    expect(screen.getByText("上下文用量").parentElement?.nextElementSibling?.textContent).toContain(
+      "Gemini Models",
+    );
+    view.lastTurn = {
+      turnIndex: 1,
+      reason: "done",
+      steps: 0,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      recovered: false,
+    };
+    mounted.rerender(<ContextUsage session={f.session} view={view} panel="context" />);
+    await waitFor(() => expect(screen.queryByText("剩余 72%")).toBeNull());
+    expect(f.api.readExternalQuota).toHaveBeenCalledTimes(2);
+  });
+
   it("回放增长不查上下文，结束只查一次；实时变化 single-flight 后补拉", async () => {
     // 飞行中的多次条目变化只合成一次 describeContext，不并发发出旧请求。
     const f = fixture();
