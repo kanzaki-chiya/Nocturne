@@ -397,7 +397,10 @@ function replayHost(
                     : []),
                   ...(id === undefined ? [] : (seedReplay?.(id) ?? [])),
                 ];
-          events.forEach((event, index) =>
+          const afterSeq = Number(request.params.afterSeq ?? 0);
+          events.forEach((event, index) => {
+            const seq = index + 1;
+            if (seq <= afterSeq) return;
             channel({
               kind: "lines",
               lines: [
@@ -410,14 +413,14 @@ function replayHost(
                       ...event,
                       sessionId: id,
                       turnId: `turn-${id}`,
-                      seq: index + 1,
+                      seq,
                       time: "2026-10-04T00:00:00Z",
                     },
                   },
                 }),
               ],
-            }),
-          );
+            });
+          });
           // runtime.status 是易失事件不进回放；与真实服务端一致，在回放后以实时事件补发当前状态
           if (id === "alpha" || id === "beta") {
             channel({
@@ -1556,7 +1559,9 @@ it("后台退出显示 stderr 尾部与「重启后台」；重启按 afterSeq �
     .at(-1);
   expect(sub?.params.afterSeq).toBe(4);
   // 会话视图续接：消息与权限卡片仍在，可以继续对话
-  expect(screen.getByRole("region", { name: "会话消息" }).textContent).toContain("alpha 正文");
+  expect(
+    within(screen.getByRole("region", { name: "会话消息" })).getAllByText("alpha 正文"),
+  ).toHaveLength(1);
   expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
 });
 
