@@ -1,5 +1,5 @@
 # 持续集成：推送 main 与 Pull Request 时在 windows-latest 上跑完整检查，
-# 步骤与发布流水线（release.yml）的检查部分一致，让只在干净检出才暴露的问题尽早出现。
+# 让只在干净检出才暴露的问题尽早出现。
 # cargo test 依赖随附 Node 与打包后台，只在发布流水线里跑。
 name: ci
 

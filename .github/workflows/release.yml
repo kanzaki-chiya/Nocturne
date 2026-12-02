@@ -1,8 +1,4 @@
 # 发布流水线（ADR-0050 第 4 节）：推送 v* 标签触发。
-# 主任务在 windows-latest 上跑完整检查与 pnpm release:build，
-# 产物（setup.exe、.sig、latest.json、nctrn tgz、中继 nocturne-relay tgz）经 gh release create 上传为草稿；
-# android 任务构建签名 APK 并追加到同一草稿（ADR-0059）；
-# ubuntu/macos 任务只对 tgz 做安装冒烟，结果追加进草稿说明。
 # 用到的 secrets：GITHUB_TOKEN（内置）、TAURI_SIGNING_PRIVATE_KEY、
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD（更新包签名私钥，维护者配置）、
 # ANDROID_KEYSTORE_BASE64、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、
@@ -16,15 +12,62 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
+  ci:
+    name: 发布前检查
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: 确认 CI 已通过
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          for workflow in ci.yml macos.yml; do
+            if ! run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f head_sha="$GITHUB_SHA" -F per_page=1 \
+              --jq '.workflow_runs[] | [.status, (.conclusion // "pending"), .html_url] | @tsv'); then
+              echo "::error::$workflow ($GITHUB_SHA)：无法查询运行状态"
+              failed=1
+              continue
+            fi
+            if [[ -z "$run" ]]; then
+              echo "::error::$workflow ($GITHUB_SHA)：没有运行记录"
+              failed=1
+              continue
+            fi
+            IFS=$'\t' read -r status conclusion url <<< "$run"
+            if [[ "$status" != completed || "$conclusion" != success ]]; then
+              echo "::error::$workflow ($GITHUB_SHA)：status=$status，conclusion=$conclusion $url"
+              failed=1
+            else
+              echo "$workflow ($GITHUB_SHA)：status=$status，conclusion=$conclusion $url"
+            fi
+          done
+          exit "$failed"
+
   windows:
     name: 发布构建（windows-latest）
+    needs: ci
     runs-on: windows-latest
     permissions:
       contents: write # gh release create --draft 与资产上传
     steps:
       - name: 检出
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 确认 Release 可写
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source scripts/release-draft.sh
+          release_draft_state > /dev/null
 
       - name: pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -37,24 +80,6 @@ jobs:
 
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
-
-      - name: typecheck
-        run: pnpm typecheck
-
-      - name: lint
-        run: pnpm lint
-
-      - name: format:check
-        run: pnpm format:check
-
-      - name: depcheck
-        run: pnpm depcheck
-
-      - name: build
-        run: pnpm build
-
-      - name: test
-        run: pnpm test
 
       - name: 版本号与标签一致
         shell: bash
@@ -77,34 +102,40 @@ jobs:
         shell: bash
         run: node scripts/smoke-relay.mjs "release/$VERSION/nocturne-relay-$VERSION.tgz"
 
-      - name: 创建草稿 Release 并上传产物
+      - name: 创建或更新草稿 Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
-          printf '\n- Windows 中继 tgz 冒烟：通过\n' >> "$RUNNER_TEMP/release-notes.md"
-          # 预发布号（含 -）标成 prerelease：GitHub 的 latest 不含预发布，updater 端点
-          # /releases/latest/download/latest.json 因而不会把 rc 推给正式版用户
-          prerelease=()
-          case "$VERSION" in
-            *-*) prerelease=(--prerelease) ;;
-          esac
-          gh release create "$GITHUB_REF_NAME" \
-            --draft \
-            "${prerelease[@]}" \
-            --title "Nocturne $GITHUB_REF_NAME" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
-            release/"$VERSION"/*
+          source scripts/release-draft.sh
+          draft=$(release_draft_state)
+          if [[ -z "$draft" ]]; then
+            node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+            prerelease=()
+            if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${prerelease[@]}" \
+              --title "Nocturne $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+          require_draft_release
+          gh release upload "$GITHUB_REF_NAME" release/"$VERSION"/* --clobber
+          update_draft_notes "- Windows 中继 tgz 冒烟：通过"
 
-  # tgz 的跨平台安装冒烟：串行跑（max-parallel: 1），避免两条任务同时追加
+      - name: 保存 Windows 更新清单
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-update-manifest
+          path: release/${{ env.VERSION }}/latest.json
+          if-no-files-found: error
+          overwrite: true
+
+  # tgz 的跨平台安装冒烟：串行跑（max-parallel: 1），避免两条任务同时更新
   # 草稿说明互相覆盖。失败不阻塞已创建的草稿（草稿在 windows 任务里已建成）。
   smoke:
     name: tgz 冒烟（${{ matrix.os }}）
     needs: windows
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write # 下载草稿资产 + 把结果追加进草稿说明
+      contents: write # 下载草稿资产 + 更新草稿说明
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -133,8 +164,8 @@ jobs:
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node scripts/smoke-relay.mjs ./nocturne-relay-*.tgz
 
-      - name: 把结果追加进草稿 Release 说明
-        if: always()
+      - name: 更新草稿 Release 说明
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -146,14 +177,10 @@ jobs:
           else
             mark="失败"
           fi
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-          printf '\n- %s tgz 安装冒烟：%s\n' "$RUNNER_OS" "$mark" >> "$RUNNER_TEMP/notes.md"
           if [ "$RELAY_OUTCOME" = "success" ]; then relay_mark="通过"; else relay_mark="失败"; fi
-          printf '\n- %s 中继 tgz 冒烟：%s\n' "$RUNNER_OS" "$relay_mark" >> "$RUNNER_TEMP/notes.md"
-          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          source scripts/release-draft.sh
+          update_draft_notes "- $RUNNER_OS tgz 安装冒烟：$mark" "- $RUNNER_OS 中继 tgz 冒烟：$relay_mark"
 
-  # 安卓 APK：等冒烟结束再追加草稿说明，避免互相覆盖；失败不影响已建成的草稿。
-  # 没配置签名密钥时不附 APK，并在说明里写明。
   macos:
     needs: [windows, smoke]
     runs-on: macos-latest
@@ -178,15 +205,24 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - run: bash scripts/smoke-desktop-macos.sh "$PWD/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Nocturne.app" "$RUNNER_TEMP/nocturne.png"
       - if: env.ATTACH == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-update-manifest
+          path: ${{ runner.temp }}
+      - if: env.ATTACH == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          source scripts/release-draft.sh
           dir="release/${GITHUB_REF_NAME#v}"
-          gh release download "$GITHUB_REF_NAME" -p latest.json -D "$RUNNER_TEMP"
           node scripts/merge-release-platform.mjs "$RUNNER_TEMP/latest.json" "$dir/darwin-universal.json"
-          gh release upload "$GITHUB_REF_NAME" "$dir"/*.dmg "$dir"/*.app.tar.gz "$dir"/*.sig
+          require_draft_release
+          gh release upload "$GITHUB_REF_NAME" "$dir"/*.dmg "$dir"/*.app.tar.gz "$dir"/*.sig --clobber
+          require_draft_release
           gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" --clobber
       - if: ${{ !cancelled() }}
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESULT: ${{ job.status }}
@@ -194,17 +230,17 @@ jobs:
           if [[ "$RESULT" != success ]]; then mark="构建或发布失败"
           elif [[ "$ATTACH" == true ]]; then mark="已附带"
           else mark="已构建，未附带"; fi
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/notes.md"
-          printf '\n- macOS 桌面端：%s\n' "$mark" >> "$RUNNER_TEMP/notes.md"
-          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          source scripts/release-draft.sh
+          update_draft_notes "- macOS 桌面端：$mark"
 
+  # 等 macOS 桌面任务写完草稿说明再更新安卓结果，避免并发覆盖。
   android:
     name: 安卓 APK
     needs: [windows, smoke, macos]
     if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write # 上传 APK + 把结果追加进草稿说明
+      contents: write # 上传 APK + 更新草稿说明
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -271,26 +307,30 @@ jobs:
       - name: 校验签名并上传
         id: upload
         if: steps.signing.outputs.ready == 'true'
+        shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           APK="$RUNNER_TEMP/nocturne-$VERSION.apk"
           cp apps/android/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$APK"
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$BUILD_TOOLS/apksigner" verify "$APK"
-          gh release upload "$GITHUB_REF_NAME" "$APK"
+          source scripts/release-draft.sh
+          require_draft_release
+          gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
 
-      - name: 把结果追加进草稿说明
+      - name: 更新草稿说明
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           READY: ${{ steps.signing.outputs.ready }}
           UPLOAD: ${{ steps.upload.outcome }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/notes.md"
           if [ "$READY" != "true" ]; then
-            printf '\n- 安卓 APK：未配置签名密钥，未附带\n' >> "$RUNNER_TEMP/notes.md"
+            mark="未配置签名密钥，未附带"
           elif [ "$UPLOAD" = "success" ]; then
-            printf '\n- 安卓 APK：已构建并通过签名校验\n' >> "$RUNNER_TEMP/notes.md"
+            mark="已构建并通过签名校验"
           else
-            printf '\n- 安卓 APK：构建失败\n' >> "$RUNNER_TEMP/notes.md"
+            mark="构建失败"
           fi
-          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          source scripts/release-draft.sh
+          update_draft_notes "- 安卓 APK：$mark"

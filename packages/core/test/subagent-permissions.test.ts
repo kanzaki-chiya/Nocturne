@@ -41,6 +41,7 @@ import { workModeBody } from "../src/work-modes/index.js";
 
 const tmpRoots: string[] = [];
 afterEach(() => {
+  if (vi.isFakeTimers()) vi.useRealTimers();
   for (const r of tmpRoots.splice(0)) rmSync(r, { recursive: true, force: true });
 });
 
@@ -84,6 +85,25 @@ function deferred<T = undefined>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+function submitForSubagentPermission(session: RuntimeSession, text: string) {
+  // vi.waitFor 会自动推进假时钟，等待子会话 I/O 时必须保持时钟不动。
+  const permission = deferred<SubagentPendingPermission>();
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type === "subagent.permissions") {
+      const [pending] = event.payload.pending;
+      if (pending) permission.resolve(pending);
+    }
+  });
+  const submitted = session.submit({ text });
+  const pending = Promise.race([
+    permission.promise,
+    submitted.then(() => {
+      throw new Error("Turn completed before requesting subagent permission");
+    }),
+  ]).finally(unsubscribe);
+  return { pending, submitted };
 }
 
 function firstOrThrow<T>(arr: readonly T[], label = "item"): T {
@@ -760,7 +780,7 @@ describe("subagent 权限转发：共享 Grant、app/project、smart 与越界",
 });
 
 describe("subagent 权限转发：显式超时暂停、并发混排、生命周期清理与竞态", () => {
-  it("等待期间暂停 task inputTimeoutMs 与 profile/runtime launcher 两层超时（含嵌套祖先）", async () => {
+  it("等待期间暂停嵌套 task 的执行器与 launcher 两层超时（含祖先）", async () => {
     const ws = makeTmp("nct-sp-to-");
     const sessionsDir = makeTmp("nct-sp-to-s-");
     const targetFile = path.join(ws, "a-new.txt");
@@ -868,12 +888,9 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
 
     const session = await runtime.createSession({ model: "fake/fake-model" });
     const { view } = attachView(session);
-    const submitP = session.submit({ text: "nested timeout test" });
-
-    // 等孙代理进入权限等待；其间等待 250ms（远超 80ms 显式时限）
-    const pending = await waitFor(() =>
-      view.pendingSubagentPermissions.length === 1 ? view.pendingSubagentPermissions[0] : false,
-    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const turn = submitForSubagentPermission(session, "nested timeout test");
+    const pending = await turn.pending;
     // 嵌套转发到根父会话，parentCallId 为根会话最外层 task 的 callId
     const rootTaskStarted = session
       .durableEvents()
@@ -882,15 +899,13 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
       rootTaskStarted?.type === "tool.started" ? rootTaskStarted.payload.callId : undefined,
     );
 
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：权限等待期间 250ms 内三层 80ms 超时不触发
-    await new Promise((r) => setTimeout(r, 250));
-    // 仍处于等待中，三层超时均未误触发
+    await vi.advanceTimersByTimeAsync(1_300);
     expect(view.pendingSubagentPermissions).toHaveLength(1);
 
     await session.respondSubagentPermission(pending.childSessionId, pending.requestId, {
       decision: "allow",
     });
-    await submitP;
+    await turn.submitted;
 
     expect(readFileSync(targetFile, "utf8")).toBe("after");
     const completed = session
@@ -1541,6 +1556,7 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     const ws = makeTmp("nct-sp-to-after-");
     const sessionsDir = makeTmp("nct-sp-to-after-s-");
     const targetFile = path.join(ws, "slow.txt");
+    const childContinued = deferred();
     const hangAfterAllow = deferred();
 
     const provider = new FakeProvider({
@@ -1548,6 +1564,7 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
         if (isChildRequest(req)) {
           const toolMsg = req.messages.find((m) => m.role === "tool");
           if (toolMsg) {
+            childContinued.resolve(undefined);
             await hangAfterAllow.promise;
             return [
               { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "late" } },
@@ -1593,19 +1610,18 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     });
     const session = await runtime.createSession({ model: "fake/fake-model" });
     const { view } = attachView(session);
-    const submitP = session.submit({ text: "go" });
-
-    const pending = await waitFor(() =>
-      view.pendingSubagentPermissions.length === 1 ? view.pendingSubagentPermissions[0] : false,
-    );
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：权限等待期间 150ms 内 80ms task 超时不触发
-    await new Promise((r) => setTimeout(r, 150));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const turn = submitForSubagentPermission(session, "go");
+    const pending = await turn.pending;
+    await vi.advanceTimersByTimeAsync(150);
     expect(view.pendingSubagentPermissions).toHaveLength(1);
 
     await session.respondSubagentPermission(pending.childSessionId, pending.requestId, {
       decision: "allow",
     });
-    await submitP;
+    await childContinued.promise;
+    await vi.advanceTimersByTimeAsync(80);
+    await turn.submitted;
     hangAfterAllow.resolve(undefined);
 
     const completed = session
@@ -1901,7 +1917,7 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     await session.close();
   });
 
-  it("executor 真实超时暂停跨越 1080ms 兜底阈值：input.timeoutMs=80 等待 1300ms 后仍未超时且放行完成", async () => {
+  it("executor 超时暂停跨越 1080ms 兜底阈值：input.timeoutMs=80，推进 1300ms 后放行仍能完成", async () => {
     const ws = makeTmp("nct-sp-exec-to-");
     const sessionsDir = makeTmp("nct-sp-exec-to-s-");
     const targetFile = path.join(ws, "exec-to.txt");
@@ -1956,23 +1972,20 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
 
     const session = await runtime.createSession({ model: "fake/fake-model" });
     const { view } = attachView(session);
-    const submitP = session.submit({ text: "go" });
-
-    const pending = await waitFor(() =>
-      view.pendingSubagentPermissions.length === 1 ? view.pendingSubagentPermissions[0] : false,
-    );
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const turn = submitForSubagentPermission(session, "go");
+    const pending = await turn.pending;
     // 超过 task input.timeoutMs (80ms) + EXECUTOR_TIMEOUT_GRACE_MS (1000ms) = 1080ms
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：权限等待期间 1300ms 内 80ms 超时与 1000ms 宽限均不触发
-    await new Promise((r) => setTimeout(r, 1300));
+    await vi.advanceTimersByTimeAsync(1_300);
     expect(view.pendingSubagentPermissions).toHaveLength(1);
 
     await session.respondSubagentPermission(pending.childSessionId, pending.requestId, {
       decision: "allow",
     });
-    await submitP;
+    await turn.submitted;
     expect(readFileSync(targetFile, "utf8")).toBe("after-1300ms");
     await session.close();
-  }, 10_000);
+  });
 
   it("profile.timeoutMs 与 runtime.subagent.timeoutMs fallback 均排除等待时间且放行后仍生效", async () => {
     const ws = makeTmp("nct-sp-fb-to-");
@@ -2003,13 +2016,17 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     // 1) 省略 request.timeoutMs，走 profile.timeoutMs = 80（runtime 给 5000 验证走的是 profile 层）
     const profileFile = path.join(ws, "profile-fb.txt");
     let hangProfileAfterAllow = false;
+    const profileContinued = deferred();
     const holdProfile = deferred();
     const providerProfile = new FakeProvider({
       handler: async (req) => {
         if (isChildRequest(req)) {
           const toolMsg = req.messages.find((m) => m.role === "tool");
           if (toolMsg) {
-            if (hangProfileAfterAllow) await holdProfile.promise;
+            if (hangProfileAfterAllow) {
+              profileContinued.resolve(undefined);
+              await holdProfile.promise;
+            }
             return [
               { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "p-ok" } },
               { type: "finish", reason: "tool_calls" },
@@ -2058,29 +2075,27 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     });
     const sProf = await rtProfile.createSession({ model: "fake/fake-model" });
     const { view: vProf } = attachView(sProf);
-    const p1 = sProf.submit({ text: "profile wait" });
-    const pend1 = await waitFor(() =>
-      vProf.pendingSubagentPermissions.length === 1 ? vProf.pendingSubagentPermissions[0] : false,
-    );
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：权限等待期间 200ms 内 80ms 超时不触发
-    await new Promise((r) => setTimeout(r, 200));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const p1 = submitForSubagentPermission(sProf, "profile wait");
+    const pend1 = await p1.pending;
+    await vi.advanceTimersByTimeAsync(200);
     expect(vProf.pendingSubagentPermissions).toHaveLength(1);
     await sProf.respondSubagentPermission(pend1.childSessionId, pend1.requestId, {
       decision: "allow",
     });
-    await p1;
+    await p1.submitted;
     expect(readFileSync(profileFile, "utf8")).toBe("profile-ok");
 
     // 放行后挂起，证明 profile=80ms 确实仍在生效（未等到 runtime=5000ms）
     hangProfileAfterAllow = true;
-    const p2 = sProf.submit({ text: "profile hang" });
-    const pend2 = await waitFor(() =>
-      vProf.pendingSubagentPermissions.length === 1 ? vProf.pendingSubagentPermissions[0] : false,
-    );
+    const p2 = submitForSubagentPermission(sProf, "profile hang");
+    const pend2 = await p2.pending;
     await sProf.respondSubagentPermission(pend2.childSessionId, pend2.requestId, {
       decision: "allow",
     });
-    await p2;
+    await profileContinued.promise;
+    await vi.advanceTimersByTimeAsync(80);
+    await p2.submitted;
     holdProfile.resolve(undefined);
     const profComp = sProf
       .durableEvents()
@@ -2094,13 +2109,17 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     // 2) 省略 request.timeoutMs 与 profile，走 runtime.subagent.timeoutMs = 80
     const runtimeFile = path.join(ws, "runtime-fb.txt");
     let hangRuntimeAfterAllow = false;
+    const runtimeContinued = deferred();
     const holdRuntime = deferred();
     const providerRuntime = new FakeProvider({
       handler: async (req) => {
         if (isChildRequest(req)) {
           const toolMsg = req.messages.find((m) => m.role === "tool");
           if (toolMsg) {
-            if (hangRuntimeAfterAllow) await holdRuntime.promise;
+            if (hangRuntimeAfterAllow) {
+              runtimeContinued.resolve(undefined);
+              await holdRuntime.promise;
+            }
             return [
               { type: "tool_call", toolCallId: "cf", name: "finish", input: { result: "r-ok" } },
               { type: "finish", reason: "tool_calls" },
@@ -2148,28 +2167,25 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
     });
     const sRt = await rtRuntime.createSession({ model: "fake/fake-model" });
     const { view: vRt } = attachView(sRt);
-    const r1 = sRt.submit({ text: "runtime wait" });
-    const rPend1 = await waitFor(() =>
-      vRt.pendingSubagentPermissions.length === 1 ? vRt.pendingSubagentPermissions[0] : false,
-    );
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：权限等待期间 200ms 内 80ms 超时不触发
-    await new Promise((r) => setTimeout(r, 200));
+    const r1 = submitForSubagentPermission(sRt, "runtime wait");
+    const rPend1 = await r1.pending;
+    await vi.advanceTimersByTimeAsync(200);
     expect(vRt.pendingSubagentPermissions).toHaveLength(1);
     await sRt.respondSubagentPermission(rPend1.childSessionId, rPend1.requestId, {
       decision: "allow",
     });
-    await r1;
+    await r1.submitted;
     expect(readFileSync(runtimeFile, "utf8")).toBe("runtime-ok");
 
     hangRuntimeAfterAllow = true;
-    const r2 = sRt.submit({ text: "runtime hang" });
-    const rPend2 = await waitFor(() =>
-      vRt.pendingSubagentPermissions.length === 1 ? vRt.pendingSubagentPermissions[0] : false,
-    );
+    const r2 = submitForSubagentPermission(sRt, "runtime hang");
+    const rPend2 = await r2.pending;
     await sRt.respondSubagentPermission(rPend2.childSessionId, rPend2.requestId, {
       decision: "allow",
     });
-    await r2;
+    await runtimeContinued.promise;
+    await vi.advanceTimersByTimeAsync(80);
+    await r2.submitted;
     holdRuntime.resolve(undefined);
     const rtComp = sRt
       .durableEvents()

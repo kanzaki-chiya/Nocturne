@@ -55,7 +55,7 @@
 
 在仓库根目录运行（以 `package.json` scripts 为准）：
 
-GitHub Actions 的 `ci` 工作流（`.github/workflows/ci.yml`）在推送 main 与 Pull Request 时于 windows-latest 干净检出上依次跑 typecheck、lint、format:check、depcheck、build、test（不含 cargo test 与冒烟），并在 test 后检查工作区是否干净，与发布流水线的检查部分一致。
+GitHub Actions 的 `ci` 工作流（`.github/workflows/ci.yml`）在推送 main 与 Pull Request 时于 windows-latest 干净检出上依次跑 typecheck、lint、format:check、depcheck、build、test（不含 cargo test 与冒烟），并在 test 后检查工作区是否干净。发布流水线复用该提交的检查结果，见第 8.1 节。
 
 另有并行的 Ubuntu 中继部署任务：构建后运行 `pack-relay.mjs`、`smoke-relay.mjs`，再调用 `apps/relay/deploy/ci-smoke.sh` 构建 Docker 镜像、验证静态网页、容器内管理命令、数据卷重启持久化和正常停止；不推送镜像。
 
@@ -201,8 +201,8 @@ pnpm shot \
 1. **版本号**：`node scripts/release-version.mjs <version>` 一次改齐所有 `package.json`、桌面与安卓的 `tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 本包版本、npm 模板，以及源码里的版本常量（core `NOCTURNE_VERSION`、mcp `CLIENT_VERSION`、mcp-server `SERVER_VERSION`、cli `VERSION`、tui `APP_VERSION`、relay `RELAY_VERSION`、plugins-src `PLUGIN_SERVER_VERSION`）；ACP 的 `CLIENT_VERSION` 跟随 core `NOCTURNE_VERSION`；重复执行同一版本号不报错；`--check <version>` 只校验不写（流水线用它核对标签）。
 2. **CHANGELOG.md**：为 `<version>` 补一节（`## <version>` 标题格式），[release-notes.mjs](../../scripts/release-notes.mjs) 提取该节作为 Release 说明与 `latest.json` 的 `notes`，同时解析全部版本小节写入 `latest.json` 的 `changelog` 数组（从新到旧，`--notes` 只覆盖 `notes`、不影响 `changelog`）；找不到对应小节会让发布构建失败。
 3. **打标签**：审阅变更后先推送 `main`，等该提交的 `ci.yml` 和 `macos.yml` 都通过，再 `git tag v<version>` 并推送标签。
-4. **流水线**：`.github/workflows/release.yml` 在 windows-latest 上跑完整检查（typecheck / lint / format / depcheck / build / test）、版本一致性校验、`pnpm release:build`（带签名环境变量）、两种 tgz 安装冒烟，然后 `gh release create --draft`（版本号含 `-` 时另加 `--prerelease`）上传 `setup.exe`、`.sig`、`latest.json`、`nctrn-<version>.tgz`、`nocturne-relay-<version>.tgz`；ubuntu-latest 与 macos-latest 对两种 tgz 做安装冒烟，结果分别追加进草稿说明。
-macOS 桌面任务等 Windows 与 tgz 冒烟结束后构建通用 `.app` 并做双架构启动冒烟；安卓任务再等它结束，以免覆盖同一份草稿说明。仓库变量 `RELEASE_MACOS_DESKTOP` 缺省关闭，仅在实机验收通过后设为 `true`。开启时核对通用 dmg、更新包与签名，并确认 `latest.json` 保留 `windows-x86_64`，且 `darwin-aarch64` 和 `darwin-x86_64` 共用同一个更新包 URL 与签名；关闭时草稿不应含 macOS 资产。
+4. **流水线**：`.github/workflows/release.yml` 通过 GitHub API 确认标签所指提交的 `ci.yml` 和 `macos.yml` 最新运行均为 `success`。Windows 随后校验版本与标签，运行带签名的 `pnpm release:build`（内含 `pnpm build`）和两种 tgz 安装冒烟，再创建或复用草稿，上传 `setup.exe`、`.sig`、`latest.json`、`nctrn-<version>.tgz`、`nocturne-relay-<version>.tgz`。版本号含 `-` 时创建预发布草稿。ubuntu-latest 与 macos-latest 对两种 tgz 做安装冒烟，并更新草稿说明。Release 仍是草稿时，可以安全重跑失败任务。重跑会覆盖同名资产和结果条目，遇到已发布的 Release 会停止写入。
+   macOS 桌面任务等 Windows 与 tgz 冒烟结束后构建通用 `.app` 并做双架构启动冒烟。安卓任务再等它结束，以免覆盖同一份草稿说明。仓库变量 `RELEASE_MACOS_DESKTOP` 缺省关闭，仅在实机验收通过后设为 `true`。开启时核对通用 dmg、更新包与签名，并确认 `latest.json` 保留 `windows-x86_64`，且 `darwin-aarch64` 和 `darwin-x86_64` 共用同一个更新包 URL 与签名。关闭时草稿不应含 macOS 资产。
 
 5. **审草稿**：核对产物（含 `android` 任务附上的 `nocturne-<version>.apk`，见 [android.md](../apps/android.md)）、说明与冒烟结果，确认无误后发布 Release（草稿转正式）。主页由 `pages.yml` 在 Release 发布后自动更新，不需要手动处理（[主页维护](site.md)）。
 6. **npm 发布**（暂缓，见 [ADR-0050 修订](../decisions/ADR-0050-distribution.md#修订)；当前命令行版只随 Release 附 tgz）：`.github/workflows/publish-npm.yml`（workflow_dispatch，输入版本号）从已发布的 Release 下载 tgz 后 `npm publish`，走 npm 受信发布（OIDC）；预发布号挂 `next` 标签，不动 `latest`；版本号输入只经环境变量进入 shell，并先按 semver 正则校验。
