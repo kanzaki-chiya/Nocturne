@@ -271,12 +271,13 @@ it("插话落盘后开始等待确认，中断时警告且不重发", async () =
     return handle;
   });
   const session = await f.create();
-  const waiting = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<undefined>();
   const warnings: string[] = [];
   const unsubscribe = session.subscribe((event) => {
     if (event.type === "message.user" && event.payload.steer === true) requestPermission?.();
-    if (event.type === "runtime.status" && event.payload.status === "waiting_permission")
-      waiting.resolve();
+    if (event.type === "runtime.status" && event.payload.status === "waiting_permission") {
+      waiting.resolve(undefined);
+    }
     if (event.type === "runtime.warning") warnings.push(event.payload.code);
   });
   const running = session.submit({ text: "cancel" });
