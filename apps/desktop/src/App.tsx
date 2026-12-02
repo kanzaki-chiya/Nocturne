@@ -367,6 +367,8 @@ export function App({ host }: { host: DesktopHost }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   /** 分叉出的新会话首次挂载输入框时填入的原消息；取用后清掉，不随恢复或重开再填 */
   const [forkDraft, setForkDraft] = useState<{ id: string; text: string } | null>(null);
+  const composerDrafts = useRef(new Map<string, { workspace: string; draft: ComposerDraft }>());
+  const composerDraftReset = useRef<{ id: string; revision: number } | null>(null);
   /** 新会话被拒后放回草稿页的输入 */
   const [draftRestore, setDraftRestore] = useState<{
     text: string;
@@ -805,11 +807,13 @@ export function App({ host }: { host: DesktopHost }) {
         list.filter((session) => session.archivedAt === undefined).map((session) => session.id),
       );
       const hiddenWorkspaces = new Set(prefs.get().hidden.map(projectKey));
-      conversations.pruneHistory(
-        (id, workspace) =>
-          !hiddenWorkspaces.has(projectKey(workspace)) &&
-          (!previouslyListed.has(id) || available.has(id)),
-      );
+      const keep = (id: string, workspace: string) =>
+        !hiddenWorkspaces.has(projectKey(workspace)) &&
+        (!previouslyListed.has(id) || available.has(id));
+      conversations.pruneHistory(keep);
+      for (const [id, { workspace }] of composerDrafts.current) {
+        if (!keep(id, workspace)) composerDrafts.current.delete(id);
+      }
       sessionsRef.current = list;
       setSessions(list);
       setPagesVersion((v) => v + 1);
@@ -1911,11 +1915,19 @@ export function App({ host }: { host: DesktopHost }) {
   const pinnedIds = new Set(p.pinned);
 
   const active = conversations.selected;
-  const composerDrafts = useRef(new Map<string, ComposerDraft>());
   const cached = active === undefined ? conversations.cachedSelection : undefined;
   const displayedId = cached?.id ?? active?.session.id;
   const displayedView = cached?.view ?? active?.view;
-  const activeSession = active?.session;
+  const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
+  const composerDraft =
+    displayedId === undefined ? undefined : composerDrafts.current.get(displayedId)?.draft;
+  const currentDraftReset = composerDraftReset.current;
+  const composerRevision =
+    currentDraftReset !== null && currentDraftReset.id === displayedId
+      ? currentDraftReset.revision
+      : 0;
+  const ready = active?.dead === true || active?.replaying === true ? undefined : active;
+  const activeSession = ready?.session;
   const loadLiveMcp = useMemo(
     () => (activeSession ? () => activeSession.mcpServers() : undefined),
     [activeSession],
@@ -1948,10 +1960,7 @@ export function App({ host }: { host: DesktopHost }) {
     host,
     // 面板跟着会话走：首页和新建会话页没有面板（ADR-0060 修订 2026-10-18（二））
     sessionId: selectedId,
-    active:
-      active === undefined || active.dead === true || active.session.id !== selectedId
-        ? undefined
-        : active,
+    active: ready?.session.id === selectedId ? ready : undefined,
     sessionCwd: selected?.cwd,
     sessions: listed ? sessions : undefined,
     openIds: new Set(conversations.opened.keys()),
@@ -2121,6 +2130,19 @@ export function App({ host }: { host: DesktopHost }) {
   );
 
   /** 归档（ADR-0080）：不确认；移除置顶；归档当前会话时按树里的顺序切走 */
+  function discardComposerDrafts(matches: (id: string, workspace: string) => boolean) {
+    for (const [id, { workspace }] of composerDrafts.current) {
+      if (matches(id, workspace)) composerDrafts.current.delete(id);
+    }
+    const entry = conversations.selected;
+    if (entry !== undefined && matches(entry.session.id, entry.workspace)) {
+      composerDraftReset.current = {
+        id: entry.session.id,
+        revision: (composerDraftReset.current?.revision ?? 0) + 1,
+      };
+    }
+  }
+
   const archiveSession = async (id: string): Promise<void> => {
     const client = pool.get();
     if (!listed || client === undefined) return;
@@ -2139,6 +2161,7 @@ export function App({ host }: { host: DesktopHost }) {
     try {
       await conversations.afterClosing(id, () => client.runtime.archiveSession(id));
       conversations.pruneHistory((cachedId) => cachedId !== id);
+      discardComposerDrafts((draftId) => draftId === id);
     } catch {
       return;
     }
@@ -2413,6 +2436,7 @@ export function App({ host }: { host: DesktopHost }) {
               const cur = prefs.get();
               const key = projectKey(path);
               conversations.pruneHistory((_id, workspace) => projectKey(workspace) !== key);
+              discardComposerDrafts((_id, workspace) => projectKey(workspace) === key);
               prefs.update({
                 hidden: cur.hidden.some((h) => projectKey(h) === key)
                   ? cur.hidden
@@ -2946,9 +2970,9 @@ export function App({ host }: { host: DesktopHost }) {
                     ruleEligibleCalls={cached?.ruleEligibleCalls ?? active?.ruleEligibleCalls}
                     openWarnings={cached === undefined ? (active?.warnings ?? []) : []}
                     replaying={active?.replaying === true}
-                    workspace={cached?.workspace ?? active?.workspace ?? ""}
+                    workspace={displayedWorkspace}
                     id={displayedId}
-                    live={cached === undefined ? active : undefined}
+                    live={ready}
                     previewClient={panelClient}
                     shellKind={panelShell?.sessionId === displayedId ? panelShell.kind : undefined}
                     prefs={prefs}
@@ -2957,11 +2981,7 @@ export function App({ host }: { host: DesktopHost }) {
                     plainKey={plainKey}
                     home={home}
                     selected={selected}
-                    running={
-                      cached === undefined &&
-                      active !== undefined &&
-                      conversationStatus(active) !== "idle"
-                    }
+                    running={ready !== undefined && conversationStatus(ready) !== "idle"}
                     turnNavHidden={overlayOpen}
                     searchTarget={
                       searchTarget?.sessionId === displayedId ? searchTarget : undefined
@@ -2973,17 +2993,17 @@ export function App({ host }: { host: DesktopHost }) {
                         ? sessionRestore.text
                         : forkDraft?.id === displayedId
                           ? forkDraft.text
-                          : composerDrafts.current.get(displayedId)?.text
+                          : composerDraft?.text
                     }
                     initialAttachments={
                       sessionRestore?.id === displayedId
                         ? sessionRestore.attachments
-                        : composerDrafts.current.get(displayedId)?.attachments
+                        : composerDraft?.attachments
                     }
                     initialWorkMode={
                       sessionRestore?.id === displayedId
                         ? sessionRestore.workMode
-                        : (composerDrafts.current.get(displayedId)?.workMode ?? undefined)
+                        : (composerDraft?.workMode ?? undefined)
                     }
                     initialError={
                       sessionRestore?.id === displayedId
@@ -2994,7 +3014,25 @@ export function App({ host }: { host: DesktopHost }) {
                       setForkDraft(null);
                       if (sessionRestore?.id === displayedId) setSessionRestore(null);
                     }}
+                    composerRevision={composerRevision}
                     onUnmountDraft={(draft) => {
+                      const reset = composerDraftReset.current;
+                      if (reset?.id === displayedId && reset.revision !== composerRevision) return;
+                      if (
+                        prefs
+                          .get()
+                          .hidden.some(
+                            (path) => projectKey(path) === projectKey(displayedWorkspace),
+                          )
+                      )
+                        return;
+                      if (
+                        sessionsRef.current.some(
+                          (session) =>
+                            session.id === displayedId && session.archivedAt !== undefined,
+                        )
+                      )
+                        return;
                       if (
                         draft.text === "" &&
                         draft.attachments.length === 0 &&
@@ -3002,7 +3040,10 @@ export function App({ host }: { host: DesktopHost }) {
                       ) {
                         composerDrafts.current.delete(displayedId);
                       } else {
-                        composerDrafts.current.set(displayedId, draft);
+                        composerDrafts.current.set(displayedId, {
+                          workspace: displayedWorkspace,
+                          draft,
+                        });
                       }
                     }}
                     prefillDraft={appDrafts.get(displayedId) ?? null}
@@ -3442,6 +3483,7 @@ interface SessionPaneProps {
   initialWorkMode?: WorkModeName | undefined;
   initialError?: string | undefined;
   onInitialDraftUsed: () => void;
+  composerRevision: number;
   onUnmountDraft: (draft: ComposerDraft) => void;
   prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
   onPrefillDraftUsed?: (() => void) | undefined;
@@ -3535,6 +3577,7 @@ function SessionPane({
   onResubmit,
   onFork,
   outgoing,
+  composerRevision,
   onApprovePlan,
   turnChanges,
   onRewindFiles,
@@ -3712,6 +3755,7 @@ function SessionPane({
         </div>
       ) : (
         <SessionComposer
+          key={composerRevision}
           {...composer}
           live={live}
           view={view}

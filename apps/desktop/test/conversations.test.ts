@@ -354,11 +354,19 @@ function fixture(
     );
   }
   /** 放行被 deferSubscribe 卡住的 session.subscribe（回放结束、转实时） */
-  function releaseSubscribe(id: string) {
+  function releaseSubscribe(id: string, fail = false) {
     const pending = stalledSub.get(id);
     if (pending === undefined || server === undefined) throw new Error("没有卡住的订阅");
     stalledSub.delete(id);
-    server.send(JSON.stringify({ jsonrpc: "2.0", id: pending.id, result: { lastSeq: 0 } }));
+    server.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: pending.id,
+        ...(fail
+          ? { error: { code: -32004, message: "订阅失败", data: { code: "io" } } }
+          : { result: { lastSeq: 0 } }),
+      }),
+    );
   }
   function releaseClose(id: string, fail = false) {
     const pending = stalledClose.get(id);
@@ -1348,6 +1356,68 @@ describe("send 接受语义与创建选项", () => {
 });
 
 describe("后台崩溃与重启恢复", () => {
+  it.each(["重启后台", "手动重试"])("%s续接未完成时保留选中视图并拒绝提交", async (mode) => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);
+    await f.controller.open("a", "project");
+    const message = f.event("a", "message.user", { content: [{ type: "text", text: "已有正文" }] });
+    await vi.waitFor(() => expect(f.controller.selected?.view.lastSeq).toBe(message.seq));
+    const view = f.controller.selected?.view;
+    f.crash();
+    f.controller.backendExited();
+    deferred.add("a");
+    const restoring =
+      mode === "重启后台" ? f.controller.resumeBackend() : f.controller.open("a", "project");
+    try {
+      await vi.waitFor(() =>
+        expect(
+          f.calls.filter((call) => call.method === "session.subscribe").at(-1)?.params.afterSeq,
+        ).toBe(message.seq),
+      );
+      expect(f.controller.selected?.view).toBe(view);
+      const input = { text: "恢复前提交", attachments: [] };
+      const outcome = vi.fn();
+      const sends = [f.controller.send(input), f.controller.submitInput(input)].map((send) =>
+        send.then(
+          () => outcome("accepted"),
+          () => outcome("rejected"),
+        ),
+      );
+      await vi.waitFor(() => expect(outcome.mock.calls).toEqual([["rejected"], ["rejected"]]));
+      await Promise.all(sends);
+      expect(f.calls.filter((call) => call.method === "session.submit")).toHaveLength(0);
+    } finally {
+      f.releaseSubscribe("a");
+      await restoring;
+    }
+    expect(f.controller.selected?.view).toBe(view);
+    await f.controller.submitInput({ text: "恢复后提交", attachments: [] });
+    expect(f.calls.filter((call) => call.method === "session.submit")).toHaveLength(1);
+  });
+
+  it.each(["重启后台", "手动重试"])("%s续接失败后放回原死会话", async (mode) => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);
+    await f.controller.open("a", "project");
+    const dead = f.controller.selected;
+    f.crash();
+    f.controller.backendExited();
+    deferred.add("a");
+    const restoring =
+      mode === "重启后台"
+        ? expect(f.controller.resumeBackend()).resolves.toMatchObject({
+            failed: [{ id: "a", code: "io" }],
+          })
+        : expect(f.controller.open("a", "project")).rejects.toThrow("订阅失败");
+    await vi.waitFor(() =>
+      expect(f.calls.filter(({ method }) => method === "session.subscribe")).toHaveLength(2),
+    );
+    f.releaseSubscribe("a", true);
+    await restoring;
+    expect(f.controller.selected).toBe(dead);
+    expect(f.controller.selected?.dead).toBe(true);
+  });
+
   /** a 忙（send 未 complete）所以切到 b 后仍打开；b 空闲但被选中 */
   async function twoSessions(f: ReturnType<typeof fixture>, wsA = "project", wsB = "project") {
     await f.controller.open("a", wsA);

@@ -66,6 +66,8 @@ export interface OpenConversation {
   busy: boolean;
   /** `trackSessionView` 完成前为 true；状态栏和控件在此期间不随回放条目刷新。 */
   replaying?: boolean;
+  /** 崩溃前的视图在续接期间仍可展示。 */
+  restoringDead?: true;
   turnChanges: Map<number, TurnChanges>;
   changeDiffs: Map<string, Promise<TurnChangeDiff>>;
   /**
@@ -333,7 +335,10 @@ export class Conversations {
   get selected(): OpenConversation | undefined {
     if (this.selectedId === null) return undefined;
     const entry = this.opened.get(this.selectedId);
-    if (entry?.dead !== true && (entry?.unsubscribed === true || entry?.replaying === true)) {
+    if (
+      entry?.dead !== true &&
+      (entry?.unsubscribed === true || (entry?.replaying === true && entry.restoringDead !== true))
+    ) {
       return undefined;
     }
     return entry;
@@ -379,6 +384,7 @@ export class Conversations {
       ruleEligibleCalls?: Map<string, boolean>;
       boundary?: SessionHistoryBoundary;
       keys?: OutgoingBook["keys"];
+      restoringDead?: true;
     },
     retryingClose?: OpenConversation,
   ): Promise<OpenConversation> {
@@ -392,6 +398,7 @@ export class Conversations {
       warnings: result.opened.warnings,
       busy: false,
       replaying: true,
+      ...(continuity?.restoringDead === true ? { restoringDead: true } : {}),
       turnChanges: new Map(),
       changeDiffs: new Map(),
       pendingInputs: { items: [], paused: false },
@@ -486,6 +493,7 @@ export class Conversations {
       }
       subscribed = true;
       entry.replaying = false;
+      delete entry.restoringDead;
       this.syncOutgoing(entry);
       this.checkIdle(entry);
       this.compaction.reconcile(entry.session.id, entry.view.entries);
@@ -734,7 +742,7 @@ export class Conversations {
           }
           const continuity =
             dead !== undefined
-              ? { view: dead.view, afterSeq: dead.view.lastSeq }
+              ? { view: dead.view, afterSeq: dead.view.lastSeq, restoringDead: true as const }
               : cached !== undefined && client.supportsSessionHistoryBoundary === true
                 ? {
                     view: cached.view,
@@ -810,6 +818,7 @@ export class Conversations {
    */
   async send(input: ComposerSubmit, create?: CreateSessionChoice): Promise<void> {
     const entry = this.selected;
+    if (entry?.restoringDead === true) throw new Error("会话所在的后台已退出，请先重启后台");
     const prepared = await this.serial(() => this.prepareTurn(input, create, entry));
     await prepared();
   }
@@ -828,6 +837,7 @@ export class Conversations {
     expectedSessionId?: string,
   ): Promise<boolean> {
     const target = this.selected;
+    if (target?.restoringDead === true) throw new Error("会话所在的后台已退出，请先重启后台");
     const prepared = await this.serial(async () => {
       const entry = target ?? this.selected;
       if (
@@ -1320,6 +1330,7 @@ export class Conversations {
           await this.attach(client, entry.workspace, await client.runtime.resumeSession(id), {
             view: entry.view,
             afterSeq: entry.view.lastSeq,
+            restoringDead: true,
             ...(entry.ruleEligibleCalls !== undefined
               ? { ruleEligibleCalls: entry.ruleEligibleCalls }
               : {}),

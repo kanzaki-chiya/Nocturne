@@ -1560,6 +1560,66 @@ it("后台退出显示 stderr 尾部与「重启后台」；重启按 afterSeq �
   expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
 });
 
+it("重启中较早恢复的会话刷新时，选中的会话保留原正文节点", async () => {
+  let restarting = false;
+  const host = replayHost(
+    [],
+    undefined,
+    ({ method, params }) =>
+      restarting &&
+      ((method === "shell.tasks" && params.sessionId === "alpha") ||
+        (method === "session.subscribe" && params.sessionId === "beta")),
+  );
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^alpha (?:会话|正文)/ }));
+  await screen.findByRole("region", { name: "权限确认" });
+  fireEvent.click(await screen.findByRole("button", { name: /^beta (?:会话|正文)/ }));
+  const region = await screen.findByRole("region", { name: "会话消息" });
+  const message = await within(region).findByText("beta 正文");
+  const backend = [...host.workspaces.keys()][0];
+  if (backend === undefined) throw new Error("后台未启动");
+  act(() =>
+    host.emitEvent(backend, "beta", {
+      type: "question.requested",
+      seq: undefined,
+      payload: {
+        requestId: "restart-question",
+        callId: "restart-call",
+        questions: [{ question: "续接后回答" }],
+      },
+    }),
+  );
+  await screen.findByRole("region", { name: "提问" });
+  await act(async () => {
+    host.close(backend, 1);
+  });
+  restarting = true;
+  fireEvent.click(await screen.findByRole("button", { name: "重启后台" }));
+  const subscribe = await waitFor(() => {
+    const pending = host.deferred.find(({ request }) => request.method === "session.subscribe");
+    if (pending === undefined) throw new Error("未扣住 beta 的订阅");
+    return pending;
+  });
+  const shell = host.deferred.find(({ request }) => request.method === "shell.tasks");
+  if (shell === undefined) throw new Error("未扣住 alpha 的 Shell 快照");
+  await act(async () => shell.respond([]));
+  try {
+    expect(screen.getByRole("region", { name: "会话消息" })).toBe(region);
+    expect(screen.queryByText("正在打开…")).toBeNull();
+    expect(within(region).getByText("beta 正文")).toBe(message);
+    expect(screen.queryByRole("region", { name: "权限确认" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "提问" })).toBeNull();
+    expect(screen.queryByLabelText("消息输入")).toBeNull();
+  } finally {
+    await act(async () => subscribe.respond({ lastSeq: 4 }));
+  }
+  await waitFor(() => expect(screen.queryByText(/后台已退出/)).toBeNull());
+  expect(screen.getByRole("region", { name: "会话消息" })).toBe(region);
+  expect(within(region).getByText("beta 正文")).toBe(message);
+  expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "提问" })).toBeTruthy();
+});
+
 it("后台退出后先打开项目死会话，仍以普通对话工作区启动后台", async () => {
   const host = replayHost();
   render(<App host={host} />);
@@ -2493,6 +2553,72 @@ function fakeSession(
     ...(archivedAt === undefined ? {} : { archivedAt }),
   };
 }
+
+it("切换会话保留未发送草稿，发送或归档后不再填入", async () => {
+  const host = replayHost();
+  render(<App host={host} />);
+  async function open(id: string) {
+    fireEvent.click(
+      await screen.findByRole("button", { name: new RegExp("^" + id + " (?:会话|正文)") }),
+    );
+    await within(await screen.findByRole("region", { name: "会话消息" })).findByText(id + " 正文");
+    return screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+  }
+  const draft = "这条先留在 gamma";
+  fireEvent.change(await open("gamma"), { target: { value: draft } });
+  await open("alpha");
+  expect((await open("gamma")).value).toBe(draft);
+
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() =>
+    expect(
+      host.calls.some(
+        ({ method, params }) =>
+          method === "session.submit" && params.sessionId === "gamma" && params.text === draft,
+      ),
+    ).toBe(true),
+  );
+  await open("alpha");
+  const restored = await open("gamma");
+  expect(restored.value).toBe("");
+  fireEvent.change(restored, { target: { value: "归档时丢弃这条" } });
+  archiveSessionRow("gamma");
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^gamma 会话/ })).toBeNull());
+
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  const nav = await screen.findByRole("navigation", { name: "设置" });
+  fireEvent.click(within(nav).getByRole("button", { name: "已归档的会话" }));
+  const title = await screen.findByRole("button", { name: "gamma 会话" });
+  const row = title.closest(".archive-row");
+  if (!(row instanceof HTMLElement)) throw new Error("缺少 gamma 的归档行");
+  fireEvent.click(within(row).getByRole("button", { name: "恢复" }));
+  await waitFor(() => expect(title.isConnected).toBe(false));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect((await open("gamma")).value).toBe("");
+});
+
+it("从侧栏移除项目时清除会话草稿，并保留其他项目的草稿", async () => {
+  const host = replayHost();
+  host.pickFolder = async () => "Z:/qa-gamma";
+  render(<App host={host} />);
+  async function open(id: string) {
+    fireEvent.click(
+      await screen.findByRole("button", { name: new RegExp("^" + id + " (?:会话|正文)") }),
+    );
+    await within(await screen.findByRole("region", { name: "会话消息" })).findByText(id + " 正文");
+    return screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+  }
+  fireEvent.change(await open("alpha"), { target: { value: "保留 alpha" } });
+  fireEvent.change(await open("gamma"), { target: { value: "移除 gamma" } });
+  fireEvent.contextMenu(screen.getByRole("button", { name: "qa-gamma" }));
+  fireEvent.click(await screen.findByRole("button", { name: "从列表移除" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^gamma 会话/ })).toBeNull());
+  expect(screen.getByLabelText<HTMLTextAreaElement>("消息输入").value).toBe("");
+
+  expect((await open("alpha")).value).toBe("保留 alpha");
+  fireEvent.click(screen.getByTitle("打开项目…"));
+  expect((await open("gamma")).value).toBe("");
+});
 
 it("会话菜单归档：移除置顶、行消失，全部归档后项目节点仍保留（ADR-0080）", async () => {
   const host = replayHost();
