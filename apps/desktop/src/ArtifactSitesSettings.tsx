@@ -5,7 +5,8 @@ import type {
   OpenArtifactSitesResult,
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
-import { Button, PageHeader, SettingsGroup, SettingsRow } from "./ui";
+import { MoreMenu } from "./MoreMenu";
+import { Badge, Button, PageHeader, SettingsGroup, SettingsRow } from "./ui";
 
 export function ArtifactSitesSettings({
   client,
@@ -113,47 +114,57 @@ export function ArtifactSitesSettings({
                       setAddress(event.currentTarget.value);
                     }}
                   />
-                  {pending?.userCode !== undefined && (
-                    <span>
-                      代码 <code>{pending.userCode}</code>
-                    </span>
-                  )}
-                  {pending ? (
-                    <Button
-                      size="sm"
-                      disabled={!client || busy}
-                      onClick={() => void update({ action: "cancel", name: pending.name })}
-                    >
-                      取消
-                    </Button>
-                  ) : (
-                    <Button size="sm" type="submit" disabled={!client || busy || !address.trim()}>
-                      {busy && sites.length === 0 ? "连接中" : "连接"}
-                    </Button>
-                  )}
                 </SettingsRow>
+                {pending?.userCode !== undefined && (
+                  <SettingsRow label="代码">
+                    <code>{pending.userCode}</code>
+                  </SettingsRow>
+                )}
+                <div className="srow srow-submit">
+                  <div className="ctl">
+                    {pending ? (
+                      <Button
+                        size="sm"
+                        disabled={!client || busy}
+                        onClick={() => void update({ action: "cancel", name: pending.name })}
+                      >
+                        取消
+                      </Button>
+                    ) : (
+                      <Button size="sm" type="submit" disabled={!client || busy || !address.trim()}>
+                        {busy && sites.length === 0 ? "连接中" : "连接"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
               </form>
-              {sites.map((site) => (
-                <SettingsRow key={site.name} label={site.origin}>
-                  {sites.length > 1 && (
-                    <Button
-                      size="sm"
-                      disabled={!client || busy || !!pending || site.isDefault}
-                      onClick={() => void update({ action: "default", name: site.name })}
-                    >
-                      默认
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    disabled={!client || busy || !!pending}
-                    onClick={() => void update({ action: "disconnect", name: site.name })}
-                  >
-                    断开
-                  </Button>
-                </SettingsRow>
-              ))}
             </SettingsGroup>
+            {sites.length > 0 && (
+              <SettingsGroup>
+                {sites.map((site) => (
+                  <SettingsRow
+                    key={site.name}
+                    label={site.origin}
+                    badge={sites.length > 1 && site.isDefault ? <Badge>默认</Badge> : undefined}
+                  >
+                    <MoreMenu
+                      items={[
+                        sites.length > 1 && {
+                          label: "默认",
+                          disabled: !client || busy || !!pending || site.isDefault,
+                          onSelect: () => void update({ action: "default", name: site.name }),
+                        },
+                        {
+                          label: "断开",
+                          disabled: !client || busy || !!pending,
+                          onSelect: () => void update({ action: "disconnect", name: site.name }),
+                        },
+                      ]}
+                    />
+                  </SettingsRow>
+                ))}
+              </SettingsGroup>
+            )}
           </div>
         </div>
       </div>

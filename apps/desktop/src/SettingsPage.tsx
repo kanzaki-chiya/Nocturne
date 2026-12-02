@@ -1218,8 +1218,20 @@ export function SettingsPage({
             {section === "models" && items !== null && (
               <>
                 <SettingsGroup title="默认">
-                  <SettingsRow
+                  <SettingsOpenRow
                     label="默认模型与档位"
+                    value={
+                      defaultModelItem?.effective === undefined ? (
+                        "未设置"
+                      ) : (
+                        <ModelValue
+                          value={defaultModelItem.effective}
+                          effort={effortItem?.effective}
+                          overrideTitle={settingOverrideTitle(defaultModelItem)}
+                          off={modelOff(defaultModelItem.effective)}
+                        />
+                      )
+                    }
                     overrideTitle={settingOverrideTitle(defaultModelItem)}
                     warning={
                       modelOff(defaultModelItem?.effective)
@@ -1227,26 +1239,10 @@ export function SettingsPage({
                         : undefined
                     }
                     error={errs("defaultModel")}
-                  >
-                    {defaultModelItem?.effective === undefined ? (
-                      <span className="val dim">未设置</span>
-                    ) : (
-                      <ModelValue
-                        value={defaultModelItem.effective}
-                        effort={effortItem?.effective}
-                        overrideTitle={settingOverrideTitle(defaultModelItem)}
-                        off={modelOff(defaultModelItem.effective)}
-                      />
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setDialog("defaultModel");
-                      }}
-                    >
-                      选择
-                    </Button>
-                  </SettingsRow>
+                    onClick={() => {
+                      setDialog("defaultModel");
+                    }}
+                  />
                 </SettingsGroup>
 
                 <SettingsGroup title="模型角色">
@@ -1254,96 +1250,54 @@ export function SettingsPage({
                     const key = `modelRoles.${role}` as const;
                     const it = item(key);
                     return (
-                      <SettingsRow
+                      <SettingsOpenRow
                         key={role}
                         label={label}
+                        value={
+                          it?.effective === undefined ? (
+                            unset
+                          ) : (
+                            <ModelValue
+                              value={it.effective}
+                              off={modelOff(it.effective)}
+                              overrideTitle={settingOverrideTitle(it)}
+                            />
+                          )
+                        }
                         overrideTitle={settingOverrideTitle(it)}
                         warning={modelOff(it?.effective) ? "已停用，按未设置处理" : undefined}
                         error={errs(key)}
-                      >
-                        {it?.effective === undefined ? (
-                          <span className="val dim">{unset}</span>
-                        ) : (
-                          <ModelValue
-                            value={it.effective}
-                            off={modelOff(it.effective)}
-                            overrideTitle={settingOverrideTitle(it)}
-                          />
-                        )}
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            if (role === "task") onOpenSubagents?.();
-                            else setDialog({ role });
-                          }}
-                        >
-                          {role === "task" ? "设置 › 子代理" : "选择"}
-                        </Button>
-                      </SettingsRow>
+                        onClick={() => {
+                          if (role === "task") onOpenSubagents?.();
+                          else setDialog({ role });
+                        }}
+                      />
                     );
                   })}
-                  <SettingsRow
+                  <SettingsOpenRow
                     label="决策模型"
+                    value={
+                      decisionModelCfg === undefined ? (
+                        "未设置"
+                      ) : (
+                        <DecisionModelValue
+                          config={decisionModelCfg}
+                          overrideTitle={settingOverrideTitle(decisionModelItem)}
+                        />
+                      )
+                    }
                     overrideTitle={settingOverrideTitle(decisionModelItem)}
                     error={errs("decisionModel")}
-                  >
-                    {decisionModelCfg === undefined ? (
-                      <span className="val dim">未设置</span>
-                    ) : (
-                      <DecisionModelValue
-                        config={decisionModelCfg}
-                        overrideTitle={settingOverrideTitle(decisionModelItem)}
-                      />
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setDialog("decisionModel");
-                      }}
-                    >
-                      选择
-                    </Button>
-                  </SettingsRow>
+                    onClick={() => {
+                      setDialog("decisionModel");
+                    }}
+                  />
                 </SettingsGroup>
               </>
             )}
 
             {section === "appearance" && (
-              <SettingsGroup
-                title="主题"
-                plain
-                action={
-                  <div className="theme-head-actions">
-                    <button
-                      type="button"
-                      className="theme-link-btn"
-                      onClick={() => {
-                        setThemeDialog({ kind: "import" });
-                      }}
-                    >
-                      <Icon name="download_2" size={ICON_SM} />
-                      导入
-                    </button>
-                    <button
-                      type="button"
-                      className="theme-link-btn"
-                      onClick={() => {
-                        setThemeDialog({
-                          kind: "new",
-                          initialSeed: seedForMode(
-                            activeThemePreset,
-                            resolvedTheme(theme),
-                            activeCustomThemes,
-                          ),
-                        });
-                      }}
-                    >
-                      <Icon name="add" size={ICON_SM} />
-                      新建
-                    </button>
-                  </div>
-                }
-              >
+              <SettingsGroup title="主题" plain>
                 <div className="card">
                   <SettingsRow label="模式">
                     <SegmentedControl
@@ -1373,6 +1327,27 @@ export function SettingsPage({
                     setThemeDialog({ kind: "edit", theme: custom });
                   }}
                 />
+                <div className="card">
+                  <SettingsOpenRow
+                    label="导入"
+                    onClick={() => {
+                      setThemeDialog({ kind: "import" });
+                    }}
+                  />
+                  <SettingsOpenRow
+                    label="新建"
+                    onClick={() => {
+                      setThemeDialog({
+                        kind: "new",
+                        initialSeed: seedForMode(
+                          activeThemePreset,
+                          resolvedTheme(theme),
+                          activeCustomThemes,
+                        ),
+                      });
+                    }}
+                  />
+                </div>
               </SettingsGroup>
             )}
             {section === "appearance" && appearance !== undefined && (
@@ -2730,20 +2705,17 @@ function ReviewerDialog({
           {backend === "decision" && (
             <>
               <div className="card">
-                <div className="srow">
-                  <div className="lab">
-                    {decisionModel === undefined ? (
-                      <span className="val dim">未设置</span>
+                <SettingsOpenRow
+                  label="决策模型"
+                  value={
+                    decisionModel === undefined ? (
+                      "未设置"
                     ) : (
                       <DecisionModelValue config={decisionModel} />
-                    )}
-                  </div>
-                  <div className="ctl">
-                    <Button size="sm" onClick={onOpenModels}>
-                      设置 › 模型
-                    </Button>
-                  </div>
-                </div>
+                    )
+                  }
+                  onClick={onOpenModels}
+                />
               </div>
               <Field label="置信度阈值" htmlFor="rv-conf">
                 <input

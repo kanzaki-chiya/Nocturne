@@ -68,32 +68,33 @@ describe("Agent 浏览器", () => {
     expect(screen.queryByText(/网站权限/)).toBeNull();
   });
 
-  it("第一次启用先内联确认，取消就不启用", () => {
+  it("第一次启用先弹确认框，取消就不启用", () => {
     const host = agentHost();
     const { prefs } = mount(host);
     expect(agentSwitch().getAttribute("aria-checked")).toBe("false");
     fireEvent.click(agentSwitch());
-    const dialog = screen.getByRole("alertdialog", { name: "启用模型操作网页" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    const dialog = screen.getByRole("dialog", { name: "启用模型操作网页" });
     expect(within(dialog).getByText("网页内容不可信，可能诱导它操作其他页面。")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "仍然启用" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(host.calls).toEqual([]);
     expect(prefs.get().agentBrowserEnabled).toBeUndefined();
     expect(prefs.get().agentBrowserRiskAccepted).toBeUndefined();
   });
 
-  it("确认后启用并沿用旧存储字段；外壳说要重启时开关左边出现「重启应用」", async () => {
+  it("确认后启用并沿用旧存储字段；外壳说要重启时开关下面出现「重启应用」打开行", async () => {
     const host = agentHost([{ enabled: true, restartRequired: true }]);
     const { prefs, storage, relaunch } = mount(host);
     fireEvent.click(agentSwitch());
     fireEvent.click(screen.getByRole("button", { name: "仍然启用" }));
     const restart = await screen.findByRole("button", { name: "重启应用" });
     expect(agentSwitch().getAttribute("aria-checked")).toBe("true");
-    // 按钮在开关左边：同一个控件区里排在开关前面
-    expect(
-      restart.compareDocumentPosition(agentSwitch()) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    // 开关独占一行；「重启应用」是紧跟其后的打开行
+    const switchRow = screen.getByRole("group", { name: "模型操作网页" });
+    expect(within(switchRow).queryByRole("button")).toBeNull();
+    expect(restart.closest(".sopen-row")).toBe(switchRow.nextElementSibling);
     expect(prefs.get().agentBrowserEnabled).toBe(true);
     expect(prefs.get().agentBrowserRiskAccepted).toBe(true);
     expect(storage.getItem(PREFS_KEY)).toContain('"agentBrowserEnabled":true');
@@ -119,7 +120,7 @@ describe("Agent 浏览器", () => {
     // 旧配置继续生效：已开、看过风险提示，不再弹确认
     expect(agentSwitch().getAttribute("aria-checked")).toBe("true");
     fireEvent.click(agentSwitch());
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByRole("button", { name: "重启应用" });
     fireEvent.click(agentSwitch());
     await waitFor(() => expect(screen.queryByRole("button", { name: "重启应用" })).toBeNull());
@@ -220,7 +221,9 @@ describe("浏览数据", () => {
     const view = render(ui(version));
     return { rerender: (v: number) => view.rerender(ui(v)) };
   }
-  const row = (name: string) => screen.getByRole("group", { name });
+  /** 「我的浏览」「Agent 浏览」是打开行：值为大小，点击弹出清除确认 */
+  const row = (name: string) =>
+    screen.getByRole("button", { name }).closest(".sopen-row") as HTMLElement;
 
   it("formatSize", () => {
     expect(formatSize(0)).toBe("0 B");
@@ -242,25 +245,28 @@ describe("浏览数据", () => {
     });
   });
 
-  it("「清除…」展开内联确认；取消不清；确认后显示外壳给的实际大小", async () => {
+  it("点行弹出清除确认框；取消不清；确认后显示外壳给的实际大小", async () => {
     const host = dataHost();
     mountData(host);
     await screen.findByText("184 MB");
-    fireEvent.click(within(row("我的浏览")).getByRole("button", { name: "清除…" }));
-    const dialog = screen.getByRole("alertdialog", { name: "清除我的浏览数据" });
+    expect(screen.queryByRole("button", { name: "清除…" })).toBeNull();
+    const mine = screen.getByRole("button", { name: "我的浏览" });
+    expect(mine.getAttribute("aria-haspopup")).toBe("dialog");
+    fireEvent.click(mine);
+    const dialog = screen.getByRole("dialog", { name: "清除我的浏览数据" });
     expect(dialog.textContent).toContain("面板里登录过的网站都要重新登录。");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(host.cleared).toEqual([]);
 
-    fireEvent.click(within(row("Agent 浏览")).getByRole("button", { name: "清除…" }));
-    const agent = screen.getByRole("alertdialog", { name: "清除 Agent 浏览数据" });
+    fireEvent.click(screen.getByRole("button", { name: "Agent 浏览" }));
+    const agent = screen.getByRole("dialog", { name: "清除 Agent 浏览数据" });
     expect(agent.textContent).toContain("Agent 登录过的网站都要重新登录。");
     fireEvent.click(within(agent).getByRole("button", { name: "清除" }));
     expect(await within(row("Agent 浏览")).findByText("2 KB")).toBeTruthy();
     expect(within(row("我的浏览")).getByText("184 MB")).toBeTruthy();
     expect(host.cleared).toEqual(["agent"]);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("清除失败写在那一行", async () => {
@@ -270,7 +276,7 @@ describe("浏览数据", () => {
     });
     mountData(host);
     await screen.findByText("184 MB");
-    fireEvent.click(within(row("我的浏览")).getByRole("button", { name: "清除…" }));
+    fireEvent.click(screen.getByRole("button", { name: "我的浏览" }));
     fireEvent.click(screen.getByRole("button", { name: "清除" }));
     expect((await within(row("我的浏览")).findByRole("alert")).textContent).toBe(
       "清除浏览数据超时",

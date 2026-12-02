@@ -1097,6 +1097,19 @@
   pointer-events: none;
   z-index: 1;
 }
+.settings-deck .card > form > :is(.srow, .sopen-row) + :is(.srow, .sopen-row) {
+  position: relative;
+}
+.settings-deck .card > form > :is(.srow, .sopen-row) + :is(.srow, .sopen-row)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--space-4);
+  right: var(--space-4);
+  border-top: 1px dashed var(--a-border);
+  pointer-events: none;
+  z-index: 1;
+}
 .settings-deck .card > :first-child,
 .settings-deck .card > :first-child > .sopen-btn:first-child,
 .settings-deck .card > form:first-child > .srow:first-child,

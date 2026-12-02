@@ -719,8 +719,8 @@ describe("BrowserSettingsPage 在 macOS 隐藏 agent 浏览分组", () => {
     expect(dataGroup.textContent).not.toMatch(/\b\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\b/);
     expect(host.sizes).not.toHaveBeenCalled();
 
-    fireEvent.click(within(dataGroup).getByRole("button", { name: "清除…" }));
-    const dialog = screen.getByRole("alertdialog", { name: "清除我的浏览数据" });
+    fireEvent.click(within(dataGroup).getByRole("button", { name: "我的浏览" }));
+    const dialog = screen.getByRole("dialog", { name: "清除我的浏览数据" });
     fireEvent.click(within(dialog).getByRole("button", { name: "清除" }));
     await waitFor(() => {
       expect(host.clear).toHaveBeenCalledWith("user");

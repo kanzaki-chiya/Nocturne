@@ -12,18 +12,9 @@
 .remote-link .input {
   flex: 1;
 }
-.remote-setup {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  max-width: var(--w-form);
-}
-.remote-setup p {
-  margin: 0;
-  color: var(--a-muted);
-  font-size: var(--fs-1);
-  line-height: var(--lh-base);
+.remote-invite {
+  width: var(--w-field-lg);
+  max-width: 100%;
 }
 .remote-trust {
   padding: 0 var(--space-4);
@@ -63,13 +54,6 @@
   gap: 8px;
   flex-wrap: wrap;
   flex: none;
-}
-.remote-confirm {
-  background: var(--a-raised);
-  padding: 16px;
-  margin-top: 16px;
-  border: 1px solid var(--a-border);
-  border-radius: var(--radius-2);
 }
 
 .remote-pair {

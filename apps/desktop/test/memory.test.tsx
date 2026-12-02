@@ -126,7 +126,12 @@ it("渲染全局与项目分组、四种类型短词、停用组行变暗以及�
   expect(within(projectRegion).getByText("参考")).toBeTruthy();
   expect(buildRow.classList.contains("off")).toBe(false);
 
-  fireEvent.click(within(globalRegion).getByRole("button", { name: "在资源管理器中打开" }));
+  // 打开文件夹是该组最后一条打开行，分组标题行没有按钮
+  const folder = within(globalRegion).getByRole("button", { name: "在资源管理器中打开" });
+  expect(folder.classList.contains("sopen-btn")).toBe(true);
+  expect(globalRegion.querySelector(".card")?.lastElementChild).toBe(folder.closest(".sopen-row"));
+  expect(globalRegion.querySelector(".ghead button")).toBeNull();
+  fireEvent.click(folder);
   expect(openDirectory).toHaveBeenCalledWith("C:/nocturne/memory/global");
 
   f.close();

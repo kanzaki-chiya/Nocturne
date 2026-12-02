@@ -59,17 +59,18 @@ it("设置页打包软件不显示包族名，普通程序保留 exe 名", async
   mount();
   await screen.findByText("excel.exe");
 });
-it("总开关先同行确认，取消不启动；确认后当场生效并写本机 prefs", async () => {
+it("总开关先弹确认框，取消不启动；确认后当场生效并写本机 prefs", async () => {
   const { api, prefs } = mount();
   await screen.findByText("cua-driver 0.40.2");
   fireEvent.click(screen.getByRole("switch", { name: "电脑操控" }));
-  const confirmation = screen.getByRole("alertdialog", { name: "启用电脑操控" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  const confirmation = screen.getByRole("dialog", { name: "启用电脑操控" });
   expect(
     within(confirmation).getByText("模型能看到你的屏幕，并在允许的软件里替你点击和输入。"),
   ).toBeTruthy();
   expect(api.setEnabled).not.toHaveBeenCalled();
   fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
-  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "电脑操控" }));
   fireEvent.click(screen.getByRole("button", { name: "仍然启用" }));
   await waitFor(() => expect(api.setEnabled).toHaveBeenCalledWith(true));
@@ -98,6 +99,24 @@ it("权限组保留用户规则；添加软件列出运行中的软件，已有�
     }),
   );
   expect(screen.queryByText(/MCP|stdio|校验|协议/)).toBeNull();
+});
+it("软件规则行只有权限下拉与「更多」；移除在菜单里", async () => {
+  const { api } = mount();
+  await screen.findByText("Excel");
+  fireEvent.click(screen.getByRole("switch", { name: "电脑操控" }));
+  fireEvent.click(screen.getByRole("button", { name: "仍然启用" }));
+  await screen.findByText("运行中");
+  const ruleRow = screen.getByRole("combobox", { name: "Excel" }).closest(".srow") as HTMLElement;
+  expect(within(ruleRow).queryByRole("button", { name: "移除 Excel" })).toBeNull();
+  const more = within(ruleRow).getByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  const item = screen.getByRole("menuitem", { name: "移除 Excel" });
+  expect(item.className).toContain("danger");
+  fireEvent.click(item);
+  await waitFor(() =>
+    expect(api.setPermission).toHaveBeenCalledWith({ identity: "excel.exe", action: null }),
+  );
+  expect(document.activeElement).toBe(more);
 });
 it("驱动重启与显示光标当场调用后台，不要求重启应用", async () => {
   const { api, prefs } = mount();

@@ -35,23 +35,60 @@ it("等待批准时显示配对代码和警告原文，批准完成后清除代�
   const { container } = render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
   expect(container.textContent).toBe("Open Artifact地址连接");
   expect(container.querySelector("[placeholder], [title], .desc, p")).toBeNull();
-  const row = within(screen.getByRole("group", { name: "地址" }));
-  fireEvent.change(row.getByRole("textbox", { name: "地址" }), { target: { value: application } });
-  fireEvent.click(row.getByRole("button", { name: "连接" }));
-  const cancel = await row.findByRole("button", { name: "取消" });
-  const code = row.getByText("XXXX-XXXX", { selector: "code" });
-  expect(code.parentElement?.textContent).toBe("代码 XXXX-XXXX");
-  expect(code.parentElement?.nextElementSibling).toBe(cancel);
+  const addressRow = screen.getByRole("group", { name: "地址" });
+  const row = within(addressRow);
+  const input = row.getByRole("textbox", { name: "地址" });
+  // 地址行只有输入框；「连接」是该组最后一行的按钮
+  expect(row.queryByRole("button")).toBeNull();
+  const connect = screen.getByRole("button", { name: "连接" });
+  expect(connect.closest(".srow")).toBe(addressRow.closest("form")?.lastElementChild);
+  fireEvent.change(input, { target: { value: application } });
+  // 回车提交
+  fireEvent.submit(input);
+  const cancel = await screen.findByRole("button", { name: "取消" });
+  const codeRow = screen.getByRole("group", { name: "代码" });
+  const code = within(codeRow).getByText("XXXX-XXXX", { selector: "code" });
+  expect(within(codeRow).queryByRole("button")).toBeNull();
+  expect(addressRow.nextElementSibling).toBe(codeRow);
+  expect(codeRow.nextElementSibling?.contains(cancel)).toBe(true);
   expect(row.getByRole("alert").textContent).toBe(warning);
   expect(openArtifactSites).toHaveBeenCalledWith({ action: "connect", address: application });
 
   await waitFor(() => expect(poll).toHaveBeenCalledTimes(2));
-  expect(row.getByText("XXXX-XXXX")).toBe(code);
+  expect(screen.getByText("XXXX-XXXX")).toBe(code);
   connected = true;
   await act(async () => approve({ sites }));
-  expect(await screen.findByRole("button", { name: "断开" })).toBeTruthy();
-  expect(row.queryByText("XXXX-XXXX")).toBeNull();
-  expect(row.queryByRole("button", { name: "取消" })).toBeNull();
+  expect(await screen.findByRole("button", { name: "更多" })).toBeTruthy();
+  expect(screen.queryByText("XXXX-XXXX")).toBeNull();
+  expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+  expect(screen.getByRole("button", { name: "连接" })).toBeTruthy();
+});
+
+it("站点行只有「更多」：默认站点显示「默认」徽标，菜单含「默认」「断开」", async () => {
+  const sites = [
+    { name: "app", origin: application, isDefault: true },
+    { name: "two", origin: "https://two.example.com", isDefault: false },
+  ];
+  const openArtifactSites = vi.fn(async (input: OpenArtifactSitesRequest) => {
+    if (input.action === "default")
+      return { sites: sites.map((s) => ({ ...s, isDefault: s.name === input.name })) };
+    return { sites };
+  });
+  render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
+  const first = within(await screen.findByRole("group", { name: application }));
+  expect(first.getByText("默认")).toBeTruthy();
+  expect(first.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["更多"]);
+  const second = within(screen.getByRole("group", { name: "https://two.example.com" }));
+  expect(second.queryByText("默认")).toBeNull();
+  fireEvent.click(first.getByRole("button", { name: "更多" }));
+  expect((screen.getByRole("menuitem", { name: "默认" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  const more = second.getByRole("button", { name: "更多" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "默认" }));
+  await waitFor(() =>
+    expect(openArtifactSites).toHaveBeenCalledWith({ action: "default", name: "two" }),
+  );
 });
 
 it("拒绝断开时保留上游错误", async () => {
@@ -61,7 +98,8 @@ it("拒绝断开时保留上游错误", async () => {
     return { sites };
   });
   render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
-  fireEvent.click(await screen.findByRole("button", { name: "断开" }));
+  fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "断开" }));
   expect((await screen.findByRole("alert")).textContent).toBe(conflict);
   expect(screen.getByText(application)).toBeTruthy();
 });

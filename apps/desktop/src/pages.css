@@ -193,6 +193,10 @@
 .page3 .ghead .input.md-w {
   max-width: 100%;
 }
+.provider-model-search {
+  max-width: 100%;
+  margin-bottom: var(--space-3);
+}
 
 /* 登录等待卡 */
 .page3 .wait {
@@ -496,11 +500,6 @@
 }
 
 /* 外观页：单行主题条、左亮右暗双面卡片、溢出渐隐与圆箭头，以及自定义主题浮窗 */
-.theme-head-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
 .theme-link-btn {
   display: inline-flex;
   align-items: center;
@@ -1282,20 +1281,6 @@
 .computer-apps-menu .exe {
   font: var(--fs-1) var(--mono);
   color: var(--a-muted);
-}
-.icon-x {
-  width: var(--ctl-h-sm);
-  height: var(--ctl-h-sm);
-  border: 0;
-  background: none;
-  color: var(--a-muted);
-  border-radius: var(--radius-1);
-  font-size: var(--fs-4);
-  line-height: 1;
-}
-.icon-x:hover:not(:disabled) {
-  background: var(--a-raised);
-  color: var(--a-text);
 }
 .computer-add-wrap {
   position: relative;

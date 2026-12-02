@@ -303,7 +303,7 @@ describe("SettingsPage", () => {
     );
     await server.initialize();
     const view = render(<SettingsPage {...props(server.client, { section: "models" })} />);
-    await screen.findByRole("group", { name: "默认模型与档位" });
+    await screen.findByRole("button", { name: "默认模型与档位" });
     expect(screen.queryByText("加载中…")).toBeNull();
     view.rerender(<SettingsPage {...props(server.client, { section: "appearance" })} />);
     expect(screen.getByText("月之亮面")).toBeTruthy();
@@ -512,8 +512,8 @@ describe("SettingsPage", () => {
     expect(primary.className).toBe("model-primary");
     expect(primary.parentElement?.title).toBe("openrouter · gpt-5");
     expect(primary.parentElement?.querySelector(".model-provider")?.textContent).toBe("openrouter");
-    expect(row("默认模型与档位").contains(primary)).toBe(true);
-    fireEvent.click(row("默认模型与档位").querySelector("button") ?? document.body);
+    expect(openRow("默认模型与档位").contains(primary)).toBe(true);
+    fireEvent.click(openRow("默认模型与档位"));
     await screen.findByRole("dialog", { name: "默认模型与档位" });
     fireEvent.click(screen.getByRole("button", { name: "medium" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -525,7 +525,7 @@ describe("SettingsPage", () => {
       expect(onConfigSaved).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(row("默认模型与档位").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("默认模型与档位"));
     await screen.findByRole("dialog", { name: "默认模型与档位" });
     fireEvent.click(screen.getByRole("option", { name: /tiny/ }));
     expect(screen.queryByRole("group", { name: "思考档位" })).toBeNull();
@@ -554,7 +554,7 @@ describe("SettingsPage", () => {
       "opencode-go",
     );
     expect(primary.parentElement?.title).toBe("opencode-go · deepseek-v4.1-flash");
-    expect(row("视觉模型").contains(primary)).toBe(true);
+    expect(openRow("视觉模型").contains(primary)).toBe(true);
     server.close();
   });
 
@@ -563,7 +563,7 @@ describe("SettingsPage", () => {
     await server.initialize();
     render(<SettingsPage {...props(server.client, { section: "models" })} />);
     await screen.findByText("视觉模型");
-    fireEvent.click(row("视觉模型").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("视觉模型"));
     await screen.findByRole("dialog", { name: "视觉模型" });
     expect(screen.getByRole("option", { name: /gpt-5/ })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /tiny/ })).toBeNull();
@@ -582,7 +582,7 @@ describe("SettingsPage", () => {
     await server.initialize();
     render(<SettingsPage {...props(server.client, { section: "models" })} />);
     await screen.findByText("决策模型");
-    fireEvent.click(row("决策模型").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("决策模型"));
     const dlg = await screen.findByRole("dialog", { name: "决策模型" });
 
     // 切到 Gemini + 自定义地址 + 单独密钥
@@ -611,7 +611,7 @@ describe("SettingsPage", () => {
 
     // 重新打开并清除（来源切回未设置）
     server.calls.length = 0;
-    fireEvent.click(row("决策模型").querySelector("button") ?? document.body);
+    fireEvent.click(openRow("决策模型"));
     await screen.findByRole("dialog", { name: "决策模型" });
     fireEvent.click(screen.getByRole("button", { name: "未设置" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -633,7 +633,11 @@ describe("SettingsPage", () => {
     fireEvent.click(within(rvDlg1).getByRole("button", { name: "决策模型" }));
     fireEvent.click(within(rvDlg1).getByRole("button", { name: "保存" }));
     await screen.findByText("先设置决策模型");
-    fireEvent.click(within(rvDlg1).getByRole("button", { name: "设置 › 模型" }));
+    const jump = within(rvDlg1)
+      .getAllByRole("button", { name: "决策模型" })
+      .find((b) => b.classList.contains("sopen-btn"));
+    expect(jump?.querySelector(".val")?.textContent).toBe("未设置");
+    fireEvent.click(jump ?? document.body);
     expect(onOpenModels).toHaveBeenCalledOnce();
     first.unmount();
     server1.close();
@@ -884,7 +888,7 @@ describe("SettingsPage", () => {
       await server.initialize();
       render(<SettingsPage {...props(server.client, { section: "models" })} />);
       await screen.findByText("决策模型");
-      fireEvent.click(row("决策模型").querySelector("button") ?? document.body);
+      fireEvent.click(openRow("决策模型"));
       const dlg = await screen.findByRole("dialog", { name: "决策模型" });
       fireEvent.click(within(dlg).getByRole("button", { name: "Gemini" }));
       fireEvent.click(within(dlg).getByRole("button", { name: "保存" }));
@@ -1513,15 +1517,15 @@ it("默认模型与角色指向停用模型时加删除线并注明按未设置�
   render(<SettingsPage {...props(server.client, { section: "models" })} />);
   await screen.findByText("默认模型与档位");
 
-  const defaultRow = row("默认模型与档位");
+  const defaultRow = openRow("默认模型与档位").closest(".sopen-row") as HTMLElement;
   expect(defaultRow.querySelector(".model-value.off")).toBeTruthy();
   expect(defaultRow.textContent).toContain("已停用，按未设置处理：新会话需要先选模型");
 
-  const taskRow = row("子代理模型");
+  const taskRow = openRow("子代理模型").closest(".sopen-row") as HTMLElement;
   expect(taskRow.querySelector(".model-value.off")).toBeTruthy();
   expect(taskRow.textContent).toContain("已停用，按未设置处理");
   // 未停用的角色值与默认文案保持不变
-  expect(row("视觉模型").querySelector(".model-value.off")).toBeNull();
+  expect(openRow("视觉模型").querySelector(".model-value.off")).toBeNull();
   server.close();
 });
 
@@ -1531,7 +1535,7 @@ it("模型页的子代理模型行跳转到设置 › 子代理，不再弹出�
   const onOpenSubagents = vi.fn();
   render(<SettingsPage {...props(server.client, { section: "models", onOpenSubagents })} />);
   await screen.findByText("默认模型与档位");
-  fireEvent.click(within(row("子代理模型")).getByRole("button", { name: "设置 › 子代理" }));
+  fireEvent.click(openRow("子代理模型"));
   expect(onOpenSubagents).toHaveBeenCalledOnce();
   expect(screen.queryByRole("dialog")).toBeNull();
   server.close();

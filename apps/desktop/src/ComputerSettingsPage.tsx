@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { ApplicationTarget, PermissionAction } from "@nocturne/core/protocol";
 import type { ComputerDescription, RpcComputer } from "@nocturne/rpc/client";
 import { Dropdown } from "./Dropdown";
+import { MoreMenu } from "./MoreMenu";
 import type { PrefsStore } from "./prefs";
+import { ConfirmDialog } from "./ProvidersPage";
 import { Button, PageHeader, SettingsGroup, SettingsRow, Switch } from "./ui";
 
 const ACTIONS = [
@@ -120,32 +122,20 @@ export function ComputerSettingsPage({
                 />
               </SettingsRow>
               {confirming && (
-                <SettingsRow
-                  label="模型能看到你的屏幕，并在允许的软件里替你点击和输入。"
-                  role="alertdialog"
-                  ariaLabel="启用电脑操控"
-                >
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setConfirming(false);
-                    }}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={busy || !computer}
-                    onClick={() => {
-                      setConfirming(false);
-                      prefs.update({ computerEnabled: true });
-                      if (computer) void run(() => computer.setEnabled(true));
-                    }}
-                  >
-                    仍然启用
-                  </Button>
-                </SettingsRow>
+                <ConfirmDialog
+                  title="启用电脑操控"
+                  body="模型能看到你的屏幕，并在允许的软件里替你点击和输入。"
+                  confirmLabel="仍然启用"
+                  onClose={() => {
+                    setConfirming(false);
+                  }}
+                  onConfirm={async () => {
+                    if (busy || !computer) return;
+                    setConfirming(false);
+                    prefs.update({ computerEnabled: true });
+                    await run(() => computer.setEnabled(true));
+                  }}
+                />
               )}
               <SettingsRow label="驱动" dimmed={!enabled}>
                 <span
@@ -239,20 +229,21 @@ export function ComputerSettingsPage({
                           );
                       }}
                     />
-                    <button
-                      type="button"
-                      className="icon-x"
-                      aria-label={`移除 ${name}`}
-                      disabled={!enabled || busy}
-                      onClick={() => {
-                        if (computer)
-                          void run(() =>
-                            computer.setPermission({ identity: rule.pattern, action: null }),
-                          );
-                      }}
-                    >
-                      ×
-                    </button>
+                    <MoreMenu
+                      items={[
+                        {
+                          label: `移除 ${name}`,
+                          danger: true,
+                          disabled: !enabled || busy,
+                          onSelect: () => {
+                            if (computer)
+                              void run(() =>
+                                computer.setPermission({ identity: rule.pattern, action: null }),
+                              );
+                          },
+                        },
+                      ]}
+                    />
                   </SettingsRow>
                 );
               })}

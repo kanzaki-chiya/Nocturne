@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { PermissionPresetName } from "@nocturne/core/protocol";
 import type {
   AgentDevice,
@@ -11,14 +11,14 @@ import type {
 } from "@nocturne/rpc/client";
 import qrcode from "qrcode-generator";
 import { Dropdown, type DropdownOption } from "./Dropdown";
-import { Scrim } from "./ProvidersPage";
+import { MoreMenu } from "./MoreMenu";
+import { ConfirmDialog, Scrim } from "./ProvidersPage";
 import { REMOTE_CONNECTION_TEXT, useRemoteStatus } from "./remote";
 import {
   Badge,
   Button,
   Switch,
   EmptyState,
-  Field,
   ICON_SM,
   Icon,
   PageHeader,
@@ -365,53 +365,66 @@ export function RemotePage({ client }: { client: RpcClient | undefined }) {
             ) : !status.registered ? (
               <>
                 <SettingsGroup title="让手机连到这台电脑">
-                  <div className="remote-setup">
-                    <p>向中继管理员索取一次性邀请</p>
-                    <Field label="中继邀请" htmlFor="remote-invite">
-                      <div className="remote-link">
-                        <input
-                          id="remote-invite"
-                          className="input lg mono"
-                          value={invite}
-                          autoComplete="off"
-                          spellCheck={false}
-                          placeholder="粘贴邀请（nocturne-invite:…）"
-                          onChange={(event) => {
-                            setInvite(event.target.value);
-                          }}
-                        />
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (busy || !client || !invite.trim()) return;
+                      void operation(async () => {
+                        await client.call("remote.register", { invite });
+                        setInvite("");
+                      });
+                    }}
+                  >
+                    <SettingsRow
+                      label="中继邀请"
+                      labelFor="remote-invite"
+                      desc="向中继管理员索取一次性邀请"
+                    >
+                      <input
+                        id="remote-invite"
+                        className="input lg mono remote-invite"
+                        value={invite}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder="粘贴邀请（nocturne-invite:…）"
+                        onChange={(event) => {
+                          setInvite(event.target.value);
+                        }}
+                      />
+                    </SettingsRow>
+                    <div className="srow srow-submit">
+                      <div className="ctl">
                         <Button
+                          type="submit"
                           variant="primary"
                           disabled={busy || !client || !invite.trim()}
-                          onClick={() => {
-                            void operation(async () => {
-                              await client?.call("remote.register", { invite });
-                              setInvite("");
-                            });
-                          }}
                         >
                           {busy ? "登记中…" : "登记"}
                         </Button>
                       </div>
-                    </Field>
-                  </div>
+                    </div>
+                  </form>
                 </SettingsGroup>
               </>
             ) : (
               <>
                 <SettingsGroup title="中继">
-                  <SettingsRow label={status.relay ? new URL(status.relay.origin).host : "中继"}>
-                    <Badge
-                      variant={
-                        status.connection === "online"
-                          ? "ok"
-                          : status.connection === "connecting"
-                            ? "neutral"
-                            : "warn"
-                      }
-                    >
-                      {REMOTE_CONNECTION_TEXT[status.connection]}
-                    </Badge>
+                  <SettingsRow
+                    label={status.relay ? new URL(status.relay.origin).host : "中继"}
+                    badge={
+                      <Badge
+                        variant={
+                          status.connection === "online"
+                            ? "ok"
+                            : status.connection === "connecting"
+                              ? "neutral"
+                              : "warn"
+                        }
+                      >
+                        {REMOTE_CONNECTION_TEXT[status.connection]}
+                      </Badge>
+                    }
+                  >
                     <Button
                       variant="danger"
                       disabled={busy}
@@ -475,75 +488,58 @@ export function RemotePage({ client }: { client: RpcClient | undefined }) {
                           </>
                         }
                       >
-                        <div className="remote-actions">
-                          <Button
-                            size="sm"
-                            disabled={
-                              busy || !status.connections.some((c) => c.deviceId === device.id)
-                            }
-                            onClick={() => {
-                              void operation(
-                                () =>
-                                  client?.call("remote.disconnectDevice", { id: device.id }) ??
-                                  Promise.resolve(),
-                              );
-                            }}
-                          >
-                            断开
-                          </Button>
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            disabled={busy || status.connection !== "online"}
-                            onClick={() => {
-                              setConfirm({ kind: "remove", id: device.id, name: device.name });
-                            }}
-                          >
-                            移除
-                          </Button>
-                        </div>
+                        <MoreMenu
+                          items={[
+                            {
+                              label: "断开",
+                              disabled:
+                                busy || !status.connections.some((c) => c.deviceId === device.id),
+                              onSelect: () => {
+                                void operation(
+                                  () =>
+                                    client?.call("remote.disconnectDevice", { id: device.id }) ??
+                                    Promise.resolve(),
+                                );
+                              },
+                            },
+                            {
+                              label: "移除",
+                              danger: true,
+                              disabled: busy || status.connection !== "online",
+                              onSelect: () => {
+                                setConfirm({ kind: "remove", id: device.id, name: device.name });
+                              },
+                            },
+                          ]}
+                        />
                       </SettingsRow>
                     ))
                   )}
                 </SettingsGroup>
                 {confirm && (
-                  <div
-                    className="remote-confirm"
-                    role="alertdialog"
-                    aria-label={confirm.kind === "remove" ? "移除设备确认" : "退出登记确认"}
-                  >
-                    <p>
-                      {confirm.kind === "remove"
+                  <ConfirmDialog
+                    title={confirm.kind === "remove" ? "移除设备" : "退出登记"}
+                    body={
+                      confirm.kind === "remove"
                         ? `移除「${confirm.name}」？移除后需要重新扫码配对。`
-                        : "退出登记并移除所有配对设备？所有手机连接将断开。"}
-                    </p>
-                    <div className="remote-actions">
-                      <Button
-                        disabled={busy}
-                        onClick={() => {
-                          setConfirm(undefined);
-                        }}
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        variant="danger-solid"
-                        disabled={busy}
-                        onClick={() => {
-                          void operation(async () => {
-                            if (client) {
-                              if (confirm.kind === "remove")
-                                await client.call("remote.removeDevice", { id: confirm.id });
-                              else await client.call("remote.unregister", {});
-                              setConfirm(undefined);
-                            }
-                          });
-                        }}
-                      >
-                        确认{confirm.kind === "remove" ? "移除" : "退出登记"}
-                      </Button>
-                    </div>
-                  </div>
+                        : "退出登记并移除所有配对设备？所有手机连接将断开。"
+                    }
+                    confirmLabel={`确认${confirm.kind === "remove" ? "移除" : "退出登记"}`}
+                    danger
+                    onClose={() => {
+                      setConfirm(undefined);
+                    }}
+                    onConfirm={async () => {
+                      await operation(async () => {
+                        if (client) {
+                          if (confirm.kind === "remove")
+                            await client.call("remote.removeDevice", { id: confirm.id });
+                          else await client.call("remote.unregister", {});
+                        }
+                      });
+                      setConfirm(undefined);
+                    }}
+                  />
                 )}
               </>
             )}
@@ -622,20 +618,19 @@ function ExternalAgentsSection({
       {agents.length === 0
         ? !pipeFailed && <EmptyState inline>还没有已批准的外部 Agent</EmptyState>
         : agents.map((agent) => (
-            <SettingsRow
-              key={agent.id}
-              label={agent.name}
-              badge={agent.online ? <Badge variant="ok">在线</Badge> : undefined}
-              desc={
-                <>
-                  {agent.online ? "在线" : "离线"} · 指纹 <code>{agent.fingerprint}</code>
-                  {agent.lastSeenAt
-                    ? ` · 最近活跃 ${new Date(agent.lastSeenAt).toLocaleString("zh-CN")}`
-                    : ""}
-                </>
-              }
-            >
-              <div className="remote-actions">
+            <Fragment key={agent.id}>
+              <SettingsRow
+                label={agent.name}
+                badge={agent.online ? <Badge variant="ok">在线</Badge> : undefined}
+                desc={
+                  <>
+                    {agent.online ? "在线" : "离线"} · 指纹 <code>{agent.fingerprint}</code>
+                    {agent.lastSeenAt
+                      ? ` · 最近活跃 ${new Date(agent.lastSeenAt).toLocaleString("zh-CN")}`
+                      : ""}
+                  </>
+                }
+              >
                 <Dropdown
                   label={`${agent.name} 范围`}
                   disabled={busy || !client ? "" : undefined}
@@ -653,7 +648,23 @@ function ExternalAgentsSection({
                     );
                   }}
                 />
-                {agent.scope === "run" && (
+                <MoreMenu
+                  items={[
+                    {
+                      label: "吊销",
+                      danger: true,
+                      disabled: busy || !client,
+                      onSelect: () => {
+                        void onOperate(
+                          () => client?.call("agent.revoke", { id: agent.id }) ?? Promise.resolve(),
+                        );
+                      },
+                    },
+                  ]}
+                />
+              </SettingsRow>
+              {agent.scope === "run" && (
+                <SettingsRow label="权限上限">
                   <Dropdown
                     label={`${agent.name} 权限上限`}
                     disabled={busy || !client ? "" : undefined}
@@ -671,21 +682,9 @@ function ExternalAgentsSection({
                       );
                     }}
                   />
-                )}
-                <Button
-                  variant="danger"
-                  size="sm"
-                  disabled={busy || !client}
-                  onClick={() => {
-                    void onOperate(
-                      () => client?.call("agent.revoke", { id: agent.id }) ?? Promise.resolve(),
-                    );
-                  }}
-                >
-                  吊销
-                </Button>
-              </div>
-            </SettingsRow>
+                </SettingsRow>
+              )}
+            </Fragment>
           ))}
     </SettingsGroup>
   );

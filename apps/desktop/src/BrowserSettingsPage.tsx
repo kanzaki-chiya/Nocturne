@@ -8,9 +8,10 @@ import { Dropdown } from "./Dropdown";
 import type { AgentBrowserHost } from "./host";
 import { isMacOS } from "./platform";
 import type { LinkOpener, PrefsStore } from "./prefs";
-import { Button } from "./ui/Button";
+import { ConfirmDialog } from "./ProvidersPage";
 import { PageHeader } from "./ui/PageHeader";
 import { SettingsGroup } from "./ui/SettingsGroup";
+import { SettingsOpenRow } from "./ui/SettingsOpenRow";
 import { SettingsRow } from "./ui/SettingsRow";
 import { Switch } from "./ui/Switch";
 
@@ -93,7 +94,7 @@ export function BrowserSettingsPage({
 
 /**
  * 「模型操作网页」：存 prefs.agentBrowserEnabled（字段名沿用），外壳另存开关标记。
- * 正在运行的后台和开关不一致时（外壳判断，见 desktop-browser.md 第 1 节）左边出现「重启应用」。
+ * 正在运行的后台和开关不一致时（外壳判断，见 desktop-browser.md 第 1 节）下面出现「重启应用」。
  */
 function AgentBrowserRow({
   host,
@@ -163,40 +164,30 @@ function AgentBrowserRow({
   return (
     <>
       <SettingsRow label="模型操作网页" error={error ?? undefined}>
-        {restartRequired && (
-          <Button size="sm" onClick={() => void restart()}>
-            重启应用
-          </Button>
-        )}
         <Switch aria-label="模型操作网页" checked={enabled} disabled={busy} onChange={onToggle} />
       </SettingsRow>
+      {restartRequired && (
+        <SettingsOpenRow
+          label="重启应用"
+          onClick={() => {
+            void restart();
+          }}
+        />
+      )}
       {confirming && (
-        <SettingsRow
-          label="网页内容不可信，可能诱导它操作其他页面。"
-          role="alertdialog"
-          ariaLabel="启用模型操作网页"
-        >
-          <Button
-            size="sm"
-            onClick={() => {
-              setConfirming(false);
-            }}
-          >
-            取消
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy}
-            onClick={() => {
-              prefs.update({ agentBrowserRiskAccepted: true });
-              setConfirming(false);
-              void apply(true);
-            }}
-          >
-            仍然启用
-          </Button>
-        </SettingsRow>
+        <ConfirmDialog
+          title="启用模型操作网页"
+          body="网页内容不可信，可能诱导它操作其他页面。"
+          confirmLabel="仍然启用"
+          onClose={() => {
+            setConfirming(false);
+          }}
+          onConfirm={async () => {
+            prefs.update({ agentBrowserRiskAccepted: true });
+            setConfirming(false);
+            await apply(true);
+          }}
+        />
       )}
     </>
   );
@@ -244,7 +235,7 @@ const DATA_ROWS = [
   },
 ] as const;
 
-/** 「我的浏览」「Agent 浏览」：进入页面时刷新大小；「清除…」在行下展开内联确认 */
+/** 「我的浏览」「Agent 浏览」：进入页面时刷新大小；点击行弹出清除确认框 */
 function BrowsingDataRows({
   host,
   version,
@@ -296,33 +287,27 @@ function BrowsingDataRows({
     <>
       {rows.map((row) => (
         <Fragment key={row.which}>
-          <SettingsRow label={row.label} error={errors[row.which]}>
-            {!mac && sizes !== null && <span className="val">{formatSize(sizes[row.which])}</span>}
-            <Button
-              size="sm"
-              disabled={clearing !== null}
-              aria-expanded={confirming === row.which}
-              onClick={() => {
-                setConfirming(confirming === row.which ? null : row.which);
-              }}
-            >
-              清除…
-            </Button>
-          </SettingsRow>
+          <SettingsOpenRow
+            label={row.label}
+            value={!mac && sizes !== null ? formatSize(sizes[row.which]) : undefined}
+            error={errors[row.which]}
+            disabled={clearing !== null}
+            ariaHasPopup="dialog"
+            onClick={() => {
+              setConfirming(row.which);
+            }}
+          />
           {confirming === row.which && (
-            <SettingsRow label={row.confirm} role="alertdialog" ariaLabel={row.dialog}>
-              <Button
-                size="sm"
-                onClick={() => {
-                  setConfirming(null);
-                }}
-              >
-                取消
-              </Button>
-              <Button size="sm" variant="danger-solid" onClick={() => void clear(row.which)}>
-                清除
-              </Button>
-            </SettingsRow>
+            <ConfirmDialog
+              title={row.dialog}
+              body={row.confirm}
+              confirmLabel="清除"
+              danger
+              onClose={() => {
+                setConfirming(null);
+              }}
+              onConfirm={() => clear(row.which)}
+            />
           )}
         </Fragment>
       ))}

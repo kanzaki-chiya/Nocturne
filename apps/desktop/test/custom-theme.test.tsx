@@ -253,7 +253,15 @@ describe("自定义主题 UI 交互", () => {
       appearance: { themePreset: "paper", customThemes: [] },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    // 「导入」「新建」是主题卡片下方的两条打开行，主题分组标题行没有按钮
+    const create = screen.getByRole("button", { name: "新建" });
+    const importRow = screen.getByRole("button", { name: "导入" });
+    expect(create.classList.contains("sopen-btn")).toBe(true);
+    expect(importRow.classList.contains("sopen-btn")).toBe(true);
+    expect(create.querySelector(".val")).toBeNull();
+    expect(importRow.closest(".sopen-row")?.nextElementSibling).toBe(create.closest(".sopen-row"));
+    expect(screen.getByRole("region", { name: "主题" }).querySelector(".ghead button")).toBeNull();
+    fireEvent.click(create);
     const dlg = screen.getByRole("dialog", { name: "新建主题" });
     expect(within(dlg).queryByText("删除")).toBeNull();
     expect(within(dlg).queryByText("导出")).toBeNull();

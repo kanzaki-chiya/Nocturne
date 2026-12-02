@@ -22,6 +22,7 @@ import {
   PageHeader,
   SettingsGroup,
   SettingsListRow,
+  SettingsOpenRow,
   SettingsRow,
   Switch,
 } from "./ui";
@@ -707,23 +708,7 @@ function MemoryScopeGroup({
   onOpenEntry: (entry: MemoryEntryMeta) => void;
 }) {
   return (
-    <SettingsGroup
-      title={title}
-      count={overview.entries.length}
-      plain={overview.entries.length === 0}
-      action={
-        <IconButton
-          size="sm"
-          aria-label={isMacOS() ? "在访达中显示" : "在资源管理器中打开"}
-          title={isMacOS() ? "在访达中显示" : "在资源管理器中打开"}
-          onClick={() => {
-            onOpenDirectory(overview.dir);
-          }}
-        >
-          <Icon name="folder" size={ICON_SM} />
-        </IconButton>
-      }
-    >
+    <SettingsGroup title={title} count={overview.entries.length}>
       {overview.entries.map((entry) => (
         <MemoryEntryRow
           key={`${scope}-${entry.name}`}
@@ -736,6 +721,12 @@ function MemoryScopeGroup({
         />
       ))}
       <MemoryWarnings warnings={overview.warnings} />
+      <SettingsOpenRow
+        label={isMacOS() ? "在访达中显示" : "在资源管理器中打开"}
+        onClick={() => {
+          onOpenDirectory(overview.dir);
+        }}
+      />
     </SettingsGroup>
   );
 }

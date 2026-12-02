@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import qrcode from "qrcode-generator";
 import {
@@ -86,11 +86,18 @@ it("未登记只查询 describe，显示说明和邀请输入，不调用写方�
 it("登记失败在页内显示中文错误", async () => {
   const h = harness();
   render(<RemotePage client={h.client} />);
-  fireEvent.change(await screen.findByLabelText("中继邀请"), {
+  const input = await screen.findByRole("textbox", { name: "中继邀请" });
+  // 输入框独占一行；「登记」是该组最后一行的按钮
+  const inputRow = screen.getByRole("group", { name: "中继邀请" });
+  expect(within(inputRow).queryByRole("button")).toBeNull();
+  const register = screen.getByRole("button", { name: "登记" });
+  expect(register.closest(".srow")).toBe(inputRow.closest("form")?.lastElementChild);
+  fireEvent.change(input, {
     target: { value: "nocturne-invite:example/test" },
   });
   h.fail("邀请无效，请向管理员索取新的邀请");
-  fireEvent.click(screen.getByText("登记"));
+  // 回车提交
+  fireEvent.submit(input);
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
     "邀请无效，请向管理员索取新的邀请",
@@ -126,12 +133,45 @@ it("中继分组显示『局域网直连』开关（无说明、无端口与地�
     );
   });
 });
-it.each(["移除", "退出登记"])("%s 先在页内确认，确认前不发写请求", async (label) => {
+it("中继徽标在标签旁，行内只有「退出登记」按钮；设备行只有「更多」，断开与移除在菜单里", async () => {
   const h = harness(online);
   render(<RemotePage client={h.client} />);
   await screen.findByText("测试手机");
-  fireEvent.click(screen.getByText(label));
-  expect(screen.getByRole("alertdialog")).toBeTruthy();
+  const relayRow = screen.getByRole("group", { name: "relay.example" });
+  expect(relayRow.querySelector(".lab .badge")).not.toBeNull();
+  expect(
+    within(relayRow)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["退出登记"]);
+  const deviceRow = screen.getByRole("group", { name: "测试手机" });
+  const more = within(deviceRow).getByRole("button", { name: "更多" });
+  expect(within(deviceRow).getAllByRole("button")).toEqual([more]);
+  fireEvent.click(more);
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["断开", "移除"]);
+  expect(screen.getByRole("menuitem", { name: "移除" }).className).toContain("danger");
+  fireEvent.click(screen.getByRole("menuitem", { name: "断开" }));
+  await waitFor(() => {
+    expect(h.calls).toContainEqual(
+      expect.objectContaining({ method: "remote.disconnectDevice", params: { id: "one" } }),
+    );
+  });
+  expect(document.activeElement).toBe(more);
+});
+it.each(["移除", "退出登记"])("%s 先弹确认框，确认前不发写请求", async (label) => {
+  const h = harness(online);
+  render(<RemotePage client={h.client} />);
+  await screen.findByText("测试手机");
+  if (label === "移除") {
+    fireEvent.click(
+      within(screen.getByRole("group", { name: "测试手机" })).getByRole("button", { name: "更多" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "移除" }));
+  } else fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(
+    screen.getByRole("dialog", { name: label === "移除" ? "移除设备" : "退出登记" }),
+  ).toBeTruthy();
   expect(h.calls.map((c) => c.method)).toEqual(["remote.describe"]);
   fireEvent.click(screen.getByText(`确认${label}`));
   await waitFor(() => {
@@ -145,7 +185,7 @@ it.each(["移除", "退出登记"])("%s 先在页内确认，确认前不发写�
 it("remote.statusChanged 更新界面", async () => {
   const h = harness();
   render(<RemotePage client={h.client} />);
-  await screen.findByLabelText("中继邀请");
+  await screen.findByRole("textbox", { name: "中继邀请" });
   act(() => h.notify("remote.statusChanged", { status: online }));
   expect(await screen.findByText("测试手机")).toBeTruthy();
 });
@@ -362,8 +402,12 @@ it("设置 › 远程页独立展示外部 Agent 分组与安全说明，支持�
     );
   });
 
-  // 吊销
-  fireEvent.click(screen.getByText("吊销"));
+  // 吊销：在 Agent 行的「更多」菜单里；权限上限是单独一行
+  const agentRow = screen.getByRole("group", { name: "Claude Code" });
+  expect(within(agentRow).queryByRole("combobox", { name: "Claude Code 权限上限" })).toBeNull();
+  expect(agentRow.nextElementSibling?.getAttribute("aria-labelledby")).toBeTruthy();
+  fireEvent.click(within(agentRow).getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "吊销" }));
   await waitFor(() => {
     expect(h.calls).toContainEqual(
       expect.objectContaining({
