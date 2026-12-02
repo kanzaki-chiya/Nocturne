@@ -40,6 +40,18 @@ function user(seq: number, text: string): UserEntry {
 const emptyPending: PendingInputsSnapshot = { items: [], paused: false };
 
 describe("本地发送与正式条目对上", () => {
+  it("空待发保留已匹配的 key 且不扫描历史", () => {
+    const book = { ...emptyOutgoing(), keys: new Map([["u-1", "local-1"]]) };
+    const entries = [user(1, "已匹配")];
+    expect(reconcileOutgoing(book, entries, emptyPending)).toBe(book);
+    const scan = Object.defineProperty(entries, "filter", {
+      get: () => {
+        throw new Error("scanned history");
+      },
+    });
+    expect(reconcileOutgoing(book, scan, emptyPending).keys.get("u-1")).toBe("local-1");
+  });
+
   it("按发送顺序替换，跳过对不上的旧消息", () => {
     resetLocalIds();
     const first = local({ place: "turn", text: "先", excludeUserSeqs: [1] });

@@ -432,6 +432,14 @@ describe("desktop conversation lifecycle", () => {
       if (!entry) throw new Error("missing entry");
       const listener = vi.fn();
       entry.listeners.add(listener);
+      const sync = vi.spyOn(
+        f.controller as unknown as { syncOutgoing(entry: OpenConversation): void },
+        "syncOutgoing",
+      );
+      const idle = vi.spyOn(
+        f.controller as unknown as { checkIdle(entry: OpenConversation): void },
+        "checkIdle",
+      );
       f.changed.mockClear();
       observed.mockClear();
       for (let i = 0; i < 20; i++) {
@@ -443,6 +451,8 @@ describe("desktop conversation lifecycle", () => {
       expect(f.changed).not.toHaveBeenCalled();
       expect(observed).toHaveBeenCalledTimes(20);
       expect(observed.mock.calls.every((call) => call[2] === false)).toBe(true);
+      expect(sync).not.toHaveBeenCalled();
+      expect(idle).not.toHaveBeenCalled();
       expect(
         f.calls.filter((call) => call.method === "session.subscribe").at(-1)?.params.afterSeq,
       ).toBe(before);
@@ -450,6 +460,10 @@ describe("desktop conversation lifecycle", () => {
       await opening;
       expect(entry.replaying).toBe(false);
       expect(listener).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(idle).toHaveBeenCalledTimes(1);
+      sync.mockRestore();
+      idle.mockRestore();
       f.event("a", "session.titled", { title: "live" });
       seq++;
       await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));

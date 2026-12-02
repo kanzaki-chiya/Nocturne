@@ -128,6 +128,7 @@ export function reconcileOutgoing(
   entries: readonly ViewEntry[],
   pending: PendingInputsSnapshot,
 ): OutgoingBook {
+  if (book.items.length === 0) return book;
   const users = entries.filter(humanUser);
   const keys = new Map(book.keys);
   const claimedSeq = new Set<number>();

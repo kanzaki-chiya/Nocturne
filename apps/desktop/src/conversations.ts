@@ -365,15 +365,15 @@ export class Conversations {
           } else if (event.type === "context.compacted") {
             this.compaction.reconcile(entry.session.id, entry.view.entries);
           }
-          this.syncOutgoing(entry);
           if (entry.replaying !== true) {
+            this.syncOutgoing(entry);
             for (const listener of entry.listeners) listener();
             this.changed();
+            this.checkIdle(entry);
           }
           const live = isLive(event);
           if (live && event.type === "turn.completed") void this.refreshTurnChanges(entry);
           this.onEvent?.(entry.session.id, event, live);
-          this.checkIdle(entry);
         },
         {
           view: entry.view,
@@ -382,11 +382,17 @@ export class Conversations {
       );
       subscribed = true;
       entry.replaying = false;
+      this.syncOutgoing(entry);
+      this.checkIdle(entry);
       this.compaction.reconcile(entry.session.id, entry.view.entries);
       void syncShellSnapshot(entry.session, entry.view)
         .then(() => {
-          if (entry.dead === true) return;
-          this.syncOutgoing(entry);
+          if (
+            this.opened.get(entry.session.id) !== entry ||
+            entry.dead === true ||
+            entry.unsubscribed === true
+          )
+            return;
           for (const listener of entry.listeners) listener();
           this.changed();
         })
@@ -398,10 +404,17 @@ export class Conversations {
         .then(() => entry.session.pendingInputs())
         .then((snapshot) => {
           // 请求在途期间收到更新快照时，以事件为准，避免旧响应覆盖新状态。
-          if (entry.dead === true || pendingRevision !== requestedRevision) return;
+          if (
+            this.opened.get(entry.session.id) !== entry ||
+            entry.dead === true ||
+            entry.unsubscribed === true ||
+            pendingRevision !== requestedRevision
+          )
+            return;
           if (JSON.stringify(entry.pendingInputs) === JSON.stringify(snapshot)) return;
           entry.pendingInputs = snapshot;
           this.syncOutgoing(entry);
+          this.checkIdle(entry);
           for (const listener of entry.listeners) listener();
           this.changed();
         })
@@ -412,7 +425,12 @@ export class Conversations {
         void Promise.resolve()
           .then(() => entry.session.mcpServers())
           .then((servers) => {
-            if (entry.dead === true) return;
+            if (
+              this.opened.get(entry.session.id) !== entry ||
+              entry.dead === true ||
+              entry.unsubscribed === true
+            )
+              return;
             let updated = false;
             for (const server of servers) {
               if (server.state === "stopped" || seenMcpServers.has(server.name)) continue;
@@ -433,7 +451,6 @@ export class Conversations {
               updated = true;
             }
             if (!updated) return;
-            this.syncOutgoing(entry);
             for (const listener of entry.listeners) listener();
             this.changed();
           })
