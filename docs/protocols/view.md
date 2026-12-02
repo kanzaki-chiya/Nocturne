@@ -372,6 +372,7 @@ ask 判定
 function createSessionView(): SessionView;
 function reduceSessionView(view: SessionView, event: RuntimeEvent): void;
 function replaySessionView(events: readonly DurableEvent[]): SessionView; // ≡ fold
+function replayPersistedSessionView(view: SessionView): SessionView;
 function sessionUsageSoFar(view: SessionView): Usage;
 function userEntryText(entry: UserEntry): string;   // 用户正文，去掉首部引用块与末尾快照块（见第 2 节）
 function allPendingPermissions(
@@ -384,6 +385,8 @@ function allPendingPermissions(
 `sessionUsageSoFar` 给状态栏的累计用量：`view.usage` 加上进行中 Turn 已写入的 assistant 消息用量，每步结束即更新，不等 `turn.completed`；无进行中 Turn 时就是 `view.usage`。TUI 与桌面端的缓存命中率都用它。
 
 `RuntimeEvent = DurableEvent | EphemeralEvent`（`subscribe` 的回调类型即此）。
+
+`replayPersistedSessionView(view)` 用该视图已归约的持久事件构建新视图。客户端可借此丢弃实时覆盖层和运行时快照，同时保留后续回退归约所需的事件记录。
 
 ### 测试覆盖（packages/core/test/view.test.ts）
 

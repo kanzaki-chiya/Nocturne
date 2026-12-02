@@ -248,8 +248,7 @@ export class Conversations {
   private cacheHistory(entry: OpenConversation): void {
     const id = entry.session.id;
     const { boundary } = entry;
-    if (entry.skipHistory === true || boundary === undefined || boundary.seq !== entry.view.lastSeq)
-      return;
+    if (entry.skipHistory === true || boundary?.seq !== entry.view.lastSeq) return;
     const view =
       entry.historyNeedsReplay === true || entry.view.backgroundShells.length > 0
         ? replayPersistedSessionView(entry.view)
@@ -790,8 +789,8 @@ export class Conversations {
   newConversation(workspace: string): Promise<void> {
     const token = ++this.openToken;
     this.skipCloseWait?.();
-    return this.serial(async () => {
-      if (token !== this.openToken) return;
+    return this.serial(() => {
+      if (token !== this.openToken) return Promise.resolve();
       const previous = this.selected;
       this.selectedId = null;
       this.historyPreview = undefined;
@@ -799,6 +798,7 @@ export class Conversations {
       this.draftWorkspace = workspace;
       this.changed();
       if (previous !== undefined) void this.closeIfIdle(previous).catch(this.failed);
+      return Promise.resolve();
     });
   }
 
@@ -1265,9 +1265,10 @@ export class Conversations {
       this.compaction,
       entry.session,
       () => entry.view.entries,
-      async () => {
+      () => {
         this.changed();
         this.checkIdle(entry);
+        return Promise.resolve();
       },
     );
     this.changed();

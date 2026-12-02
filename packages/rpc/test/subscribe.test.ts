@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 
 import {
   replaySessionView,
@@ -28,7 +28,8 @@ describe("session.subscribe", () => {
       const h = await connect({ scripts: [textScript("continued")] });
       expect(h.client.supportsSessionHistoryBoundary).toBe(true);
       const { session } = await h.client.runtime.createSession({ model: MODEL });
-      const first = h.durable(session.id)[0]!;
+      const first = h.durable(session.id)[0];
+      assert(first);
       const boundary = {
         seq: change === "shortened" ? first.seq + 100 : first.seq,
         type: change === "type" ? "session.titled" : first.type,
@@ -63,10 +64,13 @@ describe("session.subscribe", () => {
     const { session } = await h.client.runtime.createSession({ model: MODEL });
     await session.submit({ text: "original" });
     const prefix = [...h.durable(session.id)];
-    const { seq, type, time } = prefix.at(-1)!;
+    const last = prefix.at(-1);
+    assert(last);
+    const { seq, type, time } = last;
     const view = replaySessionView(prefix);
     await session.submit({ text: "to rewind" });
-    const target = h.durable(session.id).findLast((event) => event.type === "message.user")!;
+    const target = h.durable(session.id).findLast((event) => event.type === "message.user");
+    assert(target);
     await session.rewind(target.seq, "conversation");
     await session.submit({ text: "after rewind" });
     const received: RuntimeEvent[] = [];
