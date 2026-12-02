@@ -198,7 +198,7 @@ pnpm shot \
 
 ### 8.1 常规发布顺序
 
-1. **版本号**：`node scripts/release-version.mjs <version>` 一次改齐所有 `package.json`、桌面与安卓的 `tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 本包版本、npm 模板，以及源码里的版本常量（core `NOCTURNE_VERSION`、mcp/acp `CLIENT_VERSION`、mcp-server `SERVER_VERSION`、cli `VERSION`、tui `APP_VERSION`、relay `RELAY_VERSION`）；重复执行同一版本号不报错；`--check <version>` 只校验不写（流水线用它核对标签）。
+1. **版本号**：`node scripts/release-version.mjs <version>` 一次改齐所有 `package.json`、桌面与安卓的 `tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 本包版本、npm 模板，以及源码里的版本常量（core `NOCTURNE_VERSION`、mcp `CLIENT_VERSION`、mcp-server `SERVER_VERSION`、cli `VERSION`、tui `APP_VERSION`、relay `RELAY_VERSION`、plugins-src `PLUGIN_SERVER_VERSION`）；ACP 的 `CLIENT_VERSION` 跟随 core `NOCTURNE_VERSION`；重复执行同一版本号不报错；`--check <version>` 只校验不写（流水线用它核对标签）。
 2. **CHANGELOG.md**：为 `<version>` 补一节（`## <version>` 标题格式），[release-notes.mjs](../../scripts/release-notes.mjs) 提取该节作为 Release 说明与 `latest.json` 的 `notes`，同时解析全部版本小节写入 `latest.json` 的 `changelog` 数组（从新到旧，`--notes` 只覆盖 `notes`、不影响 `changelog`）；找不到对应小节会让发布构建失败。
 3. **打标签**：审阅变更后先推送 `main`，等该提交的 `ci.yml` 和 `macos.yml` 都通过，再 `git tag v<version>` 并推送标签。
 4. **流水线**：`.github/workflows/release.yml` 在 windows-latest 上跑完整检查（typecheck / lint / format / depcheck / build / test）、版本一致性校验、`pnpm release:build`（带签名环境变量）、两种 tgz 安装冒烟，然后 `gh release create --draft`（版本号含 `-` 时另加 `--prerelease`）上传 `setup.exe`、`.sig`、`latest.json`、`nctrn-<version>.tgz`、`nocturne-relay-<version>.tgz`；ubuntu-latest 与 macos-latest 对两种 tgz 做安装冒烟，结果分别追加进草稿说明。

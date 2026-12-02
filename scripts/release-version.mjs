@@ -50,7 +50,6 @@ const JSON_VERSION_FILES = [
 const CONST_VERSION_FILES = {
   "packages/core/src/protocol/version.ts": "NOCTURNE_VERSION",
   "packages/mcp/src/connector.ts": "CLIENT_VERSION",
-  "packages/acp/src/connector.ts": "CLIENT_VERSION",
   "packages/mcp-server/src/server.ts": "SERVER_VERSION",
   "apps/cli/src/main.ts": "VERSION",
   "apps/tui/src/version.ts": "APP_VERSION",
