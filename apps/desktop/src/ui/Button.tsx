@@ -21,6 +21,7 @@ export interface ButtonProps {
   title?: string | undefined;
   className?: string | undefined;
   onClick?: MouseEventHandler<HTMLButtonElement> | undefined;
+  onMouseDown?: MouseEventHandler<HTMLButtonElement> | undefined;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement> | undefined;
   "aria-label"?: string | undefined;
   "aria-expanded"?: boolean | undefined;
@@ -59,6 +60,7 @@ export function Button({
   title,
   className,
   onClick,
+  onMouseDown,
   onKeyDown,
   "aria-label": ariaLabel,
   "aria-expanded": ariaExpanded,
@@ -94,6 +96,7 @@ export function Button({
         onClick?.(event);
       }}
       onKeyDown={onKeyDown}
+      onMouseDown={onMouseDown}
     >
       {children}
     </button>

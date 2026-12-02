@@ -352,6 +352,8 @@ export interface ConversationProps {
   hidePersistentPermissions?: boolean;
   /** 底部面板由手机外壳统一渲染。 */
   hideRequests?: boolean;
+  /** 桌面后台续接中，保留已经显示的确认卡但暂停操作。 */
+  suspendRequests?: boolean;
   turnChanges?: ReadonlyMap<number, TurnChanges>;
   onRewindFiles?: (seq: number) => Promise<void>;
   loadChangeDiff?: (seq: number, path: string) => Promise<TurnChangeDiff>;
@@ -479,6 +481,7 @@ export type ReadOnlyConversationProps = Omit<
   | "onViewChanges"
   | "subagentLinks"
   | "hideRequests"
+  | "suspendRequests"
   | "hidePersistentPermissions"
   | "openWarnings"
 > & {
@@ -4954,6 +4957,7 @@ export function PermissionCard({
   // 卡片挂载即拿走焦点：数字键/Esc 立刻可用（多卡并发时不抢已聚焦卡）
   useEffect(() => {
     if (!primaryShortcutRef.current) return;
+    if (cardRef.current?.closest("[inert]") != null) return;
     if (document.activeElement?.closest(".ask") != null) return;
     cardRef.current?.focus();
   }, []);
@@ -5367,10 +5371,12 @@ export function QuestionCard({
   pending,
   session,
   attachmentLimit,
+  autoFocus = true,
 }: {
   pending: PendingQuestion;
   session: RpcSession;
   attachmentLimit?: number;
+  autoFocus?: boolean;
 }) {
   const questions = pending.questions;
   const [drafts, setDrafts] = useState<AnswerDraft[]>(() =>
@@ -5572,6 +5578,7 @@ export function QuestionCard({
   // 挂载拿走焦点（PermissionCard 同样）：数字键立刻可用。
   // 自由文本题与已展开的「其他」输入框用 autoFocus 接管；切回选项题时回到卡片。
   useEffect(() => {
+    if (cardRef.current?.closest("[inert]") != null) return;
     const current = draftsRef.current[stateRef.current.index];
     const currentQuestion = questionsRef.current[stateRef.current.index];
     if (current === undefined || currentQuestion === undefined) return;
@@ -5749,7 +5756,7 @@ export function QuestionCard({
               ref={freeRef}
               className="free"
               rows={1}
-              autoFocus
+              autoFocus={autoFocus}
               aria-label={`${question.question} · 回答`}
               placeholder="输入回答"
               value={draft.text}
@@ -5820,7 +5827,7 @@ export function QuestionCard({
                       ref={otherRef}
                       className="other-in"
                       rows={1}
-                      autoFocus
+                      autoFocus={autoFocus}
                       aria-label={`${question.question} · 其他`}
                       placeholder="自己输入…"
                       value={draft.other ?? ""}
@@ -6063,6 +6070,7 @@ function ConversationContent({
   ensembleRecipientLabel,
   hidePersistentPermissions,
   hideRequests = false,
+  suspendRequests = false,
   openWarnings,
   readOnly,
   scheduleSource,
@@ -7590,7 +7598,7 @@ function ConversationContent({
               : new Map([...ruleEligibleCalls, ...liveRuleEligibleRef.current]);
         const shellHistory = shellHistoryFromView(view.entries, mergedRuleEligible);
         return (
-          <div className="conversation-requests">
+          <div className="conversation-requests" inert={suspendRequests}>
             {pendingPermissions.map((item, index) =>
               item.kind === "session" ? (
                 <PermissionCard

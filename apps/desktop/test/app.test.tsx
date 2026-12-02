@@ -1565,7 +1565,7 @@ it("后台退出显示 stderr 尾部与「重启后台」；重启按 afterSeq �
   expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
 });
 
-it("重启中较早恢复的会话刷新时，选中的会话保留原正文节点", async () => {
+it("后台退出和续接中保留原输入框、草稿、焦点和正文，续接后可发送", async () => {
   let restarting = false;
   const host = replayHost(
     [],
@@ -1581,25 +1581,31 @@ it("重启中较早恢复的会话刷新时，选中的会话保留原正文节�
   fireEvent.click(await screen.findByRole("button", { name: /^beta (?:会话|正文)/ }));
   const region = await screen.findByRole("region", { name: "会话消息" });
   const message = await within(region).findByText("beta 正文");
+  const field = await screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+  const draft = "后台恢复后发送的草稿";
+  fireEvent.change(field, { target: { value: draft } });
+  act(() => {
+    field.focus();
+    field.setSelectionRange(2, 5);
+  });
+  const expectEditor = () => {
+    expect(screen.queryByLabelText("消息输入")).toBe(field);
+    expect(field.value).toBe(draft);
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
+    expect(screen.getByRole("region", { name: "会话消息" })).toBe(region);
+    expect(within(region).getByText("beta 正文")).toBe(message);
+  };
   const backend = [...host.workspaces.keys()][0];
   if (backend === undefined) throw new Error("后台未启动");
-  act(() =>
-    host.emitEvent(backend, "beta", {
-      type: "question.requested",
-      seq: undefined,
-      payload: {
-        requestId: "restart-question",
-        callId: "restart-call",
-        questions: [{ question: "续接后回答" }],
-      },
-    }),
-  );
-  await screen.findByRole("region", { name: "提问" });
   await act(async () => {
     host.close(backend, 1);
   });
+  expectEditor();
   restarting = true;
-  fireEvent.click(await screen.findByRole("button", { name: "重启后台" }));
+  const restart = await screen.findByRole("button", { name: "重启后台" });
+  expect(fireEvent.mouseDown(restart)).toBe(false);
+  fireEvent.click(restart);
   const subscribe = await waitFor(() => {
     const pending = host.deferred.find(({ request }) => request.method === "session.subscribe");
     if (pending === undefined) throw new Error("未扣住 beta 的订阅");
@@ -1607,22 +1613,68 @@ it("重启中较早恢复的会话刷新时，选中的会话保留原正文节�
   });
   const shell = host.deferred.find(({ request }) => request.method === "shell.tasks");
   if (shell === undefined) throw new Error("未扣住 alpha 的 Shell 快照");
-  await act(async () => shell.respond([]));
+  const replacement = host.calls.findLast(
+    (call) => call.method === "session.subscribe" && call.params.sessionId === "beta",
+  )?.backendId;
+  if (replacement === undefined) throw new Error("新后台未订阅 beta");
+  await act(async () => {
+    host.emitEvent(replacement, "beta", {
+      type: "question.requested",
+      seq: undefined,
+      payload: {
+        requestId: "restart-question",
+        callId: "restart-call",
+        questions: [{ question: "续接后回答" }],
+      },
+    });
+    shell.respond([]);
+  });
   try {
-    expect(screen.getByRole("region", { name: "会话消息" })).toBe(region);
+    expectEditor();
     expect(screen.queryByText("正在打开…")).toBeNull();
-    expect(within(region).getByText("beta 正文")).toBe(message);
-    expect(screen.queryByRole("region", { name: "权限确认" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "提问" })).toBeNull();
-    expect(screen.queryByLabelText("消息输入")).toBeNull();
+    for (const label of ["权限确认", "提问"]) {
+      const card = document.querySelector(`[aria-label="${label}"]`);
+      expect(card?.closest("[inert]")).toBeTruthy();
+    }
+    fireEvent.keyDown(field, { key: "Enter" });
+    await screen.findByText("发送失败：会话所在的后台已退出，请先重启后台");
+    expect(field.value).toBe(draft);
+    expect(document.activeElement).toBe(field);
+    expect(
+      host.calls.filter((call) =>
+        [
+          "session.submit",
+          "session.enqueueInput",
+          "session.respondPermission",
+          "session.respondQuestion",
+        ].includes(call.method),
+      ),
+    ).toEqual([]);
+    act(() => field.setSelectionRange(2, 5));
   } finally {
     await act(async () => subscribe.respond({ lastSeq: 4 }));
   }
-  await waitFor(() => expect(screen.queryByText(/后台已退出/)).toBeNull());
-  expect(screen.getByRole("region", { name: "会话消息" })).toBe(region);
-  expect(within(region).getByText("beta 正文")).toBe(message);
-  expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
-  expect(screen.getByRole("region", { name: "提问" })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText(/^后台已退出（退出码/)).toBeNull());
+  expectEditor();
+  expect(screen.getByRole("region", { name: "权限确认" }).closest("[inert]")).toBeNull();
+  expect(screen.getByRole("region", { name: "提问" }).closest("[inert]")).toBeNull();
+  await act(async () => {
+    host.emitEvent(replacement, "beta", {
+      type: "turn.completed",
+      payload: { reason: "done", steps: 1, usage: { inputTokens: 1, outputTokens: 1 } },
+    });
+  });
+  expect(screen.queryByRole("region", { name: "提问" })).toBeNull();
+  fireEvent.keyDown(field, { key: "Enter" });
+  await waitFor(() =>
+    expect(host.calls).toContainEqual(
+      expect.objectContaining({
+        backendId: replacement,
+        method: "session.submit",
+        params: expect.objectContaining({ sessionId: "beta", text: draft }),
+      }),
+    ),
+  );
 });
 
 it("后台退出后先打开项目死会话，仍以普通对话工作区启动后台", async () => {

@@ -1125,7 +1125,9 @@ export function App({ host }: { host: DesktopHost }) {
     setBackendExit((cur) => {
       if (cur === null || cur.restarting === true) return cur;
       const backendUp = pool.get() !== undefined;
-      const deadLeft = [...conversations.opened.values()].some((entry) => entry.dead === true);
+      const deadLeft = [...conversations.opened.values()].some(
+        (entry) => entry.dead === true || entry.restoringDead === true,
+      );
       return backendUp && !deadLeft ? null : cur;
     });
   }, [conversationVersion, pool, conversations]);
@@ -1654,6 +1656,9 @@ export function App({ host }: { host: DesktopHost }) {
   const runSlash = async (line: string): Promise<boolean> => {
     const parsed = parseSlash(line);
     if (parsed?.kind !== "command") return false;
+    if (conversations.selected?.restoringDead === true) {
+      throw new Error("会话所在的后台已退出，请先重启后台");
+    }
     if (parsed.name === "/compact") {
       const { sessionId, done } = conversations.startCompact();
       const target = conversations.opened.get(sessionId);
@@ -1926,8 +1931,8 @@ export function App({ host }: { host: DesktopHost }) {
     currentDraftReset !== null && currentDraftReset.id === displayedId
       ? currentDraftReset.revision
       : 0;
-  const ready = active?.dead === true || active?.replaying === true ? undefined : active;
-  const activeSession = ready?.session;
+  const panelActive = active?.dead === true || active?.replaying === true ? undefined : active;
+  const activeSession = active?.session;
   const loadLiveMcp = useMemo(
     () => (activeSession ? () => activeSession.mcpServers() : undefined),
     [activeSession],
@@ -1960,7 +1965,7 @@ export function App({ host }: { host: DesktopHost }) {
     host,
     // 面板跟着会话走：首页和新建会话页没有面板（ADR-0060 修订 2026-10-18（二））
     sessionId: selectedId,
-    active: ready?.session.id === selectedId ? ready : undefined,
+    active: panelActive?.session.id === selectedId ? panelActive : undefined,
     sessionCwd: selected?.cwd,
     sessions: listed ? sessions : undefined,
     openIds: new Set(conversations.opened.keys()),
@@ -2488,6 +2493,15 @@ export function App({ host }: { host: DesktopHost }) {
                         <Button
                           variant="primary"
                           disabled={backendExit.restarting === true}
+                          onMouseDown={(event) => {
+                            if (
+                              document.activeElement?.matches(
+                                ".mainpane .composer.session textarea",
+                              )
+                            ) {
+                              event.preventDefault();
+                            }
+                          }}
                           onClick={() => void restartBackend()}
                         >
                           {backendExit.restarting === true ? "重启中…" : "重启后台"}
@@ -2970,9 +2984,10 @@ export function App({ host }: { host: DesktopHost }) {
                     ruleEligibleCalls={cached?.ruleEligibleCalls ?? active?.ruleEligibleCalls}
                     openWarnings={cached === undefined ? (active?.warnings ?? []) : []}
                     replaying={active?.replaying === true}
+                    restoringDead={active?.restoringDead === true}
                     workspace={displayedWorkspace}
                     id={displayedId}
-                    live={ready}
+                    live={active}
                     previewClient={panelClient}
                     shellKind={panelShell?.sessionId === displayedId ? panelShell.kind : undefined}
                     prefs={prefs}
@@ -2981,7 +2996,7 @@ export function App({ host }: { host: DesktopHost }) {
                     plainKey={plainKey}
                     home={home}
                     selected={selected}
-                    running={ready !== undefined && conversationStatus(ready) !== "idle"}
+                    running={active !== undefined && conversationStatus(active) !== "idle"}
                     turnNavHidden={overlayOpen}
                     searchTarget={
                       searchTarget?.sessionId === displayedId ? searchTarget : undefined
@@ -3455,6 +3470,7 @@ interface SessionPaneProps {
   /** 会话打开时的警告，显示在对话页顶部 */
   openWarnings: readonly string[];
   replaying: boolean;
+  restoringDead: boolean;
   workspace: string;
   id: string;
   live: { session: RpcSession; client: RpcClient } | undefined;
@@ -3565,6 +3581,7 @@ function SessionPane({
   view,
   openWarnings,
   replaying,
+  restoringDead,
   workspace,
   id,
   live,
@@ -3697,6 +3714,7 @@ function SessionPane({
         subscribeEvents={subscribeEvents}
         images={images}
         busy={running}
+        suspendRequests={restoringDead}
         compaction={session === undefined ? undefined : compaction}
         scheduleSource={composer.scheduleSource}
         searchTarget={searchTarget}
@@ -3711,7 +3729,7 @@ function SessionPane({
               onQuote,
               onFork:
                 view.suite !== undefined || view.meta?.agent !== undefined ? undefined : onFork,
-              onApprovePlan,
+              onApprovePlan: restoringDead ? undefined : onApprovePlan,
               ...(turnChanges !== undefined ? { turnChanges } : {}),
               ...(view.meta?.agent === undefined ? { onRewindFiles } : {}),
               ...(loadChangeDiff !== undefined ? { loadChangeDiff } : {}),
@@ -3762,6 +3780,7 @@ function SessionPane({
           workspace={workspace}
           running={running}
           replaying={replaying}
+          restoringDead={restoringDead}
           skills={skills}
           externalAgents={externalAgents}
         />
@@ -3808,6 +3827,7 @@ type SessionComposerProps = Pick<
   | "workspace"
   | "running"
   | "replaying"
+  | "restoringDead"
 > & {
   live: NonNullable<SessionPaneProps["live"]>;
   skills: SkillOverview[];
@@ -3820,6 +3840,7 @@ function SessionComposer({
   workspace,
   running,
   replaying,
+  restoringDead,
   skills,
   externalAgents,
   prefs,
@@ -3873,20 +3894,28 @@ function SessionComposer({
   const { grants } = useSessionGrants(session, client);
   const isPlain = plainKey !== null && projectKey(workspace) === plainKey;
   const currentCwd = view.currentCwd ?? workspace;
+  const question = view.pendingQuestion;
+  const requestId = question?.requestId;
+  // A question delivered during recovery should not hide an already visible editor.
+  const [questionLayout, setQuestionLayout] = useState({ requestId, keepComposer: restoringDead });
+  if (questionLayout.requestId !== requestId) {
+    setQuestionLayout({ requestId, keepComposer: restoringDead });
+  }
   return (
     <>
-      {view.pendingQuestion ? (
-        <div className="question-dock">
+      {question ? (
+        <div className="question-dock" inert={restoringDead}>
           <QuestionCard
-            key={view.pendingQuestion.requestId}
-            pending={view.pendingQuestion}
+            key={question.requestId}
+            pending={question}
             session={session}
+            autoFocus={!restoringDead}
           />
         </div>
       ) : null}
       <Composer
         key={`composer:${session.id}`}
-        hidden={view.pendingQuestion !== undefined}
+        hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}
         externalAgents={externalAgents}
         externalCommands={
