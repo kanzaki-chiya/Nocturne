@@ -49,3 +49,8 @@ Artifacts 列表和查看器的标题、徽标和布局保持原有行为。发�
 ## 修订 ADR-0125
 
 ADR-0125 中原来排除的公开分享由本 ADR 接入。
+
+## 修订
+
+- 本机 `openArtifact.sites` 的 `connect` 响应将 daemon 的 `user_code` 作为 `userCode` 返回给设置页，用于在等待批准时核对。`device_code`、`verification_uri` 和 `verification_uri_complete` 仍不进入 Nocturne 的 RPC、日志、通知或会话事件。配对代码本身只随 `connect` 响应返回，不写入日志、通知或会话事件。
+- 站点设置入口移到「设置 › 连接 › Open Artifact」。

@@ -621,11 +621,12 @@ export interface RpcMethods {
     params: Record<string, never>;
     result: { origins: string[] };
   };
-  /** 同步主题到已打开的 Open Artifact 视图（仅本机连接） */
+  /** 管理 Open Artifact 站点（仅本机连接）。配对代码和警告仅由 connect 返回。 */
   "openArtifact.sites": {
     params: OpenArtifactSitesRequest;
     result: OpenArtifactSitesResult;
   };
+  /** 同步主题到已打开的 Open Artifact 视图（仅本机连接） */
   "openArtifact.setTheme": {
     params: { theme: OpenArtifactTheme };
     result: null;

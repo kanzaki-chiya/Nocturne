@@ -20,6 +20,7 @@ const SECTIONS: SettingsSection[] = [
   "computer",
   "grants",
   "remote",
+  "artifactSites",
   "archive",
   "usage",
   "logs",

@@ -5,26 +5,26 @@ import type {
   OpenArtifactSitesResult,
 } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
-import { Button, SettingsGroup, SettingsRow } from "./ui";
+import { Button, PageHeader, SettingsGroup, SettingsRow } from "./ui";
 
 export function ArtifactSitesSettings({
   client,
   active,
 }: {
-  client: Pick<RpcClient["runtime"], "openArtifactSites">;
+  client: Pick<RpcClient["runtime"], "openArtifactSites"> | undefined;
   active: boolean;
 }) {
   const addressId = useId();
   const [address, setAddress] = useState("");
   const [sites, setSites] = useState<OpenArtifactSite[]>([]);
-  const [pending, setPending] = useState<string>();
+  const [pending, setPending] = useState<{ name: string; userCode: string | undefined }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const message = (failure: unknown) =>
     failure instanceof Error ? failure.message : String(failure);
 
   useEffect(() => {
-    if (!active || pending || busy) return;
+    if (!client || !active || pending || busy) return;
     let live = true;
     void client.openArtifactSites({ action: "list" }).then(
       (result) => {
@@ -40,13 +40,13 @@ export function ArtifactSitesSettings({
   }, [client, active, busy, pending]);
 
   useEffect(() => {
-    if (!pending || busy) return;
+    if (!client || !pending || busy) return;
     let live = true;
     const wait = async () => {
       try {
         let result: OpenArtifactSitesResult;
         do {
-          result = await client.openArtifactSites({ action: "wait", name: pending });
+          result = await client.openArtifactSites({ action: "wait", name: pending.name });
         } while (live && result.pending);
         if (live) {
           setSites(result.sites);
@@ -67,13 +67,21 @@ export function ArtifactSitesSettings({
   }, [client, pending, busy]);
 
   const update = async (input: OpenArtifactSitesRequest) => {
+    if (!client) return;
     setError(undefined);
     setBusy(true);
     try {
       const result = await client.openArtifactSites(input);
       setSites(result.sites);
-      setPending(result.pending);
-      if (input.action === "connect" && !result.pending) setAddress("");
+      setPending(
+        result.pending === undefined
+          ? undefined
+          : { name: result.pending, userCode: result.userCode },
+      );
+      if (input.action === "connect") {
+        setError(result.warning);
+        if (!result.pending && result.warning === undefined) setAddress("");
+      }
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -82,58 +90,73 @@ export function ArtifactSitesSettings({
   };
 
   return (
-    <SettingsGroup title="Open Artifact">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && !pending && address.trim()) void update({ action: "connect", address });
-        }}
-      >
-        <SettingsRow label="地址" labelFor={addressId} error={error}>
-          <input
-            id={addressId}
-            className="input"
-            value={address}
-            disabled={busy || !!pending}
-            onChange={(event) => {
-              setAddress(event.currentTarget.value);
-            }}
-          />
-          {pending ? (
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() => void update({ action: "cancel", name: pending })}
-            >
-              取消
-            </Button>
-          ) : (
-            <Button size="sm" type="submit" disabled={busy || !address.trim()}>
-              {busy && sites.length === 0 ? "连接中" : "连接"}
-            </Button>
-          )}
-        </SettingsRow>
-      </form>
-      {sites.map((site) => (
-        <SettingsRow key={site.name} label={site.origin}>
-          {sites.length > 1 && (
-            <Button
-              size="sm"
-              disabled={busy || !!pending || site.isDefault}
-              onClick={() => void update({ action: "default", name: site.name })}
-            >
-              默认
-            </Button>
-          )}
-          <Button
-            size="sm"
-            disabled={busy || !!pending}
-            onClick={() => void update({ action: "disconnect", name: site.name })}
-          >
-            断开
-          </Button>
-        </SettingsRow>
-      ))}
-    </SettingsGroup>
+    <section className="page3" aria-label="Open Artifact">
+      <div className="spage">
+        <div className="readable">
+          <PageHeader title="Open Artifact" />
+          <div className="sbody">
+            <SettingsGroup>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!busy && !pending && address.trim())
+                    void update({ action: "connect", address });
+                }}
+              >
+                <SettingsRow label="地址" labelFor={addressId} error={error}>
+                  <input
+                    id={addressId}
+                    className="input"
+                    value={address}
+                    disabled={!client || busy || !!pending}
+                    onChange={(event) => {
+                      setAddress(event.currentTarget.value);
+                    }}
+                  />
+                  {pending?.userCode !== undefined && (
+                    <span>
+                      代码 <code>{pending.userCode}</code>
+                    </span>
+                  )}
+                  {pending ? (
+                    <Button
+                      size="sm"
+                      disabled={!client || busy}
+                      onClick={() => void update({ action: "cancel", name: pending.name })}
+                    >
+                      取消
+                    </Button>
+                  ) : (
+                    <Button size="sm" type="submit" disabled={!client || busy || !address.trim()}>
+                      {busy && sites.length === 0 ? "连接中" : "连接"}
+                    </Button>
+                  )}
+                </SettingsRow>
+              </form>
+              {sites.map((site) => (
+                <SettingsRow key={site.name} label={site.origin}>
+                  {sites.length > 1 && (
+                    <Button
+                      size="sm"
+                      disabled={!client || busy || !!pending || site.isDefault}
+                      onClick={() => void update({ action: "default", name: site.name })}
+                    >
+                      默认
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!client || busy || !!pending}
+                    onClick={() => void update({ action: "disconnect", name: site.name })}
+                  >
+                    断开
+                  </Button>
+                </SettingsRow>
+              ))}
+            </SettingsGroup>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

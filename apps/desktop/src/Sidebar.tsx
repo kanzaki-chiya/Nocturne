@@ -30,6 +30,7 @@ export type SettingsSection =
   | "browser"
   | "computer"
   | "remote"
+  | "artifactSites"
   | "archive"
   | "appearance"
   | "usage"
@@ -194,6 +195,11 @@ const SETTINGS_NAV_GROUPS: readonly {
         key: "remote",
         label: "远程",
         icon: <Icon name="cellphone" size={ICON_MD} className="glyph" />,
+      },
+      {
+        key: "artifactSites",
+        label: "Open Artifact",
+        icon: <Icon name="cloud" size={ICON_MD} className="glyph" />,
       },
     ],
   },

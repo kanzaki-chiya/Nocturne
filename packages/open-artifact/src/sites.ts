@@ -92,16 +92,22 @@ export function createSites(call: SiteApi) {
           const name =
             remotes.find((remote) => siteOrigin(remote.host) === host)?.name ??
             siteName(host, new Set(remotes.map((remote) => remote.name.toLowerCase())));
-          const { opened } = await request<{ opened: boolean }>("remotes.add", {
-            name,
-            host,
-            browse: true,
-          });
+          const { opened, user_code, warning } = await request<{
+            opened: boolean;
+            user_code?: string;
+            warning?: string;
+          }>("remotes.add", { name, host, browse: true });
           if (!opened) {
             await request("remotes.add.cancel", { name });
+            if (warning !== undefined) return { sites, warning };
             throw new Error("连接失败");
           }
-          return { sites, pending: name };
+          return {
+            sites,
+            pending: name,
+            ...(user_code === undefined ? {} : { userCode: user_code }),
+            ...(warning === undefined ? {} : { warning }),
+          };
         }
         case "wait": {
           const { status } = await request<{ status: "pending" | "done" }>("remotes.add.wait", {

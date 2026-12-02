@@ -13,7 +13,11 @@ import type { SiteApi } from "../src/sites.js";
 it("同步已授权应用源，只返回连接概要并保留断开冲突的原文", async () => {
   const fake = await startFakeDaemon();
   const application = "https://app.example.com";
-  const approval = `${application}/link/device?user_code=FAKE-APPROVAL`;
+  const approvalPage = `${application}/link/device`;
+  const approval = `${approvalPage}?user_code=FAKE-APPROVAL`;
+  const userCode = "XXXX-XXXX";
+  const deviceCode = "FAKE-DEVICE-CODE";
+  const warning = "Plain HTTP is enabled for this site.";
   const token = "FAKE-ACCESS-TOKEN";
   const conflict = "1 artifact is published to app: art_test.";
   let connected = false;
@@ -28,7 +32,14 @@ it("同步已授权应用源，只返回连接概要并保留断开冲突的原�
           cloud: { default: connected ? "app" : null },
         };
       case "remotes.add":
-        return { opened: true, verification_uri_complete: approval };
+        return {
+          opened: true,
+          user_code: userCode,
+          device_code: deviceCode,
+          verification_uri: approvalPage,
+          verification_uri_complete: approval,
+          warning,
+        };
       case "remotes.add.wait":
         connected = true;
         return { status: "done", user: { name: "Owner" }, access_token: token };
@@ -58,7 +69,7 @@ it("同步已授权应用源，只返回连接概要并保留断开冲突的原�
   });
   try {
     const start = await updateSites({ action: "connect", address: application });
-    expect(start).toEqual({ sites: [], pending: "app" });
+    expect(start).toEqual({ sites: [], pending: "app", userCode, warning });
     expect(await connector.getEmbedOrigins()).toEqual([fake.url]);
     expect(call).toHaveBeenCalledWith("remotes.add", {
       name: "app",
@@ -80,8 +91,12 @@ it("同步已授权应用源，只返回连接概要并保留断开冲突的原�
     expect(await connector.getEmbedOrigins()).toEqual([fake.url]);
     expect(events.at(-1)).toEqual({ kind: "origins", allowedOrigins: [fake.url] });
     const output = JSON.stringify({ start, done, events, logs: log.mock.calls });
+    expect(output).not.toMatch(/device_code|verification_uri/);
+    expect(output).not.toContain(deviceCode);
+    expect(output).not.toContain(approvalPage);
     expect(output).not.toContain(approval);
     expect(output).not.toContain(token);
+    expect(JSON.stringify({ done, events, logs: log.mock.calls })).not.toContain(userCode);
   } finally {
     connector.close();
     await fake.close();

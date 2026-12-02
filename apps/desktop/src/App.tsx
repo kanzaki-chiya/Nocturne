@@ -105,6 +105,7 @@ import { ComputerSettingsPage } from "./ComputerSettingsPage";
 import { BrowserSettingsPage, type BrowsingDataHost } from "./BrowserSettingsPage";
 import { SettingsDeck } from "./SettingsDeck";
 import { AgentPairingDialog, RemotePage } from "./RemotePage";
+import { ArtifactSitesSettings } from "./ArtifactSitesSettings";
 import { useRemoteStatus } from "./remote";
 import { UsagePage } from "./UsagePage";
 import { SchedulePage, type ScheduleWorkspaceOption } from "./SchedulePage";
@@ -2672,6 +2673,13 @@ export function App({ host }: { host: DesktopHost }) {
                     <PaneErrorBoundary key="remote">
                       <RemotePage client={pageClient} />
                     </PaneErrorBoundary>
+                  ) : settingsPage === "artifactSites" ? (
+                    <PaneErrorBoundary key="artifactSites">
+                      <ArtifactSitesSettings
+                        client={host.artifactViews ? pageClient?.runtime : undefined}
+                        active={page === settingsPage}
+                      />
+                    </PaneErrorBoundary>
                   ) : settingsPage === "memory" ? (
                     <PaneErrorBoundary key="memory">
                       <MemoryPage
@@ -2745,9 +2753,6 @@ export function App({ host }: { host: DesktopHost }) {
                     <PaneErrorBoundary key="settings">
                       <SettingsPage
                         section={settingsPage}
-                        artifactSites={
-                          host.artifactViews ? { active: page === settingsPage } : undefined
-                        }
                         client={pageClient}
                         theme={p.theme ?? "system"}
                         fileOpener={p.fileOpener ?? "panel"}

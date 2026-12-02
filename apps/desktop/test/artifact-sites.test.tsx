@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   OpenArtifactSitesRequest,
@@ -15,25 +15,52 @@ const application = "https://app.example.com";
 const conflict = "1 artifact is published to app: art_test.";
 afterEach(cleanup);
 
-it("连接设置只显示现有控件文案，拒绝断开时保留上游错误", async () => {
+it("等待批准时显示配对代码和警告原文，批准完成后清除代码", async () => {
   const sites = [{ name: "app", origin: application, isDefault: true }];
+  const warning = "Plain HTTP is enabled for this site.";
+  let approve!: (result: OpenArtifactSitesResult) => void;
+  const approval = new Promise<OpenArtifactSitesResult>((resolve) => {
+    approve = resolve;
+  });
+  const poll = vi.fn(() => approval).mockResolvedValueOnce({ sites: [], pending: "app" });
   let connected = false;
   const openArtifactSites = vi.fn(
     async (input: OpenArtifactSitesRequest): Promise<OpenArtifactSitesResult> => {
-      if (input.action === "disconnect") throw new Error(conflict);
-      if (input.action === "connect") return { sites: [], pending: "app" };
-      if (input.action === "wait") connected = true;
+      if (input.action === "connect")
+        return { sites: [], pending: "app", userCode: "XXXX-XXXX", warning };
+      if (input.action === "wait") return poll();
       return { sites: connected ? sites : [] };
     },
   );
   const { container } = render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
   expect(container.textContent).toBe("Open Artifact地址连接");
   expect(container.querySelector("[placeholder], [title], .desc, p")).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "地址" }), {
-    target: { value: application },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "连接" }));
+  const row = within(screen.getByRole("group", { name: "地址" }));
+  fireEvent.change(row.getByRole("textbox", { name: "地址" }), { target: { value: application } });
+  fireEvent.click(row.getByRole("button", { name: "连接" }));
+  const cancel = await row.findByRole("button", { name: "取消" });
+  const code = row.getByText("XXXX-XXXX", { selector: "code" });
+  expect(code.parentElement?.textContent).toBe("代码 XXXX-XXXX");
+  expect(code.parentElement?.nextElementSibling).toBe(cancel);
+  expect(row.getByRole("alert").textContent).toBe(warning);
   expect(openArtifactSites).toHaveBeenCalledWith({ action: "connect", address: application });
+
+  await waitFor(() => expect(poll).toHaveBeenCalledTimes(2));
+  expect(row.getByText("XXXX-XXXX")).toBe(code);
+  connected = true;
+  await act(async () => approve({ sites }));
+  expect(await screen.findByRole("button", { name: "断开" })).toBeTruthy();
+  expect(row.queryByText("XXXX-XXXX")).toBeNull();
+  expect(row.queryByRole("button", { name: "取消" })).toBeNull();
+});
+
+it("拒绝断开时保留上游错误", async () => {
+  const sites = [{ name: "app", origin: application, isDefault: true }];
+  const openArtifactSites = vi.fn(async (input: OpenArtifactSitesRequest) => {
+    if (input.action === "disconnect") throw new Error(conflict);
+    return { sites };
+  });
+  render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
   fireEvent.click(await screen.findByRole("button", { name: "断开" }));
   expect((await screen.findByRole("alert")).textContent).toBe(conflict);
   expect(screen.getByText(application)).toBeTruthy();

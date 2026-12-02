@@ -124,6 +124,7 @@ describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
       "openArtifact.openView",
       "openArtifact.resolveLocalUrl",
       "openArtifact.embedOrigins",
+      "openArtifact.sites",
       "openArtifact.setTheme",
       "openArtifact.closeView",
     ]) {

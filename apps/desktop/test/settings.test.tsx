@@ -7,6 +7,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcClient } from "@nocturne/rpc/client";
 
+import { App } from "../src/App";
+import type { DesktopHost } from "../src/host";
+import type { BackendMessage } from "../src/types";
 import {
   SettingsPage,
   type DownloadsHost,
@@ -185,6 +188,96 @@ function sampleRows(): HTMLElement[] {
 }
 
 afterEach(cleanup);
+
+it("连接组的 Open Artifact 独占站点设置，切页时保留等待中的配对代码", async () => {
+  const address = "https://artifacts.example.test";
+  let channel: ((message: BackendMessage) => void) | undefined;
+  const waitForApproval = vi.fn();
+  const host: DesktopHost = {
+    createChannel: (callback) => callback,
+    invoke: async (command, args) => {
+      if (command === "node_probe") return { ok: true };
+      if (command === "plain_workspace") return "Z:/plain";
+      if (command === "backend_open") {
+        channel = args?.channel as (message: BackendMessage) => void;
+        return 1;
+      }
+      if (command !== "backend_send") return [];
+      const { id, method, params } = JSON.parse(String(args?.line)) as {
+        id?: number;
+        method: string;
+        params?: { action?: string };
+      };
+      if (id === undefined) return;
+      if (method === "openArtifact.sites" && params?.action === "wait") {
+        waitForApproval();
+        return;
+      }
+      const responses: Record<string, unknown> = handlers({
+        "runtime.defaultModel": null,
+        "runtime.listSessions": [],
+        "runtime.listSuites": [],
+        "openArtifact.embedOrigins": { origins: [] },
+        "openArtifact.sites":
+          params?.action === "connect"
+            ? { sites: [], pending: "example", userCode: "XXXX-XXXX" }
+            : { sites: [] },
+      });
+      const response = Object.hasOwn(responses, method)
+        ? { result: responses[method] }
+        : { error: { code: -32601, message: `未模拟的方法 ${method}` } };
+      channel?.({ kind: "lines", lines: [JSON.stringify({ jsonrpc: "2.0", id, ...response })] });
+    },
+    openUrl: async () => undefined,
+    openPath: async () => undefined,
+    revealItem: async () => undefined,
+    detectEditors: async () => ({ vscode: false, cursor: false }),
+    openInEditor: async () => undefined,
+    pickFolder: async () => null,
+    pickImages: async () => [],
+    homeDir: async () => null,
+    appVersion: async () => "0.0.0-test",
+    checkUpdate: async () => null,
+    relaunch: async () => undefined,
+    note: noop,
+    notify: async () => ({ shown: false }),
+    dismissNotification: async () => undefined,
+    requestAttention: async () => undefined,
+    onNotificationActivated: () => noop,
+    artifactViews: {
+      create: async () => 1,
+      navigate: async () => undefined,
+      setOrigins: async () => undefined,
+      layout: async () => undefined,
+      capture: async () => new Uint8Array(),
+      destroy: async () => undefined,
+    },
+  };
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: "设置" }));
+  const nav = within(screen.getByRole("navigation", { name: "设置" }));
+  const entry = nav.getByRole("button", { name: "Open Artifact" });
+  const remote = nav.getByRole("button", { name: "远程" });
+  expect(remote.nextElementSibling).toBe(entry);
+  expect(nav.getByRole("heading", { name: "连接" }).nextElementSibling?.textContent).toBe("浏览器");
+  expect(entry.nextElementSibling).toBe(nav.getByRole("heading", { name: "数据与安全" }));
+  expect(screen.queryByRole("textbox", { name: "地址" })).toBeNull();
+  fireEvent.click(entry);
+  expect(entry.getAttribute("aria-current")).toBe("page");
+  const page = within(screen.getByRole("region", { name: "Open Artifact" }));
+  const input = page.getByRole("textbox", { name: "地址" });
+  await waitFor(() => expect(input).toHaveProperty("disabled", false));
+  fireEvent.change(input, { target: { value: address } });
+  fireEvent.click(page.getByRole("button", { name: "连接" }));
+  const code = await page.findByText("XXXX-XXXX", { selector: "code" });
+  fireEvent.click(nav.getByRole("button", { name: "常规" }));
+  expect(screen.queryByRole("region", { name: "Open Artifact" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "地址" })).toBeNull();
+  fireEvent.click(entry);
+  expect(page.getByText("XXXX-XXXX", { selector: "code" })).toBe(code);
+  expect(page.getByRole("button", { name: "取消" })).toBeTruthy();
+  expect(waitForApproval).toHaveBeenCalledTimes(1);
+});
 
 describe("SettingsPage", () => {
   it("模型 RPC 与审查服务商迟迟不返回时，已返回的设置先显示；外观不等待 RPC", async () => {
@@ -1048,8 +1141,6 @@ describe("SettingsPage", () => {
     await screen.findByText("默认权限预设");
     const groups = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(groups()).toEqual(["权限", "执行", "普通对话", "通知", "实验"]);
-    view.rerender(<SettingsPage {...props(server.client)} artifactSites={{ active: false }} />);
-    expect(groups()).toEqual(["权限", "执行", "普通对话", "Open Artifact", "通知", "实验"]);
     expect(screen.getByRole("heading", { name: "常规" })).toBeTruthy();
     expect(screen.queryByText("默认值对新会话生效")).toBeNull();
     expect(screen.queryByText("视觉模型")).toBeNull();

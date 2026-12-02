@@ -119,6 +119,10 @@ export type OpenArtifactSitesRequest =
 export interface OpenArtifactSitesResult {
   sites: OpenArtifactSite[];
   pending?: string;
+  /** 仅 connect 发起批准后返回，供设置页核对。 */
+  userCode?: string;
+  /** 仅 connect 返回的 daemon 警告原文。 */
+  warning?: string;
 }
 
 export const OPEN_ARTIFACT_SESSION_ENV = "NOCTURNE_SESSION_ID";
