@@ -245,6 +245,64 @@ it("等待权限时保留插话，实际回写 ACP 答复后再发送", async ()
   expect(session.durableEvents().filter((event) => event.type === "turn.started")).toHaveLength(1);
 });
 
+it("插话落盘后开始等待确认，中断时警告且不重发", async () => {
+  const f = await setup();
+  const open = f.openSession.getMockImplementation();
+  assert(open !== undefined);
+  let requestPermission: (() => void) | undefined;
+  f.openSession.mockImplementationOnce(async (options) => {
+    const handle = await open(options);
+    let waiting = false;
+    vi.spyOn(handle, "waitingForReply", "get").mockImplementation(() => waiting);
+    requestPermission = () => {
+      // Inject the permission at the durable message boundary to avoid timing the fixture process.
+      waiting = true;
+      void options
+        .onPermissionRequest({
+          toolCallId: "permission-after-steer-log",
+          title: "Fixture permission",
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        })
+        .then(() => {
+          waiting = false;
+          options.onInteractionSettled?.();
+        });
+    };
+    return handle;
+  });
+  const session = await f.create();
+  const waiting = Promise.withResolvers<void>();
+  const warnings: string[] = [];
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type === "message.user" && event.payload.steer === true) requestPermission?.();
+    if (event.type === "runtime.status" && event.payload.status === "waiting_permission")
+      waiting.resolve();
+    if (event.type === "runtime.warning") warnings.push(event.payload.code);
+  });
+  const running = session.submit({ text: "cancel" });
+  try {
+    await session.enqueueInput("steer", { text: "unsent steer" });
+    await waiting.promise;
+    session.interrupt();
+    await expect(running).resolves.toBe("aborted");
+    expect(warnings).toEqual(["external_steer_failed"]);
+    expect(session.pendingInputs().items).toEqual([]);
+    expect(session.durableEvents()).toContainEqual(
+      expect.objectContaining({
+        type: "message.user",
+        payload: expect.objectContaining({
+          steer: true,
+          content: [{ type: "text", text: "unsent steer" }],
+        }),
+      }),
+    );
+    expect((await f.trace()).filter((row) => row.method === "session/prompt")).toHaveLength(1);
+  } finally {
+    unsubscribe();
+    session.interrupt();
+  }
+}, 15_000);
+
 it.each(["--steer-cancel", "--steer-stall"])(
   "两个在途请求只发送一次 cancel（%s）",
   async (flag) => {

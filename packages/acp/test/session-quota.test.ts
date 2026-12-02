@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
-import { createPlatform } from "@nocturne/core";
-import { describe, expect, it } from "vitest";
+import os from "node:os";
+import { createPlatform, type PipeProcess } from "@nocturne/core";
+import { describe, expect, it, vi } from "vitest";
 import { parseUsageCommandJson, readExternalSessionQuota } from "../src/session-quota.js";
 
 // agy 1.5.18, probe/phase2-c.log:22, with descriptive metadata removed.
@@ -61,4 +62,46 @@ describe("external session quota", () => {
     controller.abort();
     await expect(result).resolves.toBeNull();
   }, 15_000);
+
+  it.each(["exit", "error"] as const)(
+    "removes the temp directory after a timeout and late %s",
+    async (outcome) => {
+      const platform = createPlatform();
+      const cwd = await platform.fs.mkdtemp(platform.paths.join(os.tmpdir(), "nctrn-quota-test-"));
+      const exit = Promise.withResolvers<Awaited<ReturnType<PipeProcess["wait"]>>>();
+      const child: PipeProcess = {
+        pid: 0,
+        stdin: { write: vi.fn(), end: vi.fn() },
+        stdoutRaw: (async function* () {
+          yield Buffer.from(output);
+        })(),
+        stderr: (async function* () {
+          yield "";
+        })(),
+        wait: () => exit.promise,
+        exited: () => exit.promise,
+        kill: vi.fn(async () => {
+          if (outcome === "error") exit.reject(new Error("fixture output failed after timeout"));
+          else exit.resolve({ code: 1, signal: null, timedOut: true, killed: true });
+          // The result settles before the caller resumes after kill().
+          await Promise.resolve();
+        }),
+        detachOutput: vi.fn(),
+      };
+      vi.spyOn(platform.fs, "mkdtemp").mockResolvedValue(cwd);
+      vi.spyOn(platform.process, "spawnPipe").mockReturnValue(child);
+      try {
+        const config = { name: "fixture", command: process.execPath, args: [], enabled: true };
+        const spec = { format: "usage_command_json" as const, args: [] };
+        await expect(
+          readExternalSessionQuota(platform, config, spec, new AbortController().signal, 10),
+        ).resolves.toBeNull();
+        expect(child.kill).toHaveBeenCalledOnce();
+        expect(child.detachOutput).toHaveBeenCalledOnce();
+        await expect(platform.fs.stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await platform.fs.rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 });

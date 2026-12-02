@@ -110,23 +110,29 @@ export async function readExternalSessionQuota(
       deadline.addEventListener("abort", abort, { once: true });
       if (deadline.aborted) abort();
     });
-    const result = Promise.all([child.wait(), collectOutput(child), drained]).then(
-      ([exit, output]) => {
+    const result = Promise.all([child.wait(), collectOutput(child), drained])
+      .then(([exit, output]) => {
         proc = undefined;
         if (exit.code !== 0 || deadline.aborted) return null;
         return formats[spec.format](output);
-      },
-    );
+      })
+      .catch(() => null);
     return await Promise.race([result, stopped]);
   } catch {
     return null;
   } finally {
     if (abort !== undefined) deadline.removeEventListener("abort", abort);
-    if (proc !== undefined) {
-      await proc.kill().catch(() => undefined);
-      proc.detachOutput();
+    const childToStop = proc;
+    try {
+      if (childToStop !== undefined) {
+        await childToStop.kill().catch(() => undefined);
+        childToStop.detachOutput();
+      }
+    } catch {
+      /* Output cleanup must not override the result or skip directory removal. */
+    } finally {
+      if (cwd !== undefined)
+        await platform.fs.rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }
-    if (cwd !== undefined)
-      await platform.fs.rm(cwd, { recursive: true, force: true }).catch(() => undefined);
   }
 }

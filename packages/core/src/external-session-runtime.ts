@@ -726,6 +726,14 @@ export function createExternalAgentSessionController(
       if (inFlight.size !== 0 || (staged !== undefined && !turnSignal.aborted && procHandle.alive))
         return;
       deliverSteers = undefined;
+      if (staged !== undefined) {
+        staged = undefined;
+        session.emitEphemeral(
+          "runtime.warning",
+          { code: "external_steer_failed", message: "本轮已结束，插话未发送给外部 agent" },
+          { turnId },
+        );
+      }
       resolve();
     }
 
