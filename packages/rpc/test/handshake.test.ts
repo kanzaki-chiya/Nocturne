@@ -8,12 +8,13 @@ import { cleanupTmp, connect, connectRaw, MODEL, textScript } from "./harness.js
 afterEach(cleanupTmp);
 
 describe("握手", () => {
-  it("initialize 返回协议版本、nocturne 版本与 sessionsDir", async () => {
+  it("initialize 返回版本、sessionsDir 与历史边界校验能力", async () => {
     const h = await connect({ initialize: false });
     const result = await h.client.initialize();
     expect(result).toEqual({
       protocolVersion: RPC_PROTOCOL_VERSION,
       nocturneVersion: "0.0.0-test",
+      sessionHistoryBoundary: true,
       sessionsDir: h.sessionsDir,
     });
     expect(h.inits).toEqual([{ clientName: "rpc-test", interactive: true }]);
