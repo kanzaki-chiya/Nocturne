@@ -1202,7 +1202,12 @@ export function App({ host }: { host: DesktopHost }) {
       setSelectedId(conversations.selectedId);
       await refresh();
     } catch (error) {
-      if (error instanceof RpcError && error.code === "session_locked") {
+      if (
+        conversations.selectedId === id &&
+        conversations.openErrors.get(id)?.code === "session_locked" &&
+        error instanceof RpcError &&
+        error.code === "session_locked"
+      ) {
         setLockedSession({ id, cwd: workspace, ...(model !== undefined ? { model } : {}) });
       }
       // 其他失败：openErrors 已按错误码记录，占位区显示「换模型」卡片或错误与「重试」
@@ -1232,7 +1237,12 @@ export function App({ host }: { host: DesktopHost }) {
       setSelectedId(conversations.selectedId);
       await refresh();
     } catch (error) {
-      if (error instanceof RpcError && error.code === "session_locked") {
+      if (
+        conversations.selectedId === existing.coordinatorSessionId &&
+        conversations.openErrors.get(existing.coordinatorSessionId)?.code === "session_locked" &&
+        error instanceof RpcError &&
+        error.code === "session_locked"
+      ) {
         setLockedSession({
           id: existing.coordinatorSessionId,
           cwd: existing.workspaces[0] ?? effectiveWorkspace ?? "",
@@ -1436,9 +1446,11 @@ export function App({ host }: { host: DesktopHost }) {
     if (target === null) return;
     try {
       await conversations.newConversation(target);
-      selectedIdRef.current = null;
-      setSelectedId(null);
-      setPanel(null);
+      if (conversations.selectedId === null) {
+        selectedIdRef.current = null;
+        setSelectedId(null);
+        setPanel(null);
+      }
       await refresh();
     } catch (error) {
       setStartupError({ message: errMessage(error) });
@@ -2094,7 +2106,7 @@ export function App({ host }: { host: DesktopHost }) {
           )
         : undefined;
     try {
-      await client.runtime.archiveSession(id);
+      await conversations.afterClosing(id, () => client.runtime.archiveSession(id));
     } catch {
       return;
     }
@@ -2104,7 +2116,7 @@ export function App({ host }: { host: DesktopHost }) {
       bumpPrefs();
     }
     await refresh();
-    if (!wasSelected) return;
+    if (!wasSelected || selectedIdRef.current !== id) return;
     const target = next ?? undefined;
     if (target !== undefined) {
       await selectSession(target.id, target.cwd);
@@ -2360,7 +2372,7 @@ export function App({ host }: { host: DesktopHost }) {
             onRename={async (id, title) => {
               const client = pool.get();
               if (!client) throw new Error("后台尚未连接");
-              await client.runtime.renameSession(id, title);
+              await conversations.afterClosing(id, () => client.runtime.renameSession(id, title));
               await refresh();
             }}
             onArchive={(id) => archiveSession(id)}

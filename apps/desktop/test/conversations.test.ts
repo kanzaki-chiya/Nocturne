@@ -42,6 +42,8 @@ function fixture(
   const stalled = new Map<string, { id: unknown }>();
   /** 被扣住的 session.subscribe 响应（releaseSubscribe 放行） */
   const stalledSub = new Map<string, { id: unknown }>();
+  const deferredClose = new Set<string>();
+  const stalledClose = new Map<string, { id: unknown }>();
   const heldSubmits = new Map<string, { id: unknown; text: string }>();
   const heldEnqueues = new Map<string, { id: unknown }>();
   let holdUserMessage = false;
@@ -149,7 +151,13 @@ function fixture(
         if (request.method === "session.readAttachment") {
           result = { data: "AQID", mimeType: "image/png", bytes: 3 };
         }
-        if (request.method === "session.close") opened.delete(id);
+        if (request.method === "session.close") {
+          if (deferredClose.has(id)) {
+            stalledClose.set(id, { id: request.id });
+            return;
+          }
+          opened.delete(id);
+        }
         // ADR-0070：待发输入
         if (request.method === "session.pendingInputs") result = { items: [], paused: false };
         if (request.method === "session.enqueueInput") {
@@ -322,6 +330,22 @@ function fixture(
     stalledSub.delete(id);
     server.send(JSON.stringify({ jsonrpc: "2.0", id: pending.id, result: { lastSeq: 0 } }));
   }
+  function releaseClose(id: string, fail = false) {
+    const pending = stalledClose.get(id);
+    if (pending === undefined || server === undefined) throw new Error("没有卡住的关闭");
+    stalledClose.delete(id);
+    deferredClose.delete(id);
+    if (!fail) opened.delete(id);
+    server.send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: pending.id,
+        ...(fail
+          ? { error: { code: -32004, message: "关闭失败", data: { code: "io" } } }
+          : { result: null }),
+      }),
+    );
+  }
   function holdSubmit() {
     holdUserMessage = true;
   }
@@ -382,6 +406,8 @@ function fixture(
     crash,
     releaseResume,
     releaseSubscribe,
+    deferredClose,
+    releaseClose,
     setChanges: (value: TurnChanges[]) => {
       changes = value;
     },
@@ -429,6 +455,7 @@ describe("desktop conversation lifecycle", () => {
       await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
       if (mode === "initial") {
         await f.controller.newConversation("plain");
+        await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
       } else if (mode === "reopen") {
         f.crash();
         f.controller.backendExited();
@@ -451,7 +478,7 @@ describe("desktop conversation lifecycle", () => {
     f.complete(id as string);
     await vi.waitFor(() => expect(f.controller.selected?.busy).toBe(false));
     await f.controller.newConversation("project");
-    expect(f.opened.size).toBe(0);
+    await vi.waitFor(() => expect(f.opened.size).toBe(0));
     // 后台只有一个且常驻：会话关闭不重启也不释放进程
     expect(f.calls.filter((c) => c.method === "initialize")).toHaveLength(1);
   });
@@ -569,13 +596,95 @@ describe("desktop conversation lifecycle", () => {
     await f.controller.open("a", "project-a");
     await f.controller.open("b", "project-b");
     expect(f.controller.selectedId).toBe("b");
-    expect(f.opened.has("a")).toBe(false);
+    await vi.waitFor(() => expect(f.opened.has("a")).toBe(false));
     expect(f.opened.has("b")).toBe(true);
     // 后台只启动一次；a 在同一个连接上 unsubscribe+close
     expect(f.calls.filter((c) => c.method === "initialize")).toHaveLength(1);
     expect(
       f.calls.filter((c) => c.method === "session.close" && c.params.sessionId === "a"),
     ).toHaveLength(1);
+  });
+
+  it("打开其他会话与关闭并行，切回同一会话等已有关闭", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    const oldA = f.controller.selected;
+    f.deferredClose.add("a");
+    await f.controller.open("b", "project");
+    expect(f.controller.selected?.session.id).toBe("b");
+    expect(f.opened.has("a")).toBe(true);
+    const back = f.controller.open("a", "project");
+    await vi.waitFor(() => expect(f.opened.has("b")).toBe(false));
+    expect(f.controller.selected).toBeUndefined();
+    expect(f.controller.openingId).toBe("a");
+    const callsForA = (method: string) =>
+      f.calls.filter((call) => call.method === method && call.params.sessionId === "a");
+    expect(callsForA("runtime.resumeSession")).toHaveLength(1);
+    expect(callsForA("session.close")).toHaveLength(1);
+    f.releaseClose("a");
+    await back;
+    expect(callsForA("runtime.resumeSession")).toHaveLength(2);
+    expect(f.controller.selected?.session.id).toBe("a");
+    expect(f.controller.selected).not.toBe(oldA);
+  });
+
+  it("新的选择跳过被取代的同会话关闭等待", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    f.deferredClose.add("a");
+    await f.controller.open("b", "project");
+    const back = f.controller.open("a", "project");
+    await vi.waitFor(() => expect(f.opened.has("b")).toBe(false));
+    await f.controller.open("c", "project");
+    await back;
+    expect(f.controller.selected?.session.id).toBe("c");
+    f.releaseClose("a");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+  });
+
+  it("取消订阅后关闭失败，切回时恢复订阅且实时事件只到达一次", async () => {
+    const onEvent = vi.fn();
+    const f = fixture(undefined, false, undefined, undefined, undefined, onEvent);
+    await f.controller.open("a", "project");
+    f.deferredClose.add("a");
+    await f.controller.open("b", "project");
+    expect(
+      f.calls.findIndex(
+        (call) => call.method === "session.unsubscribe" && call.params.sessionId === "a",
+      ),
+    ).toBeLessThan(
+      f.calls.findIndex((call) => call.method === "session.close" && call.params.sessionId === "a"),
+    );
+    const back = f.controller.open("a", "project");
+    expect(f.controller.selected).toBeUndefined();
+    f.releaseClose("a", true);
+    await back;
+    expect(f.controller.selected?.tracker).toBeDefined();
+    expect(
+      f.calls.filter(
+        (call) => call.method === "session.subscribe" && call.params.sessionId === "a",
+      ),
+    ).toHaveLength(2);
+    f.event("a", "session.titled", { title: "实时标题" });
+    await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe("实时标题"));
+    expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("后台退出结清关闭请求，重启只接回仍有用途的会话", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    f.deferredClose.add("a");
+    await f.controller.open("b", "project");
+    f.crash();
+    f.controller.backendExited();
+    expect(await f.controller.resumeBackend()).toEqual({ failed: [] });
+    expect(f.controller.selected?.session.id).toBe("b");
+    expect(f.controller.opened.has("a")).toBe(false);
+    expect(
+      f.calls
+        .filter((call) => call.method === "runtime.resumeSession")
+        .map((call) => call.params.sessionId),
+    ).toEqual(["a", "b", "b"]);
   });
 
   it("运行与待确认旧会话保持打开，完成后自动释放；同项目其他会话不受影响", async () => {
@@ -742,7 +851,7 @@ describe("desktop conversation lifecycle", () => {
     expect(f.calls.find((c) => c.method === "runtime.resumeSession")?.params.sessionId).toBe("c");
     await f.controller.newConversation("plain");
     expect(f.controller.selectedId).toBeNull();
-    expect(f.opened.size).toBe(0);
+    await vi.waitFor(() => expect(f.opened.size).toBe(0));
   });
 
   it("先发出的打开晚返回时不覆盖界面：接上的会话按空闲路径关闭", async () => {
