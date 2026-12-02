@@ -19,6 +19,7 @@ import type {
   ExternalSessionOpenOptions,
   ExternalSessionPromptBlock,
   ExternalSessionPromptResult,
+  ExternalSessionPromptTurn,
   PipeProcess,
   Platform,
   Usage,
@@ -216,6 +217,7 @@ export async function openExternalAgentSession(
   let currentConfigOptions: ExternalAgentProbeResult["configOptions"] = [];
   let updateChain: Promise<void> = Promise.resolve();
   const rawPermToolCalls = new Map<string, Record<string, unknown>>();
+  const interactionIds = new Set<string | number>();
   const exitWaiters = new Set<(err: ExternalSessionError) => void>();
 
   const failPending = (err: ExternalSessionError): void => {
@@ -305,6 +307,17 @@ export async function openExternalAgentSession(
     },
   });
   const stream = ndJsonStream(outgoing, input);
+  const wire = stream.writable.getWriter();
+  const requestOutput = new WritableStream<AnyMessage>({
+    async write(message) {
+      await wire.write(message);
+      if (!("method" in message) && message.id != null && interactionIds.delete(message.id)) {
+        options.onInteractionSettled?.();
+      }
+    },
+    close: () => wire.close(),
+    abort: (reason: unknown) => wire.abort(reason),
+  });
   const rawTap = stream.readable.pipeThrough(
     new TransformStream<AnyMessage, AnyMessage>({
       transform(message, controller) {
@@ -331,6 +344,7 @@ export async function openExternalAgentSession(
                 });
             }
           } else if (message.method === CLIENT_METHODS.session_request_permission) {
+            if ("id" in message && message.id != null) interactionIds.add(message.id);
             const params = message.params as { toolCall?: unknown } | undefined;
             if (
               params?.toolCall !== null &&
@@ -387,7 +401,7 @@ export async function openExternalAgentSession(
       };
     });
 
-  const connection: ClientConnection = app.connect({ writable: stream.writable, readable: rawTap });
+  const connection: ClientConnection = app.connect({ writable: requestOutput, readable: rawTap });
   void connection.closed.then(
     () => {
       alive = false;
@@ -506,67 +520,35 @@ export async function openExternalAgentSession(
   }
 
   const activeConnection = connection;
-  return {
-    get externalSessionId() {
-      return externalSessionId;
-    },
-    get agentInfo() {
-      return agentInfo;
-    },
-    get configOptions() {
-      return currentConfigOptions;
-    },
-    get alive() {
-      return alive && !stopped;
-    },
+  function beginPromptTurn(signal: AbortSignal): ExternalSessionPromptTurn {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelForceResolve!: (res: ExternalSessionPromptResult) => void;
+    const cancelForcePromise = new Promise<ExternalSessionPromptResult>((resolve) => {
+      cancelForceResolve = resolve;
+    });
+    const onAbort = () => {
+      void activeConnection.agent
+        .notify(AGENT_METHODS.session_cancel, { sessionId: externalSessionId })
+        .catch(() => undefined);
+      graceTimer = setTimeout(() => {
+        void cleanup().finally(() => cancelForceResolve({ stopReason: "cancelled" }));
+      }, cancelGraceMs);
+      graceTimer.unref();
+    };
+    if (!signal.aborted) signal.addEventListener("abort", onAbort, { once: true });
 
-    async prompt(
+    const send = async (
       blocks: readonly ExternalSessionPromptBlock[],
-      signal: AbortSignal,
-    ): Promise<ExternalSessionPromptResult> {
-      if (!alive || stopped) {
-        throw new ExternalSessionError(
-          "external_agent_crashed",
-          `外部 agent ${config.name} 进程已退出`,
-        );
-      }
-      const isAborted = () => signal.aborted;
-      if (isAborted()) {
-        return { stopReason: "cancelled" };
-      }
-
-      const promptPromise = raceExit(
-        activeConnection.agent.request(AGENT_METHODS.session_prompt, {
-          sessionId: externalSessionId,
-          prompt: translatePromptBlocks(blocks),
-        }),
-      );
-      // 防止中断后强制关闭时未捕获 rejection
-      void promptPromise.catch(() => undefined);
-
-      let graceTimer: ReturnType<typeof setTimeout> | undefined;
-      let cancelForceResolve: ((res: ExternalSessionPromptResult) => void) | undefined;
-
-      const cancelForcePromise = new Promise<ExternalSessionPromptResult>((resolve) => {
-        cancelForceResolve = resolve;
-      });
-
-      const onAbort = () => {
-        void activeConnection.agent
-          .notify(AGENT_METHODS.session_cancel, { sessionId: externalSessionId })
-          .catch(() => undefined);
-        graceTimer = setTimeout(() => {
-          void cleanup().finally(() => {
-            cancelForceResolve?.({ stopReason: "cancelled" });
-          });
-        }, cancelGraceMs);
-        graceTimer.unref();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-
+    ): Promise<ExternalSessionPromptResult> => {
+      if (signal.aborted) return { stopReason: "cancelled" };
       try {
         const result = await Promise.race([
-          promptPromise.then((res): ExternalSessionPromptResult => {
+          raceExit(
+            activeConnection.agent.request(AGENT_METHODS.session_prompt, {
+              sessionId: externalSessionId,
+              prompt: translatePromptBlocks(blocks),
+            }),
+          ).then((res): ExternalSessionPromptResult => {
             const rawUsage =
               res.usage !== undefined && res.usage !== null && typeof res.usage === "object"
                 ? (structuredClone(res.usage) as Record<string, unknown>)
@@ -581,14 +563,51 @@ export async function openExternalAgentSession(
           cancelForcePromise,
         ]);
         await updateChain;
-        return isAborted() ? { ...result, stopReason: "cancelled" } : result;
+        return signal.aborted ? { ...result, stopReason: "cancelled" } : result;
       } catch (err) {
         await updateChain;
-        if (isAborted()) return { stopReason: "cancelled" };
+        if (signal.aborted) return { stopReason: "cancelled" };
         throw formatAuthError(config.name, err);
-      } finally {
+      }
+    };
+
+    return {
+      prompt: send,
+      steer: send,
+      close() {
         if (graceTimer !== undefined) clearTimeout(graceTimer);
         signal.removeEventListener("abort", onAbort);
+      },
+    };
+  }
+
+  return {
+    get externalSessionId() {
+      return externalSessionId;
+    },
+    get agentInfo() {
+      return agentInfo;
+    },
+    get configOptions() {
+      return currentConfigOptions;
+    },
+    get alive() {
+      return alive && !stopped;
+    },
+    get waitingForReply() {
+      return interactionIds.size > 0;
+    },
+    beginPromptTurn,
+
+    async prompt(
+      blocks: readonly ExternalSessionPromptBlock[],
+      signal: AbortSignal,
+    ): Promise<ExternalSessionPromptResult> {
+      const turn = beginPromptTurn(signal);
+      try {
+        return await turn.prompt(blocks);
+      } finally {
+        turn.close();
       }
     },
 

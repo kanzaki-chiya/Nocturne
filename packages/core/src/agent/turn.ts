@@ -47,7 +47,7 @@ import {
 } from "../protocol/index.js";
 import { SessionError, settlementOrder } from "../session/index.js";
 import { createExecutionScope, type ExecutionScope } from "../tools/index.js";
-import { preparedContent, type PreparedInput } from "../protocol/input.js";
+import { steerMessage, type PreparedInput } from "../protocol/input.js";
 import { consumeStream, EmptyResponseError, type StreamAccumulation } from "./stream.js";
 import type { TurnDeps } from "./types.js";
 import { describeImages } from "./roles.js";
@@ -178,31 +178,10 @@ export async function runTurn(
   }
 
   async function writeSteer(item: PreparedInput): Promise<void> {
-    await session.emit(
-      "message.user",
-      {
-        messageId: id("message"),
-        content: preparedContent(item),
-        ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-        ...(item.files?.length ? { files: item.files } : {}),
-        ...(item.fileRefs?.length ? { fileRefs: item.fileRefs } : {}),
-        ...(item.skill !== undefined ? { skill: item.skill } : {}),
-        ...(item.delegate !== undefined ? { delegate: item.delegate } : {}),
-        ...(item.subagent !== undefined ? { subagent: item.subagent } : {}),
-        ...(item.backgroundShell !== undefined ? { backgroundShell: item.backgroundShell } : {}),
-        ...(item.ensemble !== undefined ? { ensemble: item.ensemble } : {}),
-        ...(item.ensembleQuietReminder === true ? { ensembleQuietReminder: true as const } : {}),
-        ...(item.suiteReport !== undefined ? { suiteReport: item.suiteReport } : {}),
-        ...(item.dispatch !== undefined ? { dispatch: item.dispatch } : {}),
-        ...(item.sessionReport !== undefined ? { sessionReport: item.sessionReport } : {}),
-        ...(item.workMode !== undefined ? { workMode: item.workMode } : {}),
-        ...(item.pageComments !== undefined ? { pageComments: item.pageComments } : {}),
-        ...(item.openArtifactWake !== undefined ? { openArtifactWake: item.openArtifactWake } : {}),
-        ...(item.quotes?.length ? { quotes: item.quotes } : {}),
-        steer: true,
-      },
-      { turnId, pageCommentScreenshotIndices: item.pageCommentScreenshotIndices },
-    );
+    await session.emit("message.user", steerMessage(item, id("message")), {
+      turnId,
+      pageCommentScreenshotIndices: item.pageCommentScreenshotIndices,
+    });
   }
 
   const addUsage = (u: Usage | undefined) => {

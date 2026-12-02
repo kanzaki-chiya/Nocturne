@@ -110,7 +110,7 @@ export const NOCTURNE_MCP_TOOLS: readonly Tool[] = [
   {
     name: "nocturne_send",
     description:
-      "向已有 Nocturne 会话追加消息（queue 模式，从不打断运行中轮次）。wait: false 仅返回排队状态；wait: true 返回本轮增量摘要与回复，查看过程或原文调用 nocturne_read_session。",
+      "向已有 Nocturne 会话追加消息。默认排队，指定 steer 时向运行中的轮次插话。wait: false 仅返回状态；wait: true 返回本轮增量摘要与回复，查看过程或原文调用 nocturne_read_session。",
     inputSchema: {
       type: "object",
       properties: {
@@ -122,6 +122,7 @@ export const NOCTURNE_MCP_TOOLS: readonly Tool[] = [
           type: "string",
           description: "要发送的消息内容。",
         },
+        mode: { type: "string", enum: ["queue", "steer"], description: "发送方式，默认 queue。" },
         wait: {
           type: "boolean",
           description: "是否等待执行完成或暂停（默认 true；false 仅返回排队状态）。",

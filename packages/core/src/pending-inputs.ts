@@ -39,6 +39,20 @@ export type PendingInputOutcome = "ok" | "consumed" | "readonly" | "work_mode" |
 /** 取出的队首条目：普通输入（开新 Turn）或压缩条目（执行压缩，ADR-0123 修订） */
 export type PendingQueueHead = { input: PreparedInput } | { compact: true };
 
+const STEER_MODES: readonly PendingInputMode[] = [
+  "steer",
+  "subagent",
+  "shell",
+  "ensemble",
+  "suite",
+  "session",
+];
+
+export interface ReservedSteer {
+  input: PreparedInput;
+  restore(): void;
+}
+
 export class PendingInputs {
   private readonly entries: Entry[] = [];
   private paused = false;
@@ -167,22 +181,45 @@ export class PendingInputs {
    * 安全点取出全部插话（按提交顺序）：同步移除并发布快照，调用方随后写
    * `message.user(steer)`。没有插话时返回空数组，不发布快照。
    */
-  takeSteers(): PreparedInput[] {
-    const taken = this.entries.filter(
-      (entry) =>
-        entry.input !== undefined &&
-        (entry.mode === "steer" ||
-          entry.mode === "subagent" ||
-          entry.mode === "shell" ||
-          entry.mode === "ensemble" ||
-          entry.mode === "suite" ||
-          entry.mode === "session") &&
-        !entry.paused,
-    );
+  takeSteers(modes?: readonly PendingInputMode[]): PreparedInput[];
+  takeSteers(modes: readonly PendingInputMode[], reserve: true): ReservedSteer | undefined;
+  takeSteers(
+    modes: readonly PendingInputMode[] = STEER_MODES,
+    reserve = false,
+  ): PreparedInput[] | ReservedSteer | undefined {
+    const eligible = (entry: Entry) =>
+      entry.input !== undefined && modes.includes(entry.mode) && !entry.paused;
+    if (reserve) return this.reserveSteer(this.entries.findIndex(eligible));
+    const taken = this.entries.filter(eligible);
     if (taken.length === 0) return [];
     for (const entry of taken) this.remove(entry);
     this.publish();
     return taken.flatMap((entry) => (entry.input === undefined ? [] : [entry.input]));
+  }
+
+  private reserveSteer(index: number): ReservedSteer | undefined {
+    const entry = this.entries[index];
+    if (entry?.input === undefined) return undefined;
+    const following = this.entries.slice(index + 1);
+    this.entries.splice(index, 1);
+    this.publish();
+    return {
+      input: entry.input,
+      restore: () => {
+        if (this.entries.includes(entry)) return;
+        if (this.paused) {
+          entry.paused = true;
+          if (entry.mode === "steer") entry.mode = "queue";
+        }
+        const next = following.find((item) => this.entries.includes(item));
+        this.entries.splice(
+          next === undefined ? Math.min(index, this.entries.length) : this.entries.indexOf(next),
+          0,
+          entry,
+        );
+        this.publish();
+      },
+    };
   }
 
   /**

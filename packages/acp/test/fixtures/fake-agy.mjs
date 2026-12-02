@@ -8,6 +8,7 @@ const sessionId = "fixture-agy-session";
 let requestId = 1000;
 let turn = 0;
 let cancelId;
+let steering;
 let servers = [];
 let cwd;
 const pending = new Map();
@@ -71,10 +72,58 @@ async function invokeMcp(name, args) {
   }
 }
 
+function completeSteering() {
+  const active = steering;
+  steering = undefined;
+  for (const text of active.texts) chunk("message", text);
+  reply(active.id, {
+    stopReason: "end_turn",
+    usage: { inputTokens: 30, outputTokens: 20, totalTokens: 50 },
+  });
+}
+
 async function prompt(id, params) {
   const ordinal = ++turn;
   record("session/prompt", { prompt: params.prompt });
   const text = params.prompt[0]?.text;
+  // A1: phase2-ab.log:19–45. The first request settles early, updates keep
+  // flowing, and the final request returns usage.
+  if (text?.startsWith("steering-start")) {
+    steering = { id, texts: [], waiting: false, timer: undefined };
+    chunk("message", "before steer");
+    if (text === "steering-start-permission") {
+      steering.waiting = true;
+      const choice = await ask({
+        toolCallId: "steering-permission",
+        title: "Fixture permission",
+        kind: "other",
+        status: "pending",
+      });
+      record("fixture.permission", { choice });
+      if (!steering) return;
+      steering.waiting = false;
+    }
+    steering.timer = setTimeout(completeSteering, 1500);
+    return;
+  }
+  if (steering) {
+    // A3: phase2-ab.log:95–105. Prompts sent before the permission reply fail.
+    if (steering.waiting || text === "steer-reject")
+      throw new Error("Can't add this prompt to session");
+    clearTimeout(steering.timer);
+    const previous = steering.id;
+    steering.id = id;
+    steering.texts.push(text);
+    if (flags.includes("--steer-primary-error")) {
+      send({ id: previous, error: { code: -32603, message: "Fixture original request failed" } });
+    } else if (!flags.includes("--steer-stall") && !flags.includes("--steer-cancel")) {
+      reply(previous, { stopReason: "end_turn" });
+      steering.timer = setTimeout(completeSteering, 300);
+    } else {
+      steering.previous = previous;
+    }
+    return;
+  }
   if (text === "exit") process.exit(3);
   if (text === "cancel") {
     cancelId = id;
@@ -207,6 +256,19 @@ lines.on("line", (line) => {
       update("config_option_update", { configOptions });
       break;
     case "session/cancel":
+      // A2: phase2-ab.log:65–71. One notification cancels both requests;
+      // only the first response carries usage.
+      if (steering && !flags.includes("--steer-stall")) {
+        clearTimeout(steering.timer);
+        if (steering.previous !== undefined) {
+          reply(steering.previous, {
+            stopReason: "cancelled",
+            usage: { inputTokens: 19, outputTokens: 1, totalTokens: 20 },
+          });
+        }
+        reply(steering.id, { stopReason: "cancelled" });
+        steering = undefined;
+      }
       if (cancelId !== undefined) reply(cancelId, { stopReason: "cancelled" });
       break;
     default:

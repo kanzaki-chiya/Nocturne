@@ -718,6 +718,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       break;
     }
     case "message.user": {
+      if (event.payload.steer === true && b.externalAssistant !== undefined) {
+        b.externalAssistant.finishReason = "stop";
+        b.externalAssistant = undefined;
+      }
       if (event.payload.sessionReport?.kind === "final") {
         const report = event.payload.sessionReport;
         view.dispatches = view.dispatches.filter(

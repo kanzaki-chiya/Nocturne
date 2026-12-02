@@ -3687,6 +3687,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         execEnv,
         diagnostics,
         closeSignal: sessionCloseController.signal,
+        reserveSteer: () => pendingInputStore.takeSteers(["steer", "session"], true),
       });
       externalAgentController = ctrl;
       return ctrl;
@@ -7042,7 +7043,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (busy()) {
           const prepared = await prepareInput(input, new AbortController().signal);
           assertUsable();
-          if (busy()) return { id: pendingInputStore.add(mode, prepared), queued: true };
+          if (busy()) {
+            const id = pendingInputStore.add(mode, prepared);
+            if (mode === "steer") externalAgentController?.deliverSteers();
+            return { id, queued: true };
+          }
           if (pendingInputStore.snapshot().paused) {
             const id = pendingInputStore.add("queue", prepared);
             pendingInputStore.resume();
@@ -7061,7 +7066,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           assertUsable();
           if (busy() || compacting()) {
             const prepared = await prepareInput(input, new AbortController().signal);
-            return { id: pendingInputStore.add(mode, prepared), queued: true };
+            const id = pendingInputStore.add(mode, prepared);
+            if (mode === "steer") externalAgentController?.deliverSteers();
+            return { id, queued: true };
           }
         }
         // 空闲：按普通提交立即开始。返回的 id 只是对齐用的标记，不会出现在待发列表里
@@ -7084,6 +7091,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             throw new RuntimeCommandError("invalid_command", "执行方式需要写明任务");
           if (outcome === "consumed")
             throw new RuntimeCommandError("input_consumed", "这条待发输入已经发出");
+          if (patch.mode === "steer") externalAgentController?.deliverSteers();
           await pumpQueue();
         }),
       cancelInput: (id) =>
@@ -7997,6 +8005,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         report: (input, paused) => {
           if (closing || session.health !== "ok") return;
           pendingInputStore.add("session", input, paused);
+          if (!paused) externalAgentController?.deliverSteers();
           if (!paused)
             void pumpQueue().catch(() => {
               pendingInputStore.pauseAll();
@@ -10727,6 +10736,7 @@ export {
   type ExternalSessionPermissionRequest,
   type ExternalSessionPromptBlock,
   type ExternalSessionPromptResult,
+  type ExternalSessionPromptTurn,
 } from "./tools/index.js";
 export type { SessionMcpCommandSpec } from "./external-session-runtime.js";
 export {

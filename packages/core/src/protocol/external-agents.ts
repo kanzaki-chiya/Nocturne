@@ -158,6 +158,7 @@ export interface ExternalAgentSessionRecipe {
   todoTool?: ExternalAgentTodoToolSpec | undefined;
   /** 模型列表获取方式：经 initialize + session/new 探测（零对话额度），按版本缓存 */
   modelDiscovery: "acp_probe";
+  steering?: "concurrent_prompt" | undefined;
   quota?: ExternalSessionQuotaSpec | undefined;
 }
 
@@ -363,6 +364,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
         },
       },
       modelDiscovery: "acp_probe",
+      steering: "concurrent_prompt",
       quota: { args: ["-p", "/usage", "--output-format", "json"], format: "usage_command_json" },
     },
   },

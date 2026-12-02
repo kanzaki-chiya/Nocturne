@@ -565,6 +565,9 @@ export class McpBridge {
     const prompt = typeof args.prompt === "string" ? args.prompt : "";
     if (!sessionId) return this.errorResult("参数错误：需要非空 sessionId");
     if (!prompt.trim()) return this.errorResult("参数错误：需要非空 prompt");
+    const mode = args.mode ?? "queue";
+    if (mode !== "queue" && mode !== "steer")
+      return this.errorResult("参数错误：mode 只能是 queue 或 steer");
 
     const wait = typeof args.wait === "boolean" ? args.wait : true;
     const timeoutSeconds =
@@ -575,8 +578,7 @@ export class McpBridge {
     const client = await this.ensureConnected();
     const tracked = await this.openSessionForRun(client, sessionId);
 
-    // ADR-0074 §4：nocturne_send 走 enqueueInput 的 queue 模式：从不打断，忙时排到下一轮，空闲时立即开始
-    await this.triggerEnqueueOnTracked(tracked, prompt);
+    await this.triggerEnqueueOnTracked(tracked, prompt, mode);
 
     if (!wait) {
       return this.buildSessionQueuedResult(tracked);
@@ -748,6 +750,7 @@ export class McpBridge {
   private async triggerEnqueueOnTracked(
     tracked: TrackedBridgeSession,
     prompt: string,
+    mode: "queue" | "steer",
   ): Promise<void> {
     const startToken = beginStartTurn(tracked);
     let initialError: unknown;
@@ -774,7 +777,7 @@ export class McpBridge {
       const shortTimer = setTimeout(finish, 40);
       shortTimer.unref();
 
-      tracked.rpcSession.enqueueInput("queue", { text: prompt }).then(
+      tracked.rpcSession.enqueueInput(mode, { text: prompt }).then(
         (res) => {
           if (res.queued) {
             tracked.pendingInputIds.add(res.id);

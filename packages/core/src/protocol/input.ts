@@ -3,7 +3,7 @@
  * 普通提交、待发输入（插话/排队）与 Agent Loop 共用这一形状，避免 Agent Loop
  * 认识待发列表或 Provider 细节。
  */
-import type { BackgroundShellResult, SubagentResult } from "./events.js";
+import type { BackgroundShellResult, MessageUserPayload, SubagentResult } from "./events.js";
 import type { EnsemblePostDelivery } from "./ensemble.js";
 import type { SuiteReportDelivery } from "./suite.js";
 import type {
@@ -57,4 +57,28 @@ export interface PreparedInput {
 /** `message.user` 的 content：首部快照块 + 用户正文 + 尾部快照块（与普通提交同序） */
 export function preparedContent(input: PreparedInput): ContentBlock[] {
   return [...(input.prepended ?? []), ...input.content, ...input.appended];
+}
+
+export function steerMessage(item: PreparedInput, messageId: string): MessageUserPayload {
+  return {
+    messageId,
+    content: preparedContent(item),
+    ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+    ...(item.files?.length ? { files: item.files } : {}),
+    ...(item.fileRefs?.length ? { fileRefs: item.fileRefs } : {}),
+    ...(item.skill !== undefined ? { skill: item.skill } : {}),
+    ...(item.delegate !== undefined ? { delegate: item.delegate } : {}),
+    ...(item.subagent !== undefined ? { subagent: item.subagent } : {}),
+    ...(item.backgroundShell !== undefined ? { backgroundShell: item.backgroundShell } : {}),
+    ...(item.ensemble !== undefined ? { ensemble: item.ensemble } : {}),
+    ...(item.ensembleQuietReminder === true ? { ensembleQuietReminder: true } : {}),
+    ...(item.suiteReport !== undefined ? { suiteReport: item.suiteReport } : {}),
+    ...(item.dispatch !== undefined ? { dispatch: item.dispatch } : {}),
+    ...(item.sessionReport !== undefined ? { sessionReport: item.sessionReport } : {}),
+    ...(item.workMode !== undefined ? { workMode: item.workMode } : {}),
+    ...(item.pageComments !== undefined ? { pageComments: item.pageComments } : {}),
+    ...(item.openArtifactWake !== undefined ? { openArtifactWake: item.openArtifactWake } : {}),
+    ...(item.quotes?.length ? { quotes: item.quotes } : {}),
+    steer: true,
+  };
 }

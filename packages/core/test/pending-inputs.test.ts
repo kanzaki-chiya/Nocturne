@@ -17,7 +17,7 @@ import { createPlatform } from "../src/platform/index.js";
 import type { FileSystem } from "../src/platform/fs.js";
 import { PendingInputs } from "../src/pending-inputs.js";
 import { FakeProvider, type FakeScript, type ModelRequest } from "../src/provider/index.js";
-import type { RuntimeEvent } from "../src/protocol/index.js";
+import { steerMessage, type PreparedInput, type RuntimeEvent } from "../src/protocol/index.js";
 import { createSessionStore } from "../src/session/index.js";
 import { internalSession } from "./internal-session.js";
 
@@ -709,6 +709,39 @@ describe("ADR-0070 快照、回退与子会话", () => {
     expect(childSession.pendingInputs()).toEqual({ items: [], paused: false });
     await childSession.close();
     await parent.close();
+  });
+
+  it("外部插话只取 steer 和 session，保留回报字段和暂停时的队列位置", () => {
+    const store = new PendingInputs(() => undefined);
+    const input: PreparedInput = {
+      content: [{ type: "text", text: "dispatch result" }],
+      appended: [],
+      sessionReport: {
+        dispatchId: "dispatch",
+        targetSessionId: "target",
+        kind: "final",
+        status: "idle",
+        turnOutcome: "done",
+      },
+    };
+    const queued = store.add("queue", { ...input, sessionReport: undefined });
+    const reservedId = store.add("session", input);
+    const shell = store.add("shell", { ...input, sessionReport: undefined });
+    const reserved = store.takeSteers(["steer", "session"], true);
+    expect(reserved?.input).toBe(input);
+    expect(steerMessage(input, "message")).toMatchObject({
+      steer: true,
+      content: input.content,
+      sessionReport: input.sessionReport,
+    });
+    expect(store.takeSteers(["steer", "session"], true)).toBeUndefined();
+    store.pauseAll();
+    reserved?.restore();
+    expect(store.snapshot().items).toMatchObject([
+      { id: queued, mode: "queue", paused: true },
+      { id: reservedId, mode: "session", paused: true },
+      { id: shell, mode: "shell", paused: true },
+    ]);
   });
 
   it("turnStarted：无暂停条目时清除残留 paused，有暂停条目时保留暂停状态", () => {

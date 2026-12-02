@@ -1096,8 +1096,16 @@ export interface ExternalSessionOpenOptions {
   onPermissionRequest(
     request: ExternalSessionPermissionRequest,
   ): Promise<ExternalSessionPermissionOutcome>;
+  /** Called after a permission or elicitation response has been written to the connection. */
+  onInteractionSettled?(): void;
   /** 外部 agent 进程意外退出时回调 */
   onExit?(info: { code: number | null; signal: string | null }): void;
+}
+
+export interface ExternalSessionPromptTurn {
+  prompt(blocks: readonly ExternalSessionPromptBlock[]): Promise<ExternalSessionPromptResult>;
+  steer(blocks: readonly ExternalSessionPromptBlock[]): Promise<ExternalSessionPromptResult>;
+  close(): void;
 }
 
 export interface ExternalAgentSessionHandle {
@@ -1105,6 +1113,8 @@ export interface ExternalAgentSessionHandle {
   readonly agentInfo?: { name: string; version: string; title?: string | undefined } | undefined;
   readonly configOptions: ExternalAgentProbeResult["configOptions"];
   readonly alive: boolean;
+  readonly waitingForReply?: boolean;
+  beginPromptTurn?(signal: AbortSignal): ExternalSessionPromptTurn;
   prompt(
     blocks: readonly ExternalSessionPromptBlock[],
     signal: AbortSignal,

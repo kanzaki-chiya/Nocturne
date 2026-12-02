@@ -10,7 +10,11 @@ import {
   loadConfig,
   type RuntimeSession,
 } from "@nocturne/core";
-import { replaySessionView } from "@nocturne/core/protocol";
+import {
+  externalAgentSessionRecipe,
+  reduceSessionView,
+  replaySessionView,
+} from "@nocturne/core/protocol";
 import { createAcpConnector } from "../src/index.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url));
@@ -153,6 +157,203 @@ it("额度只读取外部会话，并合并并发查询与六十秒内的重读"
     clock.mockRestore();
   }
 });
+
+it("外部 Turn 按序发送插话，排队等下一轮，实时和重放分段一致", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const view = replaySessionView(session.durableEvents());
+  session.subscribe((event) => reduceSessionView(view, event));
+  const running = session.submit({ text: "steering-start" });
+  await vi.waitFor(
+    () => expect(view.entries).toContainEqual(expect.objectContaining({ text: "before steer" })),
+    { timeout: 6_000 },
+  );
+  await session.enqueueInput("queue", { text: "queued next turn" });
+  const edit = await session.enqueueInput("queue", { text: "edit to steer" });
+  await session.enqueueInput("steer", { text: "first steer" });
+  await session.updateInput(edit.id, { mode: "steer" });
+  await expect(running).resolves.toBe("done");
+  const events = session.durableEvents();
+  expect(events.filter((event) => event.type === "turn.started")).toHaveLength(2);
+  expect(
+    events.filter((event) => event.type === "external.turn_completed")[0]?.payload,
+  ).toMatchObject({
+    stopReason: "end_turn",
+    usage: { inputTokens: 30, outputTokens: 20 },
+  });
+  const replayed = replaySessionView(events);
+  expect(view.entries).toEqual(replayed.entries);
+  const turns = replayed.entries.filter(
+    (entry) => entry.kind === "assistant" || entry.kind === "user",
+  );
+  expect(turns.slice(0, 6)).toMatchObject([
+    { kind: "user", content: [{ text: "steering-start" }] },
+    { kind: "assistant", text: "before steer" },
+    { kind: "user", steer: true, content: [{ text: "first steer" }] },
+    { kind: "user", steer: true, content: [{ text: "edit to steer" }] },
+    { kind: "assistant" },
+    { kind: "user", content: [{ text: "queued next turn" }] },
+  ]);
+  expect(
+    (await f.trace()).filter((row) => row.method === "session/prompt").map((row) => row.prompt),
+  ).toEqual(
+    ["steering-start", "first steer", "edit to steer", "queued next turn"].map((text) => [
+      { type: "text", text },
+    ]),
+  );
+}, 15_000);
+
+it("首请求发出前已经排入的插话紧接首请求发送", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const running = session.submit({ text: "steering-start" });
+  await session.enqueueInput("steer", { text: "early steer" });
+  await expect(running).resolves.toBe("done");
+  expect(session.durableEvents().filter((event) => event.type === "turn.started")).toHaveLength(1);
+  const promptTexts = (await f.trace())
+    .filter((row) => row.method === "session/prompt")
+    .map((row) => row.prompt);
+  expect(promptTexts).toEqual(
+    ["steering-start", "early steer"].map((text) => [{ type: "text", text }]),
+  );
+});
+
+it("等待权限时保留插话，实际回写 ACP 答复后再发送", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const requested = Promise.withResolvers<string>();
+  session.subscribe((event) => {
+    if (event.type === "permission.requested") requested.resolve(event.payload.requestId);
+  });
+  const running = session.submit({ text: "steering-start-permission" });
+  const id = await requested.promise;
+  await session.enqueueInput("steer", { text: "after permission" });
+  expect(session.pendingInputs().items).toHaveLength(1);
+  await session.respondPermission(id, { decision: "allow", externalOptionId: "allow" });
+  await expect(running).resolves.toBe("done");
+  expect(session.pendingInputs().items).toHaveLength(0);
+  const rows = (await f.trace()).filter((row) =>
+    ["session/prompt", "fixture.permission"].includes(row.method),
+  );
+  expect(rows.map((row) => row.method)).toEqual([
+    "session/prompt",
+    "fixture.permission",
+    "session/prompt",
+  ]);
+  expect(session.durableEvents().filter((event) => event.type === "turn.started")).toHaveLength(1);
+});
+
+it.each(["--steer-cancel", "--steer-stall"])(
+  "两个在途请求只发送一次 cancel（%s）",
+  async (flag) => {
+    const f = await setup([flag]);
+    const session = await f.create();
+    const running = session.submit({ text: "steering-start" });
+    await session.enqueueInput("steer", { text: "kill me too" });
+    await vi.waitFor(async () =>
+      expect((await f.trace()).filter((row) => row.method === "session/prompt")).toHaveLength(2),
+    );
+    session.interrupt();
+    session.interrupt();
+    await expect(running).resolves.toBe("aborted");
+    expect((await f.trace()).filter((row) => row.method === "session/cancel")).toHaveLength(1);
+    const completed = session
+      .durableEvents()
+      .filter((event) => event.type === "external.turn_completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.payload).toMatchObject({ stopReason: "cancelled" });
+    if (flag === "--steer-stall") {
+      await session.submit({ text: "after forced close" });
+      expect((await f.trace()).some((row) => row.method === "session/resume")).toBe(true);
+    } else {
+      expect(completed[0]?.payload.usage).toMatchObject({ inputTokens: 19, outputTokens: 1 });
+    }
+  },
+  15_000,
+);
+
+it("插话失败保留消息并继续首个请求", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const warnings: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "runtime.warning") warnings.push(event.payload.code);
+  });
+  const running = session.submit({ text: "steering-start" });
+  await session.enqueueInput("steer", { text: "steer-reject" });
+  await expect(running).resolves.toBe("done");
+  expect(warnings).toContain("external_steer_failed");
+  expect(replaySessionView(session.durableEvents()).entries).toContainEqual(
+    expect.objectContaining({
+      kind: "user",
+      steer: true,
+      content: [{ type: "text", text: "steer-reject" }],
+    }),
+  );
+});
+
+it("首个请求失败取消在途插话，已经写入的消息保留", async () => {
+  const f = await setup(["--steer-primary-error"]);
+  const session = await f.create();
+  const running = session.submit({ text: "steering-start" });
+  await session.enqueueInput("steer", { text: "overlapping steer" });
+  await expect(running).resolves.toBe("error");
+  expect((await f.trace()).filter((row) => row.method === "session/cancel")).toHaveLength(1);
+  expect(session.durableEvents().at(-1)).toMatchObject({
+    type: "external.turn_completed",
+    payload: { stopReason: "error" },
+  });
+  expect(replaySessionView(session.durableEvents()).entries).toContainEqual(
+    expect.objectContaining({ kind: "user", steer: true }),
+  );
+});
+
+it("Turn 收束边界收到的插话启动下一轮", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const received = Promise.withResolvers<Promise<unknown>>();
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type !== "external.turn_completed") return;
+    unsubscribe();
+    received.resolve(session.enqueueInput("steer", { text: "next turn" }));
+  });
+  await session.submit({ text: "first turn" });
+  await received.promise;
+  await vi.waitFor(() =>
+    expect(
+      session.durableEvents().filter((event) => event.type === "external.turn_completed"),
+    ).toHaveLength(2),
+  );
+  expect(
+    replaySessionView(session.durableEvents())
+      .entries.filter((entry) => entry.kind === "user")
+      .map((entry) => entry.steer),
+  ).toEqual([undefined, undefined]);
+});
+
+it("未声明 steering 的配方保持轮末送达", async () => {
+  const recipe = externalAgentSessionRecipe("antigravity")?.session;
+  assert(recipe !== undefined);
+  const previous = recipe.steering;
+  recipe.steering = undefined;
+  try {
+    const f = await setup();
+    const session = await f.create();
+    const running = session.submit({ text: "steering-start" });
+    await session.enqueueInput("steer", { text: "after turn" });
+    await running;
+    expect(session.durableEvents().filter((event) => event.type === "turn.started")).toHaveLength(
+      2,
+    );
+    expect(
+      session
+        .durableEvents()
+        .some((event) => event.type === "message.user" && event.payload.steer === true),
+    ).toBe(false);
+  } finally {
+    recipe.steering = previous;
+  }
+}, 15_000);
 
 it("模型探测失败可重试，已有成功缓存时保留上次结果", async () => {
   const f = await setup();

@@ -14,6 +14,7 @@ import {
   externalAgentSessionRecipe,
   isReasoningEffortLevel,
   parseExternalAgentMcpToolName,
+  steerMessage,
   REASONING_EFFORT_LEVELS,
   type ContentBlock,
   type Diagnostics,
@@ -27,6 +28,7 @@ import {
   type ReasoningEffortLevel,
   type TurnEndReason,
 } from "./protocol/index.js";
+import type { ReservedSteer } from "./pending-inputs.js";
 import {
   createLocalIpcServer,
   LocalIpcError,
@@ -47,6 +49,7 @@ import type {
   ExternalAgentSessionHandle,
   ExternalSessionMcpServerSpec,
   ExternalSessionPromptBlock,
+  ExternalSessionPromptResult,
   ToolExecutor,
   ToolRegistry,
 } from "./tools/types.js";
@@ -73,6 +76,7 @@ export interface ExternalAgentSessionControllerOptions {
   execEnv: ExecutionEnvironment;
   diagnostics?: Diagnostics | undefined;
   closeSignal: AbortSignal;
+  reserveSteer: () => ReservedSteer | undefined;
 }
 
 export interface ExternalAgentSessionController {
@@ -81,6 +85,7 @@ export interface ExternalAgentSessionController {
   availableReasoningEfforts(): ReasoningEffortLevel[] | undefined;
   currentReasoningEffort(): ReasoningEffortLevel | undefined;
   readQuota(): Promise<ExternalSessionQuota | null>;
+  deliverSteers(): void;
   runTurn(
     prepared: PreparedInput,
     preparedBlocks: ContentBlock[],
@@ -107,6 +112,19 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+function promptTokenTotal(result: ExternalSessionPromptResult): number {
+  const total = result.rawUsage?.totalTokens;
+  if (typeof total === "number" && Number.isFinite(total)) return total;
+  const usage = result.usage;
+  return usage === undefined
+    ? -1
+    : usage.inputTokens +
+        usage.outputTokens +
+        (usage.cacheReadTokens ?? 0) +
+        (usage.cacheWriteTokens ?? 0) +
+        (usage.reasoningTokens ?? 0);
 }
 
 function stripAgentWrapperArgs(raw: unknown): unknown {
@@ -171,6 +189,7 @@ export function createExternalAgentSessionController(
   let mcpCallCounter = 0;
   let disposed = false;
   let pendingRestartForPreset = false;
+  let deliverSteers: (() => void) | undefined;
   let quotaCache:
     | {
         key: string;
@@ -441,6 +460,9 @@ export function createExternalAgentSessionController(
           const signal = activeTurnSignal ?? options.closeSignal;
           return permGate.handleRequest(request, { turnId, events: toolEventSink }, signal);
         },
+        onInteractionSettled() {
+          deliverSteers?.();
+        },
         onExit(info) {
           if (handle?.alive === false) handle = undefined;
           options.diagnostics?.record("external_session.process_exited", {
@@ -497,8 +519,145 @@ export function createExternalAgentSessionController(
     return out;
   }
 
+  async function promptTurn(
+    procHandle: ExternalAgentSessionHandle,
+    blocks: ExternalSessionPromptBlock[],
+    turnId: string,
+    signal: AbortSignal,
+  ): Promise<ExternalSessionPromptResult> {
+    if (
+      sessionRecipe.steering !== "concurrent_prompt" ||
+      procHandle.beginPromptTurn === undefined
+    ) {
+      return procHandle.prompt(blocks, signal);
+    }
+    const failed = new AbortController();
+    const turnSignal = AbortSignal.any([signal, options.closeSignal, failed.signal]);
+    const turn = procHandle.beginPromptTurn(turnSignal);
+    const inFlight = new Set<number>();
+    let next = 0;
+    let last: { index: number; result: ExternalSessionPromptResult } | undefined;
+    let measured: ExternalSessionPromptResult | undefined;
+    let failure: { error: unknown } | undefined;
+    let preparing = false;
+    let staged: ExternalSessionPromptBlock[] | undefined;
+    let resolve!: () => void;
+    const settled = new Promise<void>((done) => {
+      resolve = done;
+    });
+
+    function fail(error: unknown): void {
+      failure ??= { error };
+      failed.abort();
+    }
+
+    function track(send: () => Promise<ExternalSessionPromptResult>): void {
+      const index = next++;
+      inFlight.add(index);
+      void send()
+        .then(
+          (result) => {
+            if (last === undefined || index > last.index) last = { index, result };
+            if (measured === undefined || promptTokenTotal(result) >= promptTokenTotal(measured))
+              measured = result;
+          },
+          (error: unknown) => {
+            if (index === 0) fail(error);
+            else if (!turnSignal.aborted) {
+              session.emitEphemeral(
+                "runtime.warning",
+                {
+                  code: "external_steer_failed",
+                  message: error instanceof Error ? error.message : String(error),
+                },
+                { turnId },
+              );
+            }
+          },
+        )
+        .finally(() => {
+          inFlight.delete(index);
+          pump();
+        });
+    }
+
+    async function stage(item: ReservedSteer): Promise<void> {
+      const messageId = randomBytes(12).toString("hex");
+      const message = steerMessage(item.input, messageId);
+      const prompt = await buildPromptBlocks(item.input, message.content);
+      if (
+        turnSignal.aborted ||
+        !procHandle.alive ||
+        procHandle.waitingForReply ||
+        pendingRestartForPreset
+      ) {
+        item.restore();
+        return;
+      }
+      await session
+        .emit("message.user", message, {
+          turnId,
+          pageCommentScreenshotIndices: item.input.pageCommentScreenshotIndices,
+        })
+        .catch((error: unknown) => {
+          item.restore();
+          throw error;
+        });
+      staged = prompt;
+    }
+
+    function pump(): void {
+      if (deliverSteers !== pump || preparing) return;
+      if (!turnSignal.aborted && procHandle.alive && !procHandle.waitingForReply) {
+        if (staged !== undefined) {
+          const prompt = staged;
+          staged = undefined;
+          track(() => turn.steer(prompt));
+        }
+        if (!pendingRestartForPreset) {
+          // Reserve the slot before publishing the changed queue or preparing attachments.
+          preparing = true;
+          const item = options.reserveSteer();
+          if (item !== undefined) {
+            void stage(item)
+              .catch(fail)
+              .finally(() => {
+                preparing = false;
+                pump();
+              });
+            return;
+          }
+          preparing = false;
+        }
+      }
+      if (inFlight.size !== 0 || (staged !== undefined && !turnSignal.aborted && procHandle.alive))
+        return;
+      deliverSteers = undefined;
+      resolve();
+    }
+
+    deliverSteers = pump;
+    turnSignal.addEventListener("abort", pump, { once: true });
+    try {
+      track(() => turn.prompt(blocks));
+      pump();
+      await settled;
+      if (failure !== undefined) throw failure.error;
+      return {
+        stopReason: turnSignal.aborted ? "cancelled" : (last?.result.stopReason ?? "error"),
+        usage: measured?.usage,
+        rawUsage: measured?.rawUsage,
+      };
+    } finally {
+      deliverSteers = undefined;
+      turnSignal.removeEventListener("abort", pump);
+      turn.close();
+    }
+  }
+
   return {
     recipe,
+    deliverSteers: () => deliverSteers?.(),
     get alive() {
       return handle?.alive === true;
     },
@@ -572,7 +731,7 @@ export function createExternalAgentSessionController(
       try {
         const promptBlocks = await buildPromptBlocks(prepared, preparedBlocks);
         const procHandle = await ensureProcess();
-        const result = await procHandle.prompt(promptBlocks, signal);
+        const result = await promptTurn(procHandle, promptBlocks, turnId, signal);
         await session.emit(
           "external.turn_completed",
           {
