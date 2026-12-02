@@ -284,6 +284,8 @@ export interface ReadOnlyMode {
    * 但不伪造任何 reducer 事件
    */
   frozen: boolean;
+  /** A cached main conversation keeps the normal user message layout. */
+  preserveUserMessages?: boolean;
   /** 接在时间线末尾、随对话一起滚动的内容（子代理的最终结果）；只读视图只有这一个滚动区 */
   footer?: ReactNode;
   /** 父会话转发的实时待决权限卡片（由 SubagentPane 从父视图传入） */
@@ -6122,7 +6124,10 @@ function ConversationContent({
   const firstUserSeq = users[0]?.seq;
   /** 只读视图里的用户消息是任务/催促，不是可编辑的气泡；Ensemble 成员会话里的私信保留用户消息气泡 */
   const roleOf = (entry: ViewEntry): "task" | "nudge" | undefined =>
-    readOnly === undefined || ensembleRecipientLabel !== undefined || entry.kind !== "user"
+    readOnly === undefined ||
+    readOnly.preserveUserMessages === true ||
+    ensembleRecipientLabel !== undefined ||
+    entry.kind !== "user"
       ? undefined
       : entry.seq === firstUserSeq
         ? "task"

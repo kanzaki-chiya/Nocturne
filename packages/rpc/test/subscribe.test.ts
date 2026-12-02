@@ -22,6 +22,72 @@ function comparable(view: SessionView): Omit<SessionView, "revision" | "notices"
 }
 
 describe("session.subscribe", () => {
+  it.each(["shortened", "type", "time"])(
+    "rejects a %s boundary before replay or live registration",
+    async (change) => {
+      const h = await connect({ scripts: [textScript("continued")] });
+      expect(h.client.supportsSessionHistoryBoundary).toBe(true);
+      const { session } = await h.client.runtime.createSession({ model: MODEL });
+      const first = h.durable(session.id)[0]!;
+      const boundary = {
+        seq: change === "shortened" ? first.seq + 100 : first.seq,
+        type: change === "type" ? "session.titled" : first.type,
+        time: change === "time" ? "2000-01-01T00:00:00.000Z" : first.time,
+      };
+      const received: RuntimeEvent[] = [];
+      const stop = h.client.onEvent((_id, event) => received.push(event));
+      await expect(
+        session.subscribe(() => undefined, { afterSeq: boundary.seq, boundary }),
+      ).rejects.toMatchObject({ code: "session_history_mismatch" });
+      expect(received).toEqual([]);
+      await session.submit({ text: "after mismatch" });
+      expect(received).toEqual([]);
+      // Legacy subscribers can still resume without a boundary.
+      await session.subscribe(() => undefined, { afterSeq: first.seq });
+      expect(durableSeqs(received)).toEqual(
+        h
+          .durable(session.id)
+          .slice(1)
+          .map((event) => event.seq),
+      );
+      stop();
+      h.client.close();
+      await h.served;
+    },
+  );
+
+  it("validates the stored boundary across appended turns and rewind events", async () => {
+    const h = await connect({
+      scripts: [textScript("first"), textScript("second"), textScript("replacement")],
+    });
+    const { session } = await h.client.runtime.createSession({ model: MODEL });
+    await session.submit({ text: "original" });
+    const prefix = [...h.durable(session.id)];
+    const { seq, type, time } = prefix.at(-1)!;
+    const view = replaySessionView(prefix);
+    await session.submit({ text: "to rewind" });
+    const target = h.durable(session.id).findLast((event) => event.type === "message.user")!;
+    await session.rewind(target.seq, "conversation");
+    await session.submit({ text: "after rewind" });
+    const received: RuntimeEvent[] = [];
+    const tracker = await trackSessionView(session, (_view, event) => received.push(event), {
+      view,
+      afterSeq: seq,
+      boundary: { seq, type, time },
+    });
+    expect(tracker.view).toBe(view);
+    expect(durableSeqs(received)).toEqual(
+      h
+        .durable(session.id)
+        .slice(prefix.length)
+        .map((event) => event.seq),
+    );
+    expect(comparable(view)).toEqual(comparable(replaySessionView(h.durable(session.id))));
+    await tracker.stop();
+    h.client.close();
+    await h.served;
+  });
+
   it("先回放 afterSeq 之后的全部持久事件，临时事件不回放，之后接实时", async () => {
     const h = await connect({ scripts: [textScript("第一轮"), textScript("第二轮")] });
     const { session } = await h.client.runtime.createSession({ model: MODEL });

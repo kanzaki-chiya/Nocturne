@@ -44,7 +44,13 @@ import { PRESETS, type CustomTheme } from "./theme-presets";
 import { appIconResolver } from "./app-icon";
 import { ArchivePage } from "./ArchivePage";
 import { createAttachmentImageSource, type AttachmentImageSource } from "./attachment-images";
-import { localTurnEntries, mergePending, outgoingTitle, type OutgoingBook } from "./outgoing";
+import {
+  emptyOutgoing,
+  localTurnEntries,
+  mergePending,
+  outgoingTitle,
+  type OutgoingBook,
+} from "./outgoing";
 import { replyLinkOpener } from "./external-url";
 import {
   BackendLogsPage,
@@ -55,6 +61,7 @@ import {
 } from "./BackendLogsPage";
 import {
   Composer,
+  type ComposerDraft,
   type ComposerSubmit,
   type DraftBranchChoice,
   type WorkspaceChoice,
@@ -65,6 +72,7 @@ import {
   QuestionCard,
   type ConversationProps,
   type FileLinkHooks,
+  type ReadOnlySessionRef,
   type SubagentLinks,
 } from "./Conversation";
 import { ImageViewerProvider } from "./ImageViewer";
@@ -399,6 +407,7 @@ export function App({ host }: { host: DesktopHost }) {
   const [chatsLimit, setChatsLimit] = useState(DEFAULT_LIMIT);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(selectedId);
+  const navigationRequest = useRef(0);
   selectedIdRef.current = selectedId;
   const [startupError, setStartupError] = useState<StartupError | null>(null);
   /**
@@ -791,6 +800,16 @@ export function App({ host }: { host: DesktopHost }) {
       const list = await client.runtime.listSessions({
         includeArchived: true,
       });
+      const previouslyListed = new Set(sessionsRef.current.map((session) => session.id));
+      const available = new Set(
+        list.filter((session) => session.archivedAt === undefined).map((session) => session.id),
+      );
+      const hiddenWorkspaces = new Set(prefs.get().hidden.map(projectKey));
+      conversations.pruneHistory(
+        (id, workspace) =>
+          !hiddenWorkspaces.has(projectKey(workspace)) &&
+          (!previouslyListed.has(id) || available.has(id)),
+      );
       sessionsRef.current = list;
       setSessions(list);
       setPagesVersion((v) => v + 1);
@@ -803,7 +822,7 @@ export function App({ host }: { host: DesktopHost }) {
       setStartupError({ message: errMessage(error) });
       return [];
     }
-  }, [pool, host, refreshSuites]);
+  }, [pool, host, refreshSuites, conversations, prefs]);
 
   const connect = useCallback(async (): Promise<ConnectResult> => {
     try {
@@ -1179,6 +1198,7 @@ export function App({ host }: { host: DesktopHost }) {
   }, [listed, addProject]);
 
   const selectSession = async (id: string, workspace: string, force = false, model?: ModelRef) => {
+    const request = ++navigationRequest.current;
     // 选中立即生效：会话区先显示「正在打开…」，内容到了再渲染（ADR-0051）
     selectedIdRef.current = id;
     setSelectedId(id);
@@ -1198,11 +1218,13 @@ export function App({ host }: { host: DesktopHost }) {
       } else {
         await conversations.open(id, workspace, force, model);
       }
+      if (request !== navigationRequest.current) return;
       selectedIdRef.current = conversations.selectedId;
       setSelectedId(conversations.selectedId);
       await refresh();
     } catch (error) {
       if (
+        request === navigationRequest.current &&
         conversations.selectedId === id &&
         conversations.openErrors.get(id)?.code === "session_locked" &&
         error instanceof RpcError &&
@@ -1215,13 +1237,14 @@ export function App({ host }: { host: DesktopHost }) {
   };
 
   const selectSuite = async (id: string, force = false, model?: ModelRef) => {
+    const request = ++navigationRequest.current;
     const client = pool.get();
     const existing =
       suites.find((item) => item.id === id) ??
       (client !== undefined
         ? (await refreshSuites(client)).find((item) => item.id === id)
         : undefined);
-    if (existing === undefined) return;
+    if (existing === undefined || request !== navigationRequest.current) return;
     setPage(null);
     setSchedulesOpen(false);
     setSuitesOpen(false);
@@ -1233,11 +1256,13 @@ export function App({ host }: { host: DesktopHost }) {
     markSeen(existing.coordinatorSessionId);
     try {
       await conversations.openSuite(existing, force, model);
+      if (request !== navigationRequest.current) return;
       selectedIdRef.current = conversations.selectedId;
       setSelectedId(conversations.selectedId);
       await refresh();
     } catch (error) {
       if (
+        request === navigationRequest.current &&
         conversations.selectedId === existing.coordinatorSessionId &&
         conversations.openErrors.get(existing.coordinatorSessionId)?.code === "session_locked" &&
         error instanceof RpcError &&
@@ -1444,8 +1469,10 @@ export function App({ host }: { host: DesktopHost }) {
     pendingSelection.current = null;
     const target = workspace ?? effectiveWorkspace;
     if (target === null) return;
+    const request = ++navigationRequest.current;
     try {
       await conversations.newConversation(target);
+      if (request !== navigationRequest.current) return;
       if (conversations.selectedId === null) {
         selectedIdRef.current = null;
         setSelectedId(null);
@@ -1884,6 +1911,10 @@ export function App({ host }: { host: DesktopHost }) {
   const pinnedIds = new Set(p.pinned);
 
   const active = conversations.selected;
+  const composerDrafts = useRef(new Map<string, ComposerDraft>());
+  const cached = active === undefined ? conversations.cachedSelection : undefined;
+  const displayedId = cached?.id ?? active?.session.id;
+  const displayedView = cached?.view ?? active?.view;
   const activeSession = active?.session;
   const loadLiveMcp = useMemo(
     () => (activeSession ? () => activeSession.mcpServers() : undefined),
@@ -2107,6 +2138,7 @@ export function App({ host }: { host: DesktopHost }) {
         : undefined;
     try {
       await conversations.afterClosing(id, () => client.runtime.archiveSession(id));
+      conversations.pruneHistory((cachedId) => cachedId !== id);
     } catch {
       return;
     }
@@ -2380,6 +2412,7 @@ export function App({ host }: { host: DesktopHost }) {
             onHideProject={(path) => {
               const cur = prefs.get();
               const key = projectKey(path);
+              conversations.pruneHistory((_id, workspace) => projectKey(workspace) !== key);
               prefs.update({
                 hidden: cur.hidden.some((h) => projectKey(h) === key)
                   ? cur.hidden
@@ -2904,56 +2937,77 @@ export function App({ host }: { host: DesktopHost }) {
               inert={overlayOpen}
               aria-hidden={overlayOpen ? true : undefined}
             >
-              {active !== undefined && selectedOpenError === undefined ? (
-                <PaneErrorBoundary key={active.session.id}>
+              {displayedId !== undefined &&
+              displayedView !== undefined &&
+              selectedOpenError === undefined ? (
+                <PaneErrorBoundary key={displayedId}>
                   <SessionPane
-                    view={active.view}
-                    ruleEligibleCalls={active.ruleEligibleCalls}
-                    openWarnings={active.warnings}
-                    replaying={active.replaying === true}
-                    workspace={active.workspace}
-                    session={active.session}
-                    client={active.client}
+                    view={displayedView}
+                    ruleEligibleCalls={cached?.ruleEligibleCalls ?? active?.ruleEligibleCalls}
+                    openWarnings={cached === undefined ? (active?.warnings ?? []) : []}
+                    replaying={active?.replaying === true}
+                    workspace={cached?.workspace ?? active?.workspace ?? ""}
+                    id={displayedId}
+                    live={cached === undefined ? active : undefined}
+                    previewClient={panelClient}
+                    shellKind={panelShell?.sessionId === displayedId ? panelShell.kind : undefined}
                     prefs={prefs}
                     fileLinks={fileLinks}
                     images={images}
                     plainKey={plainKey}
                     home={home}
                     selected={selected}
-                    running={conversationStatus(active) !== "idle"}
+                    running={
+                      cached === undefined &&
+                      active !== undefined &&
+                      conversationStatus(active) !== "idle"
+                    }
                     turnNavHidden={overlayOpen}
                     searchTarget={
-                      searchTarget?.sessionId === active.session.id ? searchTarget : undefined
+                      searchTarget?.sessionId === displayedId ? searchTarget : undefined
                     }
                     onResubmit={resubmit}
                     onFork={forkAt}
                     initialDraft={
-                      sessionRestore?.id === active.session.id
+                      sessionRestore?.id === displayedId
                         ? sessionRestore.text
-                        : forkDraft?.id === active.session.id
+                        : forkDraft?.id === displayedId
                           ? forkDraft.text
-                          : undefined
+                          : composerDrafts.current.get(displayedId)?.text
                     }
                     initialAttachments={
-                      sessionRestore?.id === active.session.id
+                      sessionRestore?.id === displayedId
                         ? sessionRestore.attachments
-                        : undefined
+                        : composerDrafts.current.get(displayedId)?.attachments
                     }
                     initialWorkMode={
-                      sessionRestore?.id === active.session.id ? sessionRestore.workMode : undefined
+                      sessionRestore?.id === displayedId
+                        ? sessionRestore.workMode
+                        : (composerDrafts.current.get(displayedId)?.workMode ?? undefined)
                     }
                     initialError={
-                      sessionRestore?.id === active.session.id
+                      sessionRestore?.id === displayedId
                         ? `发送失败：${sessionRestore.error}`
                         : undefined
                     }
                     onInitialDraftUsed={() => {
                       setForkDraft(null);
-                      if (sessionRestore?.id === active.session.id) setSessionRestore(null);
+                      if (sessionRestore?.id === displayedId) setSessionRestore(null);
                     }}
-                    prefillDraft={appDrafts.get(active.session.id) ?? null}
+                    onUnmountDraft={(draft) => {
+                      if (
+                        draft.text === "" &&
+                        draft.attachments.length === 0 &&
+                        draft.workMode === null
+                      ) {
+                        composerDrafts.current.delete(displayedId);
+                      } else {
+                        composerDrafts.current.set(displayedId, draft);
+                      }
+                    }}
+                    prefillDraft={appDrafts.get(displayedId) ?? null}
                     onPrefillDraftUsed={() => {
-                      const id = active.session.id;
+                      const id = displayedId;
                       setAppDrafts((prev) => {
                         if (!prev.has(id)) return prev;
                         const next = new Map(prev);
@@ -2964,25 +3018,37 @@ export function App({ host }: { host: DesktopHost }) {
                     onApprovePlan={() => {
                       conversations.approvePlan();
                     }}
-                    turnChanges={active.turnChanges}
+                    turnChanges={active?.turnChanges}
                     onRewindFiles={(seq) => conversations.rewindFiles(seq)}
-                    loadChangeDiff={(seq, path) => conversations.turnChangeDiff(active, seq, path)}
+                    loadChangeDiff={
+                      active === undefined
+                        ? undefined
+                        : (seq, path) => conversations.turnChangeDiff(active, seq, path)
+                    }
                     onViewChanges={sidePanel.viewChanges}
                     subagentLinks={sidePanel.subagentLinks}
                     onSubmit={(input, mode) => submitInput(input, mode)}
-                    quotes={draftQuotesBySession.get(active.session.id)}
+                    quotes={draftQuotesBySession.get(displayedId)}
                     onQuote={(quote) => {
-                      handleAddQuote(active.session.id, quote);
+                      handleAddQuote(displayedId, quote);
                     }}
                     onRemoveQuote={(index) => {
-                      handleRemoveQuote(active.session.id, index);
+                      handleRemoveQuote(displayedId, index);
                     }}
                     quoteFocusNonce={quoteFocusNonce}
                     onInterrupt={() => {
                       conversations.interrupt();
                     }}
-                    pendingInputs={mergePending(active.pendingInputs, active.outgoing)}
-                    outgoing={active.outgoing}
+                    pendingInputs={
+                      active === undefined
+                        ? { items: [], paused: false }
+                        : mergePending(active.pendingInputs, active.outgoing)
+                    }
+                    outgoing={
+                      cached === undefined
+                        ? (active?.outgoing ?? emptyOutgoing())
+                        : { items: [], keys: cached.keys }
+                    }
                     onUpdatePending={updatePending}
                     onCancelPending={cancelPending}
                     onResumePending={resumePending}
@@ -2992,7 +3058,7 @@ export function App({ host }: { host: DesktopHost }) {
                     panel={panel}
                     onPanelChange={setPanel}
                     providersVersion={providersVersion}
-                    scheduleSource={scheduleSourceFor(sessions, scheduleNames, active.session.id)}
+                    scheduleSource={scheduleSourceFor(sessions, scheduleNames, displayedId)}
                     computerActive={computerActive?.app}
                     onStopComputer={stopActiveComputer}
                     onManageProviders={() => {
@@ -3012,8 +3078,8 @@ export function App({ host }: { host: DesktopHost }) {
                     }}
                     suiteRecord={suites.find(
                       (item) =>
-                        item.id === active.view.suite?.suiteId ||
-                        item.coordinatorSessionId === active.session.id,
+                        item.id === displayedView.suite?.suiteId ||
+                        item.coordinatorSessionId === displayedId,
                     )}
                     onOpenEnsemble={(options) => {
                       sidePanel.openEnsemble(options);
@@ -3349,8 +3415,10 @@ interface SessionPaneProps {
   openWarnings: readonly string[];
   replaying: boolean;
   workspace: string;
-  session: RpcSession;
-  client: RpcClient;
+  id: string;
+  live: { session: RpcSession; client: RpcClient } | undefined;
+  previewClient: RpcClient | undefined;
+  shellKind: string | undefined;
   prefs: PrefsStore;
   /** 回答内文件引用的打开能力（U-09）；App 按 host + prefs 组装 */
   fileLinks: FileLinkHooks | undefined;
@@ -3374,13 +3442,14 @@ interface SessionPaneProps {
   initialWorkMode?: WorkModeName | undefined;
   initialError?: string | undefined;
   onInitialDraftUsed: () => void;
+  onUnmountDraft: (draft: ComposerDraft) => void;
   prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
   onPrefillDraftUsed?: (() => void) | undefined;
   outgoing: OutgoingBook;
   onApprovePlan: () => void;
-  turnChanges: ReadonlyMap<number, TurnChanges>;
+  turnChanges: ReadonlyMap<number, TurnChanges> | undefined;
   onRewindFiles: (seq: number) => Promise<void>;
-  loadChangeDiff: (seq: number, path: string) => Promise<TurnChangeDiff>;
+  loadChangeDiff: ((seq: number, path: string) => Promise<TurnChangeDiff>) | undefined;
   /** 改动卡片「查看变更」→ 右侧面板（ADR-0060） */
   onViewChanges: (seq: number) => void;
   /** task 行的「在面板中查看」（右侧面板打开子代理标签）；没连着后台时没有 */
@@ -3455,24 +3524,16 @@ function SessionPane({
   openWarnings,
   replaying,
   workspace,
-  session,
-  client,
-  prefs,
+  id,
+  live,
+  previewClient,
+  shellKind,
   fileLinks,
   images,
-  plainKey,
-  home,
   selected,
   running,
   onResubmit,
   onFork,
-  initialDraft,
-  initialAttachments,
-  initialWorkMode,
-  initialError,
-  onInitialDraftUsed,
-  prefillDraft,
-  onPrefillDraftUsed,
   outgoing,
   onApprovePlan,
   turnChanges,
@@ -3480,26 +3541,9 @@ function SessionPane({
   loadChangeDiff,
   onViewChanges,
   subagentLinks,
-  onSubmit,
-  onInterrupt,
-  pendingInputs,
-  onUpdatePending,
-  onCancelPending,
-  onResumePending,
-  onSlash,
-  pickImages,
   openUrl,
-  panel,
-  onPanelChange,
-  providersVersion,
-  onManageProviders,
-  onManageMcp,
-  onManageSkills,
-  onManagePlugins,
-  onManageGrants,
   computerActive,
   onStopComputer,
-  scheduleSource,
   searchTarget,
   suiteRecord,
   onOpenEnsemble,
@@ -3511,32 +3555,28 @@ function SessionPane({
   activePage,
   onOpenArtifact,
   activeArtifactUrl,
-  quotes,
   onQuote,
-  onRemoveQuote,
-  quoteFocusNonce,
-  onShellKindChange,
   ruleEligibleCalls,
   turnNavHidden = false,
+  ...composer
 }: SessionPaneProps) {
-  const runtime = client.runtime;
-  const controls = useSessionControls(
-    session,
-    runtime,
-    view,
-    prefs,
-    providersVersion,
-    workspace,
-    replaying,
+  const session = live?.session;
+  const client = live?.client;
+  const readOnlySession = useMemo<ReadOnlySessionRef>(
+    () => ({
+      id,
+      readOnly: true,
+      readAttachment: (file) => {
+        if (previewClient === undefined) return Promise.reject(new Error("会话未连接"));
+        return previewClient.runtime.readSessionAttachment({ sessionId: id, file });
+      },
+    }),
+    [id, previewClient],
   );
-  const effectiveShellKind = controls.shell?.effective?.kind;
-  useEffect(() => {
-    onShellKindChange?.(session.id, effectiveShellKind);
-  }, [onShellKindChange, session.id, effectiveShellKind]);
-  const { grants } = useSessionGrants(session, client);
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [externalAgents, setExternalAgents] = useState<ExternalAgentOverview[]>([]);
   useEffect(() => {
+    if (session === undefined) return;
     let active = true;
     void session
       .describeExternalAgents()
@@ -3549,8 +3589,9 @@ function SessionPane({
     return () => {
       active = false;
     };
-  }, [session, providersVersion, view.turnCount]);
+  }, [session, composer.providersVersion, view.turnCount]);
   useEffect(() => {
+    if (session === undefined) return;
     let active = true;
     void session
       .describeSkills()
@@ -3563,18 +3604,20 @@ function SessionPane({
     return () => {
       active = false;
     };
-  }, [session, providersVersion, view.turnCount]);
+  }, [session, composer.providersVersion, view.turnCount]);
   const subscribeEvents = useCallback(
     (listener: (event: RuntimeEvent) => void) =>
-      client.onEvent((sessionId, event) => {
-        if (sessionId === session.id) listener(event);
-      }),
-    [client, session.id],
+      client?.onEvent((sessionId, event) => {
+        if (sessionId === id) listener(event);
+      }) ?? (() => undefined),
+    [client, id],
   );
-  const resolveAppIcon = useMemo(() => appIconResolver(client.computer), [client]);
+  const resolveAppIcon = useMemo(
+    () => (client === undefined ? undefined : appIconResolver(client.computer)),
+    [client],
+  );
   const compactionStore = useCompactionFeedbackStore();
-  const compaction = useCompactionFeedback(compactionStore, session.id);
-  const isPlain = plainKey !== null && projectKey(workspace) === plainKey;
+  const compaction = useCompactionFeedback(compactionStore, id);
   const currentCwd = view.currentCwd ?? workspace;
   return (
     <>
@@ -3582,46 +3625,56 @@ function SessionPane({
         title={suiteRecord?.name ?? view.title ?? selected?.firstText ?? "新会话"}
         workspace={workspace}
         branch={
-          <BranchMenu
-            client={client.runtime}
-            session={session}
-            workspace={currentCwd}
-            view={view}
-            replaying={replaying}
-          />
+          session &&
+          client && (
+            <BranchMenu
+              client={client.runtime}
+              session={session}
+              workspace={currentCwd}
+              view={view}
+              replaying={replaying}
+            />
+          )
         }
-        computerActive={computerActive}
-        onStopComputer={onStopComputer}
+        computerActive={session === undefined ? undefined : computerActive}
+        onStopComputer={session === undefined ? undefined : onStopComputer}
       />
       <Conversation
-        key={`conversation:${session.id}`}
+        key={`conversation:${id}`}
         skills={skills}
-        session={session}
+        {...(session === undefined
+          ? { session: readOnlySession, readOnly: { frozen: true, preserveUserMessages: true } }
+          : { session })}
         view={view}
         ruleEligibleCalls={ruleEligibleCalls}
         openWarnings={openWarnings.map(desktopWarningText)}
         openUrl={openUrl}
         cwd={workspace}
-        shellKind={controls.shell?.effective?.kind}
+        shellKind={shellKind}
         subscribeEvents={subscribeEvents}
         images={images}
         busy={running}
-        compaction={compaction}
-        scheduleSource={scheduleSource}
+        compaction={session === undefined ? undefined : compaction}
+        scheduleSource={composer.scheduleSource}
         searchTarget={searchTarget}
         enableFind
         enableTurnNav
         turnNavHidden={turnNavHidden}
-        onResubmit={view.meta?.agent === undefined ? onResubmit : undefined}
-        pickImages={pickImages}
-        onQuote={onQuote}
-        onFork={view.suite !== undefined || view.meta?.agent !== undefined ? undefined : onFork}
-        onApprovePlan={onApprovePlan}
-        turnChanges={turnChanges}
-        {...(view.meta?.agent === undefined ? { onRewindFiles } : {})}
-        loadChangeDiff={loadChangeDiff}
-        onViewChanges={onViewChanges}
-        subagentLinks={subagentLinks}
+        {...(session === undefined
+          ? {}
+          : {
+              onResubmit: view.meta?.agent === undefined ? onResubmit : undefined,
+              pickImages: composer.pickImages,
+              onQuote,
+              onFork:
+                view.suite !== undefined || view.meta?.agent !== undefined ? undefined : onFork,
+              onApprovePlan,
+              ...(turnChanges !== undefined ? { turnChanges } : {}),
+              ...(view.meta?.agent === undefined ? { onRewindFiles } : {}),
+              ...(loadChangeDiff !== undefined ? { loadChangeDiff } : {}),
+              onViewChanges,
+              subagentLinks,
+            })}
         fileLinks={fileLinks}
         resolveAppIcon={resolveAppIcon}
         onOpenEnsemble={onOpenEnsemble}
@@ -3633,7 +3686,7 @@ function SessionPane({
         onOpenSession={onOpenSession}
         sessionTitles={sessionTitles}
         onOpenSuiteThread={
-          view.suite !== undefined && onOpenSuiteThread !== undefined
+          session !== undefined && view.suite !== undefined && onOpenSuiteThread !== undefined
             ? (threadId) => {
                 const thread = view.suite?.threads.find((item) => item.threadId === threadId);
                 if (thread !== undefined) {
@@ -3651,6 +3704,133 @@ function SessionPane({
         })}
         entryKey={(key) => outgoing.keys.get(key) ?? key}
       />
+      {live === undefined ? (
+        <div inert className="composer session">
+          <div className="cw">
+            <div className="cbox cached-composer-space" />
+          </div>
+        </div>
+      ) : (
+        <SessionComposer
+          {...composer}
+          live={live}
+          view={view}
+          workspace={workspace}
+          running={running}
+          replaying={replaying}
+          skills={skills}
+          externalAgents={externalAgents}
+        />
+      )}
+    </>
+  );
+}
+
+type SessionComposerProps = Pick<
+  SessionPaneProps,
+  | "prefs"
+  | "plainKey"
+  | "home"
+  | "onSubmit"
+  | "onInterrupt"
+  | "pendingInputs"
+  | "onUpdatePending"
+  | "onCancelPending"
+  | "onResumePending"
+  | "onSlash"
+  | "pickImages"
+  | "panel"
+  | "onPanelChange"
+  | "onManageProviders"
+  | "onManageMcp"
+  | "onManageSkills"
+  | "onManagePlugins"
+  | "onManageGrants"
+  | "providersVersion"
+  | "scheduleSource"
+  | "quotes"
+  | "onRemoveQuote"
+  | "quoteFocusNonce"
+  | "onShellKindChange"
+  | "initialDraft"
+  | "initialAttachments"
+  | "initialWorkMode"
+  | "initialError"
+  | "onInitialDraftUsed"
+  | "onUnmountDraft"
+  | "prefillDraft"
+  | "onPrefillDraftUsed"
+  | "view"
+  | "workspace"
+  | "running"
+  | "replaying"
+> & {
+  live: NonNullable<SessionPaneProps["live"]>;
+  skills: SkillOverview[];
+  externalAgents: ExternalAgentOverview[];
+};
+
+function SessionComposer({
+  live,
+  view,
+  workspace,
+  running,
+  replaying,
+  skills,
+  externalAgents,
+  prefs,
+  plainKey,
+  home,
+  onSubmit,
+  onInterrupt,
+  pendingInputs,
+  onUpdatePending,
+  onCancelPending,
+  onResumePending,
+  onSlash,
+  pickImages,
+  panel,
+  onPanelChange,
+  onManageProviders,
+  onManageMcp,
+  onManageSkills,
+  onManagePlugins,
+  onManageGrants,
+  providersVersion,
+  scheduleSource,
+  quotes,
+  onRemoveQuote,
+  quoteFocusNonce,
+  onShellKindChange,
+  initialDraft,
+  initialAttachments,
+  initialWorkMode,
+  initialError,
+  onInitialDraftUsed,
+  onUnmountDraft,
+  prefillDraft,
+  onPrefillDraftUsed,
+}: SessionComposerProps) {
+  const { session, client } = live;
+  const runtime = client.runtime;
+  const controls = useSessionControls(
+    session,
+    runtime,
+    view,
+    prefs,
+    providersVersion,
+    workspace,
+    replaying,
+  );
+  const effectiveShellKind = controls.shell?.effective?.kind;
+  useEffect(() => {
+    onShellKindChange?.(session.id, effectiveShellKind);
+  }, [onShellKindChange, session.id, effectiveShellKind]);
+  const { grants } = useSessionGrants(session, client);
+  const isPlain = plainKey !== null && projectKey(workspace) === plainKey;
+  const currentCwd = view.currentCwd ?? workspace;
+  return (
+    <>
       {view.pendingQuestion ? (
         <div className="question-dock">
           <QuestionCard
@@ -3725,6 +3905,7 @@ function SessionPane({
         initialWorkMode={initialWorkMode}
         initialError={initialError}
         onInitialDraftUsed={onInitialDraftUsed}
+        onUnmountDraft={onUnmountDraft}
         prefillDraft={prefillDraft}
         onPrefillDraftUsed={onPrefillDraftUsed}
         readInputHistory={() => session.readInputHistory()}

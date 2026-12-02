@@ -24,7 +24,9 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `capabilities.interactive` | 客户端能否回复权限与提问请求；仅本机连接的声明用于创建 Runtime，远程声明不改变交互模式 |
 | `capabilities.compression` | 可选，字符串数组（目前仅 `"deflate-raw"`）；客户端支持的下行压缩算法，仅远程连接参与协商（[ADR-0103](../decisions/ADR-0103-remote-channel-compression.md)）。手机端仅在能力检测 `new DecompressionStream("deflate-raw")` 不抛错时声明 |
 
-结果：`{ protocolVersion, nocturneVersion, sessionsDir?, compression?, agent? }`。当远程连接客户端声明了 `"deflate-raw"` 且底层传输支持发送压缩时，结果返回 `compression: "deflate-raw"`；`initialize` 响应本身不压缩，服务端在发出响应后同步开启下行压缩，从下一条消息开始压缩，客户端收到 `compression: "deflate-raw"` 后同步启用接收解压。旧端不声明或结果缺省 `compression` 时双方均不压缩；本机连接与外部 agent 连接忽略该字段且不返回 `compression`。Runtime 只在本机连接握手时创建，`interactive` 取自本机声明；创建失败时握手报错、连接保持，可重试。远程连接永远不创建 Runtime，本机尚未创建时远程握手报 `runtime_unavailable`，连接保持，可稍后重试。握手前发其他请求报 `not_initialized`（远程能力越界优先报第 7 节错误）。
+结果：`{ protocolVersion, nocturneVersion, sessionsDir?, compression?, agent?, sessionHistoryBoundary? }`。当远程连接客户端声明了 `"deflate-raw"` 且底层传输支持发送压缩时，结果返回 `compression: "deflate-raw"`；`initialize` 响应本身不压缩，服务端在发出响应后同步开启下行压缩，从下一条消息开始压缩，客户端收到 `compression: "deflate-raw"` 后同步启用接收解压。旧端不声明或结果缺省 `compression` 时双方均不压缩；本机连接与外部 agent 连接忽略该字段且不返回 `compression`。Runtime 只在本机连接握手时创建，`interactive` 取自本机声明；创建失败时握手报错、连接保持，可重试。远程连接永远不创建 Runtime，本机尚未创建时远程握手报 `runtime_unavailable`，连接保持，可稍后重试。握手前发其他请求报 `not_initialized`（远程能力越界优先报第 7 节错误）。
+
+`sessionHistoryBoundary: true` 表示服务端支持在订阅时校验历史边界。旧后台可省略该字段。
 
 ## 3. 方法
 
@@ -71,7 +73,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 
 | 方法 | 参数（除 `sessionId`）→ 结果 |
 |---|---|
-| `subscribe` | `{ afterSeq? }` → `{ lastSeq }`，见第 4 节 |
+| `subscribe` | `{ afterSeq?, boundary?: { seq, type, time } }` → `{ lastSeq }`，见第 4 节 |
 | `unsubscribe` | → `null`；服务端停止推送 |
 | `submit` | `{ text?, content?, attachments?, skill?, delegate?, workMode? }` → `TurnEndReason`；**请求一直挂到 Turn 结束**，与进程内 `submit()` 的 resolve 时机相同 |
 | `enqueueInput` | `{ mode: "steer" \| "queue", text?, content?, attachments?, skill?, delegate?, workMode? }` → `{ id, queued }`（ADR-0070）。Turn 进行中入列、立刻返回 `queued: true`；空闲时等同 `submit`、请求同样挂到 Turn 结束并返回 `queued: false`（`id` 只是对齐标记）；暂停中提交追加到队尾并恢复。子会话报 `invalid_command` |
@@ -384,6 +386,8 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 `HookOverview` 含 `point`（`HookPoint`）、`matcher?`（仅 `PreToolUse` / `PermissionRequest` / `PostToolUse` 保留）、`command`、`args`（数组）、`timeoutMs`（已应用缺省 `5000` 与上限 `60000`）、`origin`（`"user" \| "project"`）、`path`（配置文件路径）与 `trusted`（用户级恒为 `true`；项目级按 `trust.json` 判定，`false` 表示未信任且不生效）。给定 `workspaceRoot` 时附带该项目 `.nocturne/config.json` 中的条目（含未信任项目），同事件点内按层序追加（用户级在前、项目级在后）；省略 `workspaceRoot` 时仅返回用户级条目。
 
 ## 4. 订阅与回放
+
+支持历史边界校验的后台接受可选的 `boundary: { seq, type, time }`，其中 `seq` 必须等于 `afterSeq`。服务端先确认该游标处持久事件的三项数据一致，再挂监听和发送回放；不一致返回 `-32004 / session_history_mismatch`，本次请求不推任何事件，也不建立订阅。桌面客户端丢弃旧投影后从 `0` 订阅，后台未声明能力时直接从 `0` 订阅。省略 `boundary` 沿用原有行为。校验以日志只追加、回退追加事件为前提，适用范围见 [ADR-0142](../decisions/ADR-0142-desktop-session-switch.md)。
 
 `session.subscribe { sessionId, afterSeq }`：服务端先挂实时监听并缓冲，再读日志，推送 `seq > afterSeq` 的全部**持久**事件，随后冲刷缓冲（按 `seq` 去重，已推过的不再推），最后转入实时推送（持久与临时都推）。请求在回放与衔接完成后才返回 `{ lastSeq }`，因此回放期间产生的新事件不丢、不重，`seq` 连续。
 

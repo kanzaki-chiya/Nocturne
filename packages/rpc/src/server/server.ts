@@ -1487,6 +1487,7 @@ class Connection implements HubPeer {
       return {
         protocolVersion: RPC_PROTOCOL_VERSION,
         nocturneVersion: this.options.nocturneVersion,
+        sessionHistoryBoundary: true as const,
         ...(this.hub.sessionsDir !== undefined ? { sessionsDir: this.hub.sessionsDir } : {}),
         ...(selectedCompression !== undefined ? { compression: selectedCompression } : {}),
         ...(registeredAgent !== undefined
@@ -2806,7 +2807,20 @@ class Connection implements HubPeer {
       },
       "session.subscribe": async (p) => {
         const entry = this.session(p);
-        const lastSeq = await this.subscribe(entry, optInt(p, "afterSeq") ?? 0);
+        const afterSeq = optInt(p, "afterSeq") ?? 0;
+        if (p.boundary !== undefined) {
+          const boundary = reqObject(p, "boundary");
+          const seq = reqInt(boundary, "seq");
+          const type = reqString(boundary, "type");
+          const time = reqString(boundary, "time");
+          const events = entry.session.durableEvents();
+          const indexed = events[seq - 1];
+          const event = indexed?.seq === seq ? indexed : events.find((item) => item.seq === seq);
+          if (seq !== afterSeq || event?.type !== type || event.time !== time) {
+            throw new RpcProtocolError("session_history_mismatch", "会话历史已变化");
+          }
+        }
+        const lastSeq = await this.subscribe(entry, afterSeq);
         return { lastSeq };
       },
       "session.interrupt": (p) => {

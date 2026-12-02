@@ -1,5 +1,6 @@
 import {
   createSessionView,
+  replayPersistedSessionView,
   type MessageQuote,
   type ModelRef,
   type PendingInputsSnapshot,
@@ -18,6 +19,7 @@ import {
   type RpcClient,
   type RpcSession,
   type SessionOpened,
+  type SessionHistoryBoundary,
   type SessionViewTracker,
 } from "@nocturne/rpc/client";
 
@@ -56,6 +58,10 @@ export interface OpenConversation {
   client: RpcClient;
   workspace: string;
   view: SessionView;
+  boundary?: SessionHistoryBoundary | undefined;
+  skipHistory?: boolean;
+  lastUsed?: number;
+  historyNeedsReplay?: boolean;
   warnings: string[];
   busy: boolean;
   /** `trackSessionView` 完成前为 true；状态栏和控件在此期间不随回放条目刷新。 */
@@ -87,6 +93,18 @@ export interface OpenConversation {
   /** 每次视图折叠后回调（send 用来等待 Turn 被接受） */
   readonly listeners: Set<() => void>;
 }
+
+interface CachedConversation {
+  id: string;
+  workspace: string;
+  view: SessionView;
+  boundary: SessionHistoryBoundary;
+  lastUsed: number;
+  ruleEligibleCalls: Map<string, boolean> | undefined;
+  keys: OutgoingBook["keys"];
+}
+
+const RECENT_HISTORY_LIMIT = 5;
 
 export function conversationStatus(entry: Pick<OpenConversation, "view" | "busy">): SessionStatus {
   if (
@@ -206,6 +224,57 @@ function openError(error: unknown, workspace: string, model?: ModelRef | string)
 }
 
 export class Conversations {
+  private readonly history = new Map<string, CachedConversation>();
+  private historyPreview: CachedConversation | undefined;
+
+  get cachedSelection(): CachedConversation | undefined {
+    return this.historyPreview?.id === this.selectedId ? this.historyPreview : undefined;
+  }
+
+  pruneHistory(keep: (id: string, workspace: string) => boolean): void {
+    for (const [id, entry] of this.opened) {
+      if (!keep(id, entry.workspace)) entry.skipHistory = true;
+    }
+    for (const [id, item] of this.history) {
+      if (!keep(id, item.workspace)) this.history.delete(id);
+    }
+    const preview = this.historyPreview;
+    if (preview !== undefined && !keep(preview.id, preview.workspace)) {
+      this.historyPreview = undefined;
+      this.changed();
+    }
+  }
+
+  private cacheHistory(entry: OpenConversation): void {
+    const id = entry.session.id;
+    const { boundary } = entry;
+    if (entry.skipHistory === true || boundary === undefined || boundary.seq !== entry.view.lastSeq)
+      return;
+    const view =
+      entry.historyNeedsReplay === true || entry.view.backgroundShells.length > 0
+        ? replayPersistedSessionView(entry.view)
+        : entry.view;
+    view.live = { assistants: [], tools: [] };
+    view.notices = [];
+    view.retry = undefined;
+    view.mcpServers = {};
+    this.history.delete(id);
+    this.history.set(id, {
+      id,
+      workspace: entry.workspace,
+      view,
+      boundary,
+      lastUsed: entry.lastUsed ?? 0,
+      ruleEligibleCalls: entry.ruleEligibleCalls,
+      keys: entry.outgoing.keys,
+    });
+    if (this.history.size > RECENT_HISTORY_LIMIT) {
+      const oldest = [...this.history.values()].reduce((first, item) =>
+        item.lastUsed < first.lastUsed ? item : first,
+      );
+      this.history.delete(oldest.id);
+    }
+  }
   readonly opened = new Map<string, OpenConversation>();
   selectedId: string | null = null;
   draftWorkspace: string | null = null;
@@ -265,7 +334,10 @@ export class Conversations {
   get selected(): OpenConversation | undefined {
     if (this.selectedId === null) return undefined;
     const entry = this.opened.get(this.selectedId);
-    return entry?.unsubscribed === true && entry.dead !== true ? undefined : entry;
+    if (entry?.dead !== true && (entry?.unsubscribed === true || entry?.replaying === true)) {
+      return undefined;
+    }
+    return entry;
   }
 
   private serial<T>(action: () => Promise<T>): Promise<T> {
@@ -306,6 +378,8 @@ export class Conversations {
       view: SessionView;
       afterSeq: number;
       ruleEligibleCalls?: Map<string, boolean>;
+      boundary?: SessionHistoryBoundary;
+      keys?: OutgoingBook["keys"];
     },
     retryingClose?: OpenConversation,
   ): Promise<OpenConversation> {
@@ -314,6 +388,8 @@ export class Conversations {
       workspace,
       session: result.session,
       view: continuity?.view ?? createSessionView(),
+      boundary: continuity?.boundary ?? retryingClose?.boundary,
+      lastUsed: this.openToken,
       warnings: result.opened.warnings,
       busy: false,
       replaying: true,
@@ -321,7 +397,8 @@ export class Conversations {
       changeDiffs: new Map(),
       pendingInputs: { items: [], paused: false },
       ruleEligibleCalls: continuity?.ruleEligibleCalls ?? new Map<string, boolean>(),
-      outgoing: emptyOutgoing(),
+      outgoing:
+        continuity?.keys === undefined ? emptyOutgoing() : { items: [], keys: continuity.keys },
       outgoingCancels: new Set(),
       outgoingPatches: new Map(),
       listeners: new Set(),
@@ -348,44 +425,79 @@ export class Conversations {
       return at >= subscribeStart;
     };
     try {
-      entry.tracker = await trackSessionView(
-        entry.session,
-        (_view, event) => {
-          // 待发输入的完整快照：临时事件不回放，订阅后另有一次性对齐
-          if (event.type === "input.pending") {
-            pendingRevision += 1;
-            entry.pendingInputs = event.payload;
-          } else if (event.type === "mcp.server") {
-            seenMcpServers.add(event.payload.name);
-          } else if (event.type === "permission.requested") {
-            (entry.ruleEligibleCalls ??= new Map()).set(
-              event.payload.callId,
-              event.payload.ruleSuggestion !== undefined,
-            );
-          } else if (event.type === "context.compacted") {
-            this.compaction.reconcile(entry.session.id, entry.view.entries);
-          }
-          if (entry.replaying !== true) {
-            this.syncOutgoing(entry);
-            for (const listener of entry.listeners) listener();
-            this.changed();
-            this.checkIdle(entry);
-          }
-          const live = isLive(event);
-          if (live && event.type === "turn.completed") void this.refreshTurnChanges(entry);
-          this.onEvent?.(entry.session.id, event, live);
-        },
-        {
-          view: entry.view,
-          ...(continuity !== undefined ? { afterSeq: continuity.afterSeq } : {}),
-        },
-      );
+      const subscribe = (afterSeq = 0, boundary?: SessionHistoryBoundary) =>
+        trackSessionView(
+          entry.session,
+          (_view, event) => {
+            if ("seq" in event)
+              entry.boundary = { seq: event.seq, type: event.type, time: event.time };
+            else if (
+              event.type === "ensemble.member_updated" ||
+              event.type === "suite.thread_updated" ||
+              event.type === "tool.progress"
+            ) {
+              entry.historyNeedsReplay = true;
+            }
+            // 待发输入的完整快照：临时事件不回放，订阅后另有一次性对齐
+            if (event.type === "input.pending") {
+              pendingRevision += 1;
+              entry.pendingInputs = event.payload;
+            } else if (event.type === "mcp.server") {
+              seenMcpServers.add(event.payload.name);
+            } else if (event.type === "permission.requested") {
+              (entry.ruleEligibleCalls ??= new Map()).set(
+                event.payload.callId,
+                event.payload.ruleSuggestion !== undefined,
+              );
+            } else if (event.type === "context.compacted") {
+              this.compaction.reconcile(entry.session.id, entry.view.entries);
+            }
+            if (entry.replaying !== true) {
+              this.syncOutgoing(entry);
+              for (const listener of entry.listeners) listener();
+              this.changed();
+              this.checkIdle(entry);
+            }
+            const live = isLive(event);
+            if (live && event.type === "turn.completed") void this.refreshTurnChanges(entry);
+            this.onEvent?.(entry.session.id, event, live);
+          },
+          {
+            view: entry.view,
+            afterSeq,
+            ...(boundary !== undefined ? { boundary } : {}),
+          },
+        );
+      try {
+        entry.tracker = await subscribe(continuity?.afterSeq, continuity?.boundary);
+      } catch (error) {
+        if (
+          continuity?.boundary === undefined ||
+          !(error instanceof RpcError) ||
+          error.code !== "session_history_mismatch"
+        )
+          throw error;
+        if (this.historyPreview?.id === entry.session.id) this.historyPreview = undefined;
+        this.changed();
+        entry.view = createSessionView();
+        entry.boundary = undefined;
+        entry.ruleEligibleCalls = new Map();
+        entry.outgoing = emptyOutgoing();
+        entry.tracker = await subscribe();
+      }
       subscribed = true;
       entry.replaying = false;
       this.syncOutgoing(entry);
       this.checkIdle(entry);
       this.compaction.reconcile(entry.session.id, entry.view.entries);
-      void syncShellSnapshot(entry.session, entry.view)
+      void syncShellSnapshot(
+        entry.session,
+        entry.view,
+        () =>
+          this.opened.get(entry.session.id) === entry &&
+          entry.dead !== true &&
+          entry.unsubscribed !== true,
+      )
         .then(() => {
           if (
             this.opened.get(entry.session.id) !== entry ||
@@ -564,6 +676,10 @@ export class Conversations {
     this.draftWorkspace = null;
     this.openingId = id;
     this.openErrors.delete(id);
+    this.historyPreview =
+      !this.opened.has(id) && this.pool.get()?.supportsSessionHistoryBoundary === true
+        ? this.history.get(id)
+        : undefined;
     this.changed();
     if (previous !== undefined && previous.session.id !== id) {
       this.checkIdle(previous);
@@ -606,9 +722,35 @@ export class Conversations {
           }
         }
         if (entry === undefined || dead !== undefined) {
-          const continuity =
-            dead !== undefined ? { view: dead.view, afterSeq: dead.view.lastSeq } : undefined;
           const client = await this.pool.ensure();
+          const cached = this.history.get(id);
+          this.history.delete(id);
+          if (
+            token === this.openToken &&
+            cached !== undefined &&
+            client.supportsSessionHistoryBoundary === true
+          ) {
+            this.historyPreview = cached;
+            this.changed();
+          }
+          const continuity =
+            dead !== undefined
+              ? { view: dead.view, afterSeq: dead.view.lastSeq }
+              : cached !== undefined && client.supportsSessionHistoryBoundary === true
+                ? {
+                    view: cached.view,
+                    afterSeq: cached.boundary.seq,
+                    boundary: cached.boundary,
+                    keys: cached.keys,
+                    ...(cached.ruleEligibleCalls !== undefined
+                      ? { ruleEligibleCalls: cached.ruleEligibleCalls }
+                      : {}),
+                  }
+                : undefined;
+          if (continuity === undefined && this.historyPreview?.id === id) {
+            this.historyPreview = undefined;
+            this.changed();
+          }
           const opened = await doOpen(client);
           entry = await this.attach(
             client,
@@ -622,6 +764,7 @@ export class Conversations {
         if (dead === undefined && model !== undefined) {
           await entry.session.setModel(model);
         }
+        entry.lastUsed = token;
         this.openErrors.delete(id);
         // 打开期间被更新的点击取代：接上的会话不再被选中，按空闲路径关掉不留锁
         if (entry.session.id !== this.selectedId) {
@@ -635,7 +778,10 @@ export class Conversations {
         if (token === this.openToken) this.openErrors.set(id, openError(error, target, model));
         throw error;
       } finally {
-        if (token === this.openToken) this.openingId = null;
+        if (token === this.openToken) {
+          this.openingId = null;
+          this.historyPreview = undefined;
+        }
         this.changed();
       }
     });
@@ -648,6 +794,7 @@ export class Conversations {
       if (token !== this.openToken) return;
       const previous = this.selected;
       this.selectedId = null;
+      this.historyPreview = undefined;
       this.openingId = null;
       this.draftWorkspace = workspace;
       this.changed();
@@ -662,7 +809,8 @@ export class Conversations {
    * （新会话回到草稿页）。草稿选项里只有显式选过的字段写进 createSession。
    */
   async send(input: ComposerSubmit, create?: CreateSessionChoice): Promise<void> {
-    const prepared = await this.serial(() => this.prepareTurn(input, create));
+    const entry = this.selected;
+    const prepared = await this.serial(() => this.prepareTurn(input, create, entry));
     await prepared();
   }
 
@@ -679,11 +827,12 @@ export class Conversations {
     onStarted?: () => void,
     expectedSessionId?: string,
   ): Promise<boolean> {
+    const target = this.selected;
     const prepared = await this.serial(async () => {
-      const entry = this.selected;
+      const entry = target ?? this.selected;
       if (
         expectedSessionId !== undefined &&
-        (entry?.session.id !== expectedSessionId || entry.dead === true)
+        (this.selected?.session.id !== expectedSessionId || entry?.dead === true)
       ) {
         throw new Error("页面会话已切换或断开");
       }
@@ -691,7 +840,7 @@ export class Conversations {
         entry !== undefined &&
         entry.dead !== true &&
         (conversationStatus(entry) !== "idle" || entry.pendingInputs.paused);
-      if (!queue) return this.prepareTurn(input, create);
+      if (!queue) return this.prepareTurn(input, create, entry);
       const local = this.trackOutgoing(entry, input, "pending", mode);
       this.changed();
       return () => this.finishEnqueue(entry, input, mode, local);
@@ -704,8 +853,10 @@ export class Conversations {
   private async prepareTurn(
     input: ComposerSubmit,
     create?: CreateSessionChoice,
+    target = this.selected,
   ): Promise<() => Promise<void>> {
-    let selected = this.selected;
+    let selected = target;
+    const token = this.openToken;
     let created = false;
     const previousDraft = this.draftWorkspace;
     if (selected === undefined) {
@@ -745,7 +896,7 @@ export class Conversations {
     if (conversationStatus(selected) !== "idle") throw new Error("会话正在运行");
     const local = this.trackOutgoing(selected, input, "turn", "steer");
     selected.busy = true;
-    if (created) {
+    if (created && token === this.openToken) {
       this.selectedId = selected.session.id;
       this.draftWorkspace = null;
     }
@@ -1050,36 +1201,46 @@ export class Conversations {
     const list = attachments ?? [];
     const invalid = validateDraftAttachments(list);
     if (invalid !== undefined) throw new Error(invalid);
-    await this.rewindEntry(entry, targetSeq, mode);
-    await this.send({
-      text,
-      attachments: list,
-      ...(workMode ? { workMode } : {}),
-      ...(quotes?.length ? { quotes } : {}),
+    const prepared = await this.serial(async () => {
+      await this.rewindEntry(entry, targetSeq, mode);
+      return this.prepareTurn(
+        {
+          text,
+          attachments: list,
+          ...(workMode ? { workMode } : {}),
+          ...(quotes?.length ? { quotes } : {}),
+        },
+        undefined,
+        entry,
+      );
     });
+    await prepared();
   }
 
   /** Files-only rewind shares the serialized busy boundary, never the submit path. */
   rewindFiles(targetSeq: number): Promise<void> {
     const entry = this.selected;
     if (entry === undefined) return Promise.reject(new Error("请先打开会话"));
-    return this.rewindEntry(entry, targetSeq, "files");
+    return this.serial(() => this.rewindEntry(entry, targetSeq, "files"));
   }
 
-  private rewindEntry(entry: OpenConversation, targetSeq: number, mode: RewindMode): Promise<void> {
-    return this.serial(async () => {
-      if (entry.dead === true) throw new Error("会话所在的后台已退出，请先重启后台");
-      if (conversationStatus(entry) !== "idle") throw new Error("会话正在运行");
-      entry.busy = true;
+  private async rewindEntry(
+    entry: OpenConversation,
+    targetSeq: number,
+    mode: RewindMode,
+  ): Promise<void> {
+    if (entry.dead === true) throw new Error("会话所在的后台已退出，请先重启后台");
+    if (conversationStatus(entry) !== "idle") throw new Error("会话正在运行");
+    entry.busy = true;
+    this.changed();
+    try {
+      await entry.session.rewind(targetSeq, mode);
+      await this.refreshTurnChanges(entry);
+    } finally {
+      entry.busy = false;
       this.changed();
-      try {
-        await entry.session.rewind(targetSeq, mode);
-        await this.refreshTurnChanges(entry);
-      } finally {
-        entry.busy = false;
-        this.changed();
-      }
-    });
+      this.checkIdle(entry);
+    }
   }
 
   /**
@@ -1222,6 +1383,7 @@ export class Conversations {
       await entry.session.close();
       if (this.closing.get(id) === closing && this.opened.get(id) === entry) {
         this.opened.delete(id);
+        this.cacheHistory(entry);
         this.changed();
       }
     });

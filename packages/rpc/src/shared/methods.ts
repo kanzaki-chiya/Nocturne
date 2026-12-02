@@ -188,12 +188,20 @@ export interface AgentSelfInfo {
 export interface InitializeResult {
   protocolVersion: number;
   nocturneVersion: string;
+  sessionHistoryBoundary?: true;
   /** 会话日志目录（只读信息）；服务端不知道时缺省 */
   sessionsDir?: string;
   /** 服务端选定的下行压缩算法；从 initialize 响应之后的第一条消息开始生效 */
   compression?: CompressionAlgorithm;
   /** 仅 `origin === "agent"` 且已登记批准时返回该外部 agent 自身的能力范围与权限上限 */
   agent?: AgentSelfInfo;
+}
+
+/** Identity of the durable event at the client's replay cursor. */
+export interface SessionHistoryBoundary {
+  seq: number;
+  type: string;
+  time: string;
 }
 
 /** createSession / resumeSession 的结果：会话已打开，事件要另行 session.subscribe */
@@ -994,7 +1002,7 @@ export interface RpcMethods {
     result: { data: string; mimeType: string; bytes: number };
   };
   "session.subscribe": {
-    params: SessionParams & { afterSeq?: number };
+    params: SessionParams & { afterSeq?: number; boundary?: SessionHistoryBoundary };
     /** 回放与实时衔接已完成时返回；`lastSeq` 是已推送的最后一个持久事件的 seq */
     result: { lastSeq: number };
   };

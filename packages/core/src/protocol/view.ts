@@ -552,6 +552,11 @@ export function replaySessionView(events: readonly DurableEvent[]): SessionView 
   return view;
 }
 
+/** Rebuild from the events already delivered to this view, excluding live overlays and snapshots. */
+export function replayPersistedSessionView(view: SessionView): SessionView {
+  return replaySessionView(book(view).events);
+}
+
 // ── 持久事件 ────────────────────────────────────────────────
 
 function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = false): void {

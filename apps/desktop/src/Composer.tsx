@@ -226,6 +226,7 @@ export interface ComposerProps {
   /** 挂载时显示的发送失败 */
   initialError?: string | undefined;
   onInitialDraftUsed?: (() => void) | undefined;
+  onUnmountDraft?: ((draft: ComposerDraft) => void) | undefined;
   /** 外部预填草稿（如插件「立即试用」）：无错误提示，填入后光标置于末尾并聚焦 */
   prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
   onPrefillDraftUsed?: (() => void) | undefined;
@@ -264,6 +265,12 @@ export interface ComposerProps {
   onManageSkills?: () => void;
   onManagePlugins?: (() => void) | undefined;
   placeholder?: string;
+}
+
+export interface ComposerDraft {
+  text: string;
+  attachments: ComposerSubmit["attachments"];
+  workMode: WorkModeName | null;
 }
 
 type MenuKind = "plus" | "model" | "effort" | "preset" | "dir" | "branch";
@@ -313,6 +320,7 @@ export function Composer({
   initialWorkMode,
   initialError,
   onInitialDraftUsed,
+  onUnmountDraft,
   prefillDraft,
   onPrefillDraftUsed,
   readInputHistory,
@@ -408,6 +416,8 @@ export function Composer({
   const workModeRef = useRef<WorkModeName | null>(workMode);
   workModeRef.current = workMode;
   const attachmentsRef = useRef<DraftAttachment[]>([]);
+  const onUnmountDraftRef = useRef(onUnmountDraft);
+  onUnmountDraftRef.current = onUnmountDraft;
   const revision = useRef(0);
   const pendingCaret = useRef<number | null>(null);
   const mounted = useRef(true);
@@ -521,6 +531,11 @@ export function Composer({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      onUnmountDraftRef.current?.({
+        text: draftRef.current,
+        attachments: toSubmitAttachments(attachmentsRef.current),
+        workMode: workModeRef.current,
+      });
     };
   }, []);
   const initialDraftUsed = useRef(

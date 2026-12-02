@@ -4,7 +4,13 @@ import {
   type RpcClient,
   type LineTransport,
 } from "@nocturne/rpc/client";
-import { createSessionView, type RuntimeEvent, type TurnChanges } from "@nocturne/core/protocol";
+import {
+  createSessionView,
+  replaySessionView,
+  type DurableEvent,
+  type RuntimeEvent,
+  type TurnChanges,
+} from "@nocturne/core/protocol";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -52,6 +58,8 @@ function fixture(
   let changesError = false;
   /** crash 后为 true：failResume 只在重建的新后台生效 */
   let afterCrash = false;
+  let historyBoundarySupported = false;
+  const rejectedBoundaries = new Set<string>();
   let nextSession = 1;
   const pool = {
     ensure: vi.fn(async () => {
@@ -102,7 +110,11 @@ function fixture(
           return;
         }
         if (request.method === "initialize")
-          result = { protocolVersion: 1, nocturneVersion: "test" };
+          result = {
+            protocolVersion: 1,
+            nocturneVersion: "test",
+            ...(historyBoundarySupported ? { sessionHistoryBoundary: true } : {}),
+          };
         if (request.method === "runtime.defaultModel")
           result = { provider: "test", model: "cheap" };
         if (
@@ -118,6 +130,24 @@ function fixture(
             warnings: [],
             lastSeq: 0,
           };
+        }
+        if (
+          request.method === "session.subscribe" &&
+          request.params.boundary !== undefined &&
+          rejectedBoundaries.has(id)
+        ) {
+          serverEnd.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              error: {
+                code: -32004,
+                message: "会话历史已变化",
+                data: { code: "session_history_mismatch" },
+              },
+            }),
+          );
+          return;
         }
         if (request.method === "session.subscribe" && deferSubscribe?.has(id) === true) {
           stalledSub.set(id, { id: request.id });
@@ -241,25 +271,25 @@ function fixture(
     if (!opened.has(id)) throw new Error("会话未打开");
     const seq = (seqs.get(id) ?? 0) + 1;
     seqs.set(id, seq);
+    const durable = {
+      sessionId: id,
+      seq,
+      time,
+      type,
+      payload,
+      ...(type === "turn.started" || type === "turn.completed" ? { turnId: "test-turn" } : {}),
+    } as DurableEvent;
     server?.send(
       JSON.stringify({
         jsonrpc: "2.0",
         method: "event",
         params: {
           sessionId: id,
-          event: {
-            sessionId: id,
-            seq,
-            time,
-            type,
-            payload,
-            ...(type === "turn.started" || type === "turn.completed"
-              ? { turnId: "test-turn" }
-              : {}),
-          },
+          event: durable,
         },
       }),
     );
+    return durable;
   }
   /**
    * 发一条易失事件（runtime.status/question.requested）：不占 seq、不进回放；
@@ -408,6 +438,10 @@ function fixture(
     releaseSubscribe,
     deferredClose,
     releaseClose,
+    rejectedBoundaries,
+    supportHistoryBoundary: () => {
+      historyBoundarySupported = true;
+    },
     setChanges: (value: TurnChanges[]) => {
       changes = value;
     },
@@ -416,6 +450,129 @@ function fixture(
     },
   };
 }
+
+describe("recent desktop session history", () => {
+  it("先展示已关闭会话的历史，校验后增量归约到同一视图", async () => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);
+    f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    const first = f.event("a", "message.user", { content: [{ type: "text", text: "before" }] });
+    await vi.waitFor(() => expect(f.controller.selected?.view.lastSeq).toBe(first.seq));
+    const view = f.controller.selected?.view;
+    await f.controller.open("b", "project");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    const opening = f.controller.open("a", "project");
+    expect(f.controller.cachedSelection?.view).toBe(view);
+    expect(f.controller.selected).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(f.calls.at(-1)).toMatchObject({
+        method: "session.subscribe",
+        params: {
+          afterSeq: first.seq,
+          boundary: { seq: first.seq, type: first.type, time: first.time },
+        },
+      }),
+    );
+    const second = f.event("a", "message.user", { content: [{ type: "text", text: "after" }] });
+    const duringReplay = { items: [], paused: false };
+    f.emitEphemeral("a", "input.pending", duringReplay);
+    expect(f.controller.selected).toBeUndefined();
+    f.releaseSubscribe("a");
+    await opening;
+    expect(f.controller.cachedSelection).toBeUndefined();
+    expect(f.controller.selected?.view).toBe(view);
+    expect(f.controller.selected?.view.entries).toEqual(replaySessionView([first, second]).entries);
+  });
+
+  it.each([false, true])("从 0 回放旧后台或边界不匹配的历史（支持边界：%s）", async (supported) => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);
+    if (supported) f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    f.event("a", "message.user", { content: [{ type: "text", text: "stale" }] });
+    await vi.waitFor(() => expect(f.controller.selected?.view.entries).toHaveLength(1));
+    await f.controller.open("b", "project");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    f.rejectedBoundaries.add("a");
+    const opening = f.controller.open("a", "project");
+    const subscriptions = () =>
+      f.calls.filter(
+        (call) => call.method === "session.subscribe" && call.params.sessionId === "a",
+      );
+    await vi.waitFor(() =>
+      expect(subscriptions().map((call) => call.params.afterSeq)).toEqual(
+        supported ? [0, 1, 0] : [0, 0],
+      ),
+    );
+    expect(f.controller.cachedSelection).toBeUndefined();
+    expect(f.controller.selected).toBeUndefined();
+    f.event("a", "message.user", { content: [{ type: "text", text: "fresh" }] });
+    f.releaseSubscribe("a");
+    await opening;
+    expect(f.controller.selected?.view.entries).toHaveLength(1);
+    expect(f.controller.selected?.view.entries[0]).toMatchObject({ content: [{ text: "fresh" }] });
+  });
+
+  it("淘汰最早使用的历史，并丢弃归档或已移除工作区的历史", async () => {
+    const f = fixture();
+    f.supportHistoryBoundary();
+    for (let n = 0; n < 7; n++) {
+      const id = String(n);
+      await f.controller.open(id, "project");
+      f.event(id, "session.titled", { title: id });
+      await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe(id));
+      if (n > 0) await vi.waitFor(() => expect(f.controller.opened.has(String(n - 1))).toBe(false));
+    }
+    await f.controller.open("0", "project");
+    expect(
+      f.calls
+        .filter((call) => call.method === "session.subscribe" && call.params.sessionId === "0")
+        .at(-1)?.params.afterSeq,
+    ).toBe(0);
+    f.controller.pruneHistory((id) => id !== "2");
+    const archived = f.controller.open("2", "project");
+    expect(f.controller.cachedSelection).toBeUndefined();
+    await archived;
+    f.controller.pruneHistory((_id, workspace) => workspace !== "project");
+    const removed = f.controller.open("3", "project");
+    expect(f.controller.cachedSelection).toBeUndefined();
+    await removed;
+  });
+
+  it("增量订阅中断后丢弃未确认的投影，下一次完整回放", async () => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);
+    f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    f.event("a", "session.titled", { title: "cached" });
+    await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe("cached"));
+    await f.controller.open("b", "project");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    const opening = f.controller.open("a", "project");
+    const interrupted = expect(opening).rejects.toMatchObject({ code: "connection_closed" });
+    await vi.waitFor(() =>
+      expect(f.calls.at(-1)).toMatchObject({
+        method: "session.subscribe",
+        params: { afterSeq: 1 },
+      }),
+    );
+    f.crash();
+    f.controller.backendExited();
+    await interrupted;
+    expect(f.controller.cachedSelection).toBeUndefined();
+    deferred.delete("a");
+    await f.controller.open("a", "project");
+    expect(
+      f.calls
+        .filter((call) => call.method === "session.subscribe" && call.params.sessionId === "a")
+        .at(-1)?.params.afterSeq,
+    ).toBe(0);
+  });
+});
 
 describe("desktop conversation lifecycle", () => {
   it("首次打开、重新打开和 afterSeq 恢复的回放只在结束时通知 listeners", async () => {

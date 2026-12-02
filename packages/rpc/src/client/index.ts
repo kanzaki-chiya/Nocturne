@@ -49,6 +49,7 @@ export type {
   RpcParams,
   RpcResult,
   SessionFileContent,
+  SessionHistoryBoundary,
   SessionOpened,
   SessionStateSummary,
   WireAttachment,

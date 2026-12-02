@@ -149,6 +149,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0139](ADR-0139-quiet-tool-errors.md) | 隐藏模型可自行纠正的工具报错 | 已接受 |
 | [ADR-0140](ADR-0140-artifact-sharing-site.md) | 经 Open Artifact 站点分享作品 | 已接受 |
 | [ADR-0141](ADR-0141-settings-cards-accent.md) | 设置页分组卡片、工作台强调色与控件约束 | 已接受 |
+| [ADR-0142](ADR-0142-desktop-session-switch.md) | 桌面会话切换与历史视图缓存 | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 

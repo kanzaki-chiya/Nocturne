@@ -122,6 +122,7 @@ import type {
   RpcResult,
   RpcServerNotifications,
   SessionFileContent,
+  SessionHistoryBoundary,
   SessionOpened,
   SessionStateSummary,
 } from "../shared/methods.js";
@@ -209,6 +210,7 @@ export type EventListener = (event: RuntimeEvent) => void;
 export interface SubscribeOptions {
   /** 只要 seq 大于它的持久事件的回放；默认 0（全部） */
   afterSeq?: number;
+  boundary?: SessionHistoryBoundary;
 }
 
 export interface Subscription {
@@ -686,6 +688,7 @@ export interface RpcComputer {
   onChanged(handler: (description: ComputerDescription) => void): () => void;
 }
 export interface RpcClient {
+  readonly supportsSessionHistoryBoundary?: boolean;
   readonly computer: RpcComputer;
   onNotification<M extends keyof RpcServerNotifications>(
     method: M,
@@ -1011,6 +1014,9 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
           const { lastSeq } = await call("session.subscribe", {
             ...p,
             afterSeq: subscribeOptions?.afterSeq ?? 0,
+            ...(subscribeOptions?.boundary !== undefined
+              ? { boundary: subscribeOptions.boundary }
+              : {}),
           });
           return {
             lastSeq,
@@ -1598,7 +1604,11 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     },
   };
 
+  let supportsSessionHistoryBoundary = false;
   return {
+    get supportsSessionHistoryBoundary() {
+      return supportsSessionHistoryBoundary;
+    },
     computer: {
       describe: () => call("computer.describe", {}),
       setEnabled: (enabled) => call("computer.setEnabled", { enabled }),
@@ -1654,6 +1664,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
           `协议版本不一致：客户端 ${RPC_PROTOCOL_VERSION}，服务端 ${result.protocolVersion}`,
         );
       }
+      supportsSessionHistoryBoundary = result.sessionHistoryBoundary === true;
       return result;
     },
     runtime,
@@ -1739,7 +1750,10 @@ export async function trackSessionView(
       reduceSessionView(view, event);
       onChange?.(view, event);
     },
-    { afterSeq: options.afterSeq ?? 0 },
+    {
+      afterSeq: options.afterSeq ?? 0,
+      ...(options.boundary !== undefined ? { boundary: options.boundary } : {}),
+    },
   );
   return {
     view,

@@ -30,6 +30,10 @@
   max-width: var(--w-thread);
 }
 
+.cached-composer-space {
+  min-height: 95px;
+}
+
 /* ── 输入卡片 ── */
 .composer .cbox {
   position: relative;
