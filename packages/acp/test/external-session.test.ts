@@ -11,6 +11,8 @@ import {
   type RuntimeSession,
 } from "@nocturne/core";
 import {
+  decodeDurableEvent,
+  encodeDurableEvent,
   externalAgentSessionRecipe,
   reduceSessionView,
   replaySessionView,
@@ -26,7 +28,7 @@ afterEach(async () => {
     await rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
 });
 
-async function setup(args: string[] = [], trackHooks = false) {
+async function setup(args: string[] = [], trackHooks = false, interactive = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), "nctrn-agy-"));
   roots.push(root);
   const home = path.join(root, "home");
@@ -91,7 +93,7 @@ async function setup(args: string[] = [], trackHooks = false) {
     config,
     cwd,
     sessionsDir: path.join(home, "sessions"),
-    interactive: true,
+    interactive,
     providers: [new FakeProvider({ handler: normal })],
     externalAgents: { ...acp, openSession, probe, readSessionQuota },
     sessionMcpCommand: { command: process.execPath, args: ["unused-stdio-entry"] },
@@ -353,6 +355,150 @@ it("未声明 steering 的配方保持轮末送达", async () => {
   } finally {
     recipe.steering = previous;
   }
+}, 15_000);
+
+function observeQuestions(session: RuntimeSession) {
+  const view = replaySessionView(session.durableEvents());
+  const status: string[] = [];
+  const unsubscribe = session.subscribe((event) => {
+    reduceSessionView(view, event);
+    if (event.type === "runtime.status") status.push(event.payload.status);
+  });
+  function next(previous?: string) {
+    return vi.waitFor(
+      () => {
+        const value = view.pendingQuestion;
+        assert(value?.external === true && value.requestId !== previous);
+        return value;
+      },
+      { timeout: 6_000 },
+    );
+  }
+  return { view, status, unsubscribe, next };
+}
+
+it("结构化提问等待回复、回填配对字段，并按 toolCallId 合并重放", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const q = observeQuestions(session);
+  const running = session.submit({ text: "question-start" });
+  const request = await q.next();
+  expect(request.questions).toEqual([
+    {
+      question: "Red or Blue?",
+      options: [{ label: "Red" }, { label: "Blue" }],
+      allowAttachments: false,
+    },
+  ]);
+  expect(q.status.at(-1)).toBe("waiting_user");
+  await expect(
+    session.respondQuestion(request.requestId, { answers: [{ selected: ["outside"] }] }),
+  ).rejects.toThrow();
+  await expect(
+    session.respondQuestion(request.requestId, {
+      answers: [{ attachments: [], selected: [], text: "Mint" }],
+    }),
+  ).rejects.toThrow();
+  await session.respondQuestion(request.requestId, {
+    answers: [{ selected: ["Blue"], text: "Mint" }],
+  });
+  await expect(running).resolves.toBe("done");
+  q.unsubscribe();
+  expect(q.status).toContain("thinking");
+  const events = session.durableEvents();
+  expect(events.filter((event) => event.type === "external.question")).toEqual([
+    expect.objectContaining({
+      payload: expect.objectContaining({ action: "accept", toolCallId: "fixture-question-a" }),
+    }),
+  ]);
+  const screen = replaySessionView(
+    events.map((event) => decodeDurableEvent(encodeDurableEvent(event))),
+  );
+  expect(screen.entries.filter((entry) => entry.kind === "tool")).toEqual([
+    expect.objectContaining({
+      name: "ask_user",
+      status: "ok",
+      result: expect.objectContaining({ modelContent: "问：Red or Blue?\n答：Blue；补充：Mint" }),
+    }),
+  ]);
+  expect(q.view.entries).toEqual(screen.entries);
+  expect((await f.trace()).find((row) => row.method === "fixture.elicitation")).toMatchObject({
+    action: "accept",
+    content: { q1: "2", q1_other: "Mint" },
+  });
+}, 15_000);
+
+it("非法数值重问，并发表单依次等待，拒绝全部问题可继续", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const q = observeQuestions(session);
+  const attempt = session.submit({ text: "question-start required" });
+  let request = await q.next();
+  await session.respondQuestion(request.requestId, {
+    answers: [
+      { selected: [], text: "2.5" },
+      { selected: [], text: "Mint" },
+    ],
+  });
+  request = await q.next(request.requestId);
+  await session.respondQuestion(request.requestId, {
+    answers: [
+      { selected: [], text: "3" },
+      { selected: [], text: "Mint" },
+    ],
+  });
+  await expect(attempt).resolves.toBe("done");
+  const parallel = session.submit({ text: "question-start parallel" });
+  request = await q.next();
+  await session.respondQuestion(request.requestId, { answers: [{ declined: true }] });
+  request = await q.next(request.requestId);
+  await session.respondQuestion(request.requestId, { answers: [{ selected: ["Red"] }] });
+  await expect(parallel).resolves.toBe("done");
+  q.unsubscribe();
+  expect((await f.trace()).filter((row) => row.method === "fixture.elicitation")).toEqual([
+    expect.objectContaining({ action: "accept", content: { amount: 3, text: "Mint" } }),
+    expect.objectContaining({ action: "decline" }),
+    expect.objectContaining({ action: "accept", content: { q1: "1" } }),
+  ]);
+}, 15_000);
+
+it("中断、未知字段和无人值守都结清表单", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const q = observeQuestions(session);
+  const running = session.submit({ text: "question-start" });
+  await q.next();
+  await session.interrupt();
+  await expect(running).resolves.toBe("aborted");
+  expect(q.view.pendingQuestion).toBeUndefined();
+  await expect(session.submit({ text: "question-start unsupported" })).resolves.toBe("done");
+  expect(
+    (await f.trace()).filter((row) => row.method === "fixture.elicitation").at(-1),
+  ).toMatchObject({ action: "cancel" });
+  q.unsubscribe();
+  const offline = await setup([], false, false);
+  const unattended = await offline.create();
+  await expect(unattended.submit({ text: "question-start" })).resolves.toBe("done");
+  expect((await offline.trace()).find((row) => row.method === "fixture.elicitation")).toMatchObject(
+    { action: "cancel" },
+  );
+}, 20_000);
+
+it("外部进程退出后结算仍在等待的提问", async () => {
+  const f = await setup();
+  const session = await f.create();
+  const q = observeQuestions(session);
+  const running = session.submit({ text: "question-start exit" });
+  await q.next();
+  expect(await running).toBe("error");
+  expect(q.view.pendingQuestion).toBeUndefined();
+  expect(session.durableEvents()).toContainEqual(
+    expect.objectContaining({
+      type: "external.question",
+      payload: expect.objectContaining({ action: "cancel" }),
+    }),
+  );
+  q.unsubscribe();
 }, 15_000);
 
 it("模型探测失败可重试，已有成功缓存时保留上次结果", async () => {

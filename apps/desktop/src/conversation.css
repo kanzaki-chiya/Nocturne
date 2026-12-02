@@ -1554,6 +1554,11 @@
   display: grid;
   gap: 10px;
 }
+.qcard:has(.opts > :nth-child(8)) .qbody {
+  grid-auto-rows: max-content;
+  max-height: min(36dvh, 24rem);
+  overflow-y: auto;
+}
 .qtext {
   margin: 0;
   font-size: var(--fs-3);

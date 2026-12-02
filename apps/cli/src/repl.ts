@@ -176,6 +176,7 @@ export async function runRepl(
       return;
     }
     if (ev.type === "question.requested") {
+      if (ev.payload.external === true) return;
       pendingQuestion = {
         requestId: ev.payload.requestId,
         callId: ev.payload.callId,

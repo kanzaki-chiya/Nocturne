@@ -438,6 +438,9 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
         }
         break;
       }
+      case "external.question":
+        // Answers are conversation facts for replay and do not create a Core tool call.
+        break;
       case "external.turn_completed": {
         if (openTurn !== undefined && openTurn.turnId === turnId) {
           openTurn = undefined;

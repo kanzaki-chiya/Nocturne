@@ -177,7 +177,7 @@ export const NOCTURNE_MCP_TOOLS: readonly Tool[] = [
   {
     name: "nocturne_answer",
     description:
-      "回答 Nocturne 会话当前挂起的提问（ask_user）。仅限本外部 agent 自己创建的会话；作答后可选等待本轮继续执行完成或进入下一次暂停。",
+      "回答 Nocturne 会话当前挂起的提问。仅限本外部 agent 自己创建的会话；作答后可选等待本轮继续执行完成或进入下一次暂停。",
     inputSchema: {
       type: "object",
       properties: {

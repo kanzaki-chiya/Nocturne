@@ -478,6 +478,7 @@ export interface ScheduleAccess {
 /** ToolContext.askUser 的入参：按 ADR-0032 §1 规范化的问题集（1–4 题） */
 export interface AskUserRequest {
   questions: QuestionItem[];
+  externalRequestId?: string | undefined;
 }
 
 /**
@@ -1069,6 +1070,18 @@ export interface ExternalSessionPermissionRequest {
 export type ExternalSessionPermissionOutcome =
   { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
 
+export interface ExternalSessionElicitation {
+  mode: string;
+  message: string;
+  inSession: boolean;
+  toolCallId?: string | undefined;
+  requestedSchema?: unknown;
+}
+
+export type ExternalSessionElicitationReply =
+  | { action: "accept"; content: Record<string, string | string[] | number | boolean> }
+  | { action: "decline" | "cancel" };
+
 export type ExternalSessionPromptBlock =
   { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
@@ -1098,6 +1111,7 @@ export interface ExternalSessionOpenOptions {
   ): Promise<ExternalSessionPermissionOutcome>;
   /** Called after a permission or elicitation response has been written to the connection. */
   onInteractionSettled?(): void;
+  onElicitation?(request: ExternalSessionElicitation): Promise<ExternalSessionElicitationReply>;
   /** 外部 agent 进程意外退出时回调 */
   onExit?(info: { code: number | null; signal: string | null }): void;
 }

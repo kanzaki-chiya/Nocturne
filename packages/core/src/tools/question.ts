@@ -55,13 +55,17 @@ function checkReply(questions: QuestionItem[], reply: unknown): AskUserReply | u
     if ((selected as string[]).some((s) => !labels.has(s))) return undefined;
     // 单选题「选了多项」按原始数组判断：重复 label 也算多项
     if (question.multiSelect !== true && selected.length > 1) return undefined;
-    if (text !== undefined && typeof text !== "string") return undefined;
+    if (text !== undefined && (typeof text !== "string" || question.allowText === false))
+      return undefined;
     const trimmed = typeof text === "string" ? text.trim() : "";
     if (Array.from(trimmed).length > MAX_ANSWER_TEXT_CHARS) return undefined;
     const attachments = (raw as { attachments?: AttachmentInput[] }).attachments;
     if (
       attachments !== undefined &&
-      (!Array.isArray(attachments) || selected.length > 0 || validateAttachmentInputs(attachments))
+      (question.allowAttachments === false ||
+        !Array.isArray(attachments) ||
+        selected.length > 0 ||
+        validateAttachmentInputs(attachments))
     )
       return undefined;
     normalized.push({
@@ -121,7 +125,7 @@ export function createQuestionBroker(options: QuestionBrokerOptions = {}): Quest
       if (interactive !== true) return Promise.resolve({ kind: "unavailable" });
       if (signal.aborted) return Promise.reject(new Error("调用已被中断"));
 
-      const requestId = newRequestId(callId);
+      const requestId = request.externalRequestId ?? newRequestId(callId);
       let resolveWait!: (reply: AskUserReply) => void;
       let rejectWait!: (error: unknown) => void;
       const waitPromise = new Promise<AskUserReply>((resolve, reject) => {
@@ -147,7 +151,12 @@ export function createQuestionBroker(options: QuestionBrokerOptions = {}): Quest
       // 已结算就不再发 waiting_user，避免状态滞留（settle 已发 running_tool）
       turn.events.emitEphemeral(
         "question.requested",
-        { requestId, callId, questions: request.questions },
+        {
+          requestId,
+          callId,
+          questions: request.questions,
+          ...(request.externalRequestId !== undefined ? { external: true } : {}),
+        },
         { turnId: turn.turnId },
       );
       if (pending.has(requestId)) {

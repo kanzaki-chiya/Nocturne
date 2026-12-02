@@ -22,6 +22,7 @@ import {
   type ExternalAgentProbeResult,
   type ExternalAgentRecipe,
   type ExternalAgentSessionRecipe,
+  type ExternalQuestionAnswer,
   type ExternalSessionQuota,
   type PermissionReply,
   type PreparedInput,
@@ -29,6 +30,7 @@ import {
   type TurnEndReason,
 } from "./protocol/index.js";
 import type { ReservedSteer } from "./pending-inputs.js";
+import { externalQuestionForm } from "./external-question.js";
 import {
   createLocalIpcServer,
   LocalIpcError,
@@ -47,9 +49,12 @@ import type {
   ExecutionScope,
   ExternalAgentConnector,
   ExternalAgentSessionHandle,
+  ExternalSessionElicitation,
+  ExternalSessionElicitationReply,
   ExternalSessionMcpServerSpec,
   ExternalSessionPromptBlock,
   ExternalSessionPromptResult,
+  QuestionBroker,
   ToolExecutor,
   ToolRegistry,
 } from "./tools/types.js";
@@ -77,6 +82,7 @@ export interface ExternalAgentSessionControllerOptions {
   diagnostics?: Diagnostics | undefined;
   closeSignal: AbortSignal;
   reserveSteer: () => ReservedSteer | undefined;
+  questions: QuestionBroker;
 }
 
 export interface ExternalAgentSessionController {
@@ -185,6 +191,9 @@ export function createExternalAgentSessionController(
   let ipcServer: LocalIpcServer | undefined;
   let activeTurnId: string | undefined;
   let activeTurnSignal: AbortSignal | undefined;
+  let questionAbort: AbortController | undefined;
+  let questionChain: Promise<unknown> = Promise.resolve();
+  let answeringQuestion = false;
   let turnCounter = session.durableEvents().filter((event) => event.type === "turn.started").length;
   let mcpCallCounter = 0;
   let disposed = false;
@@ -199,6 +208,83 @@ export function createExternalAgentSessionController(
     | undefined;
 
   const trackedMcpCalls = new Map<string, TrackedExternalMcpCall[]>();
+
+  function elicit(request: ExternalSessionElicitation): Promise<ExternalSessionElicitationReply> {
+    const turnId = activeTurnId;
+    const signal = questionAbort?.signal;
+    const form =
+      request.mode === "form" && request.inSession
+        ? externalQuestionForm(request.requestedSchema, request.message.trim())
+        : undefined;
+    if (form === undefined) {
+      session.emitEphemeral(
+        "runtime.warning",
+        {
+          code: "external_question_unsupported",
+          message: "外部 agent 提问表单不受支持",
+        },
+        { turnId },
+      );
+      return Promise.resolve({ action: "cancel" });
+    }
+    if (turnId === undefined || signal === undefined) return Promise.resolve({ action: "cancel" });
+    const task = questionChain.then(async (): Promise<ExternalSessionElicitationReply> => {
+      const aborted = () => signal.aborted;
+      const { questions } = form;
+      let requestId = "external-question-" + randomBytes(12).toString("hex");
+      const callId = request.toolCallId ?? requestId;
+      let reply: ExternalSessionElicitationReply = { action: "cancel" };
+      let answers: ExternalQuestionAnswer[] | undefined;
+      answeringQuestion = true;
+      try {
+        while (!aborted()) {
+          const response = await options.questions.ask(
+            callId,
+            { questions, externalRequestId: requestId },
+            { turnId, events: toolEventSink },
+            signal,
+          );
+          if (response.kind !== "answered" || aborted()) break;
+          const mapped = form.reply(response.answers);
+          if (mapped.action === "retry") {
+            requestId = "external-question-" + randomBytes(12).toString("hex");
+            continue;
+          }
+          answers = response.answers.map((answer) =>
+            "declined" in answer
+              ? { declined: true }
+              : {
+                  selected: answer.selected,
+                  ...(answer.text !== undefined ? { text: answer.text } : {}),
+                },
+          );
+          reply = mapped;
+          break;
+        }
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        answeringQuestion = false;
+      }
+      await session.emit(
+        "external.question",
+        {
+          requestId,
+          toolCallId: request.toolCallId,
+          message: request.message,
+          questions,
+          action: reply.action,
+          answers,
+        },
+        { turnId },
+      );
+      if (!signal.aborted)
+        session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
+      return reply;
+    });
+    questionChain = task.catch(() => undefined);
+    return task;
+  }
 
   function trackUpdateForMcpCorrelation(update: Record<string, unknown>): void {
     const kind = update.sessionUpdate;
@@ -438,7 +524,7 @@ export function createExternalAgentSessionController(
             { recipe: recipe.name, update },
             activeTurnId !== undefined ? { turnId: activeTurnId } : {},
           );
-          if (activeTurnId !== undefined) {
+          if (activeTurnId !== undefined && !answeringQuestion) {
             const kind = update.sessionUpdate;
             if (kind === "tool_call" && update.status === "in_progress") {
               session.emitEphemeral(
@@ -463,7 +549,9 @@ export function createExternalAgentSessionController(
         onInteractionSettled() {
           deliverSteers?.();
         },
+        ...(sessionRecipe.elicitation === "form" ? { onElicitation: elicit } : {}),
         onExit(info) {
+          questionAbort?.abort();
           if (handle?.alive === false) handle = undefined;
           options.diagnostics?.record("external_session.process_exited", {
             sessionId: session.id,
@@ -584,7 +672,12 @@ export function createExternalAgentSessionController(
     async function stage(item: ReservedSteer): Promise<void> {
       const messageId = randomBytes(12).toString("hex");
       const message = steerMessage(item.input, messageId);
-      const prompt = await buildPromptBlocks(item.input, message.content);
+      const prompt = await buildPromptBlocks(item.input, message.content).catch(
+        (error: unknown) => {
+          item.restore();
+          throw error;
+        },
+      );
       if (
         turnSignal.aborted ||
         !procHandle.alive ||
@@ -725,6 +818,11 @@ export function createExternalAgentSessionController(
 
       activeTurnId = turnId;
       activeTurnSignal = signal;
+      questionAbort = new AbortController();
+      const cancelQuestions = () => questionAbort?.abort();
+      signal.addEventListener("abort", cancelQuestions, { once: true });
+      options.closeSignal.addEventListener("abort", cancelQuestions, { once: true });
+      if (signal.aborted || options.closeSignal.aborted) cancelQuestions();
       trackedMcpCalls.clear();
       session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
 
@@ -732,6 +830,8 @@ export function createExternalAgentSessionController(
         const promptBlocks = await buildPromptBlocks(prepared, preparedBlocks);
         const procHandle = await ensureProcess();
         const result = await promptTurn(procHandle, promptBlocks, turnId, signal);
+        cancelQuestions();
+        await questionChain;
         await session.emit(
           "external.turn_completed",
           {
@@ -746,6 +846,8 @@ export function createExternalAgentSessionController(
         session.emitEphemeral("runtime.status", { status: "idle" });
         return mapStopReasonToTurnEnd(result.stopReason);
       } catch (err) {
+        cancelQuestions();
+        await questionChain;
         const code =
           typeof err === "object" &&
           err !== null &&
@@ -774,6 +876,9 @@ export function createExternalAgentSessionController(
         session.emitEphemeral("runtime.status", { status: "idle" });
         return signal.aborted ? "aborted" : "error";
       } finally {
+        signal.removeEventListener("abort", cancelQuestions);
+        options.closeSignal.removeEventListener("abort", cancelQuestions);
+        questionAbort = undefined;
         activeTurnId = undefined;
         activeTurnSignal = undefined;
         trackedMcpCalls.clear();
@@ -825,6 +930,7 @@ export function createExternalAgentSessionController(
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      questionAbort?.abort();
       permGate.cancelAll();
       await closeHandle();
     },

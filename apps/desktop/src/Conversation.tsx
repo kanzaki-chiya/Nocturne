@@ -5467,6 +5467,7 @@ export function QuestionCard({
     clearTimeout(timer.current);
     timer.current = undefined;
     if (option === count) {
+      if (currentQuestion.allowText === false) return;
       // 「其他」行：点一次就地变成输入框；单选同时清掉已选
       if (current.other !== null) return;
       setDrafts((prev) =>
@@ -5602,7 +5603,8 @@ export function QuestionCard({
       const inside = target instanceof Node && (cardRef.current?.contains(target) ?? false);
       if (/^[1-9]$/.test(event.key)) {
         if (editable) return;
-        const count = (currentQuestion.options?.length ?? 0) + 1;
+        const count =
+          (currentQuestion.options?.length ?? 0) + (currentQuestion.allowText === false ? 0 : 1);
         if ((currentQuestion.options?.length ?? 0) === 0) return;
         const option = Number(event.key) - 1;
         if (option >= count) return;
@@ -5632,8 +5634,11 @@ export function QuestionCard({
   const multi = question.multiSelect === true;
   const options = question.options ?? [];
   const otherOn = draft.other !== null;
-  const total = options.length + 1;
-  const canAttach = options.length === 0 || (otherOn && draft.selected.length === 0);
+  const allowOther = question.allowText !== false;
+  const total = options.length + (allowOther ? 1 : 0);
+  const canAttach =
+    question.allowAttachments !== false &&
+    (options.length === 0 || (otherOn && draft.selected.length === 0));
   const attachmentRow =
     canAttach && (draft.attachments?.length ?? 0) > 0 ? (
       <div className="qattachments">
@@ -5801,66 +5806,67 @@ export function QuestionCard({
                 </button>
               );
             })}
-            {otherOn ? (
-              <div className="opt" role={multi ? "checkbox" : "radio"} aria-checked="true">
-                <span className="key" aria-hidden="true">
-                  {total}
-                </span>
-                <span className="lab">
-                  {attachmentRow}
-                  <textarea
-                    ref={otherRef}
-                    className="other-in"
-                    rows={1}
-                    autoFocus
-                    aria-label={`${question.question} · 其他`}
-                    placeholder="自己输入…"
-                    value={draft.other ?? ""}
-                    disabled={busy}
-                    onCompositionStart={() => {
-                      composingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false;
-                    }}
-                    onChange={(event) => {
-                      const value = Array.from(event.target.value)
-                        .slice(0, OTHER_TEXT_LIMIT)
-                        .join("");
-                      setDrafts((prev) =>
-                        prev.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, other: value, declined: false } : item,
-                        ),
-                      );
-                    }}
-                  />
-                </span>
-                <span className="tick" aria-hidden="true">
-                  ✓
-                </span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="opt"
-                role={multi ? "checkbox" : "radio"}
-                aria-checked="false"
-                disabled={busy}
-                onClick={() => {
-                  choose(options.length);
-                }}
-              >
-                <span className="key" aria-hidden="true">
-                  {total}
-                </span>
-                <span className="lab">
-                  <span className="other-placeholder">其他…</span>
-                </span>
-                <span className="tick" aria-hidden="true">
-                  ✓
-                </span>
-              </button>
-            )}
+            {allowOther &&
+              (otherOn ? (
+                <div className="opt" role={multi ? "checkbox" : "radio"} aria-checked="true">
+                  <span className="key" aria-hidden="true">
+                    {total}
+                  </span>
+                  <span className="lab">
+                    {attachmentRow}
+                    <textarea
+                      ref={otherRef}
+                      className="other-in"
+                      rows={1}
+                      autoFocus
+                      aria-label={`${question.question} · 其他`}
+                      placeholder="自己输入…"
+                      value={draft.other ?? ""}
+                      disabled={busy}
+                      onCompositionStart={() => {
+                        composingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        composingRef.current = false;
+                      }}
+                      onChange={(event) => {
+                        const value = Array.from(event.target.value)
+                          .slice(0, OTHER_TEXT_LIMIT)
+                          .join("");
+                        setDrafts((prev) =>
+                          prev.map((item, itemIndex) =>
+                            itemIndex === index ? { ...item, other: value, declined: false } : item,
+                          ),
+                        );
+                      }}
+                    />
+                  </span>
+                  <span className="tick" aria-hidden="true">
+                    ✓
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="opt"
+                  role={multi ? "checkbox" : "radio"}
+                  aria-checked="false"
+                  disabled={busy}
+                  onClick={() => {
+                    choose(options.length);
+                  }}
+                >
+                  <span className="key" aria-hidden="true">
+                    {total}
+                  </span>
+                  <span className="lab">
+                    <span className="other-placeholder">其他…</span>
+                  </span>
+                  <span className="tick" aria-hidden="true">
+                    ✓
+                  </span>
+                </button>
+              ))}
           </div>
         )}
       </div>
@@ -5896,7 +5902,7 @@ export function QuestionCard({
           className="hint"
           groups={[
             ...(options.length > 0
-              ? [{ keys: ["1", String(total)], range: true, label: "选择" }]
+              ? [{ keys: ["1", String(Math.min(total, 9))], range: true, label: "选择" }]
               : []),
             { keys: ["Enter"], label: last ? "提交" : "下一题" },
           ]}

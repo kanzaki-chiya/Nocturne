@@ -8,6 +8,7 @@ const sessionId = "fixture-agy-session";
 let requestId = 1000;
 let turn = 0;
 let cancelId;
+let forms = false;
 let steering;
 let servers = [];
 let cwd;
@@ -31,6 +32,12 @@ const reply = (id, result) => send({ id, result });
 const update = (sessionUpdate, fields) =>
   send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const chunk = (kind, text) => update(`agent_${kind}_chunk`, { content: { type: "text", text } });
+const request = (method, params) =>
+  new Promise((resolve) => {
+    const id = String(requestId++);
+    pending.set(id, resolve);
+    send({ id, method, params });
+  });
 const ask = (toolCall) =>
   new Promise((resolve) => {
     const id = requestId++;
@@ -86,6 +93,76 @@ async function prompt(id, params) {
   const ordinal = ++turn;
   record("session/prompt", { prompt: params.prompt });
   const text = params.prompt[0]?.text;
+  // B1/B4/B5: phase2-ab.log:126–131,248–255,275–281. Elicitation is
+  // linked to a tool row, cancellation settles the prompt, and peers
+  // without the form capability get an ordinary chat message.
+  if (text?.startsWith("question-start")) {
+    if (!forms) {
+      chunk("message", "Red or Blue? 1. Red 2. Blue");
+      reply(id, { stopReason: "end_turn" });
+      return;
+    }
+    cancelId = id;
+    const caseName = text.split(" ")[1];
+    const form = async (suffix) => {
+      const toolCallId = "fixture-question-" + suffix;
+      update("tool_call", {
+        toolCallId,
+        title: "Run ask_question",
+        kind: "other",
+        status: "in_progress",
+      });
+      update("tool_call_update", { toolCallId, status: "pending" });
+      const choice = {
+        type: "string",
+        title: "Red or Blue?",
+        oneOf: [
+          { const: "1", title: "Red" },
+          { const: "2", title: "Blue" },
+        ],
+      };
+      const properties =
+        caseName === "unsupported"
+          ? { nested: { type: "object" } }
+          : caseName === "required"
+            ? {
+                amount: { type: "integer", title: "How many?", minimum: 3 },
+                text: { type: "string", title: "Name?" },
+              }
+            : {
+                q1: choice,
+                q1_other: {
+                  type: "string",
+                  title: "Other",
+                  description: "Optional free-form answer to: Red or Blue?",
+                },
+              };
+      const pendingAnswer = request("elicitation/create", {
+        sessionId,
+        toolCallId,
+        mode: "form",
+        message: "The agent has a question.",
+        requestedSchema: {
+          type: "object",
+          properties,
+          ...(caseName === "required" ? { required: ["amount", "text"] } : {}),
+        },
+      });
+      if (caseName === "exit") setTimeout(() => process.exit(1), 300);
+      const answer = await pendingAnswer;
+      record("fixture.elicitation", answer);
+      update("tool_call_update", { toolCallId, title: "Run ask_question", status: "completed" });
+      return answer;
+    };
+    const response = await Promise.all(
+      caseName === "parallel" ? [form("a"), form("b")] : [form("a")],
+    );
+    if (cancelId !== id) return;
+    cancelId = undefined;
+    chunk("message", JSON.stringify(response));
+    reply(id, { stopReason: "end_turn" });
+    return;
+  }
   // A1: phase2-ab.log:19–45. The first request settles early, updates keep
   // flowing, and the final request returns usage.
   if (text?.startsWith("steering-start")) {
@@ -227,6 +304,7 @@ lines.on("line", (line) => {
   });
   switch (method) {
     case "initialize":
+      forms = params.clientCapabilities?.elicitation?.form != null;
       reply(id, {
         protocolVersion: 1,
         agentInfo: { name: "agy-fixture", version: "1.5.18" },
@@ -269,7 +347,10 @@ lines.on("line", (line) => {
         reply(steering.id, { stopReason: "cancelled" });
         steering = undefined;
       }
-      if (cancelId !== undefined) reply(cancelId, { stopReason: "cancelled" });
+      if (cancelId !== undefined) {
+        reply(cancelId, { stopReason: "cancelled" });
+        cancelId = undefined;
+      }
       break;
     default:
       send({ id, error: { code: -32601, message: "Unknown fixture method" } });

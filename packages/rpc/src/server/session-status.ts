@@ -21,13 +21,13 @@ export function createSessionStatusTracker(
   let compacting = false;
   let pendingPermission: { requestId: string; callId: string } | undefined;
   let hasSubagentPermissions = false;
-  let pendingQuestionCallId: string | undefined;
+  let pendingQuestion: { callId: string; requestId: string } | undefined;
 
   const current = (): HubSessionStatus | undefined => {
     if (
       pendingPermission !== undefined ||
       hasSubagentPermissions ||
-      pendingQuestionCallId !== undefined
+      pendingQuestion !== undefined
     ) {
       return "pending";
     }
@@ -44,7 +44,7 @@ export function createSessionStatusTracker(
       case "external.turn_completed": {
         inTurn = false;
         pendingPermission = undefined;
-        pendingQuestionCallId = undefined;
+        pendingQuestion = undefined;
         break;
       }
       case "permission.requested": {
@@ -70,12 +70,18 @@ export function createSessionStatusTracker(
         break;
       }
       case "question.requested": {
-        pendingQuestionCallId = event.payload.callId;
+        pendingQuestion = event.payload;
         break;
       }
       case "tool.completed": {
-        if (pendingQuestionCallId === event.payload.callId) {
-          pendingQuestionCallId = undefined;
+        if (pendingQuestion?.callId === event.payload.callId) {
+          pendingQuestion = undefined;
+        }
+        break;
+      }
+      case "external.question": {
+        if (pendingQuestion?.requestId === event.payload.requestId) {
+          pendingQuestion = undefined;
         }
         break;
       }
@@ -85,7 +91,7 @@ export function createSessionStatusTracker(
           compacting = false;
           pendingPermission = undefined;
           hasSubagentPermissions = false;
-          pendingQuestionCallId = undefined;
+          pendingQuestion = undefined;
         }
         break;
       }

@@ -812,10 +812,12 @@ export interface QuestionItem {
   question: string;
   /** 短标签（至多 12 字符），界面显示为问题前的小标记 */
   header?: string | undefined;
-  /** 2–6 个选项；省略或为空 = 自由文本题 */
+  /** 省略或为空 = 自由文本题。ask_user 工具输入另有限制。 */
   options?: QuestionOption[] | undefined;
   /** true 时同一题可选多个 label */
   multiSelect?: boolean | undefined;
+  allowText?: false | undefined;
+  allowAttachments?: false | undefined;
 }
 
 /**

@@ -531,6 +531,19 @@ export interface QuestionRequestedPayload {
   requestId: string;
   callId: string;
   questions: QuestionItem[];
+  external?: true | undefined;
+}
+
+export type ExternalQuestionAnswer =
+  { declined: true } | { selected: string[]; text?: string | undefined };
+
+export interface ExternalQuestionPayload {
+  requestId: string;
+  toolCallId?: string | undefined;
+  message: string;
+  questions: QuestionItem[];
+  action: "accept" | "decline" | "cancel";
+  answers?: ExternalQuestionAnswer[] | undefined;
 }
 
 // ── 类型映射与信封 ─────────────────────────────────────────
@@ -608,6 +621,7 @@ export interface DurablePayloadMap {
   "suite.thread_reopened": SuiteThreadReopenedPayload;
   "suite.thread_model_changed": SuiteThreadModelChangedPayload;
   "external.update": ExternalUpdatePayload;
+  "external.question": ExternalQuestionPayload;
   "external.turn_completed": ExternalTurnCompletedPayload;
 }
 
@@ -737,6 +751,7 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "suite.thread_reopened",
   "suite.thread_model_changed",
   "external.update",
+  "external.question",
   "external.turn_completed",
 ];
 

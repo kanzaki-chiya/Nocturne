@@ -1382,7 +1382,7 @@ function SessionApp({
       ? { profile: pendingItem.permission.profile, taskSummary: pendingItem.permission.taskSummary }
       : undefined;
   // 待回答的提问与权限确认同级独占焦点。
-  const pendingQ = view.pendingQuestion;
+  const pendingQ = view.pendingQuestion?.external === true ? undefined : view.pendingQuestion;
   // 面板页码按 requestId 记录并在渲染时派生：新提问自动回到第 1 题。
   // 不用挂载 effect 重置——它会在挂载后多触发一轮渲染，赶上 Ink 按键订阅的时机丢键
   const [questionPageState, setQuestionPage] = useState<{

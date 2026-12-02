@@ -3688,6 +3688,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         diagnostics,
         closeSignal: sessionCloseController.signal,
         reserveSteer: () => pendingInputStore.takeSteers(["steer", "session"], true),
+        questions,
       });
       externalAgentController = ctrl;
       return ctrl;
@@ -7333,6 +7334,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               ev.type === "turn.started" ||
               ev.type === "message.assistant" ||
               ev.type === "external.update" ||
+              ev.type === "external.question" ||
               ev.type === "ensemble.created",
           );
         if (hasActivity) {

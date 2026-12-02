@@ -238,6 +238,9 @@ function parse(text: string): FileAggregate {
           result.title = e.payload.update.title;
         }
         break;
+      case "external.question":
+        result.tools.push({ time, name: "ask_user" });
+        break;
       case "external.turn_completed": {
         const start = starts.get(e.turnId ?? "");
         if (start) start.durationMs = Math.max(0, time - start.time);

@@ -356,6 +356,12 @@ export async function openExternalAgentSession(
                 rawPermToolCalls.set(rawTc.toolCallId, rawTc);
               }
             }
+          } else if (
+            message.method === CLIENT_METHODS.elicitation_create &&
+            "id" in message &&
+            message.id != null
+          ) {
+            interactionIds.add(message.id);
           }
         }
         controller.enqueue(message);
@@ -365,6 +371,26 @@ export async function openExternalAgentSession(
 
   const app = client()
     .onNotification(CLIENT_METHODS.session_update, () => undefined)
+    .onRequest(CLIENT_METHODS.elicitation_create, async ({ params }) => {
+      await updateChain;
+      const toolCallId =
+        "toolCallId" in params && typeof params.toolCallId === "string"
+          ? params.toolCallId
+          : undefined;
+      return (
+        (await options.onElicitation?.({
+          mode: params.mode,
+          message: params.message,
+          inSession:
+            externalSessionId !== "" &&
+            "sessionId" in params &&
+            params.sessionId === externalSessionId &&
+            !("requestId" in params),
+          toolCallId,
+          requestedSchema: "requestedSchema" in params ? params.requestedSchema : undefined,
+        })) ?? { action: "cancel" as const }
+      );
+    })
     .onRequest(CLIENT_METHODS.session_request_permission, async ({ params }) => {
       await updateChain;
       const tc = params.toolCall;
@@ -459,7 +485,11 @@ export async function openExternalAgentSession(
       connection.agent.request(AGENT_METHODS.initialize, {
         protocolVersion: PROTOCOL_VERSION,
         clientInfo: options.clientInfo,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          ...(options.onElicitation === undefined ? {} : { elicitation: { form: {} } }),
+        },
       }),
     );
     if (initialized.agentInfo) {
@@ -521,6 +551,7 @@ export async function openExternalAgentSession(
 
   const activeConnection = connection;
   function beginPromptTurn(signal: AbortSignal): ExternalSessionPromptTurn {
+    const aborted = () => signal.aborted;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelForceResolve!: (res: ExternalSessionPromptResult) => void;
     const cancelForcePromise = new Promise<ExternalSessionPromptResult>((resolve) => {
@@ -531,7 +562,9 @@ export async function openExternalAgentSession(
         .notify(AGENT_METHODS.session_cancel, { sessionId: externalSessionId })
         .catch(() => undefined);
       graceTimer = setTimeout(() => {
-        void cleanup().finally(() => cancelForceResolve({ stopReason: "cancelled" }));
+        void cleanup().finally(() => {
+          cancelForceResolve({ stopReason: "cancelled" });
+        });
       }, cancelGraceMs);
       graceTimer.unref();
     };
@@ -540,7 +573,7 @@ export async function openExternalAgentSession(
     const send = async (
       blocks: readonly ExternalSessionPromptBlock[],
     ): Promise<ExternalSessionPromptResult> => {
-      if (signal.aborted) return { stopReason: "cancelled" };
+      if (aborted()) return { stopReason: "cancelled" };
       try {
         const result = await Promise.race([
           raceExit(
@@ -563,10 +596,10 @@ export async function openExternalAgentSession(
           cancelForcePromise,
         ]);
         await updateChain;
-        return signal.aborted ? { ...result, stopReason: "cancelled" } : result;
+        return aborted() ? { ...result, stopReason: "cancelled" } : result;
       } catch (err) {
         await updateChain;
-        if (signal.aborted) return { stopReason: "cancelled" };
+        if (aborted()) return { stopReason: "cancelled" };
         throw formatAuthError(config.name, err);
       }
     };

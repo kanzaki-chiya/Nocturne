@@ -2,6 +2,7 @@ import type { DurableEvent } from "./events.js";
 import type { HistorySearchRange } from "./history-recall.js";
 import { unwrapEnsemblePostText } from "./ensemble.js";
 import { userEntryText } from "./view.js";
+import { formatQuestionAnswers } from "./question.js";
 
 const SNIPPET_BEFORE = 14;
 const SNIPPET_AFTER = 160;
@@ -45,6 +46,9 @@ export function historySearchSnippet(
 }
 
 export function historySearchText(event: DurableEvent): string | undefined {
+  if (event.type === "external.question") {
+    return formatQuestionAnswers(event.payload.questions, event.payload.answers ?? []);
+  }
   if (event.type === "external.update") {
     const { sessionUpdate, content } = event.payload.update;
     if (

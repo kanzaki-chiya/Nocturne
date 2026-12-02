@@ -797,6 +797,32 @@ const payloadSchemas = {
     recipe: z.string(),
     update: z.record(z.string(), z.unknown()),
   }),
+  "external.question": z.object({
+    requestId: z.string(),
+    toolCallId: z.string().optional(),
+    message: z.string(),
+    questions: z.array(
+      z.object({
+        question: z.string(),
+        header: z.string().optional(),
+        options: z
+          .array(z.object({ label: z.string(), description: z.string().optional() }))
+          .optional(),
+        multiSelect: z.boolean().optional(),
+        allowText: z.literal(false).optional(),
+        allowAttachments: z.literal(false).optional(),
+      }),
+    ),
+    action: z.enum(["accept", "decline", "cancel"]),
+    answers: z
+      .array(
+        z.union([
+          z.object({ declined: z.literal(true) }),
+          z.object({ selected: z.array(z.string()), text: z.string().optional() }),
+        ]),
+      )
+      .optional(),
+  }),
   "external.turn_completed": z.object({
     recipe: z.string(),
     stopReason: z.string(),
@@ -858,6 +884,7 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("suite.thread_reopened", payloadSchemas["suite.thread_reopened"]),
   envelope("suite.thread_model_changed", payloadSchemas["suite.thread_model_changed"]),
   envelope("external.update", payloadSchemas["external.update"]),
+  envelope("external.question", payloadSchemas["external.question"]),
   envelope("external.turn_completed", payloadSchemas["external.turn_completed"]),
 ]);
 

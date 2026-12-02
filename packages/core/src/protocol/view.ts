@@ -1,3 +1,4 @@
+import { formatQuestionAnswers } from "./question.js";
 import type { SkillSnapshot } from "./skills.js";
 import {
   applyEnsembleMemberUpdated,
@@ -444,6 +445,7 @@ export interface PendingQuestion {
   requestId: string;
   callId: string;
   questions: QuestionItem[];
+  external?: true | undefined;
 }
 
 export interface SessionNotice {
@@ -464,7 +466,7 @@ interface Bookkeeping {
   /** callId → 最近的 permission.resolved payload（供晚到的 started/completed 回填） */
   resolved: Map<string, PermissionResolvedPayload>;
   externalAssistant?: AssistantEntry | undefined;
-  externalMcpCalls?: Set<string> | undefined;
+  ownedExternalCalls?: Set<string> | undefined;
 }
 
 const BOOKKEEPING = Symbol("nocturne.view.bookkeeping");
@@ -915,7 +917,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const id = p.externalToolCallId ?? p.callId;
       const entry = promoteTool(view, b, id, turnId ?? "", event.seq, p.parentCallId);
       if (p.externalToolCallId !== undefined) {
-        (b.externalMcpCalls ??= new Set()).add(id);
+        (b.ownedExternalCalls ??= new Set()).add(id);
         delete entry.externalTitle;
         delete entry.externalKind;
         delete entry.externalPaths;
@@ -948,7 +950,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       view.live.tools = view.live.tools.filter((t) => t.callId !== p.callId);
       const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);
       if (view.meta?.agent !== undefined) {
-        (b.externalMcpCalls ??= new Set()).add(p.callId);
+        (b.ownedExternalCalls ??= new Set()).add(p.callId);
         delete entry.externalTitle;
         delete entry.externalKind;
         delete entry.externalPaths;
@@ -1009,6 +1011,36 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     case "external.update":
       reduceExternalUpdate(view, b, event);
       break;
+    case "external.question": {
+      const p = event.payload;
+      const callId = p.toolCallId ?? p.requestId;
+      if (view.pendingQuestion?.requestId === p.requestId) view.pendingQuestion = undefined;
+      const entry = promoteTool(view, b, callId, turnId ?? "", event.seq);
+      (b.ownedExternalCalls ??= new Set()).add(callId);
+      delete entry.externalTitle;
+      delete entry.externalKind;
+      delete entry.externalPaths;
+      entry.name = "ask_user";
+      entry.input = { questions: p.questions };
+      entry.completedSeq = event.seq;
+      entry.status = p.action === "cancel" ? "cancelled" : "ok";
+      const answers = p.answers ?? [];
+      entry.result = {
+        status: entry.status,
+        modelContent: formatQuestionAnswers(p.questions, answers),
+        output: {
+          answers: answers.map((answer, index) => ({
+            ...answer,
+            question: p.questions[index]?.question,
+          })),
+        },
+        error: undefined,
+        truncated: false,
+        spillPath: undefined,
+        durationMs: undefined,
+      };
+      break;
+    }
     case "external.turn_completed": {
       const p = event.payload;
       const reason = p.stopReason === "cancelled" ? "aborted" : p.error ? "error" : "done";
@@ -1137,7 +1169,7 @@ function reduceExternalUpdate(
       const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
       const todos = recipe === undefined ? undefined : externalAgentTodoItems(recipe, name, input);
       const entry = promoteTool(view, book, callId, event.turnId ?? "", event.seq);
-      if (book.externalMcpCalls?.has(callId)) return;
+      if (book.ownedExternalCalls?.has(callId)) return;
       if (todos !== undefined) {
         view.todos = todos;
         entry.externalTodos = todos;
@@ -1493,6 +1525,7 @@ function reduceEphemeral(view: SessionView, event: EphemeralEvent): void {
         requestId: p.requestId,
         callId: p.callId,
         questions: p.questions,
+        ...(p.external === true ? { external: true } : {}),
       };
       break;
     }

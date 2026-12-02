@@ -12,6 +12,7 @@ import type {
   ImageAttachment,
 } from "../../protocol/index.js";
 import type { ToolDefinition } from "../types.js";
+import { formatQuestionAnswers } from "../../protocol/question.js";
 
 const MAX_QUESTIONS = 4;
 const MAX_HEADER_CHARS = 12;
@@ -24,8 +25,6 @@ const ASK_TIMEOUT_MS = 86_400_000;
 
 const NOT_INTERACTIVE_MESSAGE =
   "当前为非交互模式，无法向用户提问；请按最合理的默认继续，并在最终回复中说明所做的假设";
-const DECLINED_MESSAGE =
-  "对用户拒绝回答的问题，请按你的判断继续，不要就同一问题再次提问，并在回复中说明所做的假设。";
 const HANDOFF_SUSPENDED_MESSAGE =
   "宿主已把问题展示给用户并交还控制，当前轮按挂起结束。不要就同一问题再次提问，也不要按假设执行依赖该选择的动作；等用户在下一轮给出答复后继续。";
 
@@ -141,26 +140,6 @@ function normalizeQuestions(raw: unknown): NormalizedInput | { error: string } {
   return { questions };
 }
 
-/** §2 的人读摘要：逐题列出问题与回答 */
-function formatAnswers(questions: QuestionItem[], answers: AskUserOutput["answers"]): string {
-  const lines: string[] = [];
-  for (const [i, q] of questions.entries()) {
-    const a = answers[i];
-    if (a !== undefined && "declined" in a) {
-      lines.push(`问：${q.question}`, "答：用户拒绝回答");
-      continue;
-    }
-    const parts: string[] = [];
-    if (a !== undefined && a.selected.length > 0) parts.push(a.selected.join("、"));
-    if (a?.text !== undefined) parts.push(`补充：${a.text}`);
-    lines.push(`问：${q.question}`);
-    lines.push(`答：${parts.length > 0 ? parts.join("；") : "（未回答）"}`);
-    if (a?.references) lines.push(a.references);
-  }
-  if (answers.some((a) => "declined" in a)) lines.push(DECLINED_MESSAGE);
-  return lines.join("\n");
-}
-
 export const askUserTool: ToolDefinition<{ questions: unknown }, AskUserOutput> = {
   name: "ask_user",
   description:
@@ -248,7 +227,7 @@ export const askUserTool: ToolDefinition<{ questions: unknown }, AskUserOutput> 
     });
     return {
       status: "ok",
-      modelContent: formatAnswers(questions, answers),
+      modelContent: formatQuestionAnswers(questions, answers, true),
       files: answers.flatMap((a) => a.files ?? []),
       savedImages: answers.flatMap((a) => a.images ?? []),
       output: { answers },
