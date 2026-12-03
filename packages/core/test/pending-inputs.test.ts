@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 
 import {
   createRuntime,
@@ -742,6 +742,78 @@ describe("ADR-0070 快照、回退与子会话", () => {
       { id: reservedId, mode: "session", paused: true },
       { id: shell, mode: "shell", paused: true },
     ]);
+  });
+
+  it.each([
+    {
+      name: "撤回唯一前驱后加入 B",
+      before: ["Q"],
+      after: [],
+      removed: ["Q"],
+      paused: false,
+      order: ["A", "B"],
+    },
+    {
+      name: "前驱和后继均保留",
+      before: ["Q", "R"],
+      after: ["S"],
+      removed: [],
+      paused: false,
+      order: ["Q", "R", "A", "S", "B"],
+    },
+    {
+      name: "撤回全部前驱但保留后继",
+      before: ["Q", "R"],
+      after: ["S"],
+      removed: ["Q", "R"],
+      paused: false,
+      order: ["A", "S", "B"],
+    },
+    {
+      name: "撤回部分前驱和全部后继后加入 B",
+      before: ["Q", "R"],
+      after: ["S"],
+      removed: ["R", "S"],
+      paused: false,
+      order: ["Q", "A", "B"],
+    },
+    {
+      name: "预留期间暂停队列",
+      before: ["Q"],
+      after: [],
+      removed: ["Q"],
+      paused: true,
+      order: ["A", "B"],
+    },
+  ])("外部插话恢复顺序：$name", ({ before, after, removed, paused, order }) => {
+    const store = new PendingInputs(() => undefined);
+    const input = (text: string): PreparedInput => ({
+      content: [{ type: "text", text }],
+      appended: [],
+    });
+    const ids = new Map<string, string>();
+    for (const text of before) ids.set(text, store.add("queue", input(text)));
+    const a = store.add("steer", input("A"));
+    for (const text of after) ids.set(text, store.add("queue", input(text)));
+    const reserved = store.takeSteers(["steer", "session"], true);
+    assert(reserved !== undefined);
+    expect(reserved.input).toEqual(input("A"));
+    for (const label of removed) {
+      const id = ids.get(label);
+      assert(id !== undefined);
+      expect(store.cancel(id)).toBe("ok");
+    }
+    store.add("steer", input("B"));
+    if (paused) store.pauseAll();
+    reserved.restore();
+
+    expect(store.snapshot().items.map((item) => item.text)).toEqual(order);
+    if (paused) {
+      expect(store.snapshot().items[0]).toMatchObject({ id: a, mode: "queue", paused: true });
+      expect(store.takeQueueHead()).toBeUndefined();
+    } else {
+      expect(store.takeSteers(["steer", "session"])).toEqual([input("A"), input("B")]);
+    }
   });
 
   it("turnStarted：无暂停条目时清除残留 paused，有暂停条目时保留暂停状态", () => {

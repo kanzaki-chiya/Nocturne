@@ -161,7 +161,8 @@ export function externalQuestionForm(raw: unknown, message: string) {
       field.choices === undefined ||
       field.schema.type === "boolean" ||
       other === undefined ||
-      !isPlainString(other.schema)
+      !isPlainString(other.schema) ||
+      (field.question.multiSelect !== true && (field.required || other.required))
     )
       continue;
     field.other = { key: other.key, schema: other.schema, required: other.required };

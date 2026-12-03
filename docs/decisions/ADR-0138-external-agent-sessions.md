@@ -134,6 +134,7 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 - 配方 `session.steering: "concurrent_prompt"` 声明后，Turn 运行中的插话以同一会话的另一个 `session/prompt` 发出。没有声明的配方保持原行为，等 Turn 结束后再发。
 - 只取 `steer` 与 `session` 两类待发条目，按提交顺序发送。排队条目仍等 Turn 以 `done` 结束。首个 `session/prompt` 发出之前到达的插话，在它发出之后发送。
+- 暂存的插话退回队列时，放回仍在队列中的最后一个原前驱之后。原前驱都已离开时放回队首。
 - 插话写成 `message.user(steer: true)`，保留附件、`@` 引用、派发与回报字段。一个 Turn 只有一组 `turn.started` 和 `external.turn_completed`。
 - Turn 内所有已取出的插话与在途的 `session/prompt` 都收束后，Turn 才结束。收束之后到达的插话走现有空闲路径，开新 Turn。
 - 中断只发一次 `session/cancel`，共用一个宽限期。
@@ -161,6 +162,7 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 | 其他类型 | 不支持 | 见下 |
 
 - 题干取 `description`，没有时取 `title`，再没有时取 `message`。多题且 `message` 不等于任何题干时，`message` 放在第一题题干之前。`title` 不超过 12 字符且不等于题干时作 `header`。
+- 单选字段与配对的普通字符串 `<field>_other` 都是非必填时合成同一题，选项和「其他」择一填写。任一字段必填时保留两道题，单选题设为 `allowText: false`，配对字段单独显示为自由文本题。多选字段与配对字段合成同一题，选项和「其他」可同时填写。
 - 没答的非必填字段不写进 `content`，由 agent 用自己的默认值。必填没答、数字不合法或不满足 `minimum`、`maximum`、`pattern`、`minLength`、`maxLength`、`format`、`minItems`、`maxItems` 时，用同一份表单重新提问。
 - 全部拒绝，或必填题被拒绝，回 `decline`。只有非必填题被拒绝时，其余题回 `accept`。
 - 含不支持字段的表单，或作用域不是当前会话的请求，回 `cancel` 并报 `external_question_unsupported` 警告。

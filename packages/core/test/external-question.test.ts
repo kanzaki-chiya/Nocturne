@@ -1,5 +1,6 @@
 import { assert, expect, it } from "vitest";
 import { externalQuestionForm } from "../src/external-question.js";
+import type { ExternalQuestionAnswer } from "../src/protocol/index.js";
 
 it("maps primitive fields, duplicate titles and enum values by key", () => {
   const form = externalQuestionForm(
@@ -70,6 +71,91 @@ it("maps primitive fields, duplicate titles and enum values by key", () => {
       size: 1.5,
       count: 4,
     },
+  });
+});
+
+it.each<{
+  name: string;
+  required: string[];
+  answers: ExternalQuestionAnswer[];
+  content: Record<string, string>;
+}>([
+  {
+    name: "both optional",
+    required: [],
+    answers: [{ selected: [], text: "Mint" }],
+    content: { color_other: "Mint" },
+  },
+  {
+    name: "choice required",
+    required: ["color"],
+    answers: [{ selected: ["Red"] }, { declined: true }],
+    content: { color: "Red" },
+  },
+  {
+    name: "text required",
+    required: ["color_other"],
+    answers: [{ declined: true }, { selected: [], text: "Mint" }],
+    content: { color_other: "Mint" },
+  },
+  {
+    name: "both required",
+    required: ["color", "color_other"],
+    answers: [{ selected: ["Red"] }, { selected: [], text: "Mint" }],
+    content: { color: "Red", color_other: "Mint" },
+  },
+])(
+  "single choice with paired text can be answered in the card ($name)",
+  ({ required, answers, content }) => {
+    const form = externalQuestionForm(
+      {
+        properties: {
+          color: { type: "string", title: "Color", enum: ["Red", "Blue"] },
+          color_other: { type: "string", title: "Other color" },
+        },
+        required,
+      },
+      "",
+    );
+    assert(form !== undefined);
+    expect(form.reply(answers)).toEqual({ action: "accept", content });
+    expect(form.questions[0]?.options).toEqual([{ label: "Red" }, { label: "Blue" }]);
+    if (required.length === 0) {
+      expect(form.questions).toHaveLength(1);
+      expect(form.questions[0]?.allowText).toBeUndefined();
+    } else {
+      expect(form.questions).toHaveLength(2);
+      expect(form.questions[0]?.allowText).toBe(false);
+      expect(form.questions[1]?.question).toBe("Other color");
+      expect(form.questions[1]?.options).toBeUndefined();
+      expect(form.questions[1]?.allowText).toBeUndefined();
+    }
+  },
+);
+
+it.each([
+  { required: [] },
+  { required: ["colors"] },
+  { required: ["colors_other"] },
+  { required: ["colors", "colors_other"] },
+])("multi-select with paired text keeps one answerable card ($required)", ({ required }) => {
+  const form = externalQuestionForm(
+    {
+      properties: {
+        colors: { type: "array", items: { enum: ["Red", "Blue"] } },
+        colors_other: { type: "string" },
+      },
+      required,
+    },
+    "",
+  );
+  assert(form !== undefined);
+  expect(form.questions).toHaveLength(1);
+  expect(form.questions[0]?.multiSelect).toBe(true);
+  expect(form.questions[0]?.allowText).toBeUndefined();
+  expect(form.reply([{ selected: ["Red", "Blue"], text: "Mint" }])).toEqual({
+    action: "accept",
+    content: { colors: ["Red", "Blue"], colors_other: "Mint" },
   });
 });
 

@@ -200,7 +200,7 @@ export class PendingInputs {
   private reserveSteer(index: number): ReservedSteer | undefined {
     const entry = this.entries[index];
     if (entry?.input === undefined) return undefined;
-    const following = this.entries.slice(index + 1);
+    const predecessors = new Set(this.entries.slice(0, index));
     this.entries.splice(index, 1);
     this.publish();
     return {
@@ -211,12 +211,8 @@ export class PendingInputs {
           entry.paused = true;
           if (entry.mode === "steer") entry.mode = "queue";
         }
-        const next = following.find((item) => this.entries.includes(item));
-        this.entries.splice(
-          next === undefined ? Math.min(index, this.entries.length) : this.entries.indexOf(next),
-          0,
-          entry,
-        );
+        const lastPredecessor = this.entries.findLastIndex((item) => predecessors.has(item));
+        this.entries.splice(lastPredecessor + 1, 0, entry);
         this.publish();
       },
     };
