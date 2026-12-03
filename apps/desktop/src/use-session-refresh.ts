@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef } from "react";
  * 等这次返回后再补一次。禁用、卸载或换成另一个会话后，旧响应不再提交。
  */
 export function useSessionRefresh(
-  session: object,
+  session: object | undefined,
   enabled: boolean,
   run: (isCurrent: () => boolean) => Promise<void>,
 ): () => Promise<void> {

@@ -12,17 +12,14 @@ import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 import { effortOption, presetOption, presetOptions } from "./choice-info";
 import { modelIconKey } from "./brand-icons";
 import type { ChoiceControl, ChoiceGroup, ComposerControls } from "./Composer";
+import type { ConversationPresentation, SessionControlValues } from "./conversation-presentation";
 import type { PrefsStore } from "./prefs";
 import { useSessionRefresh } from "./use-session-refresh";
 
 type ModelInfo = Awaited<ReturnType<RpcRuntime["listModels"]>>[number];
 type ShellInfo = Awaited<ReturnType<RpcSession["shellInfo"]>>;
 type ShellEntry = Awaited<ReturnType<RpcSession["listShells"]>>[number];
-type EffortInfo = Awaited<ReturnType<RpcSession["reasoningEffortInfo"]>>;
-type SnapshotEffort = Omit<EffortInfo, "current" | "effective"> & {
-  current?: EffortInfo["current"] | undefined;
-  effective?: EffortInfo["effective"] | undefined;
-};
+type SnapshotEffort = NonNullable<SessionControlValues["effort"]>;
 type SettingItem = Awaited<ReturnType<RpcRuntime["describeSettings"]>>[number];
 
 export const refKey = (ref: ModelRef): string => `${ref.provider}/${ref.model}`;
@@ -177,8 +174,8 @@ export interface SessionControls {
 
 /** 会话内输入框与状态栏共用的会话数据（模型/档位/预设/Shell）。 */
 export function useSessionControls(
-  session: RpcSession,
-  runtime: RpcRuntime,
+  session: RpcSession | undefined,
+  runtime: RpcRuntime | undefined,
   view: SessionView,
   /** 桌面端记住上次的思考档位；手机网页不传，只改会话内档位 */
   prefs: PrefsStore | undefined,
@@ -191,15 +188,9 @@ export function useSessionControls(
   /** 只读观察模式（ADR-0099）：跳过 session.* 查询，按 view.config 与 runtime 模型清单派生展示 */
   observed = false,
   allowExternalSelection = true,
+  presentation?: ConversationPresentation,
 ): SessionControls {
-  const [snapshot, setSnapshot] = useState<{
-    model: ModelRef | undefined;
-    preset: string | undefined;
-    effort: SnapshotEffort | undefined;
-    shell: ShellInfo | undefined;
-    models: ModelInfo[];
-    recents: ModelRef[];
-  } | null>(null);
+  const [snapshot, setSnapshot] = useState<(SessionControlValues & ModelCatalogCache) | null>(null);
   const [shells, setShells] = useState<readonly ShellEntry[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const mounted = useRef(true);
@@ -212,16 +203,57 @@ export function useSessionControls(
   const empty = view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
   const { groups: externalGroups, onOpen: openModelSelector } = useExternalModelGroups(
     runtime,
-    !observed && ((allowExternalSelection && empty) || externalRecipe !== undefined),
+    session !== undefined &&
+      !observed &&
+      ((allowExternalSelection && empty) || externalRecipe !== undefined),
     providersVersion,
   );
 
-  const refresh = useSessionRefresh(session, !replaying, async (isCurrent) => {
-    const targetWorkspace = workspace;
-    const targetKey = workspaceCacheKey(targetWorkspace);
-    try {
-      if (observed) {
-        const [models, recents] = await Promise.all([
+  const refresh = useSessionRefresh(
+    session,
+    session !== undefined && !replaying,
+    async (isCurrent) => {
+      if (session === undefined || runtime === undefined) return;
+      const targetWorkspace = workspace;
+      const targetKey = workspaceCacheKey(targetWorkspace);
+      try {
+        if (observed) {
+          const [models, recents] = await Promise.all([
+            runtime.listModels(
+              targetWorkspace !== undefined ? { workspaceRoot: targetWorkspace } : undefined,
+            ),
+            runtime.listRecentModels(),
+          ]);
+          if (!isCurrent()) return;
+          modelCatalogCache.set(targetKey, { models, recents });
+          const modelRef = view.config.model;
+          const info =
+            modelRef === undefined
+              ? undefined
+              : models.find((item) => refKey(item.ref) === refKey(modelRef));
+          const available = info?.capabilities.reasoningEffort ?? [];
+          const storedEffort = view.config.reasoningEffort;
+          const effort: SnapshotEffort = {
+            available,
+            ...(storedEffort !== undefined
+              ? { current: storedEffort, effective: storedEffort }
+              : {}),
+          };
+          setSnapshot({
+            model: modelRef,
+            preset: view.config.permissionPreset,
+            effort,
+            shell: undefined,
+            models,
+            recents,
+          });
+          setError(undefined);
+          return;
+        }
+        const [state, effort, shell, models, recents] = await Promise.all([
+          session.state(),
+          session.reasoningEffortInfo(),
+          session.shellInfo(),
           runtime.listModels(
             targetWorkspace !== undefined ? { workspaceRoot: targetWorkspace } : undefined,
           ),
@@ -229,52 +261,20 @@ export function useSessionControls(
         ]);
         if (!isCurrent()) return;
         modelCatalogCache.set(targetKey, { models, recents });
-        const modelRef = view.config.model;
-        const info =
-          modelRef === undefined
-            ? undefined
-            : models.find((item) => refKey(item.ref) === refKey(modelRef));
-        const available = info?.capabilities.reasoningEffort ?? [];
-        const storedEffort = view.config.reasoningEffort;
-        const effort: SnapshotEffort = {
-          available,
-          ...(storedEffort !== undefined ? { current: storedEffort, effective: storedEffort } : {}),
-        };
-        setSnapshot({
-          model: modelRef,
-          preset: view.config.permissionPreset,
+        const values = {
+          model: state.config.model,
+          preset: state.config.permissionPreset,
           effort,
-          shell: undefined,
-          models,
-          recents,
-        });
+          shell,
+        };
+        if (presentation !== undefined) presentation.controls = values;
+        setSnapshot({ ...values, models, recents });
         setError(undefined);
-        return;
+      } catch (failure) {
+        if (isCurrent()) setError(message(failure));
       }
-      const [state, effort, shell, models, recents] = await Promise.all([
-        session.state(),
-        session.reasoningEffortInfo(),
-        session.shellInfo(),
-        runtime.listModels(
-          targetWorkspace !== undefined ? { workspaceRoot: targetWorkspace } : undefined,
-        ),
-        runtime.listRecentModels(),
-      ]);
-      if (!isCurrent()) return;
-      modelCatalogCache.set(targetKey, { models, recents });
-      setSnapshot({
-        model: state.config.model,
-        preset: state.config.permissionPreset,
-        effort,
-        shell,
-        models,
-        recents,
-      });
-      setError(undefined);
-    } catch (failure) {
-      if (isCurrent()) setError(message(failure));
-    }
-  });
+    },
+  );
 
   // 持久条目、状态与配置变化时刷新
   useEffect(() => {
@@ -307,7 +307,8 @@ export function useSessionControls(
   }, [session]);
 
   const choose = useCallback(
-    (action: () => Promise<void>): Promise<void> => {
+    (action: (target: RpcSession) => Promise<void>): Promise<void> => {
+      if (session === undefined) return Promise.resolve();
       // 上一个变更超时未落地时放行——卡死的请求可能晚到，但写入幂等、
       // 最终结果以最后一次选择为准；挂起的请求不会再锁住之后的切换
       const next = Promise.race([
@@ -315,7 +316,7 @@ export function useSessionControls(
         new Promise<void>((resolve) => setTimeout(resolve, sessionMutationTimeout.ms)),
       ]).then(async () => {
         try {
-          await action();
+          await action(session);
           if (current.current === session && mounted.current) await refresh();
         } catch (failure) {
           if (current.current === session && mounted.current) setError(message(failure));
@@ -328,6 +329,7 @@ export function useSessionControls(
   );
 
   const loadShells = useCallback(() => {
+    if (session === undefined) return;
     void session.listShells().then(
       (detected) => {
         if (current.current === session) setShells(detected);
@@ -340,7 +342,7 @@ export function useSessionControls(
 
   const setShell = useCallback(
     async (kind: string) =>
-      choose(async () => {
+      choose(async (session) => {
         await session.setShell(kind);
       }),
     [session, choose],
@@ -349,9 +351,10 @@ export function useSessionControls(
   const cachedCatalog = modelCatalogCache.get(cacheKey);
   const models = snapshot?.models ?? cachedCatalog?.models ?? [];
   const recents = snapshot?.recents ?? cachedCatalog?.recents ?? [];
-  const model = snapshot?.model ?? view.config.model;
+  const values = snapshot ?? presentation?.controls;
+  const model = values?.model ?? view.config.model;
   const busy = view.status !== "idle" && view.status !== "failed";
-  const effort = snapshot?.effort;
+  const effort = values?.effort;
   const currentModel =
     model === undefined ? undefined : models.find((item) => refKey(item.ref) === refKey(model));
   const displayedExternalGroups =
@@ -375,7 +378,7 @@ export function useSessionControls(
     ],
     ...(busy ? { disabled: "本轮结束后可切换" } : {}),
     onSelect: (value) =>
-      choose(async () => {
+      choose(async (session) => {
         if (externalRecipe === undefined) {
           for (const group of displayedExternalGroups) {
             const external = group.models.find(
@@ -407,17 +410,17 @@ export function useSessionControls(
       ? { note: "该模型未声明可用思考档位" }
       : {}),
     onSelect: (value) =>
-      choose(async () => {
+      choose(async (session) => {
         await session.setReasoningEffort(value);
         prefs?.update({ lastEffort: value });
       }),
   };
   const presetControl: ChoiceControl = {
-    value: snapshot?.preset ?? view.config.permissionPreset,
-    label: snapshot?.preset ?? view.config.permissionPreset ?? "—",
+    value: values?.preset ?? view.config.permissionPreset,
+    label: values?.preset ?? view.config.permissionPreset ?? "—",
     groups: [{ options: sessionPresetOptions(externalRecipe) }],
     onSelect: (value) =>
-      choose(async () => {
+      choose(async (session) => {
         await session.setPermissionPreset(value);
       }),
   };
@@ -428,7 +431,7 @@ export function useSessionControls(
     ...(error !== undefined ? { error } : {}),
   };
 
-  const shell = snapshot?.shell;
+  const shell = values?.shell;
   const shellControl: ChoiceControl = {
     value: shell?.selected,
     label: shell?.effective?.kind ?? shell?.selected ?? "—",
@@ -444,12 +447,13 @@ export function useSessionControls(
       return notes.length > 0 ? { note: notes.join("；") } : {};
     })(),
     onSelect: (value) =>
-      choose(async () => {
+      choose(async (session) => {
         await session.setShell(value);
       }),
   };
 
   const visionHint = useCallback(async (): Promise<string | undefined> => {
+    if (session === undefined) return undefined;
     const info = await session.visionInfo();
     if (info.imageInput) return undefined;
     if (info.available) {

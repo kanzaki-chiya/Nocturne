@@ -14,6 +14,7 @@ import {
 } from "@nocturne/core/protocol";
 import type { ContextSummary, RpcSession } from "@nocturne/rpc/client";
 import { ContextPanel, number, percent } from "./context-panel";
+import type { ConversationPresentation } from "./conversation-presentation";
 import { formatLocalClock } from "./local-time";
 import { useSessionRefresh } from "./use-session-refresh";
 import { ContextRing } from "./web/icons";
@@ -23,7 +24,8 @@ import "./context-usage.css";
 export type StatusPanel = "context";
 
 export interface ContextUsageProps {
-  session: RpcSession;
+  session: RpcSession | undefined;
+  presentation?: ConversationPresentation | undefined;
   view: SessionView;
   externalModelName?: string | undefined;
   replaying?: boolean;
@@ -117,6 +119,7 @@ function QuotaGroups({
 
 export function ContextUsage({
   session,
+  presentation,
   view,
   externalModelName,
   replaying = false,
@@ -126,7 +129,14 @@ export function ContextUsage({
 }: ContextUsageProps) {
   const [localPanel, setLocalPanel] = useState<StatusPanel | null>(null);
   const open = (panel === undefined ? localPanel : panel) === "context";
-  const [context, setContext] = useState<ContextSummary | null>(null);
+  const [contextSnapshot, setContext] = useState<{
+    session: RpcSession;
+    value: ContextSummary;
+  } | null>(null);
+  const context =
+    contextSnapshot !== null && contextSnapshot.session === session
+      ? contextSnapshot.value
+      : (presentation?.context ?? null);
   const [quota, setQuota] = useState<ExternalSessionQuota | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -199,8 +209,9 @@ export function ContextUsage({
   const externalUsage = view.externalContextUsage;
   const refreshQuota = useSessionRefresh(
     session,
-    open && !replaying && external,
+    session !== undefined && open && !replaying && external,
     async (isCurrent) => {
+      if (session === undefined) return;
       const result = await session.readExternalQuota().catch(() => null);
       if (isCurrent()) setQuota(result);
     },
@@ -209,23 +220,30 @@ export function ContextUsage({
   useEffect(() => {
     void refreshQuota();
   }, [open, replaying, external, lastTurnIndex, refreshQuota]);
-  const refresh = useSessionRefresh(session, !replaying && !external, async (isCurrent) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const summary = await session.describeContext();
-      if (isCurrent()) setContext(summary);
-    } catch (failure) {
-      if (isCurrent()) setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
-  });
+  const refresh = useSessionRefresh(
+    session,
+    session !== undefined && !replaying && !external,
+    async (isCurrent) => {
+      if (session === undefined) return;
+      setLoading(true);
+      setError(null);
+      try {
+        const summary = await session.describeContext();
+        if (isCurrent()) {
+          if (presentation !== undefined) presentation.context = summary;
+          setContext({ session, value: summary });
+        }
+      } catch (failure) {
+        if (isCurrent()) setError(failure instanceof Error ? failure.message : String(failure));
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    },
+  );
   useEffect(() => {
     void refresh();
   }, [refresh, replaying, view.entries.length, view.status]);
   useEffect(() => {
-    setContext(null);
     setQuota(null);
     setLocalPanel(null);
   }, [session]);

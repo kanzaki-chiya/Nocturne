@@ -31,6 +31,7 @@ function replayHost(
   /** 新建会话在 subscribe 时不发假回放（更贴近真实 Core） */
   emptyNewSession = false,
   seedTurnChanges?: (sessionId: string) => object[],
+  supportsHistoryBoundary = false,
 ) {
   const channels = new Map<number, (message: BackendMessage) => void>();
   /** 被 deferRpc 扣下的请求：respond 把结果发回客户端，reject 模拟拒收 */
@@ -292,7 +293,11 @@ function replayHost(
       }
       switch (request.method) {
         case "initialize":
-          result = { protocolVersion: RPC_PROTOCOL_VERSION, nocturneVersion: "test" };
+          result = {
+            protocolVersion: RPC_PROTOCOL_VERSION,
+            nocturneVersion: "test",
+            ...(supportsHistoryBoundary ? { sessionHistoryBoundary: true } : {}),
+          };
           break;
         case "runtime.listSessions":
           result = sessions;
@@ -476,6 +481,16 @@ function replayHost(
         case "session.visionInfo":
           result = { imageInput: true, available: true };
           break;
+        case "session.resolveFiles":
+          result = (request.params.paths as string[]).map((path) => ({
+            input: path,
+            absolutePath: "Z:/qa-gamma/" + path,
+            relativePath: path,
+            withinWorkspace: true,
+            exists: true,
+            isDirectory: false,
+          }));
+          break;
         case "session.fileIndex":
           result = [{ path: "src/main.ts", kind: "file" }];
           break;
@@ -643,7 +658,10 @@ function replayHost(
 }
 
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const cachePaths = { sessionsDir: "Z:/isolated/sessions", plainWorkspace: "Z:/plain" };
 
@@ -767,6 +785,246 @@ it("缓存中已删除的会话点击后沿用会话不存在错误，真实列�
   await act(async () => host.deferred[0]?.respond(host.sessions));
   await screen.findByText("会话不存在");
   expect(screen.queryByRole("button", { name: /^gone 会话/ })).toBeNull();
+});
+
+async function reopenCachedGamma(rejectBoundary = false) {
+  let held = false;
+  let boundaryRejected = false;
+  const host = replayHost(
+    [],
+    undefined,
+    ({ method, params }) =>
+      held &&
+      params.sessionId === "gamma" &&
+      (method === "runtime.resumeSession" ||
+        (rejectBoundary && boundaryRejected && method === "session.subscribe")),
+    ({ method, params }) => {
+      if (
+        rejectBoundary &&
+        held &&
+        method === "session.subscribe" &&
+        params.sessionId === "gamma" &&
+        params.boundary !== undefined
+      ) {
+        boundaryRejected = true;
+        return { code: "session_history_mismatch", message: "边界变化" };
+      }
+      return undefined;
+    },
+    (id) =>
+      id === "gamma"
+        ? [
+            {
+              type: "tool.started",
+              payload: {
+                callId: "artifact",
+                name: "Artifact",
+                input: { action: "publish" },
+                subjects: [],
+                permission: { action: "allow", source: "preset" },
+              },
+            },
+            {
+              type: "tool.completed",
+              payload: {
+                callId: "artifact",
+                name: "Artifact",
+                status: "ok",
+                modelContent: "",
+                artifact: {
+                  url: "open-artifact://artifact/fixture-design",
+                  id: "fixture-design",
+                  title: "设计夹具",
+                  type: "design",
+                },
+              },
+            },
+            {
+              type: "message.assistant",
+              payload: {
+                messageId: "assistant-gamma",
+                content: [{ type: "text", text: "查看 `fixture.txt`" }],
+                model: { provider: "test", model: "cheap" },
+                toolCalls: [],
+                finishReason: "stop",
+              },
+            },
+          ]
+        : [],
+    false,
+    (id) =>
+      id === "gamma"
+        ? [
+            {
+              seq: 1,
+              files: [
+                {
+                  path: "Z:/qa-gamma/fixture.txt",
+                  status: "modified",
+                  added: 1,
+                  removed: 0,
+                  restorable: true,
+                },
+              ],
+              untrackedCalls: 0,
+            },
+          ]
+        : [],
+    true,
+  );
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByText("gamma 会话"));
+  await within(await screen.findByRole("region", { name: "会话消息" })).findByText("gamma 正文");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "切换权限预设" }).textContent).toBe("default"),
+  );
+  const editor = () => screen.getByPlaceholderText<HTMLTextAreaElement>("输入消息");
+  await screen.findByRole("button", { name: /设计夹具/ });
+  await screen.findByRole("region", { name: "本轮文件更改 1" });
+  await waitFor(() => expect(document.querySelector(".file-ref-link")).not.toBeNull());
+  await waitFor(() =>
+    expect(document.querySelector(".mainpane .head")?.textContent).toContain("main"),
+  );
+  fireEvent.change(editor(), { target: { value: "上次的草稿" } });
+  fireEvent.click(screen.getByText("alpha 会话"));
+  await within(await screen.findByRole("region", { name: "会话消息" })).findByText("alpha 正文");
+  await waitFor(() =>
+    expect(host.calls).toContainEqual(
+      expect.objectContaining({
+        method: "session.close",
+        params: expect.objectContaining({ sessionId: "gamma" }),
+      }),
+    ),
+  );
+  held = true;
+  fireEvent.click(screen.getByText("gamma 会话"));
+  await waitFor(() => expect(host.deferred).toHaveLength(1));
+  const release = async () => {
+    if (!rejectBoundary) held = false;
+    await act(async () =>
+      host.deferred[0]?.respond({
+        sessionId: "gamma",
+        meta: { id: "gamma", cwd: "Z:/qa-gamma" },
+        warnings: [],
+        lastSeq: 1,
+      }),
+    );
+  };
+  return {
+    host,
+    editor,
+    release,
+    unhold: () => {
+      held = false;
+    },
+  };
+}
+
+it("续接前的输入框保留上次的草稿，并在组合输入期间原位续接", async () => {
+  const { host, editor, release } = await reopenCachedGamma();
+  expect(
+    within(screen.getByRole("region", { name: "会话消息" })).getByText("gamma 正文"),
+  ).toBeTruthy();
+  const textarea = editor();
+  expect(textarea.value).toBe("上次的草稿");
+  const model = screen.getByRole("button", { name: "切换模型" });
+  const changes = screen.getByRole("region", { name: "本轮文件更改 1" });
+  expect(document.querySelector(".mainpane .head")?.textContent).toContain("main");
+  expect(document.querySelector(".file-ref-link")).not.toBeNull();
+  expect(screen.getByRole("button", { name: /设计夹具/ })).toBeTruthy();
+  expect(screen.queryByText("请在桌面端打开")).toBeNull();
+  expect(screen.getByRole("button", { name: "切换权限预设" }).textContent).toBe("default");
+  expect(screen.getByRole("button", { name: "切换思考档位" }).textContent).toBe("off");
+  expect(screen.getByRole("button", { name: /上下文用量/ })).toBeTruthy();
+  const before = host.calls.length;
+  for (const control of [
+    model,
+    within(changes).getByRole("button", { name: /撤销/ }),
+    screen.getByRole("button", { name: "重发" }),
+  ]) {
+    expect(control.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(control);
+  }
+  expect(host.calls).toHaveLength(before);
+  expect(screen.queryByRole("menu")).toBeNull();
+  textarea.focus();
+  fireEvent.compositionStart(textarea);
+  fireEvent.change(textarea, { target: { value: "正在输入中文" } });
+  textarea.setSelectionRange(1, 3);
+  await release();
+  expect(screen.getByRole("region", { name: "本轮文件更改 1" })).toBe(changes);
+  expect(model.getAttribute("aria-disabled")).toBeNull();
+  expect(editor()).toBe(textarea);
+  expect(document.activeElement).toBe(textarea);
+  expect([textarea.value, textarea.selectionStart, textarea.selectionEnd]).toEqual([
+    "正在输入中文",
+    1,
+    3,
+  ]);
+  fireEvent.compositionEnd(textarea);
+});
+
+it("缓存续接前可打开作品卡，并立即显示待提交消息", async () => {
+  const { host, editor, release } = await reopenCachedGamma();
+  const card = screen.getByRole("button", { name: /设计夹具/ });
+  fireEvent.click(card);
+  expect(card.classList.contains("is-active")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(editor().value).toBe("");
+  const stream = screen.getByRole("region", { name: "会话消息" });
+  expect(within(stream).getByText("上次的草稿")).toBeTruthy();
+  expect(host.calls.filter(({ method }) => method === "session.submit")).toHaveLength(0);
+  await release();
+  await waitFor(() =>
+    expect(host.calls.filter(({ method }) => method === "session.submit")).toMatchObject([
+      { params: { sessionId: "gamma", text: "上次的草稿" } },
+    ]),
+  );
+  expect(within(stream).getAllByText("上次的草稿")).toHaveLength(1);
+});
+
+it("续接失败撤下本地消息，重试还原原会话的文字与附件", async () => {
+  using objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
+  using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const { host, editor, unhold } = await reopenCachedGamma();
+  host.pickImages = async () => [{ name: "恢复附件.png", data: new Uint8Array([1]) }];
+  fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+  await screen.findByRole("button", { name: "移除 恢复附件.png" });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(editor().value).toBe("");
+  await act(async () => host.deferred[0]?.reject("io", "续接失败夹具"));
+  expect(await screen.findByText("续接失败夹具")).toBeTruthy();
+  expect(screen.queryByText("上次的草稿")).toBeNull();
+  expect(host.calls.filter(({ method }) => method === "session.submit")).toHaveLength(0);
+  unhold();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(editor().value).toBe("上次的草稿"));
+  expect(screen.getByRole("button", { name: "移除 恢复附件.png" })).toBeTruthy();
+  expect(screen.getByText("发送失败：续接失败夹具")).toBeTruthy();
+});
+
+it("续接边界失配时清掉历史改动和文件引用，保留已编辑的输入框", async () => {
+  const { host, editor, release } = await reopenCachedGamma(true);
+  const textarea = editor();
+  fireEvent.change(textarea, { target: { value: "边界失配前输入" } });
+  expect(document.querySelector(".file-ref-link")).not.toBeNull();
+  expect(screen.getByRole("region", { name: "本轮文件更改 1" })).toBeTruthy();
+  await release();
+  await waitFor(() => expect(host.deferred).toHaveLength(2));
+  expect(screen.queryByRole("region", { name: "本轮文件更改 1" })).toBeNull();
+  expect(document.querySelector(".file-ref-link")).toBeNull();
+  expect(editor()).toBe(textarea);
+  expect(textarea.value).toBe("边界失配前输入");
+  await act(async () => host.deferred[1]?.respond({ lastSeq: 0 }));
+  expect(editor()).toBe(textarea);
+  expect(textarea.value).toBe("边界失配前输入");
 });
 
 it("缓存期间打开项目等真实列表判断是否已存在，不提前写项目或误移已有项目", async () => {

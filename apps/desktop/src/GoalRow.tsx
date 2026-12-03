@@ -11,6 +11,7 @@ import { workModeLabel } from "./input-labels";
 import "./goal-row.css";
 
 export interface GoalActions {
+  waitingForSession?: boolean;
   onStopGoal: () => void | Promise<void>;
   onResumeGoal: () => void | Promise<void>;
   onCancelGoal: () => void | Promise<void>;
@@ -59,6 +60,7 @@ export function GoalRow({
   onExpand,
   onError,
   detailInRow = true,
+  waitingForSession = false,
   ...actions
 }: {
   goal: GoalState;
@@ -69,6 +71,7 @@ export function GoalRow({
 } & GoalActions) {
   const active = goal.status === "active";
   const invoke = (action: () => void | Promise<void>) => {
+    if (waitingForSession) return;
     try {
       void Promise.resolve(action()).catch(onError);
     } catch (error) {
@@ -102,6 +105,7 @@ export function GoalRow({
         <IconButton
           size="sm"
           className="goal-action"
+          aria-disabled={waitingForSession || undefined}
           aria-label={active ? "暂停" : "继续"}
           title={active ? "暂停" : "继续"}
           onClick={() => {
@@ -113,6 +117,7 @@ export function GoalRow({
         <IconButton
           size="sm"
           className="goal-action"
+          aria-disabled={waitingForSession || undefined}
           aria-label="取消"
           title="取消"
           onClick={() => {

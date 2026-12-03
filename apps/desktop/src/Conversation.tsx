@@ -208,6 +208,7 @@ import {
   externalToolTarget,
   toolMeta,
 } from "./tool-meta";
+import type { ConversationPresentation, ResolvedCodeRef } from "./conversation-presentation";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { TodoList, TodoProgress, todoSummary } from "./TodoList";
 import { useReasoning, type ReasoningMap } from "./reasoning";
@@ -366,6 +367,7 @@ export interface ConversationProps {
    * 行内代码。历史助手消息传入，实时流式消息不传（流式中引用不完整）。
    */
   fileLinks?: FileLinkHooks | undefined;
+  presentation?: ConversationPresentation | undefined;
   /** 会话打开时的警告（`SessionOpened.warnings`），显示在消息流顶部；缺省不显示 */
   openWarnings?: readonly string[] | undefined;
   /** Core 接受前显示在对话末尾的本地用户消息，外观与正式条目相同 */
@@ -493,12 +495,31 @@ export type ReadOnlyConversationProps = Omit<
 };
 
 /** 内部统一形状：实时对话与只读观察共用同一份渲染 */
+type CachedConversationProps = Omit<ConversationProps, "session"> & {
+  session: ReadOnlySessionRef;
+  readOnly: ReadOnlyMode & { preserveUserMessages: true };
+};
+
 type ContentProps = Omit<ConversationProps, "session"> & {
   session: RpcSession | ReadOnlySessionRef;
   readOnly?: ReadOnlyMode | undefined;
 };
 
 type OpenUrl = ConversationProps["openUrl"];
+
+function ApprovePlanButton({ onApprove }: { onApprove: () => void }) {
+  const waiting = useContext(SessionOpeningContext);
+  return (
+    <button
+      type="button"
+      className="u-act"
+      aria-disabled={waiting || undefined}
+      onClick={waiting ? undefined : onApprove}
+    >
+      批准
+    </button>
+  );
+}
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const { copy, copied, error } = useCopyText();
@@ -537,16 +558,10 @@ function replyTime(time: string): string {
  * 回答内文件引用的解析结果（U-09）：codespan 文本经 splitCodeRef 拆出行号，
  * 路径批量 resolveFiles 后按原文查表。value 为 undefined = 普通行内代码。
  */
-export interface ResolvedCodeRef {
-  path: string;
-  line?: number | undefined;
-  endLine?: number | undefined;
-  absolutePath: string;
-  relativePath?: string | undefined;
-  withinWorkspace: boolean;
-  exists: boolean;
-  isDirectory: boolean;
-}
+export type { ResolvedCodeRef } from "./conversation-presentation";
+
+const PresentationContext = createContext<ConversationPresentation | undefined>(undefined);
+const SessionOpeningContext = createContext(false);
 
 const FileLinksContext = createContext<{
   lookupCode: (codeText: string) => ResolvedCodeRef | undefined;
@@ -1031,6 +1046,7 @@ export function Markdown({
   mentions,
   highlight,
   quoteSourceSeq,
+  messageKey,
 }: {
   text: string;
   openUrl: OpenUrl;
@@ -1040,6 +1056,7 @@ export function Markdown({
   /** 大小写不敏感的命中高亮（合奏留言板搜索，ADR-0131 §7） */
   highlight?: string | undefined;
   quoteSourceSeq?: string | undefined;
+  messageKey?: string | undefined;
 }) {
   const openUrlRef = useRef(openUrl);
   openUrlRef.current = openUrl;
@@ -1048,17 +1065,30 @@ export function Markdown({
   }, []);
   const tokens = useMemo(() => lexMarkdown(markdown), [markdown]);
   const blocks = useMemo(() => markdownBlocks(tokens), [tokens]);
-  const [refs, setRefs] = useState<Map<string, ResolvedCodeRef> | null>(null);
+  const cache = useContext(PresentationContext)?.fileRefs;
+  const cached = messageKey === undefined ? undefined : cache?.get(messageKey);
+  const [resolution, setResolution] = useState<{
+    text: string;
+    refs: ReadonlyMap<string, ResolvedCodeRef>;
+  }>();
+  const refs =
+    cached?.text === markdown
+      ? cached.refs
+      : session !== undefined && resolution?.text === markdown
+        ? resolution.refs
+        : undefined;
   useEffect(() => {
-    if (session === undefined || fileLinks === undefined) {
-      setRefs(null);
-      return;
-    }
+    if (session === undefined || fileLinks === undefined) return;
+    const save = (refs: ReadonlyMap<string, ResolvedCodeRef>) => {
+      const next = { text: markdown, refs };
+      if (messageKey !== undefined && cache !== undefined) cache.set(messageKey, next);
+      setResolution(next);
+    };
     let alive = true;
     // 收集本消息行内代码与本地文件链接里的去重候选路径，一次批量 resolveFiles（U-09 / ADR-0129）
     const paths = collectMarkdownFileRefPaths(tokens);
     if (paths.length === 0) {
-      setRefs(new Map());
+      save(new Map());
       return;
     }
     session
@@ -1082,17 +1112,17 @@ export function Markdown({
             isDirectory: resolution.isDirectory,
           });
         }
-        setRefs(table);
+        save(table);
       })
       .catch(() => {
-        if (alive) setRefs(new Map());
+        if (alive) save(new Map());
       });
     return () => {
       alive = false;
     };
-  }, [session, fileLinks, tokens]);
+  }, [session, fileLinks, tokens, markdown, messageKey, cache]);
   const lookup = useMemo(() => {
-    if (refs === null || fileLinks === undefined) return null;
+    if (refs === undefined || fileLinks === undefined) return null;
     const resolveTarget = (
       target: { path: string; line?: number; endLine?: number } | undefined,
     ): ResolvedCodeRef | undefined => {
@@ -2367,6 +2397,7 @@ function UserMessage({
     editFileInputRef.current?.click();
   };
   // ADR-0076：Runtime 写入的模式消息（目标核对、继续目标、批准计划）不能重发
+  const sessionOpening = useContext(SessionOpeningContext);
   const resubmittable = onResubmit !== undefined && !isRuntimeWorkMode(entry.workMode);
   const busyTitle = busy ? "请先等待或按 Esc 中断" : undefined;
   const restorable = target?.files.filter((file) => file.action !== "untracked") ?? [];
@@ -2693,9 +2724,10 @@ function UserMessage({
                   type="button"
                   className="u-act u-act-icon"
                   disabled={busy || pending}
+                  aria-disabled={sessionOpening || undefined}
                   aria-label="编辑并重发"
                   title={busyTitle ?? "编辑并重发"}
-                  onClick={startEdit}
+                  onClick={sessionOpening ? undefined : startEdit}
                 >
                   <Icon name="edit_2" size={ICON_SM} />
                 </button>
@@ -2705,9 +2737,10 @@ function UserMessage({
                   type="button"
                   className="u-act u-act-icon"
                   disabled={busy || pending}
+                  aria-disabled={sessionOpening || undefined}
                   aria-label="重发"
                   title={busyTitle ?? "重发"}
-                  onClick={resendDirectly}
+                  onClick={sessionOpening ? undefined : resendDirectly}
                 >
                   <Icon name="refresh_2" size={ICON_SM} />
                 </button>
@@ -2717,11 +2750,12 @@ function UserMessage({
                   type="button"
                   className="u-act u-act-icon"
                   disabled={pending}
+                  aria-disabled={sessionOpening || undefined}
                   aria-label="分叉"
                   title="分叉"
                   onClick={() => {
                     setError(undefined);
-                    setConfirmFork(true);
+                    if (!sessionOpening) setConfirmFork(true);
                   }}
                 >
                   <Icon name="git_branch" size={ICON_SM} />
@@ -2984,7 +3018,7 @@ export function toolResultText(entry: ToolEntry): { text: string; error?: boolea
       base = "已加载";
       break;
     case "read":
-      base = `${typeof value?.returnedLines === "number" ? value.returnedLines : 0} 行`;
+      base = typeof value?.returnedLines === "number" ? `${value.returnedLines} 行` : "";
       break;
     case "grep":
       base = `${Array.isArray(value?.matches) ? value.matches.length : 0} 处${entry.result?.truncated === true ? "+" : ""}`;
@@ -4473,6 +4507,7 @@ function EntryView({
               {` → ${recipient} · #${entry.ensemble.postNumber}`}
             </div>
             <Markdown
+              messageKey={entry.key}
               text={unwrapEnsemblePostText(userText(entry))}
               openUrl={openUrl}
               session={isLiveSession(session) ? session : undefined}
@@ -4632,6 +4667,7 @@ function EntryView({
             )
           ) : (
             <Markdown
+              messageKey={streaming || entry.receivingExternal ? undefined : entry.key}
               text={entry.text}
               openUrl={openUrl}
               session={
@@ -4649,11 +4685,7 @@ function EntryView({
           {changesCard}
           {showReplyActions && (
             <div className="assistant-actions" role="group" aria-label="回复操作">
-              {onApprovePlan && (
-                <button type="button" className="u-act" onClick={onApprovePlan}>
-                  批准
-                </button>
-              )}
+              {onApprovePlan && <ApprovePlanButton onApprove={onApprovePlan} />}
               <CopyButton text={entry.text} label="复制回复" />
               <time dateTime={entry.time} title={entry.time}>
                 {replyTime(entry.time)}
@@ -6216,14 +6248,14 @@ function ConversationContent({
     return map;
   }, [users, turnChanges, lastSeq, view.currentTurn, view.entries, entriesVersion]);
   const renderChanges = (turn: TurnChanges | undefined) =>
-    turn && onRewindFiles && loadChangeDiff && isLiveSession(session) ? (
+    turn && onRewindFiles ? (
       <TurnChangesCard
         key={turn.seq}
         turn={turn}
         latest={turn.seq === lastSeq}
         busy={busy}
         cwd={cwd}
-        session={session}
+        session={isLiveSession(session) ? session : undefined}
         onRewind={onRewindFiles}
         loadDiff={loadChangeDiff}
         renderDiff={(diff, path) => <DiffBody diff={diff} path={path} />}
@@ -7740,7 +7772,9 @@ function ConversationContent({
   );
 }
 
-export function Conversation(props: ConversationProps | ReadOnlyConversationProps) {
+export function Conversation(
+  props: ConversationProps | ReadOnlyConversationProps | CachedConversationProps,
+) {
   const readOnly = "readOnly" in props ? props.readOnly : undefined;
   const links = "subagentLinks" in props ? props.subagentLinks : undefined;
   const onOpenEnsemble = "onOpenEnsemble" in props ? props.onOpenEnsemble : undefined;
@@ -7750,7 +7784,7 @@ export function Conversation(props: ConversationProps | ReadOnlyConversationProp
   const activeArtifactUrl = "activeArtifactUrl" in props ? props.activeArtifactUrl : undefined;
   const sessionTitles = "sessionTitles" in props ? props.sessionTitles : undefined;
   const pageRow: PageRowContextValue | null =
-    readOnly === undefined
+    readOnly === undefined || readOnly.preserveUserMessages === true
       ? { onOpenPage, activePage, onOpenArtifact, activeArtifactUrl, remote: props.remote }
       : { remote: props.remote };
   const ensembleRow: EnsembleRowContextValue | null =
@@ -7763,29 +7797,33 @@ export function Conversation(props: ConversationProps | ReadOnlyConversationProp
       : null;
   return (
     <ImageViewerBoundary saveFile={props.saveFile}>
-      <FrozenContext.Provider value={readOnly?.frozen === true}>
-        <SubagentLinksContext.Provider value={readOnly === undefined ? (links ?? null) : null}>
-          <EnsembleRowContext.Provider value={ensembleRow}>
-            <PageRowContext.Provider value={pageRow}>
-              <BackgroundViewContext.Provider value={props.view}>
-                <ShellSessionContext.Provider
-                  value={
-                    readOnly === undefined && isLiveSession(props.session)
-                      ? props.session
-                      : undefined
-                  }
-                >
-                  <MessageSkillsContext.Provider value={props.skills}>
-                    <SessionTitlesContext.Provider value={sessionTitles}>
-                      <ConversationContent key={props.session.id} {...props} />
-                    </SessionTitlesContext.Provider>
-                  </MessageSkillsContext.Provider>
-                </ShellSessionContext.Provider>
-              </BackgroundViewContext.Provider>
-            </PageRowContext.Provider>
-          </EnsembleRowContext.Provider>
-        </SubagentLinksContext.Provider>
-      </FrozenContext.Provider>
+      <PresentationContext.Provider value={props.presentation}>
+        <SessionOpeningContext.Provider value={readOnly?.preserveUserMessages === true}>
+          <FrozenContext.Provider value={readOnly?.frozen === true}>
+            <SubagentLinksContext.Provider value={readOnly === undefined ? (links ?? null) : null}>
+              <EnsembleRowContext.Provider value={ensembleRow}>
+                <PageRowContext.Provider value={pageRow}>
+                  <BackgroundViewContext.Provider value={props.view}>
+                    <ShellSessionContext.Provider
+                      value={
+                        readOnly === undefined && isLiveSession(props.session)
+                          ? props.session
+                          : undefined
+                      }
+                    >
+                      <MessageSkillsContext.Provider value={props.skills}>
+                        <SessionTitlesContext.Provider value={sessionTitles}>
+                          <ConversationContent key={props.session.id} {...props} />
+                        </SessionTitlesContext.Provider>
+                      </MessageSkillsContext.Provider>
+                    </ShellSessionContext.Provider>
+                  </BackgroundViewContext.Provider>
+                </PageRowContext.Provider>
+              </EnsembleRowContext.Provider>
+            </SubagentLinksContext.Provider>
+          </FrozenContext.Provider>
+        </SessionOpeningContext.Provider>
+      </PresentationContext.Provider>
     </ImageViewerBoundary>
   );
 }

@@ -496,6 +496,127 @@ it("纯正文分片只在首次进入等待状态时通知界面，完成事件�
 });
 
 describe("recent desktop session history", () => {
+  it("缓存续接期间连发，切走后仍按顺序发给原会话", async () => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, deferred);
+    f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    const first = f.event("a", "message.user", { content: [{ type: "text", text: "old" }] });
+    await vi.waitFor(() => expect(f.controller.selected?.view.lastSeq).toBe(first.seq));
+    await f.controller.open("b", "other");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    const opening = f.controller.open("a", "project");
+    const sends = Promise.allSettled([
+      f.controller.submitInput({ text: "first", attachments: [] }),
+      f.controller.submitInput({ text: "second", attachments: [] }, "queue"),
+    ]);
+    expect(f.controller.cachedSelection?.id).toBe("a");
+    await vi.waitFor(() =>
+      expect(
+        f.calls.filter(
+          ({ method, params }) => method === "runtime.resumeSession" && params.sessionId === "a",
+        ),
+      ).toHaveLength(2),
+    );
+    const switching = f.controller.open("b", "other");
+    expect(f.controller.selectedId).toBe("b");
+    f.releaseResume("a");
+    await Promise.all([opening, switching]);
+    expect(await sends).toEqual([
+      { status: "fulfilled", value: true },
+      { status: "fulfilled", value: true },
+    ]);
+    expect(
+      f.calls.filter(({ method }) => ["session.submit", "session.enqueueInput"].includes(method)),
+    ).toMatchObject([
+      { method: "session.submit", params: { sessionId: "a", text: "first" } },
+      { method: "session.enqueueInput", params: { sessionId: "a", mode: "queue", text: "second" } },
+    ]);
+    f.complete("a");
+  });
+  it.each(["归档", "移除工作区"])("缓存期间发送后%s会取消提交", async (action) => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, deferred);
+    f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    f.event("a", "session.titled", { title: "cached" });
+    await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe("cached"));
+    await f.controller.open("b", "other");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    const opening = f.controller.open("a", "project");
+    const sent = expect(
+      f.controller.submitInput({ text: "取消的消息", attachments: [] }),
+    ).rejects.toThrow();
+    await vi.waitFor(() =>
+      expect(
+        f.calls.filter(
+          ({ method, params }) => method === "runtime.resumeSession" && params.sessionId === "a",
+        ),
+      ).toHaveLength(2),
+    );
+    const archive =
+      action === "归档" ? f.controller.archive("a", async () => undefined) : undefined;
+    if (archive === undefined)
+      f.controller.pruneHistory((_id, workspace) => workspace !== "project");
+    f.releaseResume("a");
+    await Promise.all([opening, sent, archive]);
+    expect(
+      f.calls.some(
+        ({ method }) => method === "session.submit" || method === "session.enqueueInput",
+      ),
+    ).toBe(false);
+    expect(f.controller.displayedOutgoing("a").items).toEqual([]);
+  });
+
+  it("缓存首帧不会展示关闭前留下的运行状态、确认、提问和待发输入", async () => {
+    const deferred = new Set<string>();
+    const f = fixture(undefined, false, undefined, deferred);
+    f.supportHistoryBoundary();
+    await f.controller.open("a", "project");
+    f.event("a", "session.titled", { title: "cached" });
+    await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe("cached"));
+    const closingEntry = f.controller.selected!;
+    f.deferredClose.add("a");
+    await f.controller.open("b", "project");
+    await vi.waitFor(() =>
+      expect(
+        f.calls.some(
+          ({ method, params }) => method === "session.close" && params.sessionId === "a",
+        ),
+      ).toBe(true),
+    );
+    const view = closingEntry.view;
+    view.status = "thinking";
+    view.currentTurn = { turnId: "old", turnIndex: 1 };
+    view.pendingPermission = {} as NonNullable<typeof view.pendingPermission>;
+    view.pendingQuestion = {} as NonNullable<typeof view.pendingQuestion>;
+    closingEntry.pendingInputs = { items: [{} as never], paused: true };
+    f.releaseClose("a");
+    await vi.waitFor(() => expect(f.controller.opened.has("a")).toBe(false));
+    deferred.add("a");
+    const opening = f.controller.open("a", "project");
+    expect(f.controller.openingPreview?.displayView).toMatchObject({
+      title: "cached",
+      status: "idle",
+      currentTurn: undefined,
+      pendingPermission: undefined,
+      pendingQuestion: undefined,
+      live: { assistants: [], tools: [] },
+    });
+    expect(f.controller.displayedOutgoing("a").items).toEqual([]);
+    await vi.waitFor(() =>
+      expect(
+        f.calls.filter(
+          ({ method, params }) => method === "runtime.resumeSession" && params.sessionId === "a",
+        ),
+      ).toHaveLength(2),
+    );
+    f.releaseResume("a");
+    await opening;
+  });
+
   it("先展示已关闭会话的历史，校验后增量归约到同一视图", async () => {
     const deferred = new Set<string>();
     const f = fixture(undefined, false, undefined, undefined, undefined, undefined, deferred);

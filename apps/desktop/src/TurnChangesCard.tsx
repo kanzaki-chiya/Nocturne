@@ -15,9 +15,9 @@ interface Props {
   latest: boolean;
   busy: boolean;
   cwd: string;
-  session: RpcSession;
+  session: RpcSession | undefined;
   onRewind: (seq: number) => Promise<void>;
-  loadDiff: (seq: number, path: string) => Promise<TurnChangeDiff>;
+  loadDiff: ((seq: number, path: string) => Promise<TurnChangeDiff>) | undefined;
   renderDiff: (diff: string, path: string) => ReactNode;
   /** 「查看变更」：在右侧面板的变更标签里定位这一轮（只有桌面传入） */
   onViewChanges?: ((seq: number) => void) | undefined;
@@ -51,12 +51,12 @@ function ChangedFile({
     file.unavailable,
   ]);
   useEffect(() => {
-    if (!open || file.unavailable) return;
+    const load = loader.current;
+    if (!open || file.unavailable || load === undefined) return;
     let active = true;
     setResult(undefined);
     setError(undefined);
-    void loader
-      .current(turn.seq, file.path)
+    void load(turn.seq, file.path)
       .then((value) => {
         if (active) setResult(value);
       })
@@ -66,7 +66,7 @@ function ChangedFile({
     return () => {
       active = false;
     };
-  }, [open, turn.seq, file.path, fingerprint, file.unavailable]);
+  }, [open, turn.seq, file.path, fingerprint, file.unavailable, loadDiff !== undefined]);
   const label = displayPath(file.path, cwd).replaceAll("\\", "/");
   const slash = label.lastIndexOf("/");
   return (
@@ -75,10 +75,11 @@ function ChangedFile({
         type="button"
         className="diff-h"
         aria-expanded={open}
+        aria-disabled={loadDiff === undefined || undefined}
         aria-label={`文件差异 ${label}`}
         title={file.unavailable ?? file.path}
         onClick={() => {
-          setOpen(!open);
+          if (loadDiff !== undefined) setOpen(!open);
         }}
       >
         <Icon name="right_small" size={ICON_SM} className={`fold-arrow${open ? " down" : ""}`} />
@@ -176,6 +177,7 @@ export function TurnChangesCard(props: Props) {
     };
   }, [confirming, working]);
   const preview = async () => {
+    if (session === undefined) return;
     setConfirming(true);
     setTarget(undefined);
     setError(undefined);
@@ -243,6 +245,7 @@ export function TurnChangesCard(props: Props) {
             type="button"
             className="u-act"
             disabled={busy}
+            aria-disabled={session === undefined || undefined}
             title={busy ? "请先等待或按 Esc 中断" : "撤销"}
             onClick={() => {
               void preview();
@@ -255,9 +258,10 @@ export function TurnChangesCard(props: Props) {
           <button
             type="button"
             className="u-act"
+            aria-disabled={session === undefined || undefined}
             title="查看变更"
             onClick={() => {
-              onViewChanges(turn.seq);
+              if (session !== undefined) onViewChanges(turn.seq);
             }}
           >
             查看变更

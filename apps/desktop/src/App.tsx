@@ -44,13 +44,7 @@ import { PRESETS, type CustomTheme } from "./theme-presets";
 import { appIconResolver } from "./app-icon";
 import { ArchivePage } from "./ArchivePage";
 import { createAttachmentImageSource, type AttachmentImageSource } from "./attachment-images";
-import {
-  emptyOutgoing,
-  localTurnEntries,
-  mergePending,
-  outgoingTitle,
-  type OutgoingBook,
-} from "./outgoing";
+import { localTurnEntries, mergePending, outgoingTitle, type OutgoingBook } from "./outgoing";
 import { replyLinkOpener } from "./external-url";
 import {
   BackendLogsPage,
@@ -97,6 +91,7 @@ import { parseSlash } from "./commands";
 import { openForkedSession } from "./fork-session";
 import { hasPrimaryMod, hasPrimaryModOrMetaOnOther, isMacOS } from "./platform";
 import { ContextUsage, type StatusPanel } from "./ContextUsage";
+import type { ConversationPresentation } from "./conversation-presentation";
 import { BranchMenu } from "./BranchMenu";
 import { ConversationHeader } from "./ConversationHeader";
 import { PaneErrorBoundary } from "./ErrorBoundary";
@@ -371,7 +366,9 @@ export function App({ host }: { host: DesktopHost }) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   /** 分叉出的新会话首次挂载输入框时填入的原消息；取用后清掉，不随恢复或重开再填 */
   const [forkDraft, setForkDraft] = useState<{ id: string; text: string } | null>(null);
-  const composerDrafts = useRef(new Map<string, { workspace: string; draft: ComposerDraft }>());
+  const composerDrafts = useRef(
+    new Map<string, { workspace: string; draft: ComposerDraft; error?: string }>(),
+  );
   const composerDraftReset = useRef<{ id: string; revision: number } | null>(null);
   /** 新会话被拒后放回草稿页的输入 */
   const draftSendOrder = useRef(0);
@@ -1566,6 +1563,7 @@ export function App({ host }: { host: DesktopHost }) {
     const activeSessionId = conversations.selectedId;
     const request = navigationRequest.current;
     const origin = conversations.selected;
+    const opening = conversations.openingPreview;
     const order = draftSendOrder.current++;
     const sentQuotes =
       activeSessionId !== null && input.quotes !== undefined && input.quotes.length > 0
@@ -1591,6 +1589,14 @@ export function App({ host }: { host: DesktopHost }) {
       await refresh();
       return true;
     } catch (error) {
+      if (
+        opening !== undefined &&
+        (prefs.get().hidden.some((path) => projectKey(path) === projectKey(opening.workspace)) ||
+          sessionsRef.current.some(
+            (item) => item.id === opening.id && item.archivedAt !== undefined,
+          ))
+      )
+        return "rejected-draft";
       if (activeSessionId !== null && sentQuotes !== undefined) {
         setDraftQuotesBySession((prev) => {
           const existing = prev.get(activeSessionId);
@@ -1609,6 +1615,27 @@ export function App({ host }: { host: DesktopHost }) {
             { ...rejected, order, workMode: rejected.workMode ?? null },
           ]),
         );
+        return "rejected-draft";
+      } else if (
+        opening !== undefined &&
+        (conversations.openErrors.has(opening.id) || request !== navigationRequest.current)
+      ) {
+        const message = error instanceof Error ? error.message : String(error);
+        const prior = composerDrafts.current.get(opening.id);
+        const text = [prior?.draft.text, input.draftText ?? input.text]
+          .filter(Boolean)
+          .join("\n\n");
+        composerDrafts.current.set(opening.id, {
+          workspace: opening.workspace,
+          draft: {
+            text,
+            attachments: [...(prior?.draft.attachments ?? []), ...input.attachments],
+            workMode:
+              prior?.draft.workMode ??
+              (input.draftText === undefined ? (input.workMode ?? null) : null),
+          },
+          error: message,
+        });
         return "rejected-draft";
       } else if (
         activeSessionId !== null &&
@@ -1965,7 +1992,7 @@ export function App({ host }: { host: DesktopHost }) {
   const pinnedIds = new Set(p.pinned);
 
   const active = conversations.selected;
-  const cached = active === undefined ? conversations.cachedSelection : undefined;
+  const cached = active === undefined ? conversations.openingPreview : undefined;
   const draftWorkspace = conversations.draftWorkspace ?? effectiveWorkspace;
   const draftKey = draftWorkspace === null ? null : projectKey(draftWorkspace);
   const draftRecovery: DraftRecovery | undefined =
@@ -1998,7 +2025,7 @@ export function App({ host }: { host: DesktopHost }) {
           },
         };
   const displayedId = cached?.id ?? active?.session.id;
-  const displayedView = cached?.view ?? active?.view;
+  const displayedView = cached?.displayView ?? active?.view;
   const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
   const composerDraft =
     displayedId === undefined ? undefined : composerDrafts.current.get(displayedId)?.draft;
@@ -2043,6 +2070,7 @@ export function App({ host }: { host: DesktopHost }) {
     sessionId: selectedId,
     active: panelActive?.session.id === selectedId ? panelActive : undefined,
     sessionCwd: selected?.cwd,
+    cachedView: cached?.displayView,
     sessions: listed ? sessions : undefined,
     openIds: new Set(conversations.opened.keys()),
     loadDiff: (entry, seq, path) => conversations.turnChangeDiff(entry, seq, path),
@@ -3064,6 +3092,7 @@ export function App({ host }: { host: DesktopHost }) {
                     workspace={displayedWorkspace}
                     id={displayedId}
                     live={active}
+                    presentation={cached?.presentation ?? active?.presentation}
                     previewClient={panelClient}
                     shellKind={panelShell?.sessionId === displayedId ? panelShell.kind : undefined}
                     prefs={prefs}
@@ -3099,7 +3128,9 @@ export function App({ host }: { host: DesktopHost }) {
                     initialError={
                       sessionRestore?.id === displayedId
                         ? `发送失败：${sessionRestore.error}`
-                        : undefined
+                        : composerDrafts.current.get(displayedId)?.error === undefined
+                          ? undefined
+                          : `发送失败：${composerDrafts.current.get(displayedId)?.error}`
                     }
                     onInitialDraftUsed={() => {
                       setForkDraft(null);
@@ -3150,7 +3181,7 @@ export function App({ host }: { host: DesktopHost }) {
                     onApprovePlan={() => {
                       conversations.approvePlan();
                     }}
-                    turnChanges={active?.turnChanges}
+                    turnChanges={cached?.turnChanges ?? active?.turnChanges}
                     onRewindFiles={(seq) => conversations.rewindFiles(seq)}
                     loadChangeDiff={
                       active === undefined
@@ -3176,11 +3207,7 @@ export function App({ host }: { host: DesktopHost }) {
                         ? { items: [], paused: false }
                         : mergePending(active.pendingInputs, active.outgoing)
                     }
-                    outgoing={
-                      cached === undefined
-                        ? (active?.outgoing ?? emptyOutgoing())
-                        : { items: [], keys: cached.keys }
-                    }
+                    outgoing={conversations.displayedOutgoing(displayedId)}
                     onUpdatePending={updatePending}
                     onCancelPending={cancelPending}
                     onResumePending={resumePending}
@@ -3548,6 +3575,7 @@ interface SessionPaneProps {
   id: string;
   live: { session: RpcSession; client: RpcClient; dead?: boolean | undefined } | undefined;
   previewClient: RpcClient | undefined;
+  presentation: ConversationPresentation | undefined;
   shellKind: string | undefined;
   prefs: PrefsStore;
   /** 回答内文件引用的打开能力（U-09）；App 按 host + prefs 组装 */
@@ -3659,6 +3687,7 @@ function SessionPane({
   id,
   live,
   previewClient,
+  presentation,
   shellKind,
   fileLinks,
   images,
@@ -3758,16 +3787,14 @@ function SessionPane({
         title={suiteRecord?.name ?? view.title ?? selected?.firstText ?? "新会话"}
         workspace={workspace}
         branch={
-          session &&
-          client && (
-            <BranchMenu
-              client={client.runtime}
-              session={session}
-              workspace={currentCwd}
-              view={view}
-              replaying={replaying}
-            />
-          )
+          <BranchMenu
+            client={client?.runtime}
+            presentation={presentation}
+            session={session}
+            workspace={currentCwd}
+            view={view}
+            replaying={replaying}
+          />
         }
         computerActive={session === undefined ? undefined : computerActive}
         onStopComputer={session === undefined ? undefined : onStopComputer}
@@ -3783,7 +3810,8 @@ function SessionPane({
         openWarnings={openWarnings.map(desktopWarningText)}
         openUrl={openUrl}
         cwd={workspace}
-        shellKind={shellKind}
+        shellKind={shellKind ?? presentation?.controls?.shell?.effective?.kind}
+        presentation={presentation}
         subscribeEvents={subscribeEvents}
         images={images}
         busy={running}
@@ -3795,21 +3823,16 @@ function SessionPane({
         enableFind
         enableTurnNav
         turnNavHidden={turnNavHidden}
-        {...(session === undefined
-          ? {}
-          : {
-              onResubmit: view.meta?.agent === undefined ? onResubmit : undefined,
-              pickImages: composer.pickImages,
-              onQuote,
-              onFork:
-                view.suite !== undefined || view.meta?.agent !== undefined ? undefined : onFork,
-              onApprovePlan: restoringDead ? undefined : onApprovePlan,
-              ...(turnChanges !== undefined ? { turnChanges } : {}),
-              ...(view.meta?.agent === undefined ? { onRewindFiles } : {}),
-              ...(loadChangeDiff !== undefined ? { loadChangeDiff } : {}),
-              onViewChanges,
-              subagentLinks,
-            })}
+        onResubmit={view.meta?.agent === undefined ? onResubmit : undefined}
+        pickImages={composer.pickImages}
+        onQuote={onQuote}
+        onFork={view.suite === undefined && view.meta?.agent === undefined ? onFork : undefined}
+        onApprovePlan={restoringDead ? undefined : onApprovePlan}
+        {...(turnChanges !== undefined ? { turnChanges } : {})}
+        {...(view.meta?.agent === undefined ? { onRewindFiles } : {})}
+        {...(loadChangeDiff !== undefined ? { loadChangeDiff } : {})}
+        onViewChanges={onViewChanges}
+        subagentLinks={subagentLinks}
         fileLinks={fileLinks}
         resolveAppIcon={resolveAppIcon}
         onOpenEnsemble={onOpenEnsemble}
@@ -3839,26 +3862,20 @@ function SessionPane({
         })}
         entryKey={(key) => outgoing.keys.get(key) ?? key}
       />
-      {live === undefined ? (
-        <div inert className="composer session">
-          <div className="cw">
-            <div className="cbox cached-composer-space" />
-          </div>
-        </div>
-      ) : (
-        <SessionComposer
-          key={composerRevision}
-          {...composer}
-          live={live}
-          view={view}
-          workspace={workspace}
-          running={running}
-          replaying={replaying}
-          restoringDead={restoringDead}
-          skills={skills}
-          externalAgents={externalAgents}
-        />
-      )}
+      <SessionComposer
+        id={id}
+        presentation={presentation}
+        key={composerRevision}
+        {...composer}
+        live={live}
+        view={view}
+        workspace={workspace}
+        running={running}
+        replaying={replaying}
+        restoringDead={restoringDead}
+        skills={skills}
+        externalAgents={externalAgents}
+      />
     </>
   );
 }
@@ -3903,12 +3920,16 @@ type SessionComposerProps = Pick<
   | "replaying"
   | "restoringDead"
 > & {
-  live: NonNullable<SessionPaneProps["live"]>;
+  live: SessionPaneProps["live"];
+  presentation: SessionPaneProps["presentation"];
+  id: string;
   skills: SkillOverview[];
   externalAgents: ExternalAgentOverview[];
 };
 
 function SessionComposer({
+  id,
+  presentation,
   live,
   view,
   workspace,
@@ -3950,8 +3971,9 @@ function SessionComposer({
   prefillDraft,
   onPrefillDraftUsed,
 }: SessionComposerProps) {
-  const { session, client } = live;
-  const runtime = client.runtime;
+  const session = live?.session;
+  const client = live?.client;
+  const runtime = client?.runtime;
   const controls = useSessionControls(
     session,
     runtime,
@@ -3960,11 +3982,14 @@ function SessionComposer({
     providersVersion,
     workspace,
     replaying,
+    false,
+    true,
+    presentation,
   );
   const effectiveShellKind = controls.shell?.effective?.kind;
   useEffect(() => {
-    onShellKindChange?.(session.id, effectiveShellKind);
-  }, [onShellKindChange, session.id, effectiveShellKind]);
+    onShellKindChange?.(id, effectiveShellKind);
+  }, [onShellKindChange, id, effectiveShellKind]);
   const { grants } = useSessionGrants(session, client);
   const isPlain = plainKey !== null && projectKey(workspace) === plainKey;
   const currentCwd = view.currentCwd ?? workspace;
@@ -3977,7 +4002,7 @@ function SessionComposer({
   }
   return (
     <>
-      {question ? (
+      {question && session !== undefined ? (
         <div className="question-dock" inert={restoringDead}>
           <QuestionCard
             key={question.requestId}
@@ -3988,7 +4013,7 @@ function SessionComposer({
         </div>
       ) : null}
       <Composer
-        key={`composer:${session.id}`}
+        sessionOpening={session === undefined}
         hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}
         externalAgents={externalAgents}
@@ -3998,6 +4023,7 @@ function SessionComposer({
         variant="session"
         contextUsage={
           <ContextUsage
+            presentation={presentation}
             session={session}
             view={view}
             externalModelName={controls.externalModelName}
@@ -4025,13 +4051,18 @@ function SessionComposer({
               }
             : undefined
         }
-        presetFooter={<SessionGrants grants={grants} session={session} onManage={onManageGrants} />}
+        presetFooter={
+          session === undefined ? undefined : (
+            <SessionGrants grants={grants} session={session} onManage={onManageGrants} />
+          )
+        }
         todos={view.todos}
         goal={view.goal}
         goalActions={{
-          onStopGoal: () => session.stopGoal(),
-          onResumeGoal: () => session.resumeGoal(),
-          onCancelGoal: () => session.cancelGoal(),
+          waitingForSession: session === undefined,
+          onStopGoal: () => session?.stopGoal() ?? Promise.resolve(),
+          onResumeGoal: () => session?.resumeGoal() ?? Promise.resolve(),
+          onCancelGoal: () => session?.cancelGoal() ?? Promise.resolve(),
         }}
         onGoalError={(error) => {
           console.error("目标操作失败", error);
@@ -4047,7 +4078,7 @@ function SessionComposer({
         onUpdatePending={onUpdatePending}
         onCancelPending={onCancelPending}
         onResumePending={onResumePending}
-        historyKey={session.id}
+        historyKey={id}
         initialDraft={initialDraft}
         initialAttachments={initialAttachments}
         initialWorkMode={initialWorkMode}
@@ -4056,9 +4087,9 @@ function SessionComposer({
         onUnmountDraft={onUnmountDraft}
         prefillDraft={prefillDraft}
         onPrefillDraftUsed={onPrefillDraftUsed}
-        readInputHistory={() => session.readInputHistory()}
+        {...(session === undefined ? {} : { readInputHistory: () => session.readInputHistory() })}
         fileRefs={
-          isPlain
+          isPlain || session === undefined
             ? null
             : { load: () => session.fileIndex(), key: `${view.turnCount}:${currentCwd}` }
         }

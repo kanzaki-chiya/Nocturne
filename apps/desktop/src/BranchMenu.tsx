@@ -4,6 +4,7 @@ import type { SessionView, WorkspaceBranch, WorkspaceBranches } from "@nocturne/
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 import { Menu } from "./Menu";
 import { Icon, ICON_SM } from "./ui";
+import type { ConversationPresentation } from "./conversation-presentation";
 import { useSessionRefresh } from "./use-session-refresh";
 import "./branch-menu.css";
 
@@ -53,6 +54,7 @@ export interface BranchMenuOptions {
   /** false：没有菜单（非仓库），按钮不带菜单属性 */
   hasMenu?: boolean;
   disabled?: boolean;
+  waitingForSession?: boolean;
   /** 整个列表不可选（切换中、目录忙） */
   optionsDisabled?: boolean;
   /** 其他工作树占用的分支也可选（新会话页） */
@@ -81,6 +83,7 @@ export function useBranchMenu({
   triggerClassName,
   hasMenu = true,
   disabled = false,
+  waitingForSession = false,
   optionsDisabled = false,
   occupiedSelectable = false,
   canCreate,
@@ -154,11 +157,12 @@ export function useBranchMenu({
       ref={trigger}
       className={triggerClassName}
       disabled={disabled}
+      aria-disabled={waitingForSession || undefined}
       aria-label={ariaLabel}
       aria-haspopup={hasMenu ? "menu" : undefined}
       aria-expanded={hasMenu ? open : undefined}
       onClick={() => {
-        if (!hasMenu) return;
+        if (!hasMenu || waitingForSession) return;
         if (open) onClose();
         else {
           setQuery("");
@@ -246,12 +250,14 @@ export function BranchMenu({
   workspace,
   view,
   replaying = false,
+  presentation,
 }: {
-  client: Pick<RpcRuntime, "workspaceBranches" | "switchBranch">;
-  session: RpcSession;
+  client: Pick<RpcRuntime, "workspaceBranches" | "switchBranch"> | undefined;
+  session: RpcSession | undefined;
   workspace: string;
   view: SessionView;
   replaying?: boolean;
+  presentation?: ConversationPresentation | undefined;
 }) {
   const effectiveWorkspace = view.currentCwd ?? workspace;
   const owner = useMemo(
@@ -259,7 +265,12 @@ export function BranchMenu({
     [session, effectiveWorkspace, client],
   );
   const [snapshot, setSnapshot] = useState<{ owner: object; value: WorkspaceBranches }>();
-  const data = snapshot?.owner === owner ? snapshot.value : undefined;
+  const data =
+    snapshot?.owner === owner
+      ? snapshot.value
+      : presentation?.branch?.workspace === effectiveWorkspace
+        ? presentation.branch.value
+        : undefined;
   const [opened, setOpened] = useState<object | null>(null);
   const open = opened === owner;
   const [error, setError] = useState<string | null>(null);
@@ -268,14 +279,20 @@ export function BranchMenu({
   currentOwner.current = owner;
   const triggerBusy = switching === owner || (view.status !== "idle" && view.status !== "failed");
   const optionBusy = triggerBusy || data?.busy === true;
-  const refresh = useSessionRefresh(owner, !replaying, async (isCurrent) => {
-    try {
-      const value = await client.workspaceBranches({ workspace: effectiveWorkspace });
-      if (isCurrent()) setSnapshot({ owner, value });
-    } catch {
-      if (isCurrent()) setSnapshot(undefined);
-    }
-  });
+  const refresh = useSessionRefresh(
+    owner,
+    session !== undefined && !replaying,
+    async (isCurrent) => {
+      if (client === undefined) return;
+      const value = await client
+        .workspaceBranches({ workspace: effectiveWorkspace })
+        .catch(() => undefined);
+      if (!isCurrent()) return;
+      if (presentation !== undefined)
+        presentation.branch = { workspace: effectiveWorkspace, value };
+      setSnapshot(value === undefined ? undefined : { owner, value });
+    },
+  );
   useEffect(() => {
     void refresh();
   }, [refresh, replaying, view.turnCount, view.status]);
@@ -307,6 +324,7 @@ export function BranchMenu({
     setOpened(null);
   };
   const choose = async (branch: string, create: boolean): Promise<boolean> => {
+    if (session === undefined || client === undefined) return false;
     setSwitching(owner);
     setError(null);
     try {
@@ -342,6 +360,7 @@ export function BranchMenu({
     onChoose: choose,
     triggerClassName: "status-branch",
     disabled: triggerBusy,
+    waitingForSession: session === undefined,
     optionsDisabled: optionBusy,
     error,
   });

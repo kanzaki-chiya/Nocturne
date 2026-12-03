@@ -892,7 +892,7 @@ export function ArtifactEntryRow({
         <Icon name="layout_right" size={ICON_SM} className="page-entry-icon" />
         <span className="page-entry-title">{title}</span>
         <span className="page-entry-ver">{typeLabel}</span>
-        <span className="artifact-entry-hint">请在桌面端打开</span>
+        {remote && <span className="artifact-entry-hint">请在桌面端打开</span>}
       </div>
     );
   }

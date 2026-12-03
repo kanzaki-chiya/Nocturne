@@ -1682,6 +1682,22 @@ describe("Conversation 渲染与滚动", () => {
     );
   });
 
+  it.each([
+    [{ path: "fixture.png", mimeType: "image/png", width: 1, height: 1, bytes: 68 }, null],
+    [{ path: "fixture.txt", offset: 1, totalLines: 2, returnedLines: 2 }, "2 行"],
+    [{ path: "empty.txt", offset: 2, totalLines: 1, returnedLines: 0 }, "0 行"],
+  ] as const)("读取结果按实际行数显示行尾（%j）", (output, summary) => {
+    const view = createSessionView();
+    const entry = tool({ name: "read", input: { path: output.path } });
+    if (!entry.result) throw new Error("fixture 缺少结果");
+    entry.result.output = output;
+    view.entries = [entry];
+    mount(view);
+    const row = screen.getByLabelText("工具详细信息");
+    if (summary === null) expect(row.textContent).not.toMatch(/\d+ 行/);
+    else expect(row.textContent).toContain(summary);
+  });
+
   it("读取工具默认只有单行摘要，完整输出和主体说明在折叠详情中", () => {
     const view = createSessionView();
     const entry = tool({

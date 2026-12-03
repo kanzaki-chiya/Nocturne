@@ -238,6 +238,7 @@ export function useSidePanel({
   sessionId,
   active,
   sessionCwd,
+  cachedView,
   sessions,
   openIds,
   loadDiff,
@@ -265,6 +266,7 @@ export function useSidePanel({
   active: OpenConversation | undefined;
   /** 会话还没打开完时的工作目录（会话列表里的 cwd），终端用 */
   sessionCwd: string | undefined;
+  cachedView?: OpenConversation["view"] | undefined;
   /** 最新的会话列表；还没拿到时 undefined。用来迁移旧标签、识别被删除的会话 */
   sessions: readonly { id: string; mtimeMs: number }[] | undefined;
   /** 打开着的会话：刚建好还没进列表时不当作被删除 */
@@ -455,7 +457,14 @@ export function useSidePanel({
   );
 
   // 旧版可能记录了内嵌页面的面板标签。会话内容到齐后按第一版的显示方式清理。
-  const pages = active?.view.pages;
+  const pageView = active?.view ?? cachedView;
+  const pages = pageView?.pages;
+  const readCachedPage = useMemo(() => {
+    if (sessionId === null || client === undefined) return undefined;
+    return {
+      readAttachment: (file: string) => client.runtime.readSessionAttachment({ sessionId, file }),
+    };
+  }, [client, sessionId]);
   useLayoutEffect(() => {
     if (pages === undefined || current === undefined) return;
     const inline = new Set(
@@ -1019,7 +1028,11 @@ export function useSidePanel({
     [tabs, update, placeTab],
   );
 
-  const currentWorkspace = active?.view.currentCwd ?? active?.workspace;
+  const currentWorkspace =
+    active?.view.currentCwd ??
+    active?.workspace ??
+    cachedView?.currentCwd ??
+    (cachedView !== undefined ? sessionCwd : undefined);
   const viewSource = useCallback<SidePanelController["viewSource"]>(
     (absolutePath, line) => {
       // 工作区外的文件不记工作区：标签显示所在目录名
@@ -1291,7 +1304,7 @@ export function useSidePanel({
       if (target === null) return;
       const latestVersion =
         target === sessionId
-          ? active?.view.pages.find((item) => item.page === page)?.versions.at(-1)?.version
+          ? pages?.find((item) => item.page === page)?.versions.at(-1)?.version
           : undefined;
       const nextVersion =
         version !== undefined && (latestVersion === undefined || version < latestVersion)
@@ -1326,7 +1339,7 @@ export function useSidePanel({
         setPanels((map) => new Map(map).set(target, applyTo(panelFor(target, map))));
       }
     },
-    [sessionId, active, hideBrowserThen, update, panelFor],
+    [sessionId, pages, hideBrowserThen, update, panelFor],
   );
   const onLivePanelPage = useCallback(
     (targetSessionId: string, page: string) => {
@@ -1368,10 +1381,10 @@ export function useSidePanel({
     [update],
   );
   const activePage = useMemo(() => {
-    if (!shown || active === undefined) return undefined;
+    if (!shown || pages === undefined) return undefined;
     const activeTab = current.tabs.find((tab) => tab.id === current.activeId);
     if (activeTab?.kind !== "page") return undefined;
-    const found = active.view.pages.find((item) => item.page === activeTab.page);
+    const found = pages.find((item) => item.page === activeTab.page);
     const latest = found?.versions.at(-1);
     if (found === undefined || latest === undefined) return undefined;
     const version =
@@ -1379,7 +1392,7 @@ export function useSidePanel({
         ? activeTab.version
         : latest.version;
     return { page: found.page, version };
-  }, [shown, active, current]);
+  }, [shown, pages, current]);
 
   // ── Open Artifact 隔离编辑器标签（ADR-0125） ──
   const [artifactOriginsState, setArtifactOriginsState] = useState<{
@@ -2345,21 +2358,24 @@ export function useSidePanel({
             }
       }
       page={
-        active === undefined
+        pages === undefined
           ? undefined
           : {
-              pages: active.view.pages,
-              session: active.session,
+              pages,
+              session: active?.session ?? readCachedPage,
               onSelectVersion: selectPageVersion,
-              commentsForPage: (pageId: string) => ({
-                onResolve: (comment) => active.session.resolvePageComment(pageId, comment),
-              }),
+              commentsForPage:
+                active === undefined
+                  ? undefined
+                  : (pageId: string) => ({
+                      onResolve: (comment) => active.session.resolvePageComment(pageId, comment),
+                    }),
             }
       }
       artifacts={{
         host: host.artifactViews,
         api: artifactApi,
-        records: active?.view.artifacts,
+        records: pageView?.artifacts,
         thumbnailApi: client?.runtime,
         latestOrigins: artifactOriginsState.origins,
         originsVersion: artifactOriginsState.version,

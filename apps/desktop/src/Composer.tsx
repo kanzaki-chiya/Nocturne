@@ -176,6 +176,7 @@ export interface ComposerSubmit {
 export type ComposerSubmitResult = boolean | "rejected-draft";
 
 export interface ComposerProps {
+  sessionOpening?: boolean;
   hidden?: boolean;
   todos?: readonly TodoItem[];
   goal?: GoalState | undefined;
@@ -348,6 +349,7 @@ export function Composer({
   prefillDraft,
   onPrefillDraftUsed,
   readInputHistory,
+  sessionOpening = false,
   recordInputHistory,
   controls,
   presetFooter,
@@ -778,10 +780,19 @@ export function Composer({
   const showRefPopup =
     token !== undefined && fileRefs !== null && !dismissed && refCompletion !== undefined;
   const slashGroups = useMemo<SlashGroup[]>(() => {
-    if (!focused || composing || dismissed || showHistoryPopup || token !== undefined) return [];
+    if (
+      sessionOpening ||
+      !focused ||
+      composing ||
+      dismissed ||
+      showHistoryPopup ||
+      token !== undefined
+    )
+      return [];
     if (externalCommands === undefined) return completeSlash(draft, skills, externalAgents);
     return completeExternalSlash(draft, externalCommands);
   }, [
+    sessionOpening,
     focused,
     composing,
     dismissed,
@@ -971,6 +982,7 @@ export function Composer({
         return;
     }
     const parsed = external ? null : parseSlash(text, variant, skills, externalAgents);
+    if (sessionOpening && text.trimStart().startsWith("/")) return;
     if (parsed?.kind === "unknown" || parsed?.kind === "redirect") {
       setEnterHint(parsed.hint);
       return;
@@ -1066,6 +1078,7 @@ export function Composer({
     line: string,
     commandName?: SlashCommandName | "/goal" | "/plan" | "/ensemble",
   ) => {
+    if (sessionOpening) return;
     setError(null);
     const immediateClear = commandName === "/compact";
     let clearedRevision: number | undefined;
@@ -1448,7 +1461,9 @@ export function Composer({
       aria-label={CHIP_LABELS[kind]}
       aria-haspopup="menu"
       aria-expanded={openMenu === kind}
+      aria-disabled={sessionOpening || undefined}
       onClick={() => {
+        if (sessionOpening) return;
         if (openMenu !== kind) control.onOpen?.();
         setMenuExclusive(openMenu === kind ? null : kind);
       }}
@@ -1526,6 +1541,7 @@ export function Composer({
           className={`send${canSend ? "" : " off"}`}
           disabled={disabled || composing || !canSend}
           aria-label="发送"
+          aria-disabled={sessionOpening && draft.trimStart().startsWith("/") ? true : undefined}
           title={running ? "发送" : "发送（Enter）"}
           onClick={() => {
             submit(running ? "queue" : undefined);

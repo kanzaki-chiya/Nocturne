@@ -24,6 +24,10 @@ import {
 } from "@nocturne/rpc/client";
 
 import type { ComposerSubmit } from "./Composer";
+import {
+  createConversationPresentation,
+  type ConversationPresentation,
+} from "./conversation-presentation";
 import { shouldRefreshConversation } from "./reply-updates";
 import { CompactionFeedbackStore, runSessionCompaction } from "./compaction-feedback";
 import { validateDraftAttachments } from "./draft-attachments";
@@ -70,6 +74,7 @@ export interface OpenConversation {
   /** 崩溃前的视图在续接期间仍可展示。 */
   restoringDead?: true;
   turnChanges: Map<number, TurnChanges>;
+  presentation?: ConversationPresentation;
   changeDiffs: Map<string, Promise<TurnChangeDiff>>;
   /**
    * 待发输入快照（ADR-0070）：运行中插话与排队。临时状态、不写日志，所以在
@@ -105,6 +110,16 @@ interface CachedConversation {
   lastUsed: number;
   ruleEligibleCalls: Map<string, boolean> | undefined;
   keys: OutgoingBook["keys"];
+  turnChanges: Map<number, TurnChanges>;
+  presentation: ConversationPresentation;
+}
+
+interface ResumeSends {
+  token: number;
+  opening: Promise<void>;
+  workspace: string;
+  items: LocalOutgoing[];
+  invalidated?: true;
 }
 
 const RECENT_HISTORY_LIMIT = 5;
@@ -255,10 +270,54 @@ function completionSignal(): { promise: Promise<void>; resolve: () => void } {
 
 export class Conversations {
   private readonly history = new Map<string, CachedConversation>();
-  private historyPreview: CachedConversation | undefined;
+  private historyPreview:
+    (CachedConversation & { displayView: SessionView; discarded?: true }) | undefined;
+  private selectedOpening: { id: string; token: number; promise: Promise<void> } | undefined;
+  private readonly resumeSends = new Map<string, ResumeSends>();
+  private readonly archiveRequests = new Map<string, Promise<void>>();
 
   get cachedSelection(): CachedConversation | undefined {
+    const preview = this.openingPreview;
+    return preview?.discarded === true ? undefined : preview;
+  }
+
+  get openingPreview() {
     return this.historyPreview?.id === this.selectedId ? this.historyPreview : undefined;
+  }
+
+  displayedOutgoing(id: string): OutgoingBook {
+    const active = this.selected;
+    const preview = this.openingPreview;
+    const base =
+      active?.session.id === id
+        ? active.outgoing
+        : {
+            ...emptyOutgoing(),
+            ...(preview?.id === id ? { keys: preview.keys } : {}),
+          };
+    const sends = this.resumeSends.get(id);
+    return sends === undefined || sends.invalidated === true || sends.items.length === 0
+      ? base
+      : { ...base, items: [...base.items, ...sends.items] };
+  }
+
+  private setHistoryPreview(cached: CachedConversation | undefined): void {
+    this.historyPreview =
+      cached === undefined
+        ? undefined
+        : {
+            ...cached,
+            displayView: {
+              ...cached.view,
+              entries: [...cached.view.entries],
+              status: "idle",
+              currentTurn: undefined,
+              pendingPermission: undefined,
+              pendingQuestion: undefined,
+              pendingSubagentPermissions: [],
+              live: { assistants: [], tools: [] },
+            },
+          };
   }
 
   pruneHistory(keep: (id: string, workspace: string) => boolean): void {
@@ -267,6 +326,9 @@ export class Conversations {
     }
     for (const [id, item] of this.history) {
       if (!keep(id, item.workspace)) this.history.delete(id);
+    }
+    for (const [id, sends] of this.resumeSends) {
+      if (!keep(id, sends.workspace)) sends.invalidated = true;
     }
     const preview = this.historyPreview;
     if (preview !== undefined && !keep(preview.id, preview.workspace)) {
@@ -287,6 +349,13 @@ export class Conversations {
     view.notices = [];
     view.retry = undefined;
     view.mcpServers = {};
+    const presentation = entry.presentation ?? createConversationPresentation();
+    if (presentation.fileRefs.size > 0) {
+      const messages = new Set(view.entries.map((entry) => entry.key));
+      for (const key of presentation.fileRefs.keys()) {
+        if (!messages.has(key)) presentation.fileRefs.delete(key);
+      }
+    }
     this.history.delete(id);
     this.history.set(id, {
       id,
@@ -296,6 +365,8 @@ export class Conversations {
       lastUsed: entry.lastUsed ?? 0,
       ruleEligibleCalls: entry.ruleEligibleCalls,
       keys: entry.outgoing.keys,
+      turnChanges: entry.turnChanges,
+      presentation,
     });
     if (this.history.size > RECENT_HISTORY_LIMIT) {
       const oldest = [...this.history.values()].reduce((first, item) =>
@@ -412,7 +483,7 @@ export class Conversations {
   }
 
   archive(id: string, action: () => Promise<void>): Promise<void> {
-    return this.afterClosing(id, async () => {
+    const archived = this.afterClosing(id, async () => {
       this.archiving.add(id);
       try {
         await action();
@@ -424,6 +495,12 @@ export class Conversations {
         this.archiving.delete(id);
       }
     });
+    this.archiveRequests.set(id, archived);
+    const clear = () => {
+      if (this.archiveRequests.get(id) === archived) this.archiveRequests.delete(id);
+    };
+    void archived.then(clear, clear);
+    return archived;
   }
 
   private async waitForClose(id: string): Promise<void> {
@@ -453,6 +530,8 @@ export class Conversations {
       ruleEligibleCalls?: Map<string, boolean>;
       boundary?: SessionHistoryBoundary;
       keys?: OutgoingBook["keys"];
+      turnChanges?: Map<number, TurnChanges>;
+      presentation?: ConversationPresentation;
       restoringDead?: true;
     },
     retryingClose?: OpenConversation,
@@ -468,7 +547,9 @@ export class Conversations {
       busy: false,
       replaying: true,
       ...(continuity?.restoringDead === true ? { restoringDead: true } : {}),
-      turnChanges: new Map(),
+      turnChanges: continuity?.turnChanges ?? retryingClose?.turnChanges ?? new Map(),
+      presentation:
+        continuity?.presentation ?? retryingClose?.presentation ?? createConversationPresentation(),
       changeDiffs: new Map(),
       pendingInputs: { items: [], paused: false },
       ruleEligibleCalls: continuity?.ruleEligibleCalls ?? new Map<string, boolean>(),
@@ -552,7 +633,20 @@ export class Conversations {
           error.code !== "session_history_mismatch"
         )
           throw error;
-        if (this.historyPreview?.id === entry.session.id) this.historyPreview = undefined;
+        const preview = this.historyPreview;
+        const presentation = { ...entry.presentation, fileRefs: new Map() };
+        entry.presentation = presentation;
+        entry.turnChanges = new Map();
+        if (preview?.id === entry.session.id) {
+          this.historyPreview = {
+            ...preview,
+            discarded: true,
+            displayView: { ...preview.displayView, entries: [] },
+            turnChanges: entry.turnChanges,
+            presentation,
+            keys: emptyOutgoing().keys,
+          };
+        }
         this.changed();
         entry.view = createSessionView();
         entry.boundary = undefined;
@@ -686,6 +780,7 @@ export class Conversations {
             entry.changeDiffs.delete(JSON.stringify([seq, file.path]));
         }
       }
+      if (JSON.stringify([...entry.turnChanges.values()]) === JSON.stringify(changes)) return;
       entry.turnChanges = next;
     } catch (error) {
       entry.turnChanges = new Map();
@@ -752,26 +847,26 @@ export class Conversations {
     this.draftWorkspace = null;
     this.openingId = id;
     this.openErrors.delete(id);
-    this.historyPreview =
+    this.setHistoryPreview(
       !this.opened.has(id) && this.pool.get()?.supportsSessionHistoryBoundary === true
         ? this.history.get(id)
-        : undefined;
-    this.changed();
-    if (previous !== undefined && previous.session.id !== id) {
-      this.checkIdle(previous);
-    }
+        : undefined,
+    );
     const skipped = completionSignal();
     this.skipCloseWait = skipped.resolve;
+    const retained = () => this.resumeSends.get(id)?.token === token;
     const opening = this.sessionOperation(id, async () => {
-      while (token === this.openToken && this.closing.has(id)) {
-        await Promise.race([this.waitForClose(id), skipped.promise]);
+      while ((token === this.openToken || retained()) && this.closing.has(id)) {
+        const close = this.waitForClose(id);
+        await (retained() ? close : Promise.race([close, skipped.promise]));
       }
-      if (this.skipCloseWait === skipped.resolve) {
-        this.skipCloseWait = undefined;
-      }
-      if (token !== this.openToken) return;
+      if (this.skipCloseWait === skipped.resolve) this.skipCloseWait = undefined;
+      if (token !== this.openToken && !retained()) return;
       return this.serial(() => this.openSelected(token, id, workspace, model, doOpen));
     });
+    this.selectedOpening = { id, token, promise: opening };
+    this.changed();
+    if (previous !== undefined && previous.session.id !== id) this.checkIdle(previous);
     return Promise.race([opening, skipped.promise]);
   }
 
@@ -782,7 +877,8 @@ export class Conversations {
     model: ModelRef | string | undefined,
     doOpen: (client: RpcClient) => Promise<{ session: RpcSession; opened: SessionOpened }>,
   ): Promise<void> {
-    if (token !== this.openToken) return;
+    const sends = this.resumeSends.get(id);
+    if (token !== this.openToken && (sends?.token !== token || sends.invalidated === true)) return;
     const dead0 = this.opened.get(id);
     const dead = dead0?.dead === true ? dead0 : undefined;
     const target = dead?.workspace ?? workspace;
@@ -819,8 +915,10 @@ export class Conversations {
           cached !== undefined &&
           client.supportsSessionHistoryBoundary === true
         ) {
-          this.historyPreview = cached;
-          this.changed();
+          if (this.historyPreview?.id !== id) {
+            this.setHistoryPreview(cached);
+            this.changed();
+          }
         }
         const continuity =
           dead !== undefined
@@ -831,6 +929,8 @@ export class Conversations {
                   afterSeq: cached.boundary.seq,
                   boundary: cached.boundary,
                   keys: cached.keys,
+                  turnChanges: cached.turnChanges,
+                  presentation: cached.presentation,
                   ...(cached.ruleEligibleCalls !== undefined
                     ? { ruleEligibleCalls: cached.ruleEligibleCalls }
                     : {}),
@@ -847,6 +947,9 @@ export class Conversations {
           opened,
           continuity,
         );
+
+        if (cached !== undefined && this.resumeSends.get(id)?.invalidated === true)
+          entry.skipHistory = true;
       }
       // 已打开的会话（如提交被 invalid_model 拒绝后换模型）：直接 setModel，
       // 不重新 resume（ADR-0054 §4 的「重新启用 / 换模型继续」两条路共用）
@@ -864,12 +967,18 @@ export class Conversations {
       if (dead !== undefined && this.opened.get(id) === undefined) {
         this.opened.set(id, dead);
       }
-      if (token === this.openToken) this.openErrors.set(id, openError(error, target, model));
+      if (
+        token === this.openToken ||
+        sends?.token === token ||
+        this.resumeSends.get(id)?.token === token
+      )
+        this.openErrors.set(id, openError(error, target, model));
       throw error;
     } finally {
       if (token === this.openToken) {
         this.openingId = null;
         this.historyPreview = undefined;
+        this.selectedOpening = undefined;
       }
       this.changed();
     }
@@ -898,7 +1007,8 @@ export class Conversations {
    * （新会话回到草稿页）。草稿选项里只有显式选过的字段写进 createSession。
    */
   async send(input: ComposerSubmit, create?: CreateSessionChoice): Promise<void> {
-    await this.submitBound(input, this.bindSendTarget(), create);
+    if (this.openingPreview !== undefined) await this.sendAfterResume(input, "steer");
+    else await this.submitBound(input, this.bindSendTarget(), create);
   }
 
   /**
@@ -917,15 +1027,79 @@ export class Conversations {
     if (expectedSessionId !== undefined && this.selected?.session.id !== expectedSessionId) {
       throw new Error("页面会话已切换或断开");
     }
-    await this.submitBound(
-      input,
-      this.bindSendTarget(),
-      create,
-      mode,
-      onStarted,
-      expectedSessionId,
-    );
+    if (expectedSessionId === undefined && this.openingPreview !== undefined) {
+      await this.sendAfterResume(input, mode, onStarted);
+    } else {
+      await this.submitBound(
+        input,
+        this.bindSendTarget(),
+        create,
+        mode,
+        onStarted,
+        expectedSessionId,
+      );
+    }
     return true;
+  }
+
+  private async sendAfterResume(
+    input: ComposerSubmit,
+    mode: "steer" | "queue",
+    onStarted?: () => void,
+  ): Promise<void> {
+    const preview = this.openingPreview;
+    const opening = this.selectedOpening;
+    if (preview === undefined || opening?.id !== preview.id) throw new Error("请先打开会话");
+    const { id, workspace } = preview;
+    const sends = this.resumeSends.get(id) ?? {
+      token: opening.token,
+      opening: opening.promise,
+      workspace,
+      items: [],
+    };
+    const optimistic: LocalOutgoing = {
+      id: nextLocalId(),
+      place: "turn",
+      mode,
+      input,
+      draftText: draftTextOf(input),
+      sentAt: new Date().toISOString(),
+      excludeUserSeqs: [],
+      excludePendingIds: [],
+    };
+    this.resumeSends.set(id, sends);
+    sends.items.push(optimistic);
+    this.changed();
+    try {
+      await sends.opening;
+      while (true) {
+        await this.archiveRequests.get(id)?.catch(() => undefined);
+        const started = await this.serial(async () => {
+          if (this.archiveRequests.has(id)) return undefined;
+          const entry = this.opened.get(id);
+          if (sends.invalidated === true || entry === undefined) throw new Error("请先打开会话");
+          this.currentSendEntry(entry, this.archiveRevisions.get(entry) ?? 0);
+          const queued = conversationStatus(entry) !== "idle" || entry.pendingInputs.paused;
+          sends.items = sends.items.filter((item) => item !== optimistic);
+          onStarted?.();
+          if (!queued)
+            return { completion: this.prepareTurn(input, entry, undefined, optimistic)() };
+          const local = this.trackOutgoing(entry, input, "pending", mode, optimistic);
+          this.changed();
+          return { completion: this.finishEnqueue(entry, input, mode, local) };
+        });
+        if (started === undefined) continue;
+        await started.completion;
+        return;
+      }
+    } finally {
+      sends.items = sends.items.filter((item) => item !== optimistic);
+      if (sends.items.length === 0 && this.resumeSends.get(id) === sends)
+        this.resumeSends.delete(id);
+      const entry = this.opened.get(id);
+      if (entry !== undefined) this.checkIdle(entry);
+      this.changed();
+    }
   }
 
   private bindSendTarget(): SendTarget {
@@ -1057,9 +1231,10 @@ export class Conversations {
     input: ComposerSubmit,
     selected: OpenConversation,
     draft?: DraftSendTarget,
+    optimistic?: LocalOutgoing,
   ): () => Promise<void> {
     if (conversationStatus(selected) !== "idle") throw new Error("会话正在运行");
-    const local = this.trackOutgoing(selected, input, "turn", "steer");
+    const local = this.trackOutgoing(selected, input, "turn", "steer", optimistic);
     selected.busy = true;
     if (draft?.token === this.openToken) {
       this.selectedId = selected.session.id;
@@ -1185,14 +1360,15 @@ export class Conversations {
     input: ComposerSubmit,
     place: "turn" | "pending",
     mode: "steer" | "queue",
+    optimistic?: LocalOutgoing,
   ): LocalOutgoing {
     const local: LocalOutgoing = {
-      id: nextLocalId(),
+      id: optimistic?.id ?? nextLocalId(),
       place,
       mode,
       draftText: draftTextOf(input),
       input,
-      sentAt: new Date().toISOString(),
+      sentAt: optimistic?.sentAt ?? new Date().toISOString(),
       excludeUserSeqs: userSeqs(entry.view.entries),
       excludePendingIds: entry.pendingInputs.items.map((item) => item.id),
     };
@@ -1539,6 +1715,7 @@ export class Conversations {
       id === this.selectedId ||
       this.mutating.has(id) ||
       this.agentSessions.has(id) ||
+      (this.resumeSends.get(id)?.items.length ?? 0) > 0 ||
       entry.dead === true ||
       entry.replaying === true ||
       conversationStatus(entry) !== "idle" ||
