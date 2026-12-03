@@ -257,6 +257,7 @@ import {
   MIN_WIDTH_FOR_RAIL,
   stepTurnIndex,
 } from "./turn-rail";
+import { turnChangeAnchors } from "./turn-change-anchors";
 import { TurnRail } from "./TurnRail";
 import { goalCheckFailedItems, goalCheckUnavailableReason, isGoalUnverified } from "./goal-check";
 import {
@@ -6298,24 +6299,11 @@ function ConversationContent({
       : entry.seq === firstUserSeq
         ? "task"
         : "nudge";
-  const changesByKey = useMemo(() => {
-    const map = new Map<string, TurnChanges>();
-    for (const [index, user] of users.entries()) {
-      const turn = turnChanges?.get(user.seq);
-      if (
-        !turn ||
-        (!turn.files.length && !turn.untrackedCalls) ||
-        (user.seq === lastSeq && view.currentTurn !== undefined)
-      )
-        continue;
-      const nextSeq = users[index + 1]?.seq ?? Infinity;
-      const entries = view.entries.filter((e) => e.seq >= user.seq && e.seq < nextSeq);
-      const anchor =
-        entries.findLast((e) => e.kind === "assistant" && e.text.trim() !== "") ?? entries.at(-1);
-      if (anchor) map.set(anchor.key, turn);
-    }
-    return map;
-  }, [users, turnChanges, lastSeq, view.currentTurn, view.entries, entriesVersion]);
+  const hasCurrentTurn = view.currentTurn !== undefined;
+  const changesByKey = useMemo(
+    () => turnChangeAnchors(view.entries, users, turnChanges, hasCurrentTurn),
+    [view.entries, users, turnChanges, hasCurrentTurn],
+  );
   const renderChanges = useCallback(
     (turn: TurnChanges) =>
       onRewindFiles ? (

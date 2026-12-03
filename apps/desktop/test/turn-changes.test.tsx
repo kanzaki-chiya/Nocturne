@@ -5,10 +5,13 @@ import {
   type AssistantEntry,
   type TurnChanges,
   type RewindTarget,
+  type UserEntry,
+  type ViewEntry,
 } from "@nocturne/core/protocol";
 import type { RpcSession } from "@nocturne/rpc/client";
 import { Conversation, type ConversationProps } from "../src/Conversation";
 import { createAttachmentImageSource } from "../src/attachment-images";
+import { turnChangeAnchors } from "../src/turn-change-anchors";
 import { TurnChangesCard } from "../src/TurnChangesCard";
 
 afterEach(cleanup);
@@ -26,6 +29,77 @@ const reply = (seq: number, turn: string): AssistantEntry => ({
   usage: undefined,
   finishReason: "stop",
 });
+it("改动卡归属与按序号逐轮过滤的结果一致", () => {
+  let seed = 1204;
+  const random = (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * limit);
+  };
+  for (let trial = 0; trial < 500; trial++) {
+    const entries: ViewEntry[] = [];
+    const changes = new Map<number, TurnChanges>();
+    let seq = 0;
+    const addReply = (turnId: string) => {
+      const assistant = reply(++seq, turnId);
+      assistant.text = random(2) ? assistant.text : "  ";
+      entries.push(assistant);
+    };
+    if (random(2)) addReply("before-user");
+    const turnCount = random(25);
+    for (let turn = 0; turn < turnCount; turn++) {
+      const turnId = `t${turn}`;
+      entries.push({ kind: "user", key: `u${++seq}`, seq, turnId, content: [] });
+      if (random(2)) {
+        changes.set(seq, { seq, files: many(random(3)), untrackedCalls: random(2) });
+      }
+      const size = random(9);
+      for (let row = 0; row < size; row++) {
+        if (random(2)) addReply(turnId);
+        else {
+          const tool: ViewEntry = {
+            kind: "tool",
+            key: `t${++seq}`,
+            seq,
+            turnId,
+            status: "ok",
+            callId: `c${seq}`,
+            name: "shell",
+            input: {},
+            subjects: [],
+            liveOutput: "",
+            result: undefined,
+            permission: undefined,
+            resolution: undefined,
+          };
+          // A nested tool may be displayed beside an earlier parent, even before another user entry.
+          entries.splice(random(3) ? entries.length : random(entries.length + 1), 0, tool);
+        }
+      }
+    }
+    const users = entries.filter((entry): entry is UserEntry => entry.kind === "user");
+    const currentTurn = random(2) === 1;
+    const expected = new Map<string, TurnChanges>();
+    for (const [index, user] of users.entries()) {
+      const change = changes.get(user.seq);
+      if (
+        !change ||
+        (!change.files.length && !change.untrackedCalls) ||
+        (user.seq === users.at(-1)?.seq && currentTurn)
+      )
+        continue;
+      const nextSeq = users[index + 1]?.seq ?? Infinity;
+      const candidates = entries.filter((entry) => entry.seq >= user.seq && entry.seq < nextSeq);
+      const anchor =
+        candidates.findLast((entry) => entry.kind === "assistant" && entry.text.trim() !== "") ??
+        candidates.at(-1);
+      if (anchor) expected.set(anchor.key, change);
+    }
+    expect([...turnChangeAnchors(entries, users, changes, currentTurn)], `trial ${trial}`).toEqual([
+      ...expected,
+    ]);
+  }
+});
+
 function fixture() {
   const view = createSessionView();
   view.entries = [
