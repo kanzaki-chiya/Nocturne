@@ -3156,15 +3156,19 @@ describe("新会话拒收草稿", () => {
     const region = await screen.findByRole("region", { name: "会话消息" });
     await within(region).findByText("beta 正文");
   };
+  const chooseDirectory = async (name: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name: "切换目录" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+  };
+  const chooseAlpha = async () => {
+    await chooseDirectory(/qa-alpha/);
+    await screen.findByRole("heading", { name: /要在 qa-alpha 里做什么/ });
+  };
 
   it("同页换目录后失败的草稿只在原工作区恢复一次", async () => {
     const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
     render(<App host={host} />);
     await screen.findByLabelText("消息输入");
-    const chooseDirectory = async (name: RegExp) => {
-      fireEvent.click(await screen.findByRole("button", { name: "切换目录" }));
-      fireEvent.click(await screen.findByRole("menuitemradio", { name }));
-    };
     send("甲草稿");
     const creation = await held(host, "runtime.createSession");
     const original = editor();
@@ -3275,6 +3279,117 @@ describe("新会话拒收草稿", () => {
     await switchToBeta();
     await newDraft();
     expect(editor().value).toBe("");
+  });
+
+  it.each([true, false])(
+    "已显示的草稿切换目录时保留输入且原目录无副本（改过：%s）",
+    async (edited) => {
+      using objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
+      using revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+      host.pickImages = async () => [{ name: "随草稿移动.png", data: new Uint8Array([1]) }];
+      const view = render(<App host={host} />);
+      const field = await screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+      fireEvent.click(screen.getByRole("button", { name: "添加" }));
+      const menu = await screen.findByRole("menu", { name: "添加" });
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "计划" }));
+      fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+      await screen.findByRole("button", { name: "移除 随草稿移动.png" });
+      send("甲草稿");
+      const creation = await held(host, "runtime.createSession");
+      await act(async () => creation.reject("io", "甲草稿失败"));
+      await waitFor(() => expect(editor().value).toBe("甲草稿"));
+      const value = edited ? "甲草稿，又补了一大段" : "甲草稿";
+      if (edited) input(value);
+      await chooseAlpha();
+      expect(editor()).toBe(field);
+      expect.soft(editor().value).toBe(value);
+      expect.soft(screen.queryByRole("button", { name: "移除 随草稿移动.png" })).toBeTruthy();
+      expect.soft(screen.queryByRole("button", { name: "取消计划" })).toBeTruthy();
+      await chooseDirectory(/普通对话/);
+      await screen.findByRole("heading", { name: "有什么可以帮你？" });
+      expect.soft(editor().value).toBe(value);
+      await chooseAlpha();
+      input("");
+      const attachment = screen.queryByRole("button", { name: "移除 随草稿移动.png" });
+      if (attachment !== null) fireEvent.click(attachment);
+      await chooseDirectory(/普通对话/);
+      await screen.findByRole("heading", { name: "有什么可以帮你？" });
+      expect(editor().value).toBe("");
+      expect(screen.queryByRole("button", { name: "移除 随草稿移动.png" })).toBeNull();
+      view.unmount();
+      expect(revokeObjectUrl).toHaveBeenCalledTimes(objectUrl.mock.calls.length);
+    },
+  );
+
+  it("已显示的草稿修改并移除附件后按卸载时的目录保存", async () => {
+    using objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
+    using revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+    host.pickImages = async () => [
+      { name: "留下.png", data: new Uint8Array([1]) },
+      { name: "删掉.png", data: new Uint8Array([2]) },
+    ];
+    const view = render(<App host={host} />);
+    await screen.findByLabelText("消息输入");
+    fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+    await screen.findByRole("button", { name: "移除 删掉.png" });
+    send("原文字");
+    const creation = await held(host, "runtime.createSession");
+    await act(async () => creation.reject("io", "发送失败夹具"));
+    await waitFor(() => expect(editor().value).toBe("原文字"));
+    await chooseAlpha();
+    input("改后的文字");
+    const attachment = screen.queryByRole("button", { name: "移除 删掉.png" });
+    if (attachment !== null) fireEvent.click(attachment);
+    await switchToBeta();
+    await newDraft();
+    expect.soft(editor().value).toBe("");
+    await chooseAlpha();
+    expect(editor().value).toBe("改后的文字");
+    expect(screen.getByRole("button", { name: "移除 留下.png" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "移除 删掉.png" })).toBeNull();
+    view.unmount();
+    expect(revokeObjectUrl).toHaveBeenCalledTimes(objectUrl.mock.calls.length);
+  });
+
+  it.each([true, false])("较早发送的失败晚到时只合并未修改的草稿（改过：%s）", async (edited) => {
+    const host = replayHost(
+      [],
+      undefined,
+      (req) => req.method === "session.submit",
+      undefined,
+      undefined,
+      true,
+    );
+    render(
+      <StrictMode>
+        <App host={host} />
+      </StrictMode>,
+    );
+    await screen.findByLabelText("消息输入");
+    send("先发");
+    const first = await held(host, "session.submit");
+    await switchToBeta();
+    await newDraft();
+    send("后发");
+    const second = await held(host, "session.submit", 1);
+    await act(async () => second.reject("io", "后发先失败"));
+    await waitFor(() => expect(editor().value).toBe("后发"));
+    if (edited) input("后发，已经修改");
+    await act(async () => first.reject("io", "先发后失败"));
+    if (edited) {
+      expect(editor().value).toBe("后发，已经修改");
+      await switchToBeta();
+      await newDraft();
+      expect(editor().value).toBe("后发，已经修改");
+      input("");
+      await waitFor(() => expect(editor().value).toBe("先发"));
+      expect(screen.getByRole("alert").textContent).toContain("先发后失败");
+    } else {
+      await waitFor(() => expect(editor().value).toBe("先发\n\n后发"));
+      expect(screen.getByRole("alert").textContent).toContain("后发先失败");
+    }
   });
 });
 

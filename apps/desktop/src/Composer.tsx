@@ -232,11 +232,7 @@ export interface ComposerProps {
   /** 挂载时显示的发送失败 */
   initialError?: string | undefined;
   onInitialDraftUsed?: (() => void) | undefined;
-  rejectedDraft?:
-    | (Omit<ComposerDraft, "workMode"> & { workMode?: WorkModeName | undefined; error: string })
-    | null
-    | undefined;
-  onRejectedDraftUsed?: (() => void) | undefined;
+  draftRecovery?: DraftRecovery | undefined;
   onUnmountDraft?: ((draft: ComposerDraft) => void) | undefined;
   /** 外部预填草稿（如插件「立即试用」）：无错误提示，填入后光标置于末尾并聚焦 */
   prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
@@ -282,6 +278,22 @@ export interface ComposerDraft {
   text: string;
   attachments: ComposerSubmit["attachments"];
   workMode: WorkModeName | null;
+}
+
+export type RejectedComposerDraft = ComposerDraft & { order: number; error: string };
+
+export interface RestoredComposerDraft {
+  draft: ComposerDraft;
+  /** Only untouched drafts can be merged with another rejected submission. */
+  failures: readonly RejectedComposerDraft[] | undefined;
+}
+
+export interface DraftRecovery {
+  saved: RestoredComposerDraft | undefined;
+  waiting: readonly RejectedComposerDraft[] | undefined;
+  takeSaved: () => void;
+  takeWaiting: (drafts: readonly RejectedComposerDraft[]) => void;
+  save: (draft: RestoredComposerDraft) => void;
 }
 
 type MenuKind = "plus" | "model" | "effort" | "preset" | "dir" | "branch";
@@ -331,8 +343,7 @@ export function Composer({
   initialWorkMode,
   initialError,
   onInitialDraftUsed,
-  rejectedDraft,
-  onRejectedDraftUsed,
+  draftRecovery,
   onUnmountDraft,
   prefillDraft,
   onPrefillDraftUsed,
@@ -431,6 +442,13 @@ export function Composer({
   const attachmentsRef = useRef<DraftAttachment[]>([]);
   const onUnmountDraftRef = useRef(onUnmountDraft);
   onUnmountDraftRef.current = onUnmountDraft;
+  const saveRestoredDraft = useRef(draftRecovery?.save);
+  saveRestoredDraft.current = draftRecovery?.save;
+  const restoredDraft = useRef<{
+    revision: number;
+    attachments: DraftAttachment[];
+    failures: RestoredComposerDraft["failures"];
+  } | null>(null);
   const revision = useRef(0);
   const pendingCaret = useRef<number | null>(null);
   const mounted = useRef(true);
@@ -544,11 +562,27 @@ export function Composer({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      onUnmountDraftRef.current?.({
+      const draft = {
         text: draftRef.current,
         attachments: toSubmitAttachments(attachmentsRef.current),
         workMode: workModeRef.current,
-      });
+      };
+      onUnmountDraftRef.current?.(draft);
+      const applied = restoredDraft.current;
+      if (
+        applied !== null &&
+        (draft.text !== "" || draft.attachments.length > 0 || draft.workMode !== null)
+      ) {
+        const save = saveRestoredDraft.current;
+        const failures =
+          applied.revision === revision.current && applied.attachments === attachmentsRef.current
+            ? applied.failures
+            : undefined;
+        // StrictMode may immediately mount the same editor again.
+        queueMicrotask(() => {
+          if (!mounted.current) save?.({ draft, failures });
+        });
+      }
     };
   }, []);
   const initialDraftUsed = useRef(
@@ -571,64 +605,72 @@ export function Composer({
   }, []);
   const appliedPrefillSeq = useRef<number | null>(null);
   const [pendingDraftSends, setPendingDraftSends] = useState(0);
-  const appliedRejectedDraft = useRef<{
-    draft: NonNullable<typeof rejectedDraft>;
-    workspace: typeof historyKey;
-    attachments: DraftAttachment[];
-    onUsed: typeof onRejectedDraftUsed;
-  } | null>(null);
-  const consumeRejectedDraft = () => {
-    appliedRejectedDraft.current?.onUsed?.();
-    appliedRejectedDraft.current = null;
-  };
   useEffect(() => {
-    let applied = appliedRejectedDraft.current;
-    if (applied !== null && applied.workspace !== historyKey) {
-      // The visible recovery belongs to the old workspace. Keep its saved copy.
-      appliedRejectedDraft.current = null;
-      applied = null;
-      revokeDraftAttachments(attachmentsRef.current);
-      draftRef.current = "";
-      attachmentsRef.current = [];
-      workModeRef.current = null;
-      setDraft("");
-      setAttachments([]);
-      setWorkMode(null);
-      setError(null);
-    }
-    if (rejectedDraft == null || rejectedDraft === applied?.draft || pendingDraftSends > 0) return;
+    const applied = restoredDraft.current;
+    if (draftRecovery === undefined || pendingDraftSends > 0) return;
+    const { saved, waiting, takeSaved, takeWaiting } = draftRecovery;
+    const base = applied === null ? saved : undefined;
+    const priorFailures = base?.failures ?? applied?.failures;
+    const pending = waiting?.filter((draft) => !priorFailures?.includes(draft)) ?? [];
     if (applied === null) {
-      if (draftRef.current !== "" || attachmentsRef.current.length > 0) return;
-    } else {
-      // Late failures can extend the visible recovery while it is still untouched.
       if (
-        draftRef.current !== applied.draft.text ||
-        attachmentsRef.current !== applied.attachments ||
-        workModeRef.current !== (applied.draft.workMode ?? null)
+        draftRef.current !== "" ||
+        attachmentsRef.current.length > 0 ||
+        workModeRef.current !== null
+      )
+        return;
+      if (base === undefined && pending.length === 0) return;
+    } else {
+      if (
+        pending.length === 0 ||
+        priorFailures === undefined ||
+        applied.revision !== revision.current ||
+        applied.attachments !== attachmentsRef.current
       )
         return;
       revokeDraftAttachments(applied.attachments);
     }
+    // An edited snapshot is the current draft. Any new failures wait behind it.
+    const failures =
+      base !== undefined && priorFailures === undefined
+        ? undefined
+        : [...(priorFailures ?? []), ...pending].sort(
+            (first, second) => first.order - second.order,
+          );
+    const last = failures?.at(-1);
+    const text =
+      failures
+        ?.map((draft) => draft.text)
+        .filter(Boolean)
+        .join("\n\n") ??
+      base?.draft.text ??
+      "";
+    const restored = (
+      failures?.flatMap((draft) => draft.attachments) ??
+      base?.draft.attachments ??
+      []
+    ).map(materializeAttachment);
+    const mode = last === undefined ? (base?.draft.workMode ?? null) : last.workMode;
     revision.current += 1;
-    draftRef.current = rejectedDraft.text;
-    const restored = rejectedDraft.attachments.map(materializeAttachment);
-    appliedRejectedDraft.current = {
-      draft: rejectedDraft,
-      workspace: historyKey,
-      attachments: restored,
-      onUsed: onRejectedDraftUsed,
-    };
+    draftRef.current = text;
     attachmentsRef.current = restored;
-    workModeRef.current = rejectedDraft.workMode ?? null;
-    pendingCaret.current = rejectedDraft.text.length;
-    setDraft(rejectedDraft.text);
+    workModeRef.current = mode;
+    restoredDraft.current = {
+      revision: revision.current,
+      attachments: restored,
+      failures,
+    };
+    pendingCaret.current = text.length;
+    setDraft(text);
     setAttachments(restored);
-    setWorkMode(workModeRef.current);
+    setWorkMode(mode);
     setShowTypedWorkMode(false);
-    setCaret(rejectedDraft.text.length);
-    setError(`发送失败：${rejectedDraft.error}`);
+    setCaret(text.length);
+    setError(last === undefined ? null : "发送失败：" + last.error);
     textarea.current?.focus();
-  }, [attachments, draft, historyKey, onRejectedDraftUsed, pendingDraftSends, rejectedDraft]);
+    if (base !== undefined) takeSaved();
+    if (failures !== undefined && pending.length > 0) takeWaiting(pending);
+  }, [attachments, draft, draftRecovery, pendingDraftSends]);
   const onPrefillDraftUsedRef = useRef(onPrefillDraftUsed);
   onPrefillDraftUsedRef.current = onPrefillDraftUsed;
   useEffect(() => {
@@ -692,7 +734,7 @@ export function Composer({
   }, [historyKey]);
 
   const updateDraft = (text: string, fromHistory = false) => {
-    if (text === "" && attachmentsRef.current.length === 0) consumeRejectedDraft();
+    if (text === "" && attachmentsRef.current.length === 0) restoredDraft.current = null;
     revision.current += 1;
     draftRef.current = text;
     setDraft(text);
@@ -868,7 +910,7 @@ export function Composer({
     URL.revokeObjectURL(removed.url);
     const next = attachmentsRef.current.filter((_, i) => i !== index);
     attachmentsRef.current = next;
-    if (next.length === 0 && draftRef.current === "") consumeRejectedDraft();
+    if (next.length === 0 && draftRef.current === "") restoredDraft.current = null;
     setAttachments(next);
   };
 
@@ -957,7 +999,8 @@ export function Composer({
       attachments: toSubmitAttachments(snapshot),
     };
     // 同一轮事件里清空。不等 Core 接受；拒收再放回。连发时第二次读到的是空草稿。
-    consumeRejectedDraft();
+    const restored = restoredDraft.current;
+    restoredDraft.current = null;
     if (!isSession) setPendingDraftSends((count) => count + 1);
     historyIndex.current = null;
     updateDraft("");
@@ -983,6 +1026,7 @@ export function Composer({
       setAttachments(snapshot);
       updateDraft(text);
       if (workModeFromTag) updateWorkMode(selectedMode);
+      restoredDraft.current = restored;
     };
     void (async () => {
       try {

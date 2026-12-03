@@ -64,6 +64,9 @@ import {
   type ComposerDraft,
   type ComposerSubmit,
   type ComposerSubmitResult,
+  type DraftRecovery,
+  type RejectedComposerDraft,
+  type RestoredComposerDraft,
   type DraftBranchChoice,
   type WorkspaceChoice,
 } from "./Composer";
@@ -84,7 +87,6 @@ import {
   conversationStatus,
   pendingInputCount,
   type CreateSessionChoice,
-  type RejectedDraft,
 } from "./conversations";
 import {
   CompactionFeedbackContext,
@@ -374,8 +376,9 @@ export function App({ host }: { host: DesktopHost }) {
   /** 新会话被拒后放回草稿页的输入 */
   const draftSendOrder = useRef(0);
   const [draftRestores, setDraftRestores] = useState(
-    new Map<string, readonly (RejectedDraft & { order: number })[]>(),
+    new Map<string, readonly RejectedComposerDraft[]>(),
   );
+  const [restoredDrafts, setRestoredDrafts] = useState(new Map<string, RestoredComposerDraft>());
   /** 不带错误的草稿预填（插件详情「立即试用」） */
   const [draftPrefill, setDraftPrefill] = useState<{ text: string; seq: number } | null>(null);
   /** 插件页面 ui/message 写入对应会话输入框草稿（ADR-0101 第 6 节） */
@@ -1601,10 +1604,10 @@ export function App({ host }: { host: DesktopHost }) {
       if (rejected !== undefined) {
         const key = projectKey(rejected.workspace);
         setDraftRestores((prev) =>
-          new Map(prev).set(
-            key,
-            [...(prev.get(key) ?? []), { ...rejected, order }].sort((a, b) => a.order - b.order),
-          ),
+          new Map(prev).set(key, [
+            ...(prev.get(key) ?? []),
+            { ...rejected, order, workMode: rejected.workMode ?? null },
+          ]),
         );
         return "rejected-draft";
       } else if (
@@ -1965,20 +1968,35 @@ export function App({ host }: { host: DesktopHost }) {
   const cached = active === undefined ? conversations.cachedSelection : undefined;
   const draftWorkspace = conversations.draftWorkspace ?? effectiveWorkspace;
   const draftKey = draftWorkspace === null ? null : projectKey(draftWorkspace);
-  const rejectedDrafts = draftKey === null ? undefined : draftRestores.get(draftKey);
-  const draftRestore = useMemo(() => {
-    const last = rejectedDrafts?.at(-1);
-    if (rejectedDrafts === undefined || last === undefined) return null;
-    return {
-      text: rejectedDrafts
-        .map((draft) => draft.text)
-        .filter(Boolean)
-        .join("\n\n"),
-      attachments: rejectedDrafts.flatMap((draft) => draft.attachments),
-      workMode: last.workMode,
-      error: last.error,
-    };
-  }, [rejectedDrafts]);
+  const draftRecovery: DraftRecovery | undefined =
+    draftKey === null
+      ? undefined
+      : {
+          saved: restoredDrafts.get(draftKey),
+          waiting: draftRestores.get(draftKey),
+          takeSaved: () => {
+            setRestoredDrafts((prev) => {
+              if (prev.get(draftKey) !== restoredDrafts.get(draftKey)) return prev;
+              const next = new Map(prev);
+              next.delete(draftKey);
+              return next;
+            });
+          },
+          takeWaiting: (drafts) => {
+            setDraftRestores((prev) => {
+              const pending = prev.get(draftKey);
+              if (pending === undefined) return prev;
+              const remaining = pending.filter((draft) => !drafts.includes(draft));
+              const next = new Map(prev);
+              if (remaining.length === 0) next.delete(draftKey);
+              else next.set(draftKey, remaining);
+              return next;
+            });
+          },
+          save: (draft) => {
+            setRestoredDrafts((prev) => new Map(prev).set(draftKey, draft));
+          },
+        };
   const displayedId = cached?.id ?? active?.session.id;
   const displayedView = cached?.view ?? active?.view;
   const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
@@ -3296,21 +3314,7 @@ export function App({ host }: { host: DesktopHost }) {
                     onManagePlugins={() => {
                       setPage("plugins");
                     }}
-                    restoreDraft={draftRestore}
-                    onRestoreDraftUsed={() => {
-                      if (draftKey === null) return;
-                      setDraftRestores((prev) => {
-                        const pending = prev.get(draftKey);
-                        if (pending === undefined || rejectedDrafts === undefined) return prev;
-                        const remaining = pending.filter(
-                          (draft) => !rejectedDrafts.includes(draft),
-                        );
-                        const next = new Map(prev);
-                        if (remaining.length === 0) next.delete(draftKey);
-                        else next.set(draftKey, remaining);
-                        return next;
-                      });
-                    }}
+                    draftRecovery={draftRecovery}
                     prefillDraft={draftPrefill}
                     onPrefillDraftUsed={() => {
                       setDraftPrefill(null);
@@ -4094,14 +4098,7 @@ interface DraftPaneProps {
   /** 「+」->「技能」子菜单底部「管理技能」 */
   onManageSkills: () => void;
   onManagePlugins: () => void;
-  /** 新会话拒收的草稿，发送或清空前留在原工作区。 */
-  restoreDraft?: {
-    text: string;
-    attachments: ComposerSubmit["attachments"];
-    workMode?: WorkModeName | undefined;
-    error: string;
-  } | null;
-  onRestoreDraftUsed?: () => void;
+  draftRecovery: DraftRecovery | undefined;
   prefillDraft?: { text: string; seq: number } | null;
   onPrefillDraftUsed?: () => void;
 }
@@ -4127,8 +4124,7 @@ function DraftPane({
   onManageMcp,
   onManageSkills,
   onManagePlugins,
-  restoreDraft,
-  onRestoreDraftUsed,
+  draftRecovery,
   prefillDraft,
   onPrefillDraftUsed,
 }: DraftPaneProps) {
@@ -4316,8 +4312,7 @@ function DraftPane({
           }}
           onInterrupt={() => undefined}
           historyKey={historyKey}
-          rejectedDraft={restoreDraft}
-          onRejectedDraftUsed={onRestoreDraftUsed}
+          draftRecovery={draftRecovery}
           prefillDraft={prefillDraft}
           onPrefillDraftUsed={onPrefillDraftUsed}
           controls={draft.controls}
