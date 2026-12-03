@@ -479,6 +479,16 @@ interface Bookkeeping {
 }
 
 const BOOKKEEPING = Symbol("nocturne.view.bookkeeping");
+const entryVersions = new WeakMap<ViewEntry, number>();
+
+/** Invalidation counter for this object only. Capture the number when consuming a mutable entry. */
+export function entryVersion(entry: ViewEntry): number {
+  return entryVersions.get(entry) ?? 0;
+}
+
+function markEntryChanged(entry: ViewEntry): void {
+  entryVersions.set(entry, entryVersion(entry) + 1);
+}
 
 type InternalView = SessionView & { [BOOKKEEPING]?: Bookkeeping };
 
@@ -812,8 +822,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "attachment.described": {
       const entry = b.attachments.get(event.payload.attachmentRef.seq);
-      if (entry !== undefined && event.payload.text !== "")
+      if (entry !== undefined && event.payload.text !== "") {
         (entry.descriptions ??= []).push(event.payload);
+        markEntryChanged(entry);
+      }
       break;
     }
     case "session.titled": {
@@ -857,6 +869,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     case "permission.reviewed": {
       const entry = promoteTool(view, b, event.payload.callId, turnId ?? "", event.seq);
       entry.review = event.payload;
+      markEntryChanged(entry);
       break;
     }
     case "permission.requested": {
@@ -878,6 +891,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         const parsedTarget = parseDispatchedLiveTarget(liveTool.inputText);
         if (parsedTarget !== undefined) entry.target = parsedTarget;
       }
+      markEntryChanged(entry);
       const mcpTarget = p.subjects.find((s) => s.kind === "mcp")?.target;
       const resolvedToolName =
         entry.target?.name ??
@@ -905,7 +919,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const p = event.payload;
       b.resolved.set(p.callId, p);
       const entry = b.tools.get(p.callId);
-      if (entry !== undefined) entry.resolution = p;
+      if (entry !== undefined) {
+        entry.resolution = p;
+        markEntryChanged(entry);
+      }
       if (
         view.pendingPermission !== undefined &&
         ((p.requestId !== undefined && view.pendingPermission.requestId === p.requestId) ||
@@ -963,6 +980,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         rule: p.permission.rule,
         grant: p.permission.grant,
       };
+      markEntryChanged(entry);
       break;
     }
     case "tool.completed": {
@@ -1026,6 +1044,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       if (p.status === "ok" && p.artifact !== undefined) {
         appendSessionArtifactFromCompletion(view.artifacts, p.artifact, event.seq, event.time);
       }
+      markEntryChanged(entry);
       b.attachments.set(event.seq, entry);
       // ADR-0032 §3：待回答的提问随对应调用的结算清除
       if (view.pendingQuestion?.callId === p.callId) view.pendingQuestion = undefined;
@@ -1062,6 +1081,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         spillPath: undefined,
         durationMs: undefined,
       };
+      markEntryChanged(entry);
       break;
     }
     case "external.turn_completed": {
@@ -1078,6 +1098,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
           (entry.status === "running" || entry.status === "awaiting_permission")
         ) {
           entry.status = reason === "aborted" ? "cancelled" : "interrupted";
+          markEntryChanged(entry);
         }
       }
       const turnIndex = view.currentTurn?.turnIndex ?? view.turnCount;
@@ -1162,6 +1183,7 @@ function finishExternalReply(entry: AssistantEntry): void {
   delete entry.receivingExternal;
   delete entry.replyStartedAt;
   delete entry.replyTextOffset;
+  markEntryChanged(entry);
 }
 
 function reduceExternalUpdate(
@@ -1202,11 +1224,14 @@ function reduceExternalUpdate(
         book.externalAssistant = entry;
         view.entries.push(entry);
       }
-      if (update.sessionUpdate === "agent_message_chunk")
-        appendReply(entry, content.text, event.time);
-      else if (content.text) {
-        pauseReply(entry);
-        entry.reasoning += content.text;
+      if (content.text) {
+        if (update.sessionUpdate === "agent_message_chunk")
+          appendReply(entry, content.text, event.time);
+        else {
+          pauseReply(entry);
+          entry.reasoning += content.text;
+        }
+        markEntryChanged(entry);
       }
       break;
     }
@@ -1224,6 +1249,7 @@ function reduceExternalUpdate(
       const todos = recipe === undefined ? undefined : externalAgentTodoItems(recipe, name, input);
       const entry = promoteTool(view, book, callId, event.turnId ?? "", event.seq);
       if (book.ownedExternalCalls?.has(callId)) return;
+      markEntryChanged(entry);
       if (todos !== undefined) {
         view.todos = todos;
         entry.externalTodos = todos;
@@ -1379,10 +1405,14 @@ function promoteTool(
           );
     if (after >= 0) view.entries.splice(after + 1, 0, entry);
     else view.entries.push(entry);
-  } else if (parentCallId !== undefined) {
+  } else if (parentCallId !== undefined && entry.parentCallId !== parentCallId) {
     entry.parentCallId = parentCallId;
+    markEntryChanged(entry);
   }
-  if (entry.name === undefined && live !== undefined) entry.name = live.name;
+  if (entry.name === undefined && live !== undefined) {
+    entry.name = live.name;
+    markEntryChanged(entry);
+  }
   return entry;
 }
 
@@ -1559,6 +1589,7 @@ function reduceEphemeral(view: SessionView, event: EphemeralEvent): void {
         } else {
           entry.liveOutput += chunk;
         }
+        markEntryChanged(entry);
       }
       break;
     }

@@ -6,6 +6,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 
 import { createRuntime, type Runtime, type RuntimeSession } from "../src/index.js";
@@ -21,7 +22,8 @@ import type {
 import {
   allPendingPermissions,
   createSessionView,
-  reduceSessionView,
+  entryVersion,
+  reduceSessionView as reduce,
   replaySessionView,
   sessionUsageSoFar,
   type SubagentPendingPermission,
@@ -32,6 +34,24 @@ import type * as platformModule from "../src/platform/platform.js";
 import { createProcessCleanup, removeTempDirs } from "../../../scripts/test/process-cleanup.mjs";
 
 const tmpRoots: string[] = [];
+
+function reduceSessionView(view: SessionView, event: RuntimeEvent): void {
+  const previous = new Map(
+    view.entries.map((entry) => [
+      entry,
+      { content: structuredClone(entry), version: entryVersion(entry) },
+    ]),
+  );
+  reduce(view, event);
+  for (const entry of view.entries) {
+    const before = previous.get(entry);
+    if (before !== undefined && !isDeepStrictEqual(before.content, entry)) {
+      expect(entryVersion(entry), `${event.type} changed ${entry.key}`).toBeGreaterThan(
+        before.version,
+      );
+    }
+  }
+}
 
 it.each(["native", "external"])("%s 正文计时取首个非空分片的事件时间，工具接手时清除", (source) => {
   const view = createSessionView();
@@ -1023,6 +1043,25 @@ describe("SessionView reducer", () => {
     expect(u1?.kind === "user" && u1.attachments?.[0]?.file).toBe("img-1.png");
     expect(tool?.kind === "tool" && tool.result?.attachments?.[0]?.sha256).toBe(att.sha256);
     expect(u2?.kind === "user" && "attachments" in u2).toBe(false);
+    reduceSessionView(
+      view,
+      dur(4, "attachment.described", {
+        attachmentRef: { seq: 1, index: 0 },
+        model: "fake",
+        text: "第一张图",
+      }),
+    );
+    reduceSessionView(
+      view,
+      dur(5, "attachment.described", {
+        attachmentRef: { seq: 2, index: 0 },
+        model: "fake",
+        text: "工具附图",
+      }),
+    );
+    expect(u1?.kind === "user" && u1.descriptions?.[0]?.text).toBe("第一张图");
+    expect(tool?.kind === "tool" && tool.descriptions?.[0]?.text).toBe("工具附图");
+    expect(u2 === undefined ? undefined : entryVersion(u2)).toBe(0);
     // 只含引用的视图可 JSON 序列化（字节从未进入事件）
     expect(() => JSON.stringify(view)).not.toThrow();
   });
@@ -1092,6 +1131,53 @@ it("审查持久重放保留工具理由与待确认理由，started 不覆盖�
   const replay = replaySessionView(events);
   expect(replay.pendingPermission).toBeUndefined();
   expect(toolEntries(replay)[0]).toMatchObject({ status: "running", review });
+  expect(liveView(events)).toEqual(replay);
+});
+
+it("运行中工具的进度只推进该工具的版本", () => {
+  const view = liveView([
+    {
+      type: "message.user",
+      sessionId: "s",
+      seq: 1,
+      time: "t",
+      payload: {
+        messageId: "user",
+        content: [{ type: "text", text: "执行" }],
+      },
+    },
+    {
+      type: "tool.started",
+      sessionId: "s",
+      seq: 2,
+      time: "t",
+      payload: {
+        callId: "tool",
+        name: "shell",
+        input: {},
+        subjects: [],
+        permission: { action: "allow", source: "rule" },
+      },
+    },
+  ]);
+  const [user, tool] = view.entries;
+  if (user === undefined || tool?.kind !== "tool") throw new Error("fixture missing entries");
+  const version = entryVersion(tool);
+  const event = {
+    type: "tool.progress",
+    sessionId: "s",
+    runId: "r",
+    eseq: 1,
+    afterSeq: 2,
+    time: "t",
+    payload: { callId: "tool", chunk: "stdout" },
+  } as const;
+  reduceSessionView(view, event);
+  expect(view.entries[1]).toBe(tool);
+  expect(tool.liveOutput).toBe("stdout");
+  expect(entryVersion(tool)).toBeGreaterThan(version);
+  expect(entryVersion(user)).toBe(0);
+  expect(entryVersion(structuredClone(tool))).toBe(0);
 });
 
 it("mcp.server 的 starting、ready、failed 都不产生 notice", () => {
