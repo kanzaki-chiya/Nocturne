@@ -224,6 +224,7 @@ describe("工作树设置页", () => {
   it("渲染根目录/开关/保留数、按项目聚合列表、置顶、手动删除询问与清理预览、恢复快照", async () => {
     let items = makeGitWorktreeItems();
     let desc = makeWorktreeDescription({
+      effectiveSubagentRoot: "D:/code/custom-subagent-root",
       snapshots: [
         {
           version: 1,
@@ -335,11 +336,17 @@ describe("工作树设置页", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("需要绝对路径");
     expect(sessionRootInput.value).toBe("");
 
-    // 子代理根目录：输入框一行，下面一条打开行「打开」调用 onOpenDirectory
-    const subagentInput = screen.getByRole("textbox", { name: "子代理" });
-    const openRow = screen.getByRole("button", { name: "打开" });
+    const roots = within(screen.getByRole("region", { name: "根目录" }));
+    const subagentInput = roots.getByRole("textbox", { name: "子代理" });
+    const openRow = roots.getByRole("button", {
+      name: "打开目录",
+      description: desc.effectiveSubagentRoot,
+    });
     expect(openRow.classList.contains("sopen-btn")).toBe(true);
     expect(subagentInput.closest(".srow")?.contains(openRow)).toBe(false);
+    expect(within(openRow).getByTitle(desc.effectiveSubagentRoot).textContent).toBe(
+      desc.effectiveSubagentRoot,
+    );
     fireEvent.click(openRow);
     expect(onOpenDirectory).toHaveBeenCalledWith(desc.effectiveSubagentRoot);
 
@@ -419,6 +426,28 @@ describe("工作树设置页", () => {
     expect(
       (screen.getByRole("textbox", { name: "保留的工作树数量" }) as HTMLInputElement).disabled,
     ).toBe(true);
+  });
+
+  it("没有生效的子代理根目录时，打开目录行不显示路径并禁用", async () => {
+    const srv = fakeServer(
+      withInit({
+        "runtime.describeSettings": makeGitWorktreeItems(),
+        "worktrees.describe": makeWorktreeDescription({ effectiveSubagentRoot: "", worktrees: [] }),
+      }),
+    );
+    const onOpenDirectory = vi.fn(async () => undefined);
+    renderSection("worktrees", srv.client, { onOpenDirectory });
+
+    await screen.findByText("没有托管的工作树");
+    const openRow = within(
+      screen.getByRole("region", { name: "根目录" }),
+    ).getByRole<HTMLButtonElement>("button", { name: "打开目录" });
+    expect(openRow.disabled).toBe(true);
+    expect(openRow.textContent).toBe("打开目录");
+    expect(openRow.hasAttribute("aria-describedby")).toBe(false);
+    fireEvent.click(openRow);
+    expect(onOpenDirectory).not.toHaveBeenCalled();
+    srv.close();
   });
 
   it("工作树删除确认与清理预览对话框遵循共享 Scrim 契约：默认聚焦取消、Esc 单层关闭还焦、双击只删一次", async () => {

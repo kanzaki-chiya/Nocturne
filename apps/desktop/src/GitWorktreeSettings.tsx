@@ -908,7 +908,10 @@ export function WorktreeSettingsSection({
           />
         </SettingsRow>
         <SettingsOpenRow
-          label="打开"
+          label="打开目录"
+          value={desc?.effectiveSubagentRoot}
+          valueTitle={desc?.effectiveSubagentRoot || undefined}
+          mono
           disabled={disabled || (desc?.effectiveSubagentRoot ?? "") === ""}
           onClick={() => {
             const target = desc?.effectiveSubagentRoot ?? "";
