@@ -3136,6 +3136,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             status: execution.status,
             content: execution.fullModelContent ?? execution.result.modelContent,
             ...(execution.result.output !== undefined ? { output: execution.result.output } : {}),
+            ...(execution.status !== "ok" && execution.result.status === "error"
+              ? { error: { code: execution.result.error.code } }
+              : {}),
+            ...(execution.started === true ? { started: true as const } : {}),
+            ...(execution.target !== undefined ? { target: execution.target } : {}),
             ...(execution.attachments !== undefined ? { attachments: execution.attachments } : {}),
           };
         },

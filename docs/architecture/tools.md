@@ -103,6 +103,8 @@ execute(call, ctx):
 
 设置开关 `experimental.codeMode` 打开后（[config.md](config.md)），顶层交互主会话（含合奏指挥、组曲指挥）在每个 Turn 开始时改用内置工具 `execute({ code })`：工具池里可被代码调用的工具不再直接列给模型，而是以名字、description 与紧凑 inputSchema 写进 `execute` 的 description；模型写一段 async 函数体，在 WebAssembly 隔离的 QuickJS 引擎（`node:worker_threads` worker）里用 `await tools.<名字>(input)` 调用它们。每次嵌套调用经注入的 `CodeToolInvoker` 交给 `ToolExecutor.execute` 走完整管线（Hook、权限主体、闸门与确认、检查点、事件），事件带 `parentCallId`。目录排除只看特性：`needsUser`、`spawnsSubagent`、`pinResult` 与 `codeCallable: false` 的工具照旧直接列出。完整决定、并发、中断与运行环境见 [ADR-0137](../decisions/ADR-0137-code-mode.md)。
 
+`execute` 的嵌套调用按入口工具的 `concurrencySafe` 排队，`mcp_call` 独占。失败或中断后，已发起调用的摘要最多 4,000 字符（含标题），追加到 `modelContent` 末尾，落在默认结果预算的尾部保留段内。调用选择和状态见 [ADR-0137 修订](../decisions/ADR-0137-code-mode.md#修订2026-12-03)。
+
 ## 6. 内置工具（MVP）
 
 会话技能目录非空时注册 `skill({ name, arguments? })`，返回正文、真实目录和第一层最多 50 个文件；非 mutating、可并发、声明 `pinResult: true`，重复加载与摘要后重载规则见 [skills.md](skills.md) 第 3 节。

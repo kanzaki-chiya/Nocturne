@@ -954,6 +954,270 @@ describe("中断（ADR-0137 §4、§5）", { timeout: 30_000 }, () => {
   });
 });
 
+describe("execute 调用摘要与错误码", { timeout: 30_000 }, () => {
+  const heading = "[嵌套调用摘要]";
+  const proxyTarget: ToolDefinition = {
+    name: "mcp__fake__write",
+    description: "write in the mock MCP server",
+    inputSchema: {
+      type: "object",
+      properties: {
+        label: { type: "string" },
+        defaulted: { type: "string", default: "host-default" },
+      },
+      required: ["label"],
+    },
+    traits: { mutates: true, concurrencySafe: false },
+    permissionSubjects: () => [],
+    execute: async () => ({ status: "ok", modelContent: "written" }),
+  };
+  const historyResult = (req: ModelRequest | undefined) =>
+    req?.messages.findLast((message) => message.role === "tool")?.content ?? "";
+
+  it.each([false, true])("下一轮历史保留已写入状态（中断：%s）", async (interrupt) => {
+    const blocker: ToolDefinition = {
+      name: "mcp__fake__wait",
+      description: "wait until interrupted",
+      inputSchema: { type: "object" },
+      traits: { mutates: false, concurrencySafe: false },
+      permissionSubjects: () => [],
+      execute: async () => {
+        session.interrupt();
+        return { status: "ok", modelContent: "done" };
+      },
+    };
+    const env = await setup({
+      handler: (_req, index) =>
+        index === 0
+          ? execute(
+              "write-then-fail",
+              'await tools.write({ path: "created.txt", content: "written" });' +
+                (interrupt ? "await tools.mcp__fake__wait({});" : 'throw Error("after write");'),
+            )
+          : stop(),
+      runtime: { mcp: staticMcp([blocker]) },
+    });
+    const session = await open(env, { permissionPreset: "bypass" });
+    expect(await session.submit({ text: "start" })).toBe(interrupt ? "aborted" : "done");
+    expect(readFileSync(path.join(env.ws, "created.txt"), "utf8")).toBe("written");
+    await session.submit({ text: "inspect the previous result" });
+    const text = historyResult(env.requests.at(-1));
+    expect(text).toContain(heading);
+    expect(text).toContain("write path=created.txt content=written — ok");
+    if (interrupt) expect(text).toContain("mcp__fake__wait {} — cancelled");
+    else expect(text).toContain("after write");
+  });
+
+  it.each([
+    [
+      "只读",
+      'await tools.glob({ pattern: "*.txt" }); throw Error("oops");',
+      "另有 1 次只读调用成功",
+    ],
+    ["语法错误", "const =", ""],
+    ["成功", 'await tools.glob({ pattern: "*.txt" }); return "fine";', ""],
+  ])("只读计数与无摘要分支（%s）", async (_label, code, summary) => {
+    const env = await setup({
+      handler: (_req, index) => (index === 0 ? execute("code", code) : stop()),
+    });
+    await (await open(env)).submit({ text: "start" });
+    const text = historyResult(env.requests[1]);
+    expect(text.includes(heading)).toBe(summary !== "");
+    if (summary !== "") expect(text.split(heading)[1]?.trim()).toBe(summary);
+  });
+
+  it("代码收到拒绝、无效输入和未知目标的错误码，目录外名字仍抛 TypeError", async () => {
+    const env = await setup({
+      handler: (_req, index) =>
+        index === 0
+          ? execute(
+              "codes",
+              [
+                'const missing = await tools.mcp_call({ tool: "mcp__fake__missing" });',
+                "const invalid = await tools.read({});",
+                'const denied = await tools.write({ path: "denied.txt", content: "text" });',
+                "let thrown; try { await tools.不存在的名字({}); } catch (e) { thrown = e.name; }",
+                "return [missing.error?.code, invalid.error?.code, denied.error?.code, thrown];",
+              ].join("\n"),
+            )
+          : stop(),
+      runtime: { mcp: staticMcp([proxyTarget]), mcpToolSearch: "always" },
+    });
+    const session = await open(env);
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        void session.respondPermission(event.payload.requestId, { decision: "deny" });
+    });
+    await session.submit({ text: "start" });
+    expect(historyResult(env.requests[1])).toBe(
+      '["unknown_tool","invalid_input","permission_denied","TypeError"]',
+    );
+  });
+
+  it("长结果落盘，模型仍收到完整摘要，代理按目标与原始目标参数汇报", async () => {
+    const reader = {
+      ...proxyTarget,
+      name: "mcp__fake__read",
+      traits: { ...proxyTarget.traits, mutates: false },
+    };
+    const env = await setup({
+      handler: (_req, index) =>
+        index === 0
+          ? execute(
+              "long",
+              [
+                'await tools.mcp_call({ tool: "mcp__fake__write", arguments: { label: "write" } });',
+                'await tools.mcp_call({ tool: "mcp__fake__read", arguments: { label: "read" } });',
+                'await tools.mcp_call({ tool: "mcp__fake__write", arguments: { label: 5 } });',
+                'await tools.mcp_call({ tool: "mcp__fake__missing" });',
+                'console.log("x".repeat(50_000)); throw Error("after log");',
+              ].join("\n"),
+            )
+          : stop(),
+      runtime: { mcp: staticMcp([proxyTarget, reader]), mcpToolSearch: "always" },
+    });
+    const session = await open(env, { permissionPreset: "bypass" });
+    await session.submit({ text: "start" });
+    const summary = [
+      heading,
+      "- mcp__fake__write label=write — ok",
+      "- mcp__fake__write label=5 — error (invalid_input)",
+      "- mcp_call tool=mcp__fake__missing — error (unknown_tool)",
+      "另有 1 次只读调用成功",
+    ].join("\n");
+    expect(historyResult(env.requests[1])).toContain(summary);
+    const completed = session.durableEvents().findLast((event) => event.type === "tool.completed");
+    expect(completed?.payload).toMatchObject({
+      name: "execute",
+      output: { calls: 4 },
+      truncated: true,
+    });
+    if (completed?.payload.spillPath === undefined) throw new Error("missing spill file");
+    expect(readFileSync(completed.payload.spillPath, "utf8")).toContain(summary);
+  });
+
+  it("调度器排队时取消写未执行，已经开始的调用写 cancelled", async () => {
+    const controller = new AbortController();
+    const invoke = vi.fn<CodeToolInvoker["invoke"]>(async () => {
+      controller.abort();
+      return { status: "cancelled", content: "interrupted", started: true };
+    });
+    const tool = createExecuteTool({
+      catalog: [proxyTarget],
+      invoker: { invoke },
+      async run({ onCall }) {
+        await Promise.all([
+          onCall(proxyTarget.name, { label: "running" }),
+          onCall(proxyTarget.name, { label: "queued" }),
+        ]);
+        return { kind: "aborted" };
+      },
+    });
+    const result = await tool.execute({ code: "" }, {
+      callId: "x",
+      signal: controller.signal,
+      progress: () => undefined,
+    } as unknown as ToolContext);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(result.modelContent).toContain(
+      [
+        heading,
+        "- mcp__fake__write label=running — cancelled",
+        "- mcp__fake__write label=queued — 未执行",
+      ].join("\n"),
+    );
+  });
+
+  it("QuickJS 堆超限后仍汇报已经完成的状态变更", async () => {
+    const tool = createExecuteTool({
+      catalog: [proxyTarget],
+      invoker: { invoke: async () => ({ status: "ok", content: "written" }) },
+      memoryLimitBytes: 8 * 1024 * 1024,
+    });
+    const result = await tool.execute(
+      {
+        code: 'await tools.mcp__fake__write({ label: "first" }); const a = []; while (true) a.push("x".repeat(1024));',
+      },
+      {
+        callId: "x",
+        signal: new AbortController().signal,
+        progress: () => undefined,
+      } as unknown as ToolContext,
+    );
+    expect(result).toMatchObject({
+      status: "error",
+      error: { code: "tool_failed" },
+      output: { calls: 1 },
+    });
+    expect(result.modelContent).toContain("运行环境内存超出上限");
+    expect(result.modelContent).toContain("- mcp__fake__write label=first — ok");
+  });
+
+  it.each([2, 100])("大批调用先保留失败，再保留最近的成功变更（%s 个失败）", async (failures) => {
+    const tool = createExecuteTool({
+      catalog: [proxyTarget],
+      invoker: {
+        async invoke({ input }) {
+          return (input as { label: string }).label.startsWith("fail")
+            ? { status: "error", content: "failed", error: { code: "fake_failure" } }
+            : { status: "ok", content: "written" };
+        },
+      },
+      async run({ onCall }) {
+        for (let index = 0; index < 100 + failures; index++) {
+          const prefix = index < 100 ? "write" : "fail";
+          await onCall(proxyTarget.name, { label: `${prefix}-${index} ${"x".repeat(80)}` });
+        }
+        return { kind: "error", failure: "crashed", message: "mock worker exit" };
+      },
+    });
+    const result = await tool.execute({ code: "" }, {
+      callId: "x",
+      signal: new AbortController().signal,
+      progress: () => undefined,
+    } as unknown as ToolContext);
+    expect(result).toMatchObject({
+      status: "error",
+      error: { code: "tool_failed" },
+      output: { calls: 100 + failures },
+    });
+    const summary = result.modelContent.slice(result.modelContent.indexOf(heading));
+    expect(summary.length).toBeLessThanOrEqual(4_000);
+    expect(summary).not.toContain("label=write-0 ");
+    const indices = [...summary.matchAll(/label=(?:write|fail)-([0-9]+)/g)].map((match) =>
+      Number(match[1]),
+    );
+    expect(indices).toEqual([...indices].sort((a, b) => a - b));
+    const changedShown = indices.filter((index) => index < 100).length;
+    const failuresShown = indices.length - changedShown;
+    expect(summary).toContain(
+      `省略 ${100 - changedShown} 次成功状态变更、${failures - failuresShown} 次未成功调用`,
+    );
+    expect(summary).toContain("label=fail-100 ");
+    if (failures === 2) {
+      expect(failuresShown).toBe(2);
+      expect(summary).toContain("label=write-99 ");
+    } else {
+      expect(failuresShown).toBeLessThan(failures);
+      expect(changedShown).toBe(0);
+    }
+  });
+
+  function staticMcp(tools: ToolDefinition[]): NonNullable<RuntimeOptions["mcp"]> {
+    return {
+      probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+      open: async () => ({
+        startup: async () => undefined,
+        tools: () => tools,
+        status: () => [],
+        applyPendingTools: () => ({ add: [], remove: [] }),
+        reconcile: async () => undefined,
+        close: async () => undefined,
+      }),
+    };
+  }
+});
+
 describe("回退与关闭后的历史（ADR-0137 §6）", { timeout: 30_000 }, () => {
   it("回退到含嵌套 edit 的 Turn 之前，文件按检查点恢复", async () => {
     const env = await setup({

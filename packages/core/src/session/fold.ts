@@ -3,6 +3,7 @@
  * 唯一事实来源是持久化事件序列；这里没有第二份状态。
  */
 import { shellSwitchNote } from "../platform/index.js";
+import { summarizeInput } from "../protocol/tool-input-summary.js";
 import {
   appendSessionPageFromFile,
   externalAgentSessionRecipe,
@@ -40,26 +41,6 @@ const ZERO_USAGE: Usage = {
   inputTokens: 0,
   outputTokens: 0,
 };
-
-/**
- * 参数摘要（context.md 6.5）：工具输入里取原始类型的字段，
- * 每个值截断；供 L1 修剪的占位说明使用。与工具名无关的通用实现。
- */
-const INPUT_SUMMARY_VALUE_MAX = 60;
-const INPUT_SUMMARY_MAX = 120;
-
-function summarizeInput(input: unknown): string | undefined {
-  if (input === undefined || input === null) return undefined;
-  const trunc = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-  if (typeof input === "object" && !Array.isArray(input)) {
-    const parts = Object.entries(input)
-      .filter(([, v]) => ["string", "number", "boolean"].includes(typeof v))
-      .map(([k, v]) => `${k}=${trunc(String(v), INPUT_SUMMARY_VALUE_MAX)}`);
-    if (parts.length === 0) return trunc(JSON.stringify(input), INPUT_SUMMARY_MAX);
-    return trunc(parts.join(" "), INPUT_SUMMARY_MAX);
-  }
-  return trunc(JSON.stringify(input), INPUT_SUMMARY_MAX);
-}
 
 export function foldEvents(events: readonly DurableEvent[]): SessionState {
   let meta: SessionMeta | undefined;

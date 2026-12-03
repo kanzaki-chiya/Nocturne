@@ -252,6 +252,8 @@ export function createToolExecutor(
       const startedAt = Date.now();
       const { turnId } = scope;
       let stopTurn = false;
+      let started: true | undefined;
+      let target: ToolExecution["target"];
       // 结果附件的来源（ADR-0023）与输出预算上限（ADR-0067）：找到目标工具后按其声明更新；
       // finish 闭包先于 tool 定义，不能反向收窄，故单独持有
       let attachmentSource: ImageAttachment["source"] = "read";
@@ -365,6 +367,8 @@ export function createToolExecutor(
           status,
           result: { ...budget.result, modelContent },
           stopTurn,
+          ...(started === true ? { started } : {}),
+          ...(target !== undefined ? { target } : {}),
           fullModelContent: result.modelContent,
           ...(recorded.length > 0 ? { attachments: recorded } : {}),
         };
@@ -414,7 +418,6 @@ export function createToolExecutor(
 
       let tool: ToolDefinition = entryTool;
       let input: unknown = entryInput;
-      let isDispatched = false;
       if (entryTool.traits.dispatch !== undefined) {
         let dispatched;
         try {
@@ -454,8 +457,8 @@ export function createToolExecutor(
           );
         }
         tool = targetTool;
-        input = structuredClone(dispatched.input ?? {});
-        isDispatched = true;
+        target = { name: tool.name, input: dispatched.input ?? {}, mutates: tool.traits.mutates };
+        input = structuredClone(target.input);
         attachmentSource = tool.origin === "mcp" ? "mcp" : "read";
         maxModelChars = tool.traits.maxModelChars;
         maxOutputChars = tool.traits.maxOutputChars;
@@ -472,7 +475,7 @@ export function createToolExecutor(
           );
         }
       }
-      const validate = isDispatched ? validatorFor(tool, scope) : entryValidate;
+      const validate = target !== undefined ? validatorFor(tool, scope) : entryValidate;
 
       // 2.5 PreToolUse Hook（hooks.md 第 4 节）：在输入校验之后、主体解析之前运行。
       // 只能收紧——无 allow；deny/ask 经权限层语义处理，updatedInput 重新校验。
@@ -654,8 +657,8 @@ export function createToolExecutor(
             ? { externalToolCallId: call.externalToolCallId }
             : {}),
           name: call.name,
-          input: isDispatched ? entryInput : input,
-          ...(isDispatched ? { target: { name: tool.name, input } } : {}),
+          input: target !== undefined ? entryInput : input,
+          ...(target !== undefined ? { target: { name: target.name, input } } : {}),
           subjects: outcome.subjects,
           mutates: tool.traits.mutates,
           fileEffects: tool.traits.fileEffects,
@@ -816,7 +819,10 @@ export function createToolExecutor(
       }
       try {
         const execOutcome = await awaitWithAbortGrace(
-          () => tool.execute(input, toolCtx),
+          () => {
+            started = true;
+            return tool.execute(input, toolCtx);
+          },
           combined,
           effectiveAbortGraceMs,
         );

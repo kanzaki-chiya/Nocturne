@@ -895,6 +895,10 @@ export interface ToolExecution {
   approvedSubjects?: readonly PermissionSubject[] | undefined;
   /** 用户选择了"拒绝并停止" */
   stopTurn: boolean;
+  /** 已进入工具实现。中断发生在校验、等待权限等阶段时省略。 */
+  started?: true;
+  /** 代理解析出的目标。input 保留调用参数，不引入校验默认值或 Hook 改写。 */
+  target?: { name: string; input: unknown; mutates: boolean };
   /** 结果预算截断之前的完整模型可见文本（ADR-0137：交给代码的 content） */
   fullModelContent?: string | undefined;
   /** tool.completed 记录的图片附件引用（ADR-0137：并入所属 execute 的结果） */
@@ -908,6 +912,7 @@ export interface CodeToolCallResult {
   status: ToolCallStatus;
   content: string;
   output?: unknown;
+  error?: { code: string };
   attachments?: ImageAttachment[] | undefined;
 }
 
@@ -921,7 +926,7 @@ export interface CodeToolInvoker {
   invoke(
     call: { callId: string; name: string; input: unknown },
     ctx: ToolContext,
-  ): Promise<CodeToolCallResult>;
+  ): Promise<CodeToolCallResult & Pick<ToolExecution, "started" | "target">>;
 }
 
 export interface ToolExecutor {

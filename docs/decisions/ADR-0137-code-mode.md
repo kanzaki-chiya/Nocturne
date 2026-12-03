@@ -24,7 +24,7 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 开启时，适用会话在本 Turn 的模型工具视图里加入内置工具 `execute({ code: string })`：
 
 - `code` 作为 **async 函数体**执行，用 `return` 返回结果；返回值按 JSON 序列化（字符串原样），`console.log` 等输出按顺序收集，两者合成模型可见结果（都为空时为「[代码已执行，没有输出]」）。结果走 [tools.md](../architecture/tools.md) 第 4 节既有的结果预算与落盘。`output` 为 `{ calls }`（嵌套调用次数）。
-- 代码里通过 `tools.<名字>(input)` 或 `tools["<名字>"](input)` 调用目录中的工具，返回 `Promise<{ status, content, output? }>`：`status` 即 `tool.completed.status`，`content` 是该调用**未经结果预算截断**的完整模型可见文本（落盘上限内），`output` 是结构化输出。嵌套调用失败（权限拒绝、输入无效、超时、未知工具等）不抛异常，以 `status` 表达。
+- 代码里通过 `tools.<名字>(input)` 或 `tools["<名字>"](input)` 调用目录中的工具，返回 `Promise<{ status, content, output?, error?: { code: string } }>`：`status` 即 `tool.completed.status`，`content` 是该调用**未经结果预算截断**的完整模型可见文本（落盘上限内），`output` 是结构化输出。嵌套调用失败（权限拒绝、输入无效、超时、未知工具等）不抛异常，以 `status` 表达。非 `ok` 时透传 `tool.completed.error.code`（如有）。
 - 代码抛错、或在没有在途工具调用时仍等待一个永不结算的 Promise（运行环境没有定时器与事件，代码已无法推进），以 `error(code="code_error")` 结算并附错误信息与已收集的输出。
 - `execute` 自身没有权限主体，不触发确认；它能做的事全部经由嵌套工具调用完成。
 - 声明 `mutates: true`（可能经嵌套调用改变状态）、`fileEffects: "none"`（文件改动由嵌套调用各自记录检查点、计入回退与本轮改动，`execute` 不重复计为未追踪调用）、`concurrencySafe: false`、`codeCallable: false`，以及 `abortGraceMs` = 执行器默认宽限的两倍加 1 秒（中断后先等在途嵌套调用按各自宽限结算）。
@@ -49,7 +49,7 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 - 每次嵌套调用都走完整的 `ToolExecutor.execute` 管线：查找、校验、PreToolUse Hook、权限主体、权限闸门（含审查、Grant、确认卡片）、`tool.started`、执行、PostToolUse Hook、`tool.completed`。工具实现和权限层不知道自己是否被代码调用。
 - 执行能力经注入接口 `CodeToolInvoker` 交给 `execute`（与 `SubagentLauncher` 同一手法，tools 层不依赖 session）：Runtime 用会话执行环境为每次嵌套调用组装 `ExecutionScope`（带 `parentCallId`），交给只认目录工具的执行器；嵌套调用读写子目录时与 Agent Loop 一样补读子目录指令（[ADR-0118](ADR-0118-subdir-instructions.md)）。
 - 嵌套调用的 `callId` 为 `<execute callId>-n<k>`，`k` 从 1 起按代码发起顺序编号。
-- **并发**：遵守入口工具的 `concurrencySafe`。声明为并发安全的调用可同时执行；其他调用独占执行，开始前等待正在执行的调用全部结束，执行期间新的调用排队（按到达顺序）。
+- **并发**：遵守入口工具的 `concurrencySafe`。声明为并发安全的调用可同时执行；其他调用独占执行，开始前等待正在执行的调用全部结束，执行期间新的调用排队（按到达顺序）。MCP 按需入口见 [2026-12-03 修订](#修订2026-12-03)。
 - **中断**：Turn 中断时，终止代码运行环境，所有已开始的嵌套调用按既有中断语义结算，最后结算 `execute`。每个 `tool.started` 仍恰好对应一个 `tool.completed`。Turn 收尾与恢复修复补结算时同样嵌套在前、所属 `execute` 在后（`settlementOrder`）。嵌套权限确认选择「拒绝并停止」时，Runtime 在该调用结算为 `denied` 后中断 Turn。
 - **不设时长、调用次数上限**。纯计算的死循环必须能被中断（见第 5 节）。
 - 嵌套调用返回的图片附件按调用顺序并入 `execute` 结果的附件，受 [ADR-0023](ADR-0023-image-input.md) 既有上限约束（每次请求的图片上限在上下文构建时执行）。
@@ -100,3 +100,9 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 4. 增加「等待永不结算的 Promise」的失败结算（第 2 节）。运行环境没有定时器与事件，这种代码永远无法推进；不结算就要靠用户中断。
 5. 明确嵌套调用的 `callId` 格式、Turn 收尾与恢复修复的结算顺序、目录在 Turn 内 MCP 边界后重新生成（第 3、4 节）。
 6. 三平台实测要求已完成 Windows，macOS 和 Linux 验证尚未完成（见「后果」）。
+
+## 修订（2026-12-03）
+
+1. `mcp_call` 按第 4 节的入口并发规则独占执行，覆盖 Turn 内重连才出现目标的情况。按需入口的区别见 [ADR-0067](ADR-0067-mcp-tool-search.md#2-代理调用按目标工具执行)。
+2. `/context` 与模型请求使用同一工具视图，空闲时按当前开关预览。缓存与 MCP 边界规则见 [context.md](../architecture/context.md#11-describecontext-的会话级缓存)。
+3. 非 `ok` 的 `execute` 在至少发起一次嵌套调用时将调用摘要追加到结果末尾。按发起顺序列出状态变更与未成功的调用，含工具名、限长的原始参数与最终状态（`error` 带错误码）；已解析的代理按目标工具名、参数及 `mutates` 判断。只读成功仅计数，排队取消显示「未执行」，执行后取消显示 `cancelled`。摘要超限时优先保留未成功的调用，再从最新的成功状态变更选取，报告两类省略条数。摘要随正常失败和宽限期内的中断结果进入模型历史。父执行超过中断宽限期仍按通用取消结算。嵌套返回值见第 2 节。
