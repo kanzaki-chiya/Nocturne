@@ -43,7 +43,7 @@ const antigravityModels = [
     name: "Orchestrator",
     reasoningEffort: ["low", "medium"],
     defaultReasoningEffort: "low",
-    icon: "antigravity",
+    icon: "gemini-color",
   },
   {
     id: "claude-sonnet-5.5",

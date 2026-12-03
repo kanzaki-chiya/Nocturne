@@ -134,6 +134,12 @@ describe("modelIcon", () => {
     expect(modelIconKey({ provider: "any", model })).toBe("box_3");
   });
 
+  it("仅 Antigravity 的 Orchestrator 使用 Gemini 图标", () => {
+    expect(modelIconKey({ provider: "antigravity", model: "orchestrator" })).toBe("gemini-color");
+    expect(modelIconKey({ provider: "antigravity", model: "unknown-model" })).toBe("antigravity");
+    expect(modelIconKey({ provider: "any", model: "orchestrator" })).toBe("box_3");
+  });
+
   it("覆盖指定实际模型 ID", () => {
     expect(modelIcon({ provider: "kiro", model: "claude-opus-5.5" }).name).toBe("claude-color");
     expect(modelIcon({ provider: "agy-cli", model: "gemini-4-hydrogen" }).name).toBe(
