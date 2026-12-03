@@ -382,7 +382,7 @@ export function RemotePage({ client }: { client: RpcClient | undefined }) {
                     >
                       <input
                         id="remote-invite"
-                        className="input lg mono remote-invite"
+                        className="input mono remote-invite"
                         value={invite}
                         autoComplete="off"
                         spellCheck={false}
