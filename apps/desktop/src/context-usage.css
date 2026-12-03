@@ -86,7 +86,7 @@
 .context-quota-fill {
   height: 100%;
   border-radius: inherit;
-  background: var(--a-accent);
+  background: var(--a-secondary);
 }
 .context-quota-low .context-quota-remaining {
   color: var(--a-warning);

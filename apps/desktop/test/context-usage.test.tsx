@@ -155,32 +155,27 @@ describe("外部订阅额度", () => {
     }
   });
 
-  it("不足 10% 时百分比和进度条使用警告样式，恰好 10% 时沿用默认样式", async () => {
-    const f = fixture();
-    f.api.readExternalQuota.mockResolvedValue({
-      groups: [
-        {
-          name: "Gemini",
-          windows: [
-            { label: "5 小时", remainingPercent: 9.9 },
-            { label: "每周", remainingPercent: 10 },
-          ],
-        },
-      ],
-    });
-    render(<ContextUsage session={f.session} view={externalView(f.view)} panel="context" />);
-    const low = await screen.findByRole("progressbar", {
-      name: "Gemini 5 小时",
-      value: { now: 9.9 },
-    });
-    const boundary = screen.getByRole("progressbar", { name: "Gemini 每周", value: { now: 10 } });
-    expect(low.parentElement?.classList.contains("context-quota-low")).toBe(true);
-    expect(boundary.parentElement?.classList.contains("context-quota-low")).toBe(false);
-    expect(low.parentElement?.querySelector(".context-quota-remaining")?.textContent).toBe(
-      "剩余 10%",
-    );
-    expect(low.firstElementChild?.getAttribute("style")).toBe("width: 9.9%;");
-  });
+  it.each([
+    { remainingPercent: 9.4, text: "剩余 9%", warning: true },
+    { remainingPercent: 9.9, text: "剩余 10%", warning: false },
+    { remainingPercent: 10, text: "剩余 10%", warning: false },
+  ])(
+    "按显示百分比决定警告样式（$remainingPercent%）",
+    async ({ remainingPercent, text, warning }) => {
+      const f = fixture();
+      f.api.readExternalQuota.mockResolvedValue({
+        groups: [{ name: "Gemini", windows: [{ label: "5 小时", remainingPercent }] }],
+      });
+      render(<ContextUsage session={f.session} view={externalView(f.view)} panel="context" />);
+      const bar = await screen.findByRole("progressbar", {
+        name: "Gemini 5 小时",
+        value: { now: remainingPercent },
+      });
+      expect(bar.parentElement?.classList.contains("context-quota-low")).toBe(warning);
+      expect(bar.parentElement?.querySelector(".context-quota-remaining")?.textContent).toBe(text);
+      expect(bar.firstElementChild?.getAttribute("style")).toBe(`width: ${remainingPercent}%;`);
+    },
+  );
 });
 
 describe("上下文 breakdown", () => {

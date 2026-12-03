@@ -81,9 +81,10 @@ function QuotaGroups({
         .toSorted((a, b) => quotaWindowOrder(a.label) - quotaWindowOrder(b.label))
         .map(({ label, remainingPercent, resetsAt }, windowIndex) => {
           const resetLabel = quotaResetLabel(resetsAt, now);
+          const displayedPercent = Math.round(remainingPercent);
           return (
             <div
-              className={remainingPercent < 10 ? "context-quota-low" : undefined}
+              className={displayedPercent < 10 ? "context-quota-low" : undefined}
               key={windowIndex}
             >
               <div className="context-quota-line">
@@ -94,9 +95,7 @@ function QuotaGroups({
                       {resetLabel}
                     </time>
                   )}
-                  <span className="context-quota-remaining">
-                    剩余 {Math.round(remainingPercent)}%
-                  </span>
+                  <span className="context-quota-remaining">剩余 {displayedPercent}%</span>
                 </div>
               </div>
               <div
