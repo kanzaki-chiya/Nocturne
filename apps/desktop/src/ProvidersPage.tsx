@@ -738,6 +738,7 @@ function ProviderDetail({
               }}
             />
             <MoreMenu
+              busy={busy === "refresh" ? "刷新中…" : undefined}
               items={[
                 {
                   label: busy === "refresh" ? "刷新中…" : "刷新",

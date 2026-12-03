@@ -721,6 +721,7 @@ export function ExternalAgentsPage({
                 }}
               />
               <MoreMenu
+                busy={busy ? "处理中…" : undefined}
                 items={[
                   {
                     label: busy ? "处理中…" : "测试连接",

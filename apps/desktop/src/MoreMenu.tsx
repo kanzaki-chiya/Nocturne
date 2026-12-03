@@ -2,6 +2,7 @@ import { Fragment, useRef, useState } from "react";
 
 import { Menu, MenuItem, MenuSeparator } from "./Menu";
 import { ICON_MD, ICON_SM, Icon, IconButton } from "./ui";
+import "./pages.css";
 
 export interface MoreMenuItem {
   label: string;
@@ -16,17 +17,23 @@ export interface MoreMenuItem {
  * 「更多」图标按钮与菜单（ADR-0141）：菜单项沿用原操作名称、禁用条件与 title；
  * 危险项用危险色且前有分隔线；选择、Esc 关闭后焦点回到「更多」按钮。
  * 没有可显示的项时不渲染按钮。
+ * 菜单里的操作仍在进行时传 busy（原按钮的进行中文字）：图标换成转圈，aria-busy，title 为该文字；
+ * 刚完成且原按钮有完成文字时传 done：图标换成勾，title 为该文字。两种状态下按钮都不禁用，aria-label 不变。
  */
 export function MoreMenu({
   items,
   label = "更多",
   size = "md",
   disabled = false,
+  busy,
+  done,
 }: {
   items: readonly (MoreMenuItem | false | null | undefined)[];
   label?: string;
   size?: "sm" | "md";
   disabled?: boolean;
+  busy?: string | undefined;
+  done?: string | undefined;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -42,12 +49,21 @@ export function MoreMenu({
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-busy={busy !== undefined ? true : undefined}
+        title={busy ?? done}
         disabled={disabled}
         onClick={() => {
           setOpen((value) => !value);
         }}
       >
-        <Icon name="more" size={size === "sm" ? ICON_SM : ICON_MD} />
+        {busy !== undefined ? (
+          <span className="spin" aria-hidden="true" />
+        ) : (
+          <Icon
+            name={done !== undefined ? "check" : "more"}
+            size={size === "sm" ? ICON_SM : ICON_MD}
+          />
+        )}
       </IconButton>
       {open && (
         <Menu

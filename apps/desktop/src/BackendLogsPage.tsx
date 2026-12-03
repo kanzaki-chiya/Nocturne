@@ -132,6 +132,8 @@ export function BackendLogsPage({
                   {...(backends.length === 0 ? { disabled: "当前没有运行中的后台" } : {})}
                 />
                 <MoreMenu
+                  busy={loading ? "读取中…" : undefined}
+                  done={copied ? "已复制" : undefined}
                   items={[
                     {
                       label: loading ? "读取中…" : "刷新",

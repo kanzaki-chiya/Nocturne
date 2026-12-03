@@ -337,6 +337,43 @@ describe("ProvidersPage 列表与详情", () => {
     server.close();
   });
 
+  it("详情「刷新」进行中：「更多」转圈、aria-busy、title「刷新中…」，可聚焦；结束后恢复", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const server = fakeServer(
+      withInit({
+        "provider.describeProviders": { providers: [PROVIDER] },
+        "provider.listProviderPresets": [OPENROUTER_PRESET],
+        "runtime.defaultModel": { provider: "openrouter", model: "anthropic/claude-sonnet-4" },
+        "provider.listModelSettings": MODEL_SETTINGS,
+        "provider.refreshUpstreamLimits": () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    await server.initialize();
+    render(<ProvidersPage {...pageProps({ client: server.client })} />);
+    await screen.findByText("Claude Sonnet 4");
+    const more = screen.getByRole("button", { name: "更多" }) as HTMLButtonElement;
+    expect(more.getAttribute("aria-busy")).toBeNull();
+    expect(more.querySelector(".spin")).toBeNull();
+
+    fireEvent.click(menuItem("刷新"));
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBe("true"));
+    expect(more.title).toBe("刷新中…");
+    expect(more.getAttribute("aria-label")).toBe("更多");
+    expect(more.querySelector(".spin")).not.toBeNull();
+    expect(more.disabled).toBe(false);
+    more.focus();
+    expect(document.activeElement).toBe(more);
+
+    release({});
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBeNull());
+    expect(more.title).toBe("");
+    expect(more.querySelector(".spin")).toBeNull();
+    server.close();
+  });
+
   it("内置预设 API key 类：协议与地址只读、可改密钥、刷新/删除与模型搜索可用", async () => {
     const server = fakeServer(
       withInit({

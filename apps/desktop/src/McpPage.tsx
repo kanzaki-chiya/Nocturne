@@ -424,6 +424,7 @@ export function McpPage({
                       }}
                     />
                     <MoreMenu
+                      busy={busy ? "测试中…" : undefined}
                       items={[
                         {
                           label: busy ? "测试中…" : "测试连接",

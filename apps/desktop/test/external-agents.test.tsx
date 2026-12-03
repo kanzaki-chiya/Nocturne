@@ -258,6 +258,49 @@ describe("外部 agent 设置页", () => {
     f.close();
   });
 
+  it("手写条目详情「测试连接」进行中：「更多」转圈、aria-busy、title「处理中…」，可聚焦；结束后恢复", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": { agents: [manual], warnings: [] },
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.probeExternalAgent": () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot="/work" version={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: /manual/ }));
+    await screen.findByRole("heading", { level: 1, name: /manual/ });
+    const more = screen.getByRole("button", { name: "更多" }) as HTMLButtonElement;
+    expect(more.getAttribute("aria-busy")).toBeNull();
+    expect(more.querySelector(".spin")).toBeNull();
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBe("true"));
+    expect(more.title).toBe("处理中…");
+    expect(more.getAttribute("aria-label")).toBe("更多");
+    expect(more.querySelector(".spin")).not.toBeNull();
+    expect(more.disabled).toBe(false);
+    more.focus();
+    expect(document.activeElement).toBe(more);
+
+    release({
+      ok: true,
+      durationMs: 25,
+      agentInfo: { name: "Fake", version: "1" },
+      authMethods: [],
+      configOptions: [],
+    });
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBeNull());
+    expect(more.title).toBe("");
+    expect(more.querySelector(".spin")).toBeNull();
+    f.close();
+  });
+
   it("草稿探测与700项搜索下拉，create保存包括不透明配置值", async () => {
     const f = fakeServer(
       withInit({

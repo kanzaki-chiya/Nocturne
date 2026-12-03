@@ -13,6 +13,7 @@ export interface IconButtonProps {
   "aria-expanded"?: boolean | undefined;
   "aria-haspopup"?: AriaAttributes["aria-haspopup"];
   "aria-controls"?: string | undefined;
+  "aria-busy"?: boolean | undefined;
   onClick?: MouseEventHandler<HTMLButtonElement> | undefined;
   ref?: Ref<HTMLButtonElement> | undefined;
   children: ReactNode;
@@ -29,6 +30,7 @@ export function IconButton({
   "aria-expanded": ariaExpanded,
   "aria-haspopup": ariaHaspopup,
   "aria-controls": ariaControls,
+  "aria-busy": ariaBusy,
   onClick,
   ref,
   children,
@@ -48,6 +50,7 @@ export function IconButton({
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHaspopup}
       aria-controls={ariaControls}
+      aria-busy={ariaBusy}
       onClick={(event) => {
         if (disabled) return;
         onClick?.(event);

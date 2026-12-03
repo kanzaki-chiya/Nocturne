@@ -86,6 +86,69 @@ describe("MCP 设置页", () => {
     f.close();
   });
 
+  it("详情「测试连接」进行中：「更多」转圈、aria-busy、title「测试中…」，可聚焦；结束后恢复", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const f = fakeServer(
+      withInit({
+        "mcp.describeMcpServers": {
+          servers: [
+            {
+              id: "up",
+              origin: "app",
+              editable: true,
+              trusted: true,
+              path: "home/mcp.json",
+              transport: "http",
+              enabled: true,
+              url: "https://example.com/mcp",
+              headers: [],
+              startupTimeoutMs: 15000,
+              callTimeoutMs: 60000,
+            },
+          ],
+          warnings: [],
+        },
+        "provider.describeProviderSetup": { credential: { backend: { available: true } } },
+        "mcp.probeMcpServer": () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    await f.initialize();
+    render(
+      <McpPage
+        client={f.client}
+        workspaceRoot={undefined}
+        version={0}
+        onChanged={() => undefined}
+      />,
+    );
+    fireEvent.click(await screen.findByText("up"));
+    await screen.findByRole("region", { name: "状态" });
+    const more = within(screen.getByRole("banner")).getByRole("button", {
+      name: "更多",
+    }) as HTMLButtonElement;
+    expect(more.getAttribute("aria-busy")).toBeNull();
+    expect(more.querySelector(".spin")).toBeNull();
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBe("true"));
+    expect(more.title).toBe("测试中…");
+    expect(more.getAttribute("aria-label")).toBe("更多");
+    expect(more.querySelector(".spin")).not.toBeNull();
+    expect(more.disabled).toBe(false);
+    more.focus();
+    expect(document.activeElement).toBe(more);
+
+    release({ ok: true, durationMs: 10, tools: [] });
+    await waitFor(() => expect(more.getAttribute("aria-busy")).toBeNull());
+    expect(more.title).toBe("");
+    expect(more.querySelector(".spin")).toBeNull();
+    f.close();
+  });
+
   it("状态点和状态格取当前会话的连接状态，手动测试结果优先", async () => {
     const server = (id: string, enabled = true) => ({
       id,
