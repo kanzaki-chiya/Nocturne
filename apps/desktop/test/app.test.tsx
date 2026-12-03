@@ -1445,6 +1445,12 @@ it("单后台没有跨后台协调：配置变更不发 reloadConfig，providers
   expect(reloads()).toBe(0);
 });
 
+/** 后台日志页的刷新、复制全部在页头「更多」菜单里 */
+function logsMenu(page: HTMLElement, name: string): void {
+  fireEvent.click(within(page).getByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+}
+
 it("后台日志页按后台显示 stderr，支持刷新与复制全部", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -1463,10 +1469,10 @@ it("后台日志页按后台显示 stderr，支持刷新与复制全部", async 
   await within(page).findByText(/backend-1 stderr 样例/);
   expect(host.stderrReads.length).toBe(2);
   // 手动刷新再拉一次
-  fireEvent.click(within(page).getByRole("button", { name: "刷新" }));
+  logsMenu(page, "刷新");
   await waitFor(() => expect(host.stderrReads.length).toBe(3));
   // 复制全部把日志写进剪贴板
-  fireEvent.click(within(page).getByRole("button", { name: "复制全部" }));
+  logsMenu(page, "复制全部");
   await waitFor(() =>
     expect(writeText).toHaveBeenCalledWith("backend-1 stderr 样例\ncwd=Z:/plain"),
   );
@@ -1493,7 +1499,7 @@ it("后台日志页的空态与已退出后台的回收", async () => {
   fireEvent.click(within(page).getByRole("combobox", { name: "后台" }));
   fireEvent.click(screen.getByRole("option", { name: /按键诊断/ }));
   await within(page).findByText("暂无记录");
-  fireEvent.click(within(page).getByRole("button", { name: "刷新" }));
+  logsMenu(page, "刷新");
   await within(page).findByText("暂无记录");
 });
 
@@ -1528,7 +1534,7 @@ it("后台退出显示 stderr 尾部与「重启后台」；重启按 afterSeq �
   await waitFor(() =>
     expect(logsPage.querySelector("pre")?.textContent).toBe("e1\ne2\ne3\ne4\ne5\ne6\ne7"),
   );
-  fireEvent.click(within(logsPage).getByRole("button", { name: "刷新" }));
+  logsMenu(logsPage, "刷新");
   expect(host.stderrReads).toHaveLength(readsBefore);
   fireEvent.keyDown(window, { key: "Escape" });
 
