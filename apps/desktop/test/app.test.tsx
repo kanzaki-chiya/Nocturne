@@ -984,13 +984,13 @@ it("缓存续接前可打开作品卡，并立即显示待提交消息", async (
 });
 
 it("续接失败撤下本地消息，重试还原原会话的文字与附件", async () => {
-  using objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
-  using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  using _objectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
+  using _revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      observe() {}
-      disconnect() {}
+      observe = vi.fn();
+      disconnect = vi.fn();
     },
   );
   const { host, editor, unhold } = await reopenCachedGamma();

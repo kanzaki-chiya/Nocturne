@@ -262,8 +262,8 @@ it("分叉后清空输入框，切走再切回，原消息不再填一次", asyn
     const other = screen
       .getAllByRole("button", { name: /^第一条普通消息/ })
       .find((button) => !button.classList.contains("on"));
-    expect(other).toBeDefined();
-    fireEvent.click(other!);
+    if (other === undefined) throw new Error("侧栏中没有另一条同名会话");
+    fireEvent.click(other);
     await waitFor(
       () => {
         expect(count()).toBe(expected);

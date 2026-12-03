@@ -444,7 +444,7 @@ export class Conversations {
     return entry;
   }
 
-  private serial<T>(action: () => Promise<T>): Promise<T> {
+  private serial<T>(action: () => T | Promise<T>): Promise<T> {
     const next = this.queue.then(action);
     this.queue = next.catch(() => undefined);
     return next;
@@ -547,7 +547,8 @@ export class Conversations {
       busy: false,
       replaying: true,
       ...(continuity?.restoringDead === true ? { restoringDead: true } : {}),
-      turnChanges: continuity?.turnChanges ?? retryingClose?.turnChanges ?? new Map(),
+      turnChanges:
+        continuity?.turnChanges ?? retryingClose?.turnChanges ?? new Map<number, TurnChanges>(),
       presentation:
         continuity?.presentation ?? retryingClose?.presentation ?? createConversationPresentation(),
       changeDiffs: new Map(),
@@ -1072,9 +1073,10 @@ export class Conversations {
     this.changed();
     try {
       await sends.opening;
-      while (true) {
+      let started: { completion: Promise<void> } | undefined;
+      do {
         await this.archiveRequests.get(id)?.catch(() => undefined);
-        const started = await this.serial(async () => {
+        started = await this.serial(() => {
           if (this.archiveRequests.has(id)) return undefined;
           const entry = this.opened.get(id);
           if (sends.invalidated === true || entry === undefined) throw new Error("请先打开会话");
@@ -1088,10 +1090,8 @@ export class Conversations {
           this.changed();
           return { completion: this.finishEnqueue(entry, input, mode, local) };
         });
-        if (started === undefined) continue;
-        await started.completion;
-        return;
-      }
+      } while (started === undefined);
+      await started.completion;
     } finally {
       sends.items = sends.items.filter((item) => item !== optimistic);
       if (sends.items.length === 0 && this.resumeSends.get(id) === sends)

@@ -577,7 +577,9 @@ describe("recent desktop session history", () => {
     await f.controller.open("a", "project");
     f.event("a", "session.titled", { title: "cached" });
     await vi.waitFor(() => expect(f.controller.selected?.view.title).toBe("cached"));
-    const closingEntry = f.controller.selected!;
+    const closingEntry = f.controller.selected;
+    expect(closingEntry).toBeDefined();
+    if (closingEntry === undefined) throw new Error("夹具会话尚未打开");
     f.deferredClose.add("a");
     await f.controller.open("b", "project");
     await vi.waitFor(() =>
