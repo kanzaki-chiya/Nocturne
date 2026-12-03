@@ -261,9 +261,6 @@ export function providerIcon(id: string): BrandIconResult {
 /** 按模型引用解析品牌图标：先按模型名最后一段有序匹配，未命中回退服务商图标，仍无回退 box_3。 */
 export function modelIcon(ref: { provider: string; model: string }): BrandIconResult {
   const tail = (ref.model.split("/").pop() ?? ref.model).trim().toLowerCase();
-  if (tail === "orchestrator" && ref.provider.trim().toLowerCase() === "antigravity") {
-    return brandResult("gemini-color");
-  }
   for (const rule of MODEL_ICON_RULES) {
     if (rule.pattern.test(tail)) return brandResult(rule.icon);
   }

@@ -39,14 +39,14 @@ const antigravityModels = [
     icon: "gemini-color",
   },
   {
-    id: "orchestrator",
-    name: "Orchestrator",
+    id: "gemini-pro-orchestrator-neon",
+    name: "Orchestrator (Neon)",
     reasoningEffort: ["low", "medium"],
     defaultReasoningEffort: "low",
     icon: "gemini-color",
   },
   {
-    id: "claude-sonnet-5.5",
+    id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
     reasoningEffort: ["high", "xhigh"],
     defaultReasoningEffort: "xhigh",
@@ -151,7 +151,7 @@ describe("Antigravity 模型菜单", () => {
       permissionPreset: "smart",
     });
 
-    const claude = antigravityRef("claude-sonnet-5.5");
+    const claude = antigravityRef("claude-sonnet-5-5");
     act(() => draft.result.current.controls.model.onSelect(refKey(claude)));
     expect(groupLabels()).toEqual(allGroups);
     expect(optionValues("effort")).toEqual(["high", "xhigh"]);

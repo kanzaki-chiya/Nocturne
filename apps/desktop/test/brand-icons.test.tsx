@@ -91,6 +91,9 @@ describe("modelIcon", () => {
     [{ provider: "any", model: "claude-sonnet-4-5" }, "claude-color"],
     [{ provider: "any", model: "gemma-3-27b" }, "gemma-color"],
     [{ provider: "any", model: "gemini-2.5-pro" }, "gemini-color"],
+    [{ provider: "antigravity", model: "gemini-pro-orchestrator-neon" }, "gemini-color"],
+    [{ provider: "antigravity", model: "gemini-pro-orchestrator" }, "gemini-color"],
+    [{ provider: "antigravity", model: "gemini-pro-orchestrator-argon" }, "gemini-color"],
     [{ provider: "any", model: "gpt-5" }, "openai"],
     [{ provider: "any", model: "gpt-5.2-codex" }, "openai"],
     [{ provider: "any", model: "o3-mini" }, "openai"],
@@ -132,12 +135,6 @@ describe("modelIcon", () => {
 
   it.each(["hydrogen-4", "custom-hy4", "hy4/other-model"])("%s 不命中混元简称", (model) => {
     expect(modelIconKey({ provider: "any", model })).toBe("box_3");
-  });
-
-  it("仅 Antigravity 的 Orchestrator 使用 Gemini 图标", () => {
-    expect(modelIconKey({ provider: "antigravity", model: "orchestrator" })).toBe("gemini-color");
-    expect(modelIconKey({ provider: "antigravity", model: "unknown-model" })).toBe("antigravity");
-    expect(modelIconKey({ provider: "any", model: "orchestrator" })).toBe("box_3");
   });
 
   it("覆盖指定实际模型 ID", () => {
