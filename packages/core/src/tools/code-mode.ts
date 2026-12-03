@@ -143,12 +143,10 @@ function textResult(
       };
 }
 
-export function createExecuteTool(deps: ExecuteToolDeps): ToolDefinition<ExecuteInput> {
-  const byName = new Map(deps.catalog.map((tool) => [tool.name, tool]));
-  const run = deps.run ?? runCode;
+function executeSpec(catalog: readonly ToolDefinition[]): ToolSpec {
   return {
     name: EXECUTE_TOOL_NAME,
-    description: executeDescription(deps.catalog),
+    description: executeDescription(catalog),
     inputSchema: {
       type: "object",
       required: ["code"],
@@ -157,6 +155,14 @@ export function createExecuteTool(deps: ExecuteToolDeps): ToolDefinition<Execute
         code: { type: "string", minLength: 1, description: "async 函数体（JavaScript）" },
       },
     },
+  };
+}
+
+export function createExecuteTool(deps: ExecuteToolDeps): ToolDefinition<ExecuteInput> {
+  const byName = new Map(deps.catalog.map((tool) => [tool.name, tool]));
+  const run = deps.run ?? runCode;
+  return {
+    ...executeSpec(deps.catalog),
     traits: {
       // 可能经嵌套调用改变状态；文件改动由嵌套调用各自记录、追踪与计数，execute 不重复计入
       mutates: true,
@@ -258,6 +264,22 @@ export interface CodeModeTools {
   catalog(): readonly ToolDefinition[];
 }
 
+/** 预览或读取 Turn 工具规格。Turn 内使用已装配的 execute，目录仅在边界刷新。 */
+export function codeModeSpecs(
+  pool: ToolRegistry,
+  editTool: EditToolKind | undefined,
+  { name, description, inputSchema }: ToolSpec = executeSpec(codeCatalog(pool, editTool)),
+): ToolSpec[] {
+  return [
+    { name, description, inputSchema },
+    ...pool.specs(editTool).filter((spec) => {
+      if (spec.name === name) return false;
+      const tool = pool.get(spec.name, editTool);
+      return tool !== undefined && !isCodeCallable(tool);
+    }),
+  ];
+}
+
 /** Turn 级工具视图（ADR-0137 §3） */
 export function createCodeModeTools(
   pool: ToolRegistry,
@@ -272,11 +294,6 @@ export function createCodeModeTools(
     execute = createExecuteTool({ ...options, catalog });
   };
   refresh();
-  const executeSpec = (): ToolSpec => ({
-    name: execute.name,
-    description: execute.description,
-    inputSchema: execute.inputSchema,
-  });
   const model: ToolRegistry = {
     register: (tool) => {
       pool.register(tool);
@@ -291,14 +308,7 @@ export function createCodeModeTools(
     },
     list: () => [execute, ...pool.list().filter((tool) => tool.name !== execute.name)],
     specs(editTool) {
-      return [
-        executeSpec(),
-        ...pool.specs(editTool).filter((spec) => {
-          if (spec.name === execute.name) return false;
-          const tool = pool.get(spec.name, editTool);
-          return tool !== undefined && !isCodeCallable(tool);
-        }),
-      ];
+      return codeModeSpecs(pool, editTool, execute);
     },
   };
   const nested: ToolRegistry = {

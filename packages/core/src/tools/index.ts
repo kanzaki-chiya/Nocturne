@@ -12,6 +12,7 @@ export { createExecutionScope } from "./scope.js";
 export {
   EXECUTE_TOOL_NAME,
   codeCatalog,
+  codeModeSpecs,
   createCallScheduler,
   createCodeModeTools,
   createExecuteTool,

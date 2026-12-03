@@ -136,7 +136,7 @@ MCP 工具始终独占执行。`readOnlyHint` 与 `destructiveHint` 由服务器
 3. 规范化后撞名（不同原始名映射到同一名字）：先注册者保留，后到的工具跳过并记警告——不静默覆盖（注册表既有约定）。
 4. `server` id 在配置层校验：`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`，不合规的条目拒绝该层（用户配置报错 / 项目配置忽略并警告）。
 
-工具集合随会话注册表存在：全量模式的 `ToolRegistry` = 内置工具 ∪ 本会话 MCP 工具（`specs()` 进入 `buildContext` 与 `/context` 的口径不变）。`tools/list_changed` 与崩溃重连重新拉到的工具列表都**先暂存、在下一个边界一次性切换**。边界是主 Turn 开始，以及用户插话写入之后、下一次模型请求之前（[ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)）。没有变化时不写环境说明，请求工具定义与前缀逐字节不变；有变化时只影响这次插话之后的请求。按需模式另有 HTTP 重连恢复的例外：注册表中只有固定的 `mcp_search` / `mcp_call` 入口，搜索与分派持有独立的私有 `toolMap`；Turn 内恢复只更新池子，入口说明中的名单与 schema 保持不变，因此请求工具定义不变。普通 `tools/list_changed` 仍等边界，入口名单和模式也只在边界刷新（[ADR-0067 修订](../decisions/ADR-0067-mcp-tool-search.md#修订2026-11-10按需模式的-turn-内重连)）。会话关闭后 MCP 工具随注册表一起消失。
+工具集合随会话注册表存在：全量模式的 `ToolRegistry` = 内置工具 ∪ 本会话 MCP 工具。实际模型工具定义与 `/context` 的取值见 [context.md](context.md#11-describecontext-的会话级缓存)。`tools/list_changed` 与崩溃重连重新拉到的工具列表都**先暂存、在下一个边界一次性切换**。边界是主 Turn 开始，以及用户插话写入之后、下一次模型请求之前（[ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)）。没有变化时不写环境说明，请求工具定义与前缀逐字节不变；有变化时只影响这次插话之后的请求。按需模式另有 HTTP 重连恢复的例外：注册表中只有固定的 `mcp_search` / `mcp_call` 入口，搜索与分派持有独立的私有 `toolMap`；Turn 内恢复只更新池子，入口说明中的名单与 schema 保持不变，因此请求工具定义不变。普通 `tools/list_changed` 仍等边界，入口名单和模式也只在边界刷新（[ADR-0067 修订](../decisions/ADR-0067-mcp-tool-search.md#修订2026-11-10按需模式的-turn-内重连)）。会话关闭后 MCP 工具随注册表一起消失。
 
 按需模式 `mcp_call` 先按第 4 节尝试恢复目标所属的失败 HTTP 服务器；目标仍不存在或不在本会话工具池时，由工具的 dispatch 返回 unknown_tool，列可用服务器并提示先用 mcp_search；目标工具名的服务器段属于当前不可用服务器时，说明该服务器不可用及原因（[ADR-0071](../decisions/ADR-0071-mcp-availability-notes.md)）；不列注册表里的内置工具名。它在通用执行器的目标查找之前结算，不为 MCP 在执行器增加名字分支（[ADR-0067](../decisions/ADR-0067-mcp-tool-search.md)）。
 

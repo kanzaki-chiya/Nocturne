@@ -476,6 +476,7 @@ import {
   type ScheduleAccess,
   type ToolDefinition,
   type ToolRegistry,
+  codeModeSpecs,
   createCodeModeTools,
   createExecutionScope,
   type CodeToolInvoker,
@@ -3079,21 +3080,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       meta.schedule === undefined &&
       interactive &&
       !unattendedOption;
-    /**
-     * ADR-0137：Turn 开始时读取开关，装配本 Turn 交给 Agent Loop 的工具视图与执行器，本 Turn 内
-     * 不变；模式与该会话上次记录的不同时（首次开启也算）先写 session.code_mode。
-     */
-    const prepareTurnTools = async (
+    const codeModeEnabled = () => codeModeApplies && config?.codeModeEnabled?.() === true;
+    let activeTurnTools: ToolRegistry | undefined;
+    /** ADR-0137：按本 Turn 的开关快照装配工具视图与执行器。 */
+    const prepareTurnTools = (
       turn: AbortController,
-    ): Promise<{
+      enabled: boolean,
+    ): {
       tools: ToolRegistry;
       executor: ToolExecutor;
       /** 目录随工具池在 Turn 边界重新生成（MCP 装卸应用之后） */
       refresh?: (() => void) | undefined;
-    }> => {
-      const enabled = codeModeApplies && config?.codeModeEnabled?.() === true;
-      if (codeModeApplies && enabled !== (session.state().codeMode ?? false))
-        await session.emit("session.code_mode", { enabled });
+    } => {
       if (!enabled) return { tools, executor };
       // invoke 只在 Turn 内被调用，那时下方的 nestedExecutor 已初始化
       const invoker: CodeToolInvoker = {
@@ -6046,7 +6044,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   ? { skill: prepared.skillInvocation }
                   : {}),
               };
-          const turnTools = await prepareTurnTools(ac);
+          const enabled = codeModeEnabled();
+          const turnTools = prepareTurnTools(ac, enabled);
+          activeTurnTools = turnTools.tools;
+          if (codeModeApplies && enabled !== (session.state().codeMode ?? false))
+            await session.emit("session.code_mode", { enabled });
           const deps: TurnDeps = {
             userPrompt,
             deferIdle: (turnId) => {
@@ -6156,6 +6158,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             prepared.dispatch,
             prepared.sessionReport,
           );
+          activeTurnTools = undefined;
           void openArtifactConnector
             ?.setSessionStatus(session.id, currentCwd(), "idle")
             .catch(() => undefined);
@@ -6195,6 +6198,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         return reason;
       } finally {
+        activeTurnTools = undefined;
         if (heldSubagentSlot) {
           subagentLimiter.release();
         }
@@ -7628,7 +7632,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           );
         }
         const events = session.durableEvents();
-        const specs = tools.specs(model.model.capabilities.editTool);
+        const editTool = model.model.capabilities.editTool;
+        const specs =
+          activeTurnTools?.specs(editTool) ??
+          (codeModeEnabled() ? codeModeSpecs(tools, editTool) : tools.specs(editTool));
         const resolved = config?.resolvedSettings(environment.workspaceRoot);
         const compactionThreshold = resolved?.compactionThreshold;
         const compactionPruneLimit = resolved?.compactionPruneLimit;

@@ -202,6 +202,91 @@ describe("Code Mode 开关的 Turn 边界（ADR-0137 §1、§6）", { timeout: 3
   });
 });
 
+describe("/context 的工具视图", { timeout: 30_000 }, () => {
+  it.each([false, true])("空闲预览与 Turn 请求逐项相等（Code Mode：%s）", async (codeMode) => {
+    const env = await setup({ codeMode, handler: () => stop() });
+    const session = await open(env);
+    const events = [...session.durableEvents()];
+    const preview = session.describeContext().request.tools;
+    expect(session.durableEvents()).toEqual(events);
+    await session.submit({ text: "compare" });
+    expect(preview.map((tool) => tool.name).includes("execute")).toBe(codeMode);
+    expect(preview).toEqual(env.requests[0]?.tools);
+  });
+
+  it("本轮冻结开关，空闲预览与下一轮一起改用新定义", async () => {
+    const described: ModelRequest["tools"][] = [];
+    const env: Env = await setup({
+      handler: async (_req, index) => {
+        if (index === 0) await env.config.updateSettings({ "experimental.codeMode": false });
+        described.push(session.describeContext().request.tools);
+        return index === 0 ? execute("read", 'await tools.glob({ pattern: "*.txt" });') : stop();
+      },
+    });
+    const session = await open(env);
+    const enabled = session.describeContext().request.tools;
+    expect(await session.submit({ text: "toggle" })).toBe("done");
+    const disabled = session.describeContext().request.tools;
+    expect(await session.submit({ text: "next" })).toBe("done");
+    expect(toolNames(env.requests[0])).toContain("execute");
+    expect(toolNames(env.requests[2])).not.toContain("execute");
+    expect(env.requests.map((req) => req.tools)).toEqual([enabled, enabled, disabled]);
+    expect(described).toEqual([enabled, enabled, disabled]);
+  });
+
+  it("插话刷新 MCP 目录，同轮的报告跟随请求变化", async () => {
+    const described: ModelRequest["tools"][] = [];
+    const target: ToolDefinition = {
+      name: "mcp__fake__echo",
+      description: "Offline echo",
+      inputSchema: { type: "object" },
+      traits: { mutates: false, concurrencySafe: false },
+      permissionSubjects: () => [],
+      execute: async () => ({ status: "ok", modelContent: "echo" }),
+    };
+    let staged = false;
+    let applied = false;
+    const prepareTurn = vi.fn(async () => undefined);
+    const env = await setup({
+      handler: async (_req, index) => {
+        described.push(session.describeContext().request.tools);
+        if (index === 0) {
+          staged = true;
+          await session.enqueueInput("steer", { text: "refresh" });
+        }
+        return stop();
+      },
+      runtime: {
+        mcp: {
+          probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+          open: async () => ({
+            startup: async () => undefined,
+            prepareTurn,
+            tools: () => (applied ? [target] : []),
+            status: () => [],
+            applyPendingTools: () => {
+              const add = staged && !applied ? [target] : [];
+              applied ||= staged;
+              return { add, remove: [] };
+            },
+            reconcile: async () => undefined,
+            close: async () => undefined,
+          }),
+        },
+      },
+    });
+    const session = await open(env);
+    const preview = session.describeContext().request.tools;
+    expect(prepareTurn).not.toHaveBeenCalled();
+    expect(await session.submit({ text: "start" })).toBe("done");
+    expect(env.requests).toHaveLength(2);
+    expect(toolDescription(env.requests[0], "execute")).not.toContain(target.name);
+    expect(toolDescription(env.requests[1], "execute")).toContain(target.name);
+    expect(described).toEqual(env.requests.map((req) => req.tools));
+    expect(preview).toEqual(env.requests[0]?.tools);
+  });
+});
+
 describe("适用范围（ADR-0137 §1）", { timeout: 60_000 }, () => {
   it("非交互运行、外部 agent 会话、定时任务会话在开关打开时仍是直接工具", async () => {
     const nonInteractive = await setup({ handler: () => stop(), runtime: { interactive: false } });
@@ -221,6 +306,7 @@ describe("适用范围（ADR-0137 §1）", { timeout: 60_000 }, () => {
     const main = await open(env);
     await main.submit({ text: "hi" });
     const [agentReq, scheduledReq, mainReq] = env.requests;
+    expect(agent.describeContext().request.tools).toEqual(agentReq?.tools);
     for (const req of [agentReq, scheduledReq]) {
       expect(toolNames(req)).toContain("grep");
       expect(toolNames(req)).not.toContain("execute");
