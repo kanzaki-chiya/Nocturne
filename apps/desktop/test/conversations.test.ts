@@ -50,6 +50,8 @@ function fixture(
   const stalledSub = new Map<string, { id: unknown }>();
   const deferredClose = new Set<string>();
   const stalledClose = new Map<string, { id: unknown }>();
+  const deferredMutations = new Map<string, () => void>();
+  const holdMutations = new Set<string>();
   const heldSubmits = new Map<string, { id: unknown; text: string }>();
   const heldEnqueues = new Map<string, { id: unknown }>();
   let holdUserMessage = false;
@@ -77,6 +79,10 @@ function fixture(
         let result: unknown = null;
         const sendResult = () =>
           serverEnd.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }));
+        if (holdMutations.has(request.method)) {
+          deferredMutations.set(request.method, sendResult);
+          return;
+        }
         if (request.method === "runtime.resumeSession" && deferResume?.has(id) === true) {
           stalled.set(id, { id: request.id });
           return;
@@ -446,6 +452,12 @@ function fixture(
     releaseSubscribe,
     deferredClose,
     releaseClose,
+    holdMutations,
+    releaseMutation(method: string) {
+      holdMutations.delete(method);
+      deferredMutations.get(method)?.();
+      deferredMutations.delete(method);
+    },
     rejectedBoundaries,
     supportHistoryBoundary: () => {
       historyBoundarySupported = true;
@@ -806,6 +818,48 @@ describe("desktop conversation lifecycle", () => {
     expect(f.controller.selected?.session.id).toBe("a");
     expect(f.controller.selected).not.toBe(oldA);
   });
+
+  it.each(["renameSession", "archiveSession"] as const)(
+    "%s 等同会话关闭，其他会话可打开，同会话恢复继续等待 RPC",
+    async (method) => {
+      const f = fixture();
+      await f.controller.open("a", "project");
+      f.deferredClose.add("a");
+      await f.controller.open("b", "project");
+      const rpc = "runtime." + method;
+      f.holdMutations.add(rpc);
+      const client = await f.pool.ensure();
+      const mutation =
+        method === "renameSession"
+          ? f.controller.afterClosing("a", () => client.runtime.renameSession("a", "updated"))
+          : f.controller.afterClosing("a", () => client.runtime.archiveSession("a"));
+      const other = f.controller.open("c", "project");
+      const resumed = (id: string) =>
+        f.calls.filter((c) => c.method === "runtime.resumeSession" && c.params.sessionId === id);
+      const mutated = () => f.calls.filter((c) => c.method === rpc && c.params.sessionId === "a");
+      try {
+        await vi.waitFor(() => expect(resumed("c")).toHaveLength(1));
+        await other;
+        expect(mutated()).toHaveLength(0);
+        const back = f.controller.open("a", "project");
+        f.releaseClose("a");
+        await vi.waitFor(() => expect(mutated()).toHaveLength(1));
+        expect(resumed("a")).toHaveLength(1);
+        f.releaseMutation(rpc);
+        await mutation;
+        await back;
+        expect(resumed("a")).toHaveLength(2);
+        const methods = f.calls.filter((c) => c.params.sessionId === "a").map((c) => c.method);
+        expect(methods.indexOf("runtime." + method)).toBeLessThan(
+          methods.lastIndexOf("runtime.resumeSession"),
+        );
+      } finally {
+        if (f.opened.has("a") && f.deferredClose.has("a")) f.releaseClose("a");
+        f.releaseMutation(rpc);
+        await Promise.allSettled([mutation, other]);
+      }
+    },
+  );
 
   it("新的选择跳过被取代的同会话关闭等待", async () => {
     const f = fixture();
@@ -1239,11 +1293,10 @@ describe("send 接受语义与创建选项", () => {
   it("submit 在接受前被拒绝时抛出，会话保持未选中并按空闲路径关闭", async () => {
     const f = fixture(undefined, true);
     await f.controller.newConversation("plain");
-    await expect(f.controller.send({ text: "hi", attachments: [] })).rejects.toThrow(
-      "图片格式或尺寸不符合要求",
-    );
+    const input = { text: "hi", attachments: [] };
+    await expect(f.controller.send(input)).rejects.toThrow("图片格式或尺寸不符合要求");
     expect(f.controller.selectedId).toBeNull();
-    expect(f.controller.rejectedDraft).toMatchObject({ text: "hi" });
+    expect(f.controller.takeRejectedDraft(input)).toMatchObject({ text: "hi", workspace: "plain" });
     await vi.waitFor(() => expect(f.opened.size).toBe(0));
     expect(f.calls.some((c) => c.method === "session.close")).toBe(true);
   });
@@ -1264,6 +1317,130 @@ describe("send 接受语义与创建选项", () => {
     expect(entry?.outgoing.items).toEqual([]);
     expect(entry?.view.entries.filter((item) => item.kind === "user")).toHaveLength(1);
     expect(f.controller.selectedId).toBe(id);
+  });
+
+  it.each([false, true])("排队的草稿在切到 B（运行中：%s）后仍发往原工作区", async (running) => {
+    const defer = new Set<string>();
+    const f = fixture(undefined, false, undefined, defer);
+    f.controller.setAgentSessions(new Set(["b", "blocker"]));
+    await f.controller.open("b", "other-project");
+    if (running) {
+      f.event("b", "turn.started", { turnIndex: 1 });
+      await vi.waitFor(() => expect(f.controller.selected?.view.currentTurn).toBeDefined());
+    }
+    await f.controller.open("blocker", "project");
+    await f.controller.newConversation("draft-project");
+    f.crash();
+    f.controller.backendExited();
+    defer.add("blocker");
+    const block = f.controller.resumeBackend();
+    await vi.waitFor(() =>
+      expect(
+        f.calls.filter(
+          (c) => c.method === "runtime.resumeSession" && c.params.sessionId === "blocker",
+        ),
+      ).toHaveLength(2),
+    );
+    const before = f.calls.length;
+    const input = { text: "原草稿", attachments: [] };
+    const create = { model: { provider: "test", model: "original" } };
+    const sent = running
+      ? f.controller.submitInput(input, "steer", create)
+      : f.controller.send(input, create);
+    create.model.model = "changed";
+    const switched = f.controller.open("b", "other-project");
+    f.releaseResume("blocker");
+    await Promise.all([block, sent, switched]);
+    expect(f.calls.slice(before).filter((c) => c.params.sessionId === "b")).toEqual([]);
+    expect(
+      f.calls
+        .slice(before)
+        .filter((c) => c.method === "session.submit" || c.method === "session.enqueueInput"),
+    ).toEqual([
+      expect.objectContaining({
+        method: "session.submit",
+        params: expect.objectContaining({
+          sessionId: expect.stringMatching(/^new-/),
+          text: "原草稿",
+        }),
+      }),
+    ]);
+    expect(f.calls.find((c) => c.method === "runtime.createSession")?.params).toMatchObject({
+      workspaceRoot: "draft-project",
+      model: { provider: "test", model: "original" },
+    });
+    expect(f.controller.selectedId).toBe("b");
+  });
+
+  it("草稿连发只创建一个会话，第一条提交后第二条进同会话待发", async () => {
+    const f = fixture();
+    f.holdSubmit();
+    await f.controller.newConversation("draft-project");
+    const first = f.controller.submitInput({ text: "先", attachments: [] });
+    const second = f.controller.submitInput({ text: "后", attachments: [] });
+    await second;
+    expect(f.calls.filter((c) => c.method === "runtime.createSession")).toHaveLength(1);
+    const writes = f.calls.filter(
+      (c) => c.method === "session.submit" || c.method === "session.enqueueInput",
+    );
+    expect(
+      writes.map((c) => [
+        c.method,
+        c.params.sessionId,
+        c.params.text ?? (c.params.input as { text: string } | undefined)?.text,
+      ]),
+    ).toEqual([
+      ["session.submit", f.controller.selectedId, "先"],
+      ["session.enqueueInput", f.controller.selectedId, "后"],
+    ]);
+    const id = f.controller.selectedId;
+    if (id === null) throw new Error("没有新会话");
+    f.releaseUserMessage(id);
+    await first;
+    f.complete(id);
+  });
+
+  it("已有会话点发送后立即切走，提交仍发往原会话", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    const sent = f.controller.submitInput({ text: "给 A", attachments: [] });
+    const opened = f.controller.open("b", "other-project");
+    await Promise.all([sent, opened]);
+    expect(
+      f.calls.filter((c) => c.method === "session.submit").map((c) => c.params.sessionId),
+    ).toEqual(["a"]);
+    expect(f.controller.selectedId).toBe("b");
+  });
+
+  it("后台重启替换条目时，已排队发送使用同 ID 的新句柄", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    const original = f.controller.selected;
+    f.crash();
+    f.controller.backendExited();
+    const restarting = f.controller.resumeBackend();
+    const sent = f.controller.send({ text: "恢复后发给 A", attachments: [] });
+    await Promise.all([restarting, sent]);
+    expect(f.controller.selected).not.toBe(original);
+    expect(
+      f.calls.filter((c) => c.method === "session.submit").map((c) => c.params.sessionId),
+    ).toEqual(["a"]);
+  });
+
+  it("先归档原会话时，排队的发送报错且不向已归档会话提交", async () => {
+    const f = fixture();
+    await f.controller.open("a", "project");
+    const client = await f.pool.ensure();
+    const archived = f.controller.archive("a", () => client.runtime.archiveSession("a"));
+    const rejected = expect(
+      f.controller.submitInput({ text: "不能发", attachments: [] }),
+    ).rejects.toThrow("请先打开会话");
+    const opened = f.controller.open("b", "other-project");
+    await Promise.all([archived, rejected, opened]);
+    expect(
+      f.calls.filter((c) => c.method === "session.submit" || c.method === "session.enqueueInput"),
+    ).toEqual([]);
+    expect(f.controller.selectedId).toBe("b");
   });
 
   it("上一条还在准备时连发，第二条在 enqueueInput 返回前留在本地待发，返回后即使快照未含该 id 也消失", async () => {

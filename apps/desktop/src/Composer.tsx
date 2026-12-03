@@ -226,6 +226,11 @@ export interface ComposerProps {
   /** 挂载时显示的发送失败 */
   initialError?: string | undefined;
   onInitialDraftUsed?: (() => void) | undefined;
+  rejectedDraft?:
+    | (Omit<ComposerDraft, "workMode"> & { workMode?: WorkModeName | undefined; error: string })
+    | null
+    | undefined;
+  onRejectedDraftUsed?: (() => void) | undefined;
   onUnmountDraft?: ((draft: ComposerDraft) => void) | undefined;
   /** 外部预填草稿（如插件「立即试用」）：无错误提示，填入后光标置于末尾并聚焦 */
   prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
@@ -320,6 +325,8 @@ export function Composer({
   initialWorkMode,
   initialError,
   onInitialDraftUsed,
+  rejectedDraft,
+  onRejectedDraftUsed,
   onUnmountDraft,
   prefillDraft,
   onPrefillDraftUsed,
@@ -557,6 +564,31 @@ export function Composer({
     initialDraftUsed.current?.();
   }, []);
   const appliedPrefillSeq = useRef<number | null>(null);
+  const appliedRejectedDraft = useRef<typeof rejectedDraft>(null);
+  useEffect(() => {
+    if (
+      rejectedDraft == null ||
+      rejectedDraft === appliedRejectedDraft.current ||
+      draft !== "" ||
+      attachments.length > 0
+    )
+      return;
+    appliedRejectedDraft.current = rejectedDraft;
+    revision.current += 1;
+    draftRef.current = rejectedDraft.text;
+    const restored = rejectedDraft.attachments.map(materializeAttachment);
+    attachmentsRef.current = restored;
+    workModeRef.current = rejectedDraft.workMode ?? null;
+    pendingCaret.current = rejectedDraft.text.length;
+    setDraft(rejectedDraft.text);
+    setAttachments(restored);
+    setWorkMode(workModeRef.current);
+    setShowTypedWorkMode(false);
+    setCaret(rejectedDraft.text.length);
+    setError(`发送失败：${rejectedDraft.error}`);
+    textarea.current?.focus();
+    onRejectedDraftUsed?.();
+  }, [attachments.length, draft, onRejectedDraftUsed, rejectedDraft]);
   const onPrefillDraftUsedRef = useRef(onPrefillDraftUsed);
   onPrefillDraftUsedRef.current = onPrefillDraftUsed;
   useEffect(() => {

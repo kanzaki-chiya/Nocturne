@@ -149,6 +149,25 @@ export interface CreateSessionChoice {
   branch?: { name: string; create?: boolean } | undefined;
 }
 
+interface DraftSendTarget {
+  kind: "draft";
+  token: number;
+  workspace: string;
+  previousWorkspace: string | null;
+  creation?: Promise<OpenConversation>;
+}
+
+type SendTarget =
+  { kind: "session"; entry: OpenConversation; archiveRevision: number } | DraftSendTarget;
+
+export interface RejectedDraft {
+  workspace: string;
+  text: string;
+  attachments: ComposerSubmit["attachments"];
+  workMode?: WorkModeName | undefined;
+  error: string;
+}
+
 /**
  * 打开失败的记录。code 取 RPC 错误的 data.code（RpcError.code），界面按它
  * 分支，不匹配文案：invalid_model 进「换模型」卡片，其余是「打开会话失败 + 重试」。
@@ -225,6 +244,14 @@ function openError(error: unknown, workspace: string, model?: ModelRef | string)
   };
 }
 
+function completionSignal(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export class Conversations {
   private readonly history = new Map<string, CachedConversation>();
   private historyPreview: CachedConversation | undefined;
@@ -293,14 +320,15 @@ export class Conversations {
    * 新会话在 Core 接受前被拒：界面回到草稿页时取走，把文字和附件放回输入框。
    * 已有会话的拒收由仍挂着的输入框自己恢复。
    */
-  rejectedDraft: {
-    text: string;
-    attachments: ComposerSubmit["attachments"];
-    workMode?: WorkModeName | undefined;
-    error: string;
-  } | null = null;
+  private readonly rejectedDrafts = new WeakMap<ComposerSubmit, RejectedDraft>();
+  private draftSendTarget: DraftSendTarget | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly sessionOperations = new Map<string, Promise<void>>();
+  private readonly mutating = new Map<string, Promise<unknown>>();
+  private readonly reattaching = new Map<string, Promise<void>>();
+  private readonly archiveRevisions = new WeakMap<OpenConversation, number>();
+  private readonly archiving = new Set<string>();
   private skipCloseWait: (() => void) | undefined;
   /** 每次 open 递增；被更新的点击取代的打开在串行队列里直接跳过 */
   private openToken = 0;
@@ -350,10 +378,50 @@ export class Conversations {
     return next;
   }
 
+  private sessionOperation<T>(id: string, action: () => Promise<T>): Promise<T> {
+    const result = (this.sessionOperations.get(id) ?? Promise.resolve()).then(action);
+    const done = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.sessionOperations.set(id, done);
+    void done.then(() => {
+      if (this.sessionOperations.get(id) === done) this.sessionOperations.delete(id);
+    });
+    return result;
+  }
+
   afterClosing<T>(id: string, action: () => Promise<T>): Promise<T> {
-    return this.serial(async () => {
-      await this.waitForClose(id);
-      return action();
+    return this.sessionOperation(id, async () => {
+      let pending = this.closing.get(id) ?? this.reattaching.get(id);
+      while (pending !== undefined) {
+        await pending.catch(() => undefined);
+        pending = this.closing.get(id) ?? this.reattaching.get(id);
+      }
+      try {
+        const mutation = action();
+        this.mutating.set(id, mutation);
+        return await mutation;
+      } finally {
+        this.mutating.delete(id);
+        const entry = this.opened.get(id);
+        if (entry !== undefined) this.checkIdle(entry);
+      }
+    });
+  }
+
+  archive(id: string, action: () => Promise<void>): Promise<void> {
+    return this.afterClosing(id, async () => {
+      this.archiving.add(id);
+      try {
+        await action();
+        const entry = this.opened.get(id);
+        if (entry !== undefined)
+          this.archiveRevisions.set(entry, (this.archiveRevisions.get(entry) ?? 0) + 1);
+        this.pruneHistory((cachedId) => cachedId !== id);
+      } finally {
+        this.archiving.delete(id);
+      }
     });
   }
 
@@ -691,107 +759,119 @@ export class Conversations {
     if (previous !== undefined && previous.session.id !== id) {
       this.checkIdle(previous);
     }
-    return this.serial(async () => {
-      if (token !== this.openToken) return;
-      if (this.closing.has(id)) {
-        const skipped = new Promise<void>((resolve) => {
-          this.skipCloseWait = resolve;
-        });
-        await Promise.race([this.waitForClose(id), skipped]);
+    const skipped = completionSignal();
+    this.skipCloseWait = skipped.resolve;
+    const opening = this.sessionOperation(id, async () => {
+      while (token === this.openToken && this.closing.has(id)) {
+        await Promise.race([this.waitForClose(id), skipped.promise]);
+      }
+      if (this.skipCloseWait === skipped.resolve) {
         this.skipCloseWait = undefined;
       }
       if (token !== this.openToken) return;
-      const dead0 = this.opened.get(id);
-      const dead = dead0?.dead === true ? dead0 : undefined;
-      const target = dead?.workspace ?? workspace;
-      try {
-        let entry = dead0;
-        if (entry?.unsubscribed === true && dead === undefined) {
-          const unready = entry;
-          try {
-            entry = await this.attach(
-              unready.client,
-              unready.workspace,
-              { session: unready.session, opened: { warnings: unready.warnings } },
-              {
-                view: unready.view,
-                afterSeq: unready.view.lastSeq,
-                ...(unready.ruleEligibleCalls !== undefined
-                  ? { ruleEligibleCalls: unready.ruleEligibleCalls }
-                  : {}),
-              },
-              unready,
-            );
-          } catch (error) {
-            if (!(error instanceof RpcError && error.code === "unknown_session")) throw error;
-            if (this.opened.get(id) === unready) this.opened.delete(id);
-            entry = undefined;
-          }
-        }
-        if (entry === undefined || dead !== undefined) {
-          const client = await this.pool.ensure();
-          const cached = this.history.get(id);
-          this.history.delete(id);
-          if (
-            token === this.openToken &&
-            cached !== undefined &&
-            client.supportsSessionHistoryBoundary === true
-          ) {
-            this.historyPreview = cached;
-            this.changed();
-          }
-          const continuity =
-            dead !== undefined
-              ? { view: dead.view, afterSeq: dead.view.lastSeq, restoringDead: true as const }
-              : cached !== undefined && client.supportsSessionHistoryBoundary === true
-                ? {
-                    view: cached.view,
-                    afterSeq: cached.boundary.seq,
-                    boundary: cached.boundary,
-                    keys: cached.keys,
-                    ...(cached.ruleEligibleCalls !== undefined
-                      ? { ruleEligibleCalls: cached.ruleEligibleCalls }
-                      : {}),
-                  }
-                : undefined;
-          if (continuity === undefined && this.historyPreview?.id === id) {
-            this.historyPreview = undefined;
-            this.changed();
-          }
-          const opened = await doOpen(client);
-          entry = await this.attach(
-            client,
-            dead?.workspace ?? (opened.opened.meta.workspaceRoot || target),
-            opened,
-            continuity,
-          );
-        }
-        // 已打开的会话（如提交被 invalid_model 拒绝后换模型）：直接 setModel，
-        // 不重新 resume（ADR-0054 §4 的「重新启用 / 换模型继续」两条路共用）
-        if (dead === undefined && model !== undefined) {
-          await entry.session.setModel(model);
-        }
-        entry.lastUsed = token;
-        this.openErrors.delete(id);
-        // 打开期间被更新的点击取代：接上的会话不再被选中，按空闲路径关掉不留锁
-        if (entry.session.id !== this.selectedId) {
-          void this.closeIfIdle(entry).catch(this.failed);
-        }
-      } catch (error) {
-        // attach 抛错时已删掉半成品条目：死会话放回原位，横幅仍可重试
-        if (dead !== undefined && this.opened.get(id) === undefined) {
-          this.opened.set(id, dead);
-        }
-        if (token === this.openToken) this.openErrors.set(id, openError(error, target, model));
-        throw error;
-      } finally {
-        if (token === this.openToken) {
-          this.openingId = null;
-          this.historyPreview = undefined;
-        }
-        this.changed();
-      }
+      return this.serial(() => this.openSelected(token, id, workspace, model, doOpen));
     });
+    return Promise.race([opening, skipped.promise]);
+  }
+
+  private async openSelected(
+    token: number,
+    id: string,
+    workspace: string,
+    model: ModelRef | string | undefined,
+    doOpen: (client: RpcClient) => Promise<{ session: RpcSession; opened: SessionOpened }>,
+  ): Promise<void> {
+    if (token !== this.openToken) return;
+    const dead0 = this.opened.get(id);
+    const dead = dead0?.dead === true ? dead0 : undefined;
+    const target = dead?.workspace ?? workspace;
+    try {
+      let entry = dead0;
+      if (entry?.unsubscribed === true && dead === undefined) {
+        const unready = entry;
+        try {
+          entry = await this.attach(
+            unready.client,
+            unready.workspace,
+            { session: unready.session, opened: { warnings: unready.warnings } },
+            {
+              view: unready.view,
+              afterSeq: unready.view.lastSeq,
+              ...(unready.ruleEligibleCalls !== undefined
+                ? { ruleEligibleCalls: unready.ruleEligibleCalls }
+                : {}),
+            },
+            unready,
+          );
+        } catch (error) {
+          if (!(error instanceof RpcError && error.code === "unknown_session")) throw error;
+          if (this.opened.get(id) === unready) this.opened.delete(id);
+          entry = undefined;
+        }
+      }
+      if (entry === undefined || dead !== undefined) {
+        const client = await this.pool.ensure();
+        const cached = this.history.get(id);
+        this.history.delete(id);
+        if (
+          token === this.openToken &&
+          cached !== undefined &&
+          client.supportsSessionHistoryBoundary === true
+        ) {
+          this.historyPreview = cached;
+          this.changed();
+        }
+        const continuity =
+          dead !== undefined
+            ? { view: dead.view, afterSeq: dead.view.lastSeq, restoringDead: true as const }
+            : cached !== undefined && client.supportsSessionHistoryBoundary === true
+              ? {
+                  view: cached.view,
+                  afterSeq: cached.boundary.seq,
+                  boundary: cached.boundary,
+                  keys: cached.keys,
+                  ...(cached.ruleEligibleCalls !== undefined
+                    ? { ruleEligibleCalls: cached.ruleEligibleCalls }
+                    : {}),
+                }
+              : undefined;
+        if (continuity === undefined && this.historyPreview?.id === id) {
+          this.historyPreview = undefined;
+          this.changed();
+        }
+        const opened = await doOpen(client);
+        entry = await this.attach(
+          client,
+          dead?.workspace ?? (opened.opened.meta.workspaceRoot || target),
+          opened,
+          continuity,
+        );
+      }
+      // 已打开的会话（如提交被 invalid_model 拒绝后换模型）：直接 setModel，
+      // 不重新 resume（ADR-0054 §4 的「重新启用 / 换模型继续」两条路共用）
+      if (dead === undefined && model !== undefined) {
+        await entry.session.setModel(model);
+      }
+      entry.lastUsed = token;
+      this.openErrors.delete(id);
+      // 打开期间被更新的点击取代：接上的会话不再被选中，按空闲路径关掉不留锁
+      if (entry.session.id !== this.selectedId) {
+        void this.closeIfIdle(entry).catch(this.failed);
+      }
+    } catch (error) {
+      // attach 抛错时已删掉半成品条目：死会话放回原位，横幅仍可重试
+      if (dead !== undefined && this.opened.get(id) === undefined) {
+        this.opened.set(id, dead);
+      }
+      if (token === this.openToken) this.openErrors.set(id, openError(error, target, model));
+      throw error;
+    } finally {
+      if (token === this.openToken) {
+        this.openingId = null;
+        this.historyPreview = undefined;
+      }
+      this.changed();
+    }
   }
 
   newConversation(workspace: string): Promise<void> {
@@ -817,10 +897,7 @@ export class Conversations {
    * （新会话回到草稿页）。草稿选项里只有显式选过的字段写进 createSession。
    */
   async send(input: ComposerSubmit, create?: CreateSessionChoice): Promise<void> {
-    const entry = this.selected;
-    if (entry?.restoringDead === true) throw new Error("会话所在的后台已退出，请先重启后台");
-    const prepared = await this.serial(() => this.prepareTurn(input, create, entry));
-    await prepared();
+    await this.submitBound(input, this.bindSendTarget(), create);
   }
 
   /**
@@ -836,83 +913,160 @@ export class Conversations {
     onStarted?: () => void,
     expectedSessionId?: string,
   ): Promise<boolean> {
-    const target = this.selected;
-    if (target?.restoringDead === true) throw new Error("会话所在的后台已退出，请先重启后台");
-    const prepared = await this.serial(async () => {
-      const entry = target ?? this.selected;
-      if (
-        expectedSessionId !== undefined &&
-        (this.selected?.session.id !== expectedSessionId || entry?.dead === true)
-      ) {
-        throw new Error("页面会话已切换或断开");
-      }
-      const queue =
-        entry !== undefined &&
-        entry.dead !== true &&
-        (conversationStatus(entry) !== "idle" || entry.pendingInputs.paused);
-      if (!queue) return this.prepareTurn(input, create, entry);
-      const local = this.trackOutgoing(entry, input, "pending", mode);
-      this.changed();
-      return () => this.finishEnqueue(entry, input, mode, local);
-    });
-    onStarted?.();
-    await prepared();
+    if (expectedSessionId !== undefined && this.selected?.session.id !== expectedSessionId) {
+      throw new Error("页面会话已切换或断开");
+    }
+    await this.submitBound(
+      input,
+      this.bindSendTarget(),
+      create,
+      mode,
+      onStarted,
+      expectedSessionId,
+    );
     return true;
   }
 
-  private async prepareTurn(
-    input: ComposerSubmit,
-    create?: CreateSessionChoice,
-    target = this.selected,
-  ): Promise<() => Promise<void>> {
-    let selected = target;
-    const token = this.openToken;
-    let created = false;
-    const previousDraft = this.draftWorkspace;
-    if (selected === undefined) {
-      // 选中会话打开失败时不要把消息落到新建的草稿会话上
-      const failedOpen =
-        this.selectedId !== null ? this.openErrors.get(this.selectedId) : undefined;
-      if (failedOpen !== undefined) throw new Error(failedOpen.message);
-      if (this.selectedId !== null) throw new Error("请先打开会话");
-      const workspace = this.draftWorkspace ?? this.plainWorkspace();
-      if (workspace === null) throw new Error("普通对话工作区尚未就绪");
-      const client = await this.pool.ensure();
-      const model =
-        create?.model ?? (await client.runtime.defaultModel({ workspaceRoot: workspace }));
-      if (model === undefined) throw new Error("尚未配置默认模型，请先用 nctrn setup 配置服务商");
-      selected = await this.attach(
-        client,
-        workspace,
-        await client.runtime.createSession({
-          // 会话的工作区随会话走（ADR-0051）：后台只有一个，项目会话
-          // 用自己的目录做 cwd 与工作区根
-          cwd: workspace,
-          workspaceRoot: workspace,
-          model,
-          ...(create?.agent !== undefined ? { agent: create.agent } : {}),
-          ...(create?.reasoningEffort !== undefined
-            ? { reasoningEffort: create.reasoningEffort as ReasoningEffort }
-            : {}),
-          ...(create?.permissionPreset !== undefined
-            ? { permissionPreset: create.permissionPreset }
-            : {}),
-          ...(create?.branch !== undefined ? { branch: create.branch } : {}),
-        }),
-      );
-      created = true;
+  private bindSendTarget(): SendTarget {
+    if (this.selectedId !== null) {
+      const entry = this.selected;
+      if (entry?.restoringDead === true) throw new Error("会话所在的后台已退出，请先重启后台");
+      if (entry !== undefined) {
+        return { kind: "session", entry, archiveRevision: this.archiveRevisions.get(entry) ?? 0 };
+      }
+      throw new Error(this.openErrors.get(this.selectedId)?.message ?? "请先打开会话");
     }
-    if (selected.dead === true) throw new Error("会话所在的后台已退出，请先重启后台");
+    const workspace = this.draftWorkspace ?? this.plainWorkspace();
+    if (workspace === null) throw new Error("普通对话工作区尚未就绪");
+    const previous = this.draftSendTarget;
+    if (previous?.token === this.openToken && previous.workspace === workspace) return previous;
+    const target: DraftSendTarget = {
+      kind: "draft",
+      token: this.openToken,
+      workspace,
+      previousWorkspace: this.draftWorkspace,
+    };
+    this.draftSendTarget = target;
+    return target;
+  }
+
+  private currentSendEntry(entry: OpenConversation, archiveRevision: number): OpenConversation {
+    const id = entry.session.id;
+    const current = this.opened.get(id);
+    if (
+      current === undefined ||
+      current.unsubscribed === true ||
+      this.archiving.has(id) ||
+      (this.archiveRevisions.get(entry) ?? 0) !== archiveRevision
+    ) {
+      throw new Error("请先打开会话");
+    }
+    if (current.dead === true || current.restoringDead === true)
+      throw new Error("会话所在的后台已退出，请先重启后台");
+    if (current.replaying === true) throw new Error("请先打开会话");
+    return current;
+  }
+
+  private async submitBound(
+    input: ComposerSubmit,
+    target: SendTarget,
+    create: CreateSessionChoice | undefined,
+    mode?: "steer" | "queue",
+    onStarted?: () => void,
+    expectedSessionId?: string,
+  ): Promise<void> {
+    const choice = create === undefined ? undefined : structuredClone(create);
+    const start = (run: () => Promise<void>) => {
+      onStarted?.();
+      return { completion: run() };
+    };
+    try {
+      const { completion } = await this.serial(async () => {
+        if (
+          expectedSessionId !== undefined &&
+          (this.selectedId !== expectedSessionId ||
+            target.kind !== "session" ||
+            target.entry.dead === true)
+        ) {
+          throw new Error("页面会话已切换或断开");
+        }
+        let entry: OpenConversation;
+        if (target.kind === "draft") {
+          const creation = target.creation;
+          if (creation === undefined) {
+            target.creation = this.createDraftSession(target.workspace, choice);
+            try {
+              entry = await target.creation;
+            } catch (error) {
+              if (this.draftSendTarget === target) this.draftSendTarget = undefined;
+              throw error;
+            }
+            return start(this.prepareTurn(input, entry, target));
+          }
+          entry = this.currentSendEntry(await creation, 0);
+        } else {
+          entry = this.currentSendEntry(target.entry, target.archiveRevision);
+        }
+        const queue =
+          (mode !== undefined || target.kind === "draft") &&
+          (conversationStatus(entry) !== "idle" || entry.pendingInputs.paused);
+        if (!queue) return start(this.prepareTurn(input, entry));
+        const enqueueMode = mode ?? "steer";
+        const local = this.trackOutgoing(entry, input, "pending", enqueueMode);
+        this.changed();
+        return start(() => this.finishEnqueue(entry, input, enqueueMode, local));
+      });
+      await completion;
+    } catch (error) {
+      if (target.kind === "draft") this.rejectDraft(input, target.workspace, error);
+      throw error;
+    }
+  }
+
+  private async createDraftSession(
+    workspace: string,
+    create?: CreateSessionChoice,
+  ): Promise<OpenConversation> {
+    const client = await this.pool.ensure();
+    const model =
+      create?.model ?? (await client.runtime.defaultModel({ workspaceRoot: workspace }));
+    if (model === undefined) throw new Error("尚未配置默认模型，请先用 nctrn setup 配置服务商");
+    return this.attach(
+      client,
+      workspace,
+      await client.runtime.createSession({
+        // 会话的工作区随会话走（ADR-0051）：后台只有一个，项目会话
+        // 用自己的目录做 cwd 与工作区根
+        cwd: workspace,
+        workspaceRoot: workspace,
+        model,
+        ...(create?.agent !== undefined ? { agent: create.agent } : {}),
+        ...(create?.reasoningEffort !== undefined
+          ? { reasoningEffort: create.reasoningEffort as ReasoningEffort }
+          : {}),
+        ...(create?.permissionPreset !== undefined
+          ? { permissionPreset: create.permissionPreset }
+          : {}),
+        ...(create?.branch !== undefined ? { branch: create.branch } : {}),
+      }),
+    );
+  }
+
+  private prepareTurn(
+    input: ComposerSubmit,
+    selected: OpenConversation,
+    draft?: DraftSendTarget,
+  ): () => Promise<void> {
     if (conversationStatus(selected) !== "idle") throw new Error("会话正在运行");
     const local = this.trackOutgoing(selected, input, "turn", "steer");
     selected.busy = true;
-    if (created && token === this.openToken) {
+    if (draft?.token === this.openToken) {
       this.selectedId = selected.session.id;
       this.draftWorkspace = null;
     }
     this.changed();
     const baseline = selected.view.entries.length;
-    return () => this.finishTurn(selected, input, local, baseline, created, previousDraft);
+    return () => this.finishTurn(selected, input, local, baseline, draft);
   }
 
   private async finishTurn(
@@ -920,8 +1074,7 @@ export class Conversations {
     input: ComposerSubmit,
     local: LocalOutgoing,
     baseline: number,
-    created: boolean,
-    previousDraft: string | null,
+    draft?: DraftSendTarget,
   ): Promise<void> {
     if (input.text !== "") void entry.session.recordInputHistory(input.text).catch(() => undefined);
     const submission = entry.session.submit(submitBody(input));
@@ -937,21 +1090,12 @@ export class Conversations {
       // submit 在接受前拒绝（如附件校验失败）：撤掉本地消息，普通关闭路径清理
       entry.outgoing = dropOutgoing(entry.outgoing, local.id);
       entry.busy = false;
-      if (
-        created &&
-        this.selectedId === entry.session.id &&
-        !entry.view.entries.some((item) => item.kind === "user")
-      ) {
-        this.selectedId = null;
-        this.draftWorkspace = previousDraft ?? entry.workspace;
-        this.rejectedDraft = {
-          text: draftTextOf(input),
-          attachments: input.attachments,
-          ...(input.draftText === undefined && input.workMode !== undefined
-            ? { workMode: input.workMode }
-            : {}),
-          error: error instanceof Error ? error.message : String(error),
-        };
+      if (draft !== undefined && !entry.view.entries.some((item) => item.kind === "user")) {
+        if (this.draftSendTarget === draft) this.draftSendTarget = undefined;
+        if (draft.token === this.openToken && this.selectedId === entry.session.id) {
+          this.selectedId = null;
+          this.draftWorkspace = draft.previousWorkspace ?? draft.workspace;
+        }
       } else if (error instanceof RpcError && error.code === "invalid_model") {
         // 会话模型被停用（ADR-0054 §4）：提交前即被拒，记进 openErrors 让主区显示「换模型」卡片
         this.openErrors.set(entry.session.id, openError(error, entry.workspace));
@@ -1063,13 +1207,21 @@ export class Conversations {
     entry.outgoing = reconcileOutgoing(entry.outgoing, entry.view.entries, entry.pendingInputs);
   }
 
-  takeRejectedDraft(): {
-    text: string;
-    attachments: ComposerSubmit["attachments"];
-    error: string;
-  } | null {
-    const draft = this.rejectedDraft;
-    this.rejectedDraft = null;
+  private rejectDraft(input: ComposerSubmit, workspace: string, error: unknown): void {
+    this.rejectedDrafts.set(input, {
+      workspace,
+      text: draftTextOf(input),
+      attachments: input.attachments,
+      ...(input.draftText === undefined && input.workMode !== undefined
+        ? { workMode: input.workMode }
+        : {}),
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  takeRejectedDraft(input: ComposerSubmit): RejectedDraft | undefined {
+    const draft = this.rejectedDrafts.get(input);
+    this.rejectedDrafts.delete(input);
     return draft;
   }
 
@@ -1208,11 +1360,13 @@ export class Conversations {
   ): Promise<void> {
     const entry = this.selected;
     if (entry === undefined) throw new Error("请先打开会话");
+    const archiveRevision = this.archiveRevisions.get(entry) ?? 0;
     const list = attachments ?? [];
     const invalid = validateDraftAttachments(list);
     if (invalid !== undefined) throw new Error(invalid);
     const prepared = await this.serial(async () => {
-      await this.rewindEntry(entry, targetSeq, mode);
+      const current = this.currentSendEntry(entry, archiveRevision);
+      await this.rewindEntry(current, targetSeq, mode);
       return this.prepareTurn(
         {
           text,
@@ -1220,8 +1374,7 @@ export class Conversations {
           ...(workMode ? { workMode } : {}),
           ...(quotes?.length ? { quotes } : {}),
         },
-        undefined,
-        entry,
+        this.currentSendEntry(entry, archiveRevision),
       );
     });
     await prepared();
@@ -1231,7 +1384,10 @@ export class Conversations {
   rewindFiles(targetSeq: number): Promise<void> {
     const entry = this.selected;
     if (entry === undefined) return Promise.reject(new Error("请先打开会话"));
-    return this.serial(() => this.rewindEntry(entry, targetSeq, "files"));
+    const archiveRevision = this.archiveRevisions.get(entry) ?? 0;
+    return this.serial(() =>
+      this.rewindEntry(this.currentSendEntry(entry, archiveRevision), targetSeq, "files"),
+    );
   }
 
   private async rewindEntry(
@@ -1326,6 +1482,13 @@ export class Conversations {
       const failed: { id: string; message: string; code?: string }[] = [];
       for (const entry of dead) {
         const id = entry.session.id;
+        let mutation = this.mutating.get(id);
+        while (mutation !== undefined) {
+          await mutation.catch(() => undefined);
+          mutation = this.mutating.get(id);
+        }
+        const reattached = completionSignal();
+        this.reattaching.set(id, reattached.promise);
         try {
           await this.attach(client, entry.workspace, await client.runtime.resumeSession(id), {
             view: entry.view,
@@ -1345,6 +1508,9 @@ export class Conversations {
             message: record.message,
             ...(record.code !== undefined ? { code: record.code } : {}),
           });
+        } finally {
+          this.reattaching.delete(id);
+          reattached.resolve();
         }
       }
       this.changed();
@@ -1370,6 +1536,7 @@ export class Conversations {
     if (pending !== undefined) return pending;
     if (
       id === this.selectedId ||
+      this.mutating.has(id) ||
       this.agentSessions.has(id) ||
       entry.dead === true ||
       entry.replaying === true ||

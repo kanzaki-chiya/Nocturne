@@ -83,6 +83,7 @@ import {
   conversationStatus,
   pendingInputCount,
   type CreateSessionChoice,
+  type RejectedDraft,
 } from "./conversations";
 import {
   CompactionFeedbackContext,
@@ -370,12 +371,7 @@ export function App({ host }: { host: DesktopHost }) {
   const composerDrafts = useRef(new Map<string, { workspace: string; draft: ComposerDraft }>());
   const composerDraftReset = useRef<{ id: string; revision: number } | null>(null);
   /** 新会话被拒后放回草稿页的输入 */
-  const [draftRestore, setDraftRestore] = useState<{
-    text: string;
-    attachments: ComposerSubmit["attachments"];
-    workMode?: WorkModeName | undefined;
-    error: string;
-  } | null>(null);
+  const [draftRestores, setDraftRestores] = useState(new Map<string, RejectedDraft>());
   /** 不带错误的草稿预填（插件详情「立即试用」） */
   const [draftPrefill, setDraftPrefill] = useState<{ text: string; seq: number } | null>(null);
   /** 插件页面 ui/message 写入对应会话输入框草稿（ADR-0101 第 6 节） */
@@ -1286,6 +1282,7 @@ export function App({ host }: { host: DesktopHost }) {
   const forkAt = async (targetSeq: number): Promise<void> => {
     const active = conversations.selected;
     if (active === undefined) throw new Error("请先打开会话");
+    const request = navigationRequest.current;
     await openForkedSession(
       {
         sessionId: active.session.id,
@@ -1295,8 +1292,12 @@ export function App({ host }: { host: DesktopHost }) {
         rewindTargets: () => active.session.rewindTargets(),
       },
       targetSeq,
-      (id, workspace) => selectSession(id, workspace),
+      async (id, workspace) => {
+        if (request === navigationRequest.current) await selectSession(id, workspace);
+        else await refresh();
+      },
       (id, text, quotes) => {
+        if (request !== navigationRequest.current) return;
         if (text !== "") setForkDraft({ id, text });
         if (quotes !== undefined && quotes.length > 0) {
           setDraftQuotesBySession((prev) => new Map(prev).set(id, quotes));
@@ -1491,7 +1492,6 @@ export function App({ host }: { host: DesktopHost }) {
   };
 
   const tryPluginSkill = async (skillName: string) => {
-    setDraftRestore(null);
     setPage(null);
     await newSession();
     setDraftPrefill((prev) => ({ text: `/${skillName} `, seq: (prev?.seq ?? 0) + 1 }));
@@ -1557,6 +1557,9 @@ export function App({ host }: { host: DesktopHost }) {
     create?: CreateSessionChoice,
   ): Promise<boolean> => {
     const activeSessionId = conversations.selectedId;
+    const request = navigationRequest.current;
+    const origin = conversations.selected;
+    const submission = { createdSessionSelected: false };
     const sentQuotes =
       activeSessionId !== null && input.quotes !== undefined && input.quotes.length > 0
         ? input.quotes
@@ -1573,6 +1576,10 @@ export function App({ host }: { host: DesktopHost }) {
       // ADR-0070：Turn 运行中 Enter 排队、Alt+Enter 插话；空闲时都是普通发送
       // 新会话 createSession 一返回就选中，侧栏随即出现（treeSessions 合入本地会话）
       await conversations.submitInput(input, mode ?? "steer", create, () => {
+        submission.createdSessionSelected =
+          activeSessionId === null &&
+          request === navigationRequest.current &&
+          conversations.selectedId !== null;
         selectedIdRef.current = conversations.selectedId;
         setSelectedId(conversations.selectedId);
       });
@@ -1590,15 +1597,18 @@ export function App({ host }: { host: DesktopHost }) {
       }
       selectedIdRef.current = conversations.selectedId;
       setSelectedId(conversations.selectedId);
-      const rejected = conversations.takeRejectedDraft();
-      if (rejected !== null) {
-        setDraftRestore(rejected);
+      const rejected = conversations.takeRejectedDraft(input);
+      if (rejected !== undefined) {
+        if (submission.createdSessionSelected || request !== navigationRequest.current) {
+          setDraftRestores((prev) => new Map(prev).set(projectKey(rejected.workspace), rejected));
+        }
       } else if (
-        conversations.selectedId !== null &&
-        conversations.openErrors.has(conversations.selectedId)
+        activeSessionId !== null &&
+        conversations.openErrors.has(activeSessionId) &&
+        conversations.selectedId === activeSessionId
       ) {
         setSessionRestore({
-          id: conversations.selectedId,
+          id: activeSessionId,
           text: input.draftText ?? input.text,
           attachments: input.attachments,
           ...(input.draftText === undefined && input.workMode !== undefined
@@ -1606,6 +1616,22 @@ export function App({ host }: { host: DesktopHost }) {
             : {}),
           error: error instanceof Error ? error.message : String(error),
         });
+      } else if (
+        origin !== undefined &&
+        activeSessionId !== null &&
+        request !== navigationRequest.current
+      ) {
+        const draft = composerDrafts.current.get(activeSessionId)?.draft;
+        if (draft === undefined || (draft.text === "" && draft.attachments.length === 0)) {
+          composerDrafts.current.set(activeSessionId, {
+            workspace: origin.workspace,
+            draft: {
+              text: input.draftText ?? input.text,
+              attachments: input.attachments,
+              workMode: input.draftText === undefined ? (input.workMode ?? null) : null,
+            },
+          });
+        }
       }
       throw error;
     }
@@ -1656,7 +1682,14 @@ export function App({ host }: { host: DesktopHost }) {
   const runSlash = async (line: string): Promise<boolean> => {
     const parsed = parseSlash(line);
     if (parsed?.kind !== "command") return false;
-    if (conversations.selected?.restoringDead === true) {
+    const active = conversations.selected;
+    const request = navigationRequest.current;
+    const assertCurrent = () => {
+      if (request !== navigationRequest.current || active !== conversations.selected) {
+        throw new Error("页面会话已切换或断开");
+      }
+    };
+    if (active?.restoringDead === true) {
       throw new Error("会话所在的后台已退出，请先重启后台");
     }
     if (parsed.name === "/compact") {
@@ -1668,36 +1701,40 @@ export function App({ host }: { host: DesktopHost }) {
       void done.then(() => refresh()).catch(() => undefined);
       return true;
     }
-    await conversations.selected?.session.recordInputHistory(line);
+    await active?.session.recordInputHistory(line);
+    assertCurrent();
     if (parsed.name === "/review") {
       const client = await pool.ensure();
+      assertCurrent();
       const target = line.trim().slice("/review".length).trim();
-      const current = conversations.selected;
       const baseWorkspace =
-        current?.workspace ?? effectiveWorkspace ?? defaultWorkspace ?? undefined;
+        active?.workspace ??
+        conversations.draftWorkspace ??
+        effectiveWorkspace ??
+        defaultWorkspace ??
+        undefined;
       const result = await client.runtime.startReview({
-        ...(current !== undefined ? { sessionId: current.session.id } : {}),
+        ...(active !== undefined ? { sessionId: active.session.id } : {}),
         ...(baseWorkspace !== undefined ? { cwd: baseWorkspace } : {}),
         ...(target !== "" ? { prompt: target } : {}),
       });
+      assertCurrent();
       if (result.createdSession) {
         await refresh();
+        assertCurrent();
         if (baseWorkspace !== undefined) {
           await selectSession(result.sessionId, baseWorkspace);
         }
-        await conversations.submitInput(
-          { text: result.prompt, attachments: [] },
-          "steer",
-          undefined,
-          undefined,
-          result.sessionId,
-        );
-      } else {
-        await conversations.submitInput({ text: result.prompt, attachments: [] });
       }
+      await conversations.submitInput(
+        { text: result.prompt, attachments: [] },
+        "steer",
+        undefined,
+        undefined,
+        result.sessionId,
+      );
       return true;
     }
-    const active = conversations.selected;
     if (active === undefined) throw new Error("请先打开会话");
     if (parsed.name === "/ensemble") {
       const action = parseWorkModeSlash(line);
@@ -1921,6 +1958,9 @@ export function App({ host }: { host: DesktopHost }) {
 
   const active = conversations.selected;
   const cached = active === undefined ? conversations.cachedSelection : undefined;
+  const draftWorkspace = conversations.draftWorkspace ?? effectiveWorkspace;
+  const draftKey = draftWorkspace === null ? null : projectKey(draftWorkspace);
+  const draftRestore = draftKey === null ? undefined : draftRestores.get(draftKey);
   const displayedId = cached?.id ?? active?.session.id;
   const displayedView = cached?.view ?? active?.view;
   const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
@@ -2164,8 +2204,7 @@ export function App({ host }: { host: DesktopHost }) {
           )
         : undefined;
     try {
-      await conversations.afterClosing(id, () => client.runtime.archiveSession(id));
-      conversations.pruneHistory((cachedId) => cachedId !== id);
+      await conversations.archive(id, () => client.runtime.archiveSession(id));
       discardComposerDrafts((draftId) => draftId === id);
     } catch {
       return;
@@ -2190,7 +2229,7 @@ export function App({ host }: { host: DesktopHost }) {
     const client = pool.get();
     if (!listed || client === undefined) return;
     try {
-      await client.runtime.unarchiveSession(id);
+      await conversations.afterClosing(id, () => client.runtime.unarchiveSession(id));
     } catch {
       return;
     }
@@ -3209,11 +3248,11 @@ export function App({ host }: { host: DesktopHost }) {
                   <DraftPane
                     runtime={pool.get()?.runtime}
                     prefs={prefs}
-                    workspace={conversations.draftWorkspace ?? effectiveWorkspace}
+                    workspace={draftWorkspace}
                     plainKey={plainKey}
                     projects={projects}
                     disabled={effectiveWorkspace === null || pool.get() === undefined}
-                    historyKey={conversations.draftWorkspace ?? effectiveWorkspace}
+                    historyKey={draftWorkspace}
                     providersVersion={providersVersion}
                     onSubmit={submitInput}
                     onSlash={runSlash}
@@ -3239,9 +3278,15 @@ export function App({ host }: { host: DesktopHost }) {
                     onManagePlugins={() => {
                       setPage("plugins");
                     }}
-                    restoreDraft={draftRestore}
+                    restoreDraft={draftRestore ?? null}
                     onRestoreDraftUsed={() => {
-                      setDraftRestore(null);
+                      if (draftKey === null) return;
+                      setDraftRestores((prev) => {
+                        if (prev.get(draftKey) !== draftRestore) return prev;
+                        const next = new Map(prev);
+                        next.delete(draftKey);
+                        return next;
+                      });
                     }}
                     prefillDraft={draftPrefill}
                     onPrefillDraftUsed={() => {
@@ -4248,11 +4293,8 @@ function DraftPane({
           }}
           onInterrupt={() => undefined}
           historyKey={historyKey}
-          initialDraft={restoreDraft?.text}
-          initialAttachments={restoreDraft?.attachments}
-          initialWorkMode={restoreDraft?.workMode}
-          initialError={restoreDraft ? `发送失败：${restoreDraft.error}` : undefined}
-          onInitialDraftUsed={onRestoreDraftUsed}
+          rejectedDraft={restoreDraft}
+          onRejectedDraftUsed={onRestoreDraftUsed}
           prefillDraft={prefillDraft}
           onPrefillDraftUsed={onPrefillDraftUsed}
           controls={draft.controls}

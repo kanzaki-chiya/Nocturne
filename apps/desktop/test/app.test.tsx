@@ -3100,6 +3100,34 @@ it("新会话发送后侧栏立即出现并选中、输入框显示中断；拒�
   });
 });
 
+it("创建失败发生在切走后，草稿只在原新会话页恢复", async () => {
+  const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+  render(<App host={host} />);
+  const field = await screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+  fireEvent.change(field, { target: { value: "保留原工作区的草稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  const creation = await waitFor(() => {
+    const request = host.deferred.find((item) => item.request.method === "runtime.createSession");
+    if (request === undefined) throw new Error("没有待创建的会话");
+    return request;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: /^beta (?:会话|正文)/ }));
+  await act(async () => creation.reject("io", "创建失败：合成夹具"));
+  const region = await screen.findByRole("region", { name: "会话消息" });
+  await within(region).findByText("beta 正文");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("消息输入").value).toBe("");
+  expect(
+    host.calls.filter(
+      (call) => call.method === "session.submit" || call.method === "session.enqueueInput",
+    ),
+  ).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "新会话" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLTextAreaElement>("消息输入").value).toBe("保留原工作区的草稿"),
+  );
+  expect(screen.getByRole("alert").textContent).toContain("创建失败：合成夹具");
+});
+
 const LEGACY_OPEN_ERROR = "日志包含不认识的持久化事件类型: swarm.created";
 
 it("旧格式会话留在列表里，打开只显示 Runtime 原文，归档后其它会话仍可打开", async () => {
