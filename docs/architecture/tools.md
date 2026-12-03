@@ -101,7 +101,7 @@ execute(call, ctx):
 
 ### 5.1 Code Mode（实验）
 
-设置开关 `experimental.codeMode` 打开后（[config.md](config.md)），顶层交互主会话（含合奏指挥、组曲指挥）在每个 Turn 开始时改用内置工具 `execute({ code })`：工具池里可被代码调用的工具不再直接列给模型，而是以名字、description 与紧凑 inputSchema 写进 `execute` 的 description；模型写一段 async 函数体，在 WebAssembly 隔离的 QuickJS 引擎（`node:worker_threads` worker）里用 `await tools.<名字>(input)` 调用它们。每次嵌套调用经注入的 `CodeToolInvoker` 交给 `ToolExecutor.execute` 走完整管线（Hook、权限主体、闸门与确认、检查点、事件），事件带 `parentCallId`。目录排除只看特性：`needsUser`、`spawnsSubagent`、`pinResult` 与 `codeCallable: false` 的工具照旧直接列出。完整决定、并发、中断与运行环境见 [ADR-0137](../decisions/ADR-0137-code-mode.md)。
+设置开关 `experimental.codeMode` 打开后（[config.md](config.md)），顶层交互主会话（含合奏指挥、组曲指挥）在每个 Turn 开始时改用内置工具 `execute({ code })`：工具池里可被代码调用的工具不再直接列给模型，而是以名字、description 与紧凑 inputSchema 写进 `execute` 的 description；模型写一段 async 函数体，在 WebAssembly 隔离的 QuickJS 引擎（`node:worker_threads` worker）里用 `await tools.<名字>(input)` 调用它们。每次嵌套调用经注入的 `CodeToolInvoker` 交给 `ToolExecutor.execute` 走完整管线（Hook、权限主体、闸门与确认、检查点、事件），事件带 `parentCallId`。目录排除只看特性：`needsUser`、`spawnsSubagent`、`pinResult` 与 `codeCallable: false` 的工具照旧直接列出。具备 `apply_patch` 编辑能力的模型直接调用 `apply_patch`，省去补丁原文在 JavaScript 字符串中的额外转义。完整决定、并发、中断与运行环境见 [ADR-0137](../decisions/ADR-0137-code-mode.md)。
 
 `execute` 的嵌套调用按入口工具的 `concurrencySafe` 排队，`mcp_call` 独占。失败或中断后，已发起调用的摘要最多 4,000 字符（含标题），追加到 `modelContent` 末尾，落在默认结果预算的尾部保留段内。调用选择和状态见 [ADR-0137 修订](../decisions/ADR-0137-code-mode.md#修订2026-12-03)。
 
@@ -115,7 +115,7 @@ execute(call, ctx):
 | `web_fetch` | 抓取公开网页、文档与图片 | 无 | 按主机申请 network 权限；HTML 转 Markdown；请求与结果约定见下 |
 | `write` | 创建或整体覆盖文件 | 写文件 | 覆盖已存在的文件前必须在本会话读过它，且文件自读取后未被外部修改；`output` 携带 `path`、`created`、`lines`，有变化时附 `diff`（含新建） |
 | `edit` | 精确字符串替换 | 写文件 | `old` 必须在文件中唯一出现（或显式 `replaceAll`）；同样要求先读且未过期；未命中只诊断、不写入；`output` 返回 unified 风格 `diff` 供客户端显示 |
-| `apply_patch` | Codex 式多文件补丁（ADR-0035） | 写文件 | 只在 `capabilities.editTool` 为 `apply_patch` 的模型上暴露（取代 `edit`/`write`）；先读后写与过期检测同 `edit`；全部文件算完才写盘，中途失败回滚已写文件；`output.files` 逐文件给出 `op`/`movedTo?`/`diff?` |
+| `apply_patch` | Codex 式多文件补丁（ADR-0035） | 写文件 | 只在 `capabilities.editTool` 为 `apply_patch` 的模型上暴露（取代 `edit`/`write`），开启 Code Mode 时仍是顶层工具；先读后写与过期检测同 `edit`；全部文件算完才写盘，中途失败回滚已写文件；`output.files` 逐文件给出 `op`/`movedTo?`/`diff?` |
 | `grep` | 按正则搜索文件内容 | 无 | 优先使用 ripgrep；遵守 `.gitignore`；不跟随符号链接；结果逐条经权限过滤；数量有上限 |
 | `history_read` | 按 seq 回读当前会话有效历史的原文 | 无 | 含完整工具调用组，按 `maxChars` 分页，返回 `nextSeq` |
 | `history_search` | 按关键词搜索当前会话的有效历史 | 无 | 忽略大小写，按 seq 降序返回，支持 `before` 与 `limit` |

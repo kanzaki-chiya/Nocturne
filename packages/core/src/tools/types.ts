@@ -147,7 +147,8 @@ export interface ToolTraits {
   /**
    * Code Mode（ADR-0137 §3）：声明 false 的工具不进 `execute` 的代码目录，开启 Code Mode 后
    * 仍直接列给模型。结果由 Agent Loop 或 Turn 直接读取、或依赖「这是模型发起的调用」语义的
-   * 工具必须声明。缺省可被代码调用（另有 needsUser / spawnsSubagent / pinResult 也排除）。
+   * 工具必须声明。接收大段原文参数、嵌套进代码会多一层转义的工具也可声明。
+   * 缺省可被代码调用（另有 needsUser / spawnsSubagent / pinResult 也排除）。
    */
   codeCallable?: false | undefined;
   /**

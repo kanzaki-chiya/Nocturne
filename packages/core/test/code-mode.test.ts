@@ -2,7 +2,7 @@
  * Code Mode（ADR-0137）集成与单元测试：开关的 Turn 边界、适用范围、代码目录、嵌套调用管线、
  * 上下文投影、并发、中断、回退与关闭后的历史。全部离线（FakeProvider + 临时目录）。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,13 +16,15 @@ import {
   type RuntimeSession,
 } from "../src/index.js";
 import { createPlatform } from "../src/platform/index.js";
-import type { DurableEvent, RuntimeEvent } from "../src/protocol/index.js";
+import type { DurableEvent, EditToolKind, RuntimeEvent } from "../src/protocol/index.js";
 import { replaySessionView } from "../src/protocol/index.js";
 import { createAnthropicProvider } from "../src/provider/adapters/anthropic.js";
 import { createOpenAICompatibleProvider } from "../src/provider/adapters/openai-compatible.js";
 import { FakeProvider, type FakeScript, type ModelRequest } from "../src/provider/index.js";
 import {
   codeCatalog,
+  createBuiltinRegistry,
+  createCodeModeTools,
   createExecuteTool,
   createToolRegistry,
   type CodeToolInvoker,
@@ -74,6 +76,7 @@ interface Env {
 async function setup(options: {
   handler: (req: ModelRequest, index: number) => FakeScript | Promise<FakeScript>;
   codeMode?: boolean;
+  editTool?: EditToolKind;
   runtime?: Partial<RuntimeOptions>;
 }): Promise<Env> {
   const platform = createPlatform();
@@ -86,7 +89,16 @@ async function setup(options: {
   const config = await loadConfig(platform, { nocturneHome: home, env: () => undefined });
   if (options.codeMode ?? true) await config.updateSettings({ "experimental.codeMode": true });
   const requests: ModelRequest[] = [];
+  const editTool = options.editTool;
   const provider = new FakeProvider({
+    ...(editTool === undefined
+      ? {}
+      : {
+          models: new FakeProvider({}).models().map((model) => ({
+            ...model,
+            capabilities: { ...model.capabilities, editTool },
+          })),
+        }),
     roleHandler: () => stop("title"),
     handler: async (req, index) => {
       requests.push(structuredClone(req));
@@ -204,7 +216,15 @@ describe("Code Mode 开关的 Turn 边界（ADR-0137 §1、§6）", { timeout: 3
 
 describe("/context 的工具视图", { timeout: 30_000 }, () => {
   it.each([false, true])("空闲预览与 Turn 请求逐项相等（Code Mode：%s）", async (codeMode) => {
-    const env = await setup({ codeMode, handler: () => stop() });
+    const described: ModelRequest["tools"][] = [];
+    const env = await setup({
+      codeMode,
+      editTool: "apply_patch",
+      handler: () => {
+        described.push(session.describeContext().request.tools);
+        return stop();
+      },
+    });
     const session = await open(env);
     const events = [...session.durableEvents()];
     const preview = session.describeContext().request.tools;
@@ -212,6 +232,7 @@ describe("/context 的工具视图", { timeout: 30_000 }, () => {
     await session.submit({ text: "compare" });
     expect(preview.map((tool) => tool.name).includes("execute")).toBe(codeMode);
     expect(preview).toEqual(env.requests[0]?.tools);
+    expect(described).toEqual([env.requests[0]?.tools]);
   });
 
   it("本轮冻结开关，空闲预览与下一轮一起改用新定义", async () => {
@@ -528,6 +549,25 @@ describe("代码目录（ADR-0137 §3）", () => {
     expect(codeCatalog(pool, "apply_patch").map((t) => t.name)).toEqual(["grep", "apply_patch"]);
   });
 
+  it("真实 apply_patch：直接规格保留原 schema，两个工具族的代码目录正确筛选", () => {
+    const pool = createBuiltinRegistry();
+    const invoker = {
+      invoke: () => {
+        throw new Error("catalog test does not execute tools");
+      },
+    };
+    const patchModel = createCodeModeTools(pool, { invoker, editTool: () => "apply_patch" });
+    const editModel = createCodeModeTools(pool, { invoker, editTool: () => "edit" });
+    const plainSpec = pool.specs("apply_patch").find((spec) => spec.name === "apply_patch");
+    expect(plainSpec?.inputSchema).toMatchObject({ required: ["input"] });
+    const editCatalog = editModel.catalog().map((tool) => tool.name);
+    expect(editCatalog).toEqual(expect.arrayContaining(["edit", "write"]));
+    expect(editCatalog).not.toContain("apply_patch");
+    expect(editModel.model.specs("edit").map((spec) => spec.name)).not.toContain("apply_patch");
+    expect(patchModel.catalog().map((tool) => tool.name)).not.toContain("apply_patch");
+    expect(patchModel.model.specs("apply_patch")).toContainEqual(plainSpec);
+  });
+
   it("主会话：目录内的工具只出现在 execute 的说明里，目录外的工具照旧直接列出", async () => {
     const env = await setup({ handler: () => stop() });
     await (await open(env)).submit({ text: "hi" });
@@ -543,6 +583,250 @@ describe("代码目录（ADR-0137 §3）", () => {
       expect(toolDescription(req, "execute")).toContain(`### ${hidden}\n`);
     }
     expect(toolDescription(req, "execute")).not.toContain("### apply_patch\n");
+  });
+
+  it.each([false, true])("主会话的 apply_patch 模型请求（Code Mode：%s）", async (codeMode) => {
+    const env = await setup({ codeMode, editTool: "apply_patch", handler: () => stop() });
+    await (await open(env)).submit({ text: "hi" });
+    const req = env.requests[0];
+    const names = toolNames(req);
+    expect(names).toContain("apply_patch");
+    expect(names.includes("execute")).toBe(codeMode);
+    expect(names).not.toContain("edit");
+    expect(names).not.toContain("write");
+    expect(toolDescription(req, "execute")).not.toContain("apply_patch");
+    for (const name of ["read", "shell"]) {
+      expect(names.includes(name)).toBe(!codeMode);
+      expect(toolDescription(req, "execute").includes("### " + name + "\n")).toBe(codeMode);
+    }
+  });
+});
+
+describe("顶层 apply_patch", { timeout: 30_000 }, () => {
+  const addPatch = (lines: string[]) =>
+    [
+      "*** Begin Patch",
+      "*** Add File: a.txt",
+      ...lines.map((line) => "+" + line),
+      "*** End Patch",
+    ].join("\n");
+  const updatePatch = [
+    "*** Begin Patch",
+    "*** Update File: a.txt",
+    "@@",
+    "-one",
+    "+two",
+    "*** End Patch",
+  ].join("\n");
+  const readCode = 'return (await tools.read({ path: "a.txt" })).content;';
+  const allow = { permissions: { autoApproveAsk: true } };
+
+  it("补丁原文里的反引号、插值、字面换行转义和行尾反斜杠逐字符保留", async () => {
+    const lines = ["`backticks`", "${config.name}", "literal \\n", "trailing \\"];
+    const env = await setup({
+      editTool: "apply_patch",
+      handler: (_, index) =>
+        index === 0 ? call("p", "apply_patch", { input: addPatch(lines) }) : stop(),
+      runtime: allow,
+    });
+    const session = await open(env);
+    await session.submit({ text: "add text" });
+    expect(
+      session.durableEvents().find((event) => event.type === "tool.completed")?.payload,
+    ).toMatchObject({
+      name: "apply_patch",
+      status: "ok",
+    });
+    expect(readFileSync(path.join(env.ws, "a.txt"), "utf8")).toBe(lines.join("\n") + "\n");
+  });
+
+  it.each([false, true])("代码内 read 后顶层 patch（外部修改：%s）", async (changed) => {
+    const env = await setup({
+      editTool: "apply_patch",
+      handler: (_, index) => {
+        if (index === 0) return execute("read", readCode);
+        if (index !== 1) return stop();
+        if (changed) writeFileSync(file, "changed externally\n");
+        return call("p", "apply_patch", { input: updatePatch });
+      },
+      runtime: allow,
+    });
+    const file = path.join(env.ws, "a.txt");
+    writeFileSync(file, "one\n");
+    const session = await open(env);
+    await session.submit({ text: "update text" });
+    const events = session.durableEvents();
+    expect(
+      events.find((event) => event.type === "tool.completed" && event.payload.name === "read")
+        ?.payload,
+    ).toMatchObject({
+      status: "ok",
+      parentCallId: executeCallId(events),
+    });
+    expect(
+      events.find(
+        (event) => event.type === "tool.completed" && event.payload.name === "apply_patch",
+      )?.payload,
+    ).toMatchObject(
+      changed ? { status: "error", error: { code: "stale_file" } } : { status: "ok" },
+    );
+    expect(readFileSync(file, "utf8")).toBe(changed ? "changed externally\n" : "two\n");
+  });
+
+  it.each([false, true])(
+    "同一消息先结算 apply_patch，再由 execute 读文件（补丁失败：%s）",
+    async (fail) => {
+      const env = await setup({
+        editTool: "apply_patch",
+        handler: (_, index) =>
+          index === 0
+            ? [
+                {
+                  type: "tool_call",
+                  toolCallId: "p",
+                  name: "apply_patch",
+                  input: { input: addPatch(["new content"]) },
+                },
+                ...execute("read", readCode),
+              ]
+            : stop(),
+        runtime: allow,
+      });
+      const file = path.join(env.ws, "a.txt");
+      if (fail) writeFileSync(file, "existing content\n");
+      const session = await open(env);
+      await session.submit({ text: "add and read text" });
+      const events = session.durableEvents();
+      const completed = events.filter((event) => event.type === "tool.completed");
+      expect(completed.map((event) => event.payload.name)).toEqual([
+        "apply_patch",
+        "read",
+        "execute",
+      ]);
+      const [patch, , code] = completed;
+      expect(patch?.payload).toMatchObject(
+        fail ? { status: "error", error: { code: "file_exists" } } : { status: "ok" },
+      );
+      const started = events.find(
+        (event) => event.type === "tool.started" && event.payload.name === "execute",
+      );
+      expect(patch?.seq).toBeLessThan(started?.seq ?? 0);
+      expect(readFileSync(file, "utf8")).toBe(fail ? "existing content\n" : "new content\n");
+      const results = env.requests[1]?.messages.filter((message) => message.role === "tool");
+      expect(results).toMatchObject([
+        {
+          name: "apply_patch",
+          callId: patch?.payload.callId,
+          isError: fail,
+          content: patch?.payload.modelContent,
+        },
+        {
+          name: "execute",
+          callId: code?.payload.callId,
+          isError: false,
+          content: expect.stringContaining(fail ? "existing content" : "new content"),
+        },
+      ]);
+    },
+  );
+
+  it("权限请求没有 parentCallId，拒绝结果回传给模型", async () => {
+    const env = await setup({
+      editTool: "apply_patch",
+      handler: (_, index) =>
+        index === 0 ? call("p", "apply_patch", { input: addPatch(["new content"]) }) : stop(),
+    });
+    const session = await open(env);
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        void session.respondPermission(event.payload.requestId, { decision: "deny" });
+    });
+    await session.submit({ text: "request a patch" });
+    const events = session.durableEvents();
+    const requested = events.filter((event) => event.type === "permission.requested");
+    expect(requested).toHaveLength(1);
+    expect(requested[0]?.payload).not.toHaveProperty("parentCallId");
+    const result = events.find((event) => event.type === "tool.completed")?.payload;
+    expect(result).toMatchObject({
+      name: "apply_patch",
+      callId: requested[0]?.payload.callId,
+      status: "denied",
+      error: { code: "permission_denied" },
+    });
+    expect(env.requests[1]?.messages.filter((message) => message.role === "tool")).toMatchObject([
+      {
+        name: "apply_patch",
+        callId: result?.callId,
+        isError: true,
+        content: expect.stringContaining("权限拒绝"),
+      },
+    ]);
+    expect(existsSync(path.join(env.ws, "a.txt"))).toBe(false);
+  });
+
+  it("回退与本轮改动仅计入顶层补丁，execute 不重复计入", async () => {
+    const env = await setup({
+      editTool: "apply_patch",
+      handler: (_, index) => {
+        if (index === 0) return execute("read", readCode);
+        return index === 1 ? call("p", "apply_patch", { input: updatePatch }) : stop();
+      },
+      runtime: allow,
+    });
+    const file = path.join(env.ws, "a.txt");
+    writeFileSync(file, "one\n");
+    const session = await open(env);
+    await session.submit({ text: "update text and track changes" });
+    const events = session.durableEvents();
+    const user = events.find((event) => event.type === "message.user");
+    if (user === undefined) throw new Error("missing user message");
+    expect(await session.turnChanges()).toMatchObject([
+      {
+        seq: user.seq,
+        files: [{ path: file, status: "modified", added: 1, removed: 1 }],
+        untrackedCalls: 0,
+        untrackedByKind: [],
+      },
+    ]);
+    expect(await session.rewindTargets()).toMatchObject([
+      { seq: user.seq, files: [{ path: file, action: "restore" }], untrackedCalls: 0 },
+    ]);
+    const patch = events.find(
+      (event) => event.type === "tool.started" && event.payload.name === "apply_patch",
+    );
+    if (patch?.type !== "tool.started") throw new Error("missing apply_patch tool.started");
+    expect(
+      events
+        .filter((event) => event.type === "checkpoint.file")
+        .map((event) => [event.payload.callId, event.payload.phase]),
+    ).toEqual([
+      [patch.payload.callId, "before"],
+      [patch.payload.callId, "after"],
+    ]);
+    expect(await session.rewind(user.seq, "both")).toMatchObject([
+      { path: file, result: "restored" },
+    ]);
+    expect(readFileSync(file, "utf8")).toBe("one\n");
+  });
+
+  it("代码调用 tools.apply_patch 抛 TypeError，以 code_error 结算且文件不变", async () => {
+    const input = JSON.stringify({ input: addPatch(["new content"]) });
+    const env = await setup({
+      editTool: "apply_patch",
+      handler: (_, index) =>
+        index === 0 ? execute("p", "return await tools.apply_patch(" + input + ");") : stop(),
+      runtime: allow,
+    });
+    const session = await open(env);
+    await session.submit({ text: "try applying a patch from code" });
+    const completed = session.durableEvents().filter((event) => event.type === "tool.completed");
+    expect(completed.find((event) => event.payload.name === "execute")?.payload).toMatchObject({
+      status: "error",
+      error: { code: "code_error", message: expect.stringContaining("TypeError") },
+      output: { calls: 0 },
+    });
+    expect(completed.map((event) => event.payload.name)).toEqual(["execute"]);
+    expect(existsSync(path.join(env.ws, "a.txt"))).toBe(false);
   });
 });
 

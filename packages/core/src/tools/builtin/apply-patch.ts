@@ -421,7 +421,13 @@ export const applyPatchTool: ToolDefinition<ApplyPatchInput, ApplyPatchOutput> =
     },
     additionalProperties: false,
   },
-  traits: { mutates: true, concurrencySafe: false, timeoutMs: 15_000, editTool: "apply_patch" },
+  traits: {
+    mutates: true,
+    concurrencySafe: false,
+    timeoutMs: 15_000,
+    editTool: "apply_patch",
+    codeCallable: false,
+  },
 
   /** 纯函数：解析补丁并为每个涉及的路径产出一个 edit 主体（改名的源与目标都算） */
   permissionSubjects(input: ApplyPatchInput, scope: ToolScope): SubjectRequest[] {

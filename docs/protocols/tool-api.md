@@ -79,12 +79,13 @@ interface ToolTraits {
   dispatch?: (input: unknown, signal?: AbortSignal) => ToolDispatchResult | Promise<ToolDispatchResult>
   /** Code Mode（ADR-0137 §3）：声明 false 的工具不进 execute 的代码目录，开启后仍直接列给模型。
       结果由 Agent Loop 或 Turn 直接读取、或依赖「这是模型发起的调用」语义（按 ctx.callId
-      定位模型步骤等）的工具必须声明；缺省可被代码调用 */
+      定位模型步骤等）的工具必须声明。接收大段原文参数、嵌套进代码会多一层转义的工具也可声明。
+      缺省可被代码调用 */
   codeCallable?: false
 }
 ```
 
-声明 `codeCallable: false` 的内置工具：`execute` 自身、`history_read` / `history_search`（按 `ctx.callId` 所在的模型步骤截取历史）、`update_goal`（目标核对回看模型发起的调用序列）、`switch_worktree`（切换后同一段代码的后续嵌套调用仍沿用 `execute` 开始时的目录）、子会话的 `finish`（结束信号由 Turn 直接读取）。
+声明 `codeCallable: false` 的内置工具包括 `execute` 自身、`history_read` / `history_search`（按 `ctx.callId` 所在的模型步骤截取历史）、`update_goal`（目标核对回看模型发起的调用序列）、`switch_worktree`（切换后同一段代码的后续嵌套调用仍沿用 `execute` 开始时的目录）、子会话的 `finish`（结束信号由 Turn 直接读取）与 `apply_patch`（直接接收补丁原文，省去 JavaScript 字符串的额外转义）。
 
 `execute({ code: string })`（[ADR-0137](../decisions/ADR-0137-code-mode.md) §2）仅在开启 Code Mode 的适用会话里出现：`code` 作为 async 函数体执行，`return` 的值（非字符串按 JSON 序列化）与按顺序收集的 `console` 输出合成 `modelContent`，没有输出时为「[代码已执行，没有输出]」；`output` 为 `{ calls }`（嵌套调用次数）；嵌套调用返回的图片按调用顺序并入本次结果的附件。代码里 `await tools.<名字>(input)` 返回 `{ status, content, output?, error?: { code: string } }`：`status` 即嵌套 `tool.completed.status`，`content` 为结果预算截断之前的完整模型可见文本，失败（拒绝、输入无效、超时、未知工具）不抛异常；非 `ok` 时透传已有的 `tool.completed.error.code`。`execute` 失败或中断时的调用摘要见 [tools.md](../architecture/tools.md#51-code-mode实验)。代码抛错、等待永不结算的 Promise 以 `error(code="code_error")` 结算；引擎堆超出上限（默认 512 MiB）或 worker 异常退出以 `error(code="tool_failed")` 结算。无权限主体；`traits` 为 `mutates: true, fileEffects: "none", concurrencySafe: false, codeCallable: false`，`abortGraceMs` 为执行器默认宽限的两倍加 1 秒，让在途嵌套调用先按各自宽限结算。嵌套调用的 `callId` 为 `<execute callId>-n<k>`（`k` 从 1 起按发起顺序）。
 

@@ -38,7 +38,7 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
   - 声明 `needsUser` 的工具（如 `ask_user`）；
   - 声明 `spawnsSubagent` 的工具（如 `task`）；
   - 声明 `pinResult` 的工具（结果需要单独钉在上下文中，如 `skill`、`todo_write`、`note_write`）；
-  - 新增特性 `traits.codeCallable: false` 的工具。凡结果由 Agent Loop 或 Turn 直接读取、或依赖「这是模型发起的调用」语义的工具，都必须声明它。本期声明的内置工具：`execute`、`history_read`、`history_search`、`update_goal`、`switch_worktree`、子会话的 `finish`（理由见 [tool-api.md](../protocols/tool-api.md) 第 1 节）。
+  - 声明 `traits.codeCallable: false` 的工具。凡结果由 Agent Loop 或 Turn 直接读取、或依赖「这是模型发起的调用」语义的工具，都必须声明它。接收大段原文参数、嵌套进代码会多一层转义的工具也可声明。内置工具包括 `execute`、`history_read`、`history_search`、`update_goal`、`switch_worktree`、子会话的 `finish`（理由见 [tool-api.md](../protocols/tool-api.md) 第 1 节），以及 `apply_patch`（直接接收补丁原文，省去 JavaScript 字符串的额外转义）。
 - 排除只看特性（`isCodeCallable`），不按工具名判断。
 - 目录中的工具不再直接列给模型，它们的名字、description 和 inputSchema（紧凑 JSON）写进 `execute` 的 description。目录在 Turn 开始生成，Turn 内的 MCP 边界（[ADR-0086](ADR-0086-mcp-steer-boundary.md) 的 prepareTurn 与插话后边界）应用之后重新生成；合奏工具的装卸本身发生在 Turn 边界，下一 Turn 的目录自然随之变化。
 - 嵌套调用的执行器只能查到当前目录里的工具；模型侧工具视图的 `list()` 仍含全池，Turn 收尾照常按 `finishTurn` 清理每个工具。
@@ -106,3 +106,19 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 1. `mcp_call` 按第 4 节的入口并发规则独占执行，覆盖 Turn 内重连才出现目标的情况。按需入口的区别见 [ADR-0067](ADR-0067-mcp-tool-search.md#2-代理调用按目标工具执行)。
 2. `/context` 与模型请求使用同一工具视图，空闲时按当前开关预览。缓存与 MCP 边界规则见 [context.md](../architecture/context.md#11-describecontext-的会话级缓存)。
 3. 非 `ok` 的 `execute` 在至少发起一次嵌套调用时将调用摘要追加到结果末尾。按发起顺序列出状态变更与未成功的调用，含工具名、限长的原始参数与最终状态（`error` 带错误码）；已解析的代理按目标工具名、参数及 `mutates` 判断。只读成功仅计数，排队取消显示「未执行」，执行后取消显示 `cancelled`。摘要超限时优先保留未成功的调用，再从最新的成功状态变更选取，报告两类省略条数。摘要随正常失败和宽限期内的中断结果进入模型历史。父执行超过中断宽限期仍按通用取消结算。嵌套返回值见第 2 节。
+
+## 修订（2026-12-03，二）
+
+`apply_patch` 声明 `codeCallable: false`。开启 Code Mode 时，具备 `apply_patch` 编辑能力的模型仍直接调用它，补丁原文无须再嵌入 JavaScript 字符串。`shell`、`edit`、`write` 及其他工具沿用原有目录规则。代价是应用补丁后立即运行命令需要两次工具调用，无法写在同一段代码里。已有会话历史中的嵌套 `apply_patch` 记录原样保留。
+
+下表来自同一模型、同一思考强度的实现会话日志，两组的任务不同。
+
+| 指标 | 嵌套在 `execute` 中（4 个会话） | 直接调用（7 个会话） |
+|---|---:|---:|
+| `apply_patch` 完成次数（不含权限拒绝） | 264 | 206 |
+| 补丁格式错误 | 7 | 0 |
+| Hunk 未命中 | 12 | 2 |
+| 读取后文件已变化 | 7 | 8 |
+| 其他错误 | 1 | 1 |
+
+在补丁交给工具之前就发生的代码错误未计入，例如补丁原文中的 `${config.name}` 被外层模板求值。Hunk 未命中有多种原因，读取后文件变化与转义无关。两组数据反映日志中实际观察到的结果，任务差异限制了对额外转义影响的判断。
