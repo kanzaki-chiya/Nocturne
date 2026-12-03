@@ -221,7 +221,7 @@ const MODEL_ICON_RULES: readonly { readonly pattern: RegExp; readonly icon: Bran
   { pattern: /doubao/, icon: "doubao-color" },
   { pattern: /mistral|codestral|devstral/, icon: "mistral-color" },
   { pattern: /llama/, icon: "meta-color" },
-  { pattern: /hunyuan/, icon: "hunyuan-color" },
+  { pattern: /hunyuan|^hy\d/, icon: "hunyuan-color" },
   { pattern: /ernie/, icon: "wenxin-color" },
   { pattern: /step/, icon: "stepfun-color" },
   { pattern: /longcat/, icon: "longcat" },

@@ -29,79 +29,171 @@ const model = (provider: string, id: string, displayName?: string): ModelInfo =>
   capabilities: caps,
 });
 
-it("Antigravity 只出现在空会话与已选定的会话，预设和模型使用配方提供的选项", async () => {
-  const ref = { provider: "local", model: "ordinary" };
-  const agy = { provider: "antigravity", model: "agy-model" };
-  const runtime = {
-    listModels: async () => [model(ref.provider, ref.model)],
+const ordinaryRef = { provider: "local", model: "ordinary" };
+const antigravityModels = [
+  {
+    id: "gemini-4-hydrogen",
+    name: "Gemini 4 Hydrogen",
+    reasoningEffort: ["medium", "high"],
+    defaultReasoningEffort: "medium",
+    icon: "gemini-color",
+  },
+  {
+    id: "orchestrator",
+    name: "Orchestrator",
+    reasoningEffort: ["low", "medium"],
+    defaultReasoningEffort: "low",
+    icon: "antigravity",
+  },
+  {
+    id: "claude-sonnet-5.5",
+    name: "Claude Sonnet 5.5",
+    reasoningEffort: ["high", "xhigh"],
+    defaultReasoningEffort: "xhigh",
+    icon: "claude-color",
+  },
+];
+const antigravityRef = (id: string): ModelRef => ({ provider: "antigravity", model: id });
+
+function makeExternalRuntime(): RpcRuntime {
+  const ordinary = model(ordinaryRef.provider, ordinaryRef.model);
+  return {
+    listModels: async () => [
+      { ...ordinary, capabilities: { ...caps, reasoningEffort: ["minimal", "low"] } },
+    ],
     listRecentModels: async () => [],
-    defaultModel: async () => ref,
+    defaultModel: async () => ordinaryRef,
     describeSettings: async () => [],
     listExternalAgentSessionGroups: async () => [
       {
         recipe: "antigravity",
         displayName: "Antigravity",
-        models: [
-          {
-            id: agy.model,
-            name: "Fixture",
-            reasoningEffort: ["medium", "high"],
-            defaultReasoningEffort: "medium",
-          },
-        ],
+        models: antigravityModels.map(({ id, name, reasoningEffort, defaultReasoningEffort }) => ({
+          id,
+          name,
+          reasoningEffort,
+          defaultReasoningEffort,
+        })),
+      },
+      {
+        recipe: "other-agent",
+        displayName: "Other Agent",
+        models: [{ id: "other-model", name: "Other Model" }],
       },
     ],
   } as unknown as RpcRuntime;
-  const draft = renderHook(() => useDraftControls(runtime, undefined));
-  await waitFor(() =>
-    expect(draft.result.current.controls.model.groups.map((group) => group.label)).toEqual([
-      "local",
-      "Antigravity",
-    ]),
-  );
-  await act(async () => draft.result.current.controls.model.onSelect(refKey(agy)));
-  expect(draft.result.current.controls.model.groups).toEqual([
-    { label: "Antigravity", options: [{ value: refKey(agy), label: "Fixture" }] },
-  ]);
-  expect(
-    draft.result.current.controls.preset.groups.flatMap((group) =>
-      group.options.map((option) => option.value),
-    ),
-  ).toEqual(["read-only", "default", "auto-edit", "bypass"]);
-  expect(draft.result.current.createOptions()).toMatchObject({
-    model: agy,
-    agent: { recipe: "antigravity" },
-  });
-  draft.unmount();
+}
 
-  const { session } = makeSession(ref);
-  const ordinary = makeView(ref);
-  ordinary.turnCount = 1;
-  const external = makeView(agy);
-  external.turnCount = 1;
-  external.meta = {
-    cwd: "",
-    workspaceRoot: "",
-    formatVersion: 1,
-    nocturneVersion: "test",
-    agent: { recipe: "antigravity" },
-  };
-  const opened = renderHook(({ view }) => useSessionControls(session, runtime, view, undefined), {
-    initialProps: { view: ordinary },
+describe("Antigravity 模型菜单", () => {
+  afterEach(() => {
+    cleanup();
+    clearModelCatalogCache();
   });
-  await waitFor(() =>
-    expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
-      "local",
-    ]),
-  );
-  opened.rerender({ view: external });
-  await waitFor(() =>
-    expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
-      "Antigravity",
-    ]),
-  );
-  opened.unmount();
-  clearModelCatalogCache();
+
+  it.each(antigravityModels)("$name 的选项与选中后的控件显示相同品牌图标", async ({ id, icon }) => {
+    const runtime = makeExternalRuntime();
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    const value = refKey(antigravityRef(id));
+    const findOption = () =>
+      draft.result.current.controls.model.groups
+        .find((group) => group.label === "Antigravity")
+        ?.options.find((option) => option.value === value);
+    await waitFor(() => expect(findOption()).toBeDefined());
+    const option = findOption();
+    act(() => draft.result.current.controls.model.onSelect(value));
+    expect(draft.result.current.controls.model.icon).toBe(icon);
+    expect(option?.icon).toBe(draft.result.current.controls.model.icon);
+  });
+
+  it("草稿可在普通模型和外部模型之间切换，控件和建会话选项跟随选择", async () => {
+    const runtime = makeExternalRuntime();
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    const groupLabels = () =>
+      draft.result.current.controls.model.groups.map((group) => group.label);
+    const optionValues = (control: "effort" | "preset") =>
+      draft.result.current.controls[control].groups.flatMap((group) =>
+        group.options.map((option) => option.value),
+      );
+    const allGroups = ["local", "Antigravity", "Other Agent"];
+    const externalPresets = ["read-only", "default", "auto-edit", "bypass"];
+    await waitFor(() => expect(groupLabels()).toEqual(allGroups));
+
+    const gemini = antigravityRef("gemini-4-hydrogen");
+    act(() => draft.result.current.controls.model.onSelect(refKey(gemini)));
+    expect(groupLabels()).toEqual(allGroups);
+    expect(optionValues("effort")).toEqual(["medium", "high"]);
+    expect(optionValues("preset")).toEqual(externalPresets);
+    act(() => draft.result.current.controls.effort.onSelect("high"));
+    expect(draft.result.current.createOptions()).toEqual({
+      model: gemini,
+      agent: { recipe: "antigravity" },
+      reasoningEffort: "high",
+    });
+
+    act(() => draft.result.current.controls.model.onSelect(refKey(ordinaryRef)));
+    expect(optionValues("effort")).toEqual(["off", "minimal", "low"]);
+    expect(draft.result.current.controls.effort.value).toBe("off");
+    expect(optionValues("preset")).toEqual([
+      "read-only",
+      "default",
+      "auto-edit",
+      "guarded",
+      "smart",
+      "bypass",
+    ]);
+    act(() => draft.result.current.controls.effort.onSelect("minimal"));
+    act(() => draft.result.current.controls.preset.onSelect("smart"));
+    const ordinaryOptions = draft.result.current.createOptions();
+    expect(ordinaryOptions).not.toHaveProperty("agent");
+    expect(ordinaryOptions).toEqual({
+      model: ordinaryRef,
+      reasoningEffort: "minimal",
+      permissionPreset: "smart",
+    });
+
+    const claude = antigravityRef("claude-sonnet-5.5");
+    act(() => draft.result.current.controls.model.onSelect(refKey(claude)));
+    expect(groupLabels()).toEqual(allGroups);
+    expect(optionValues("effort")).toEqual(["high", "xhigh"]);
+    expect(draft.result.current.controls.effort.value).toBe("xhigh");
+    expect(optionValues("preset")).toEqual(externalPresets);
+    expect(draft.result.current.createOptions()).toEqual({
+      model: claude,
+      agent: { recipe: "antigravity" },
+      permissionPreset: "default",
+    });
+  });
+
+  it("已有对话的普通会话只列普通模型，已建的外部会话只列自己的配方", async () => {
+    const runtime = makeExternalRuntime();
+    const { session } = makeSession(ordinaryRef);
+    const ordinary = makeView(ordinaryRef);
+    ordinary.turnCount = 1;
+    const agy = antigravityRef("gemini-4-hydrogen");
+    const external = makeView(agy);
+    external.turnCount = 1;
+    external.meta = {
+      cwd: "",
+      workspaceRoot: "",
+      formatVersion: 1,
+      nocturneVersion: "test",
+      agent: { recipe: "antigravity" },
+    };
+    const opened = renderHook(({ view }) => useSessionControls(session, runtime, view, undefined), {
+      initialProps: { view: ordinary },
+    });
+    await waitFor(() =>
+      expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+        "local",
+      ]),
+    );
+    opened.rerender({ view: external });
+    await waitFor(() =>
+      expect(opened.result.current.controls.model.groups.map((group) => group.label)).toEqual([
+        "Antigravity",
+      ]),
+    );
+  });
 });
 
 it("模型列表未探测到时，下次打开模型选择器重试", async () => {

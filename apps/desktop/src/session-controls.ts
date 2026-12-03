@@ -112,6 +112,7 @@ function externalModelGroups(groups: readonly ExternalAgentSessionGroup[]): Choi
       options: group.models.map((model) => ({
         value: refKey({ provider: group.recipe, model: model.id }),
         label: model.name,
+        icon: modelIconKey({ provider: group.recipe, model: model.id }),
       })),
     }));
 }
@@ -610,10 +611,7 @@ export function useDraftControls(
       value: modelKey,
       label: draftModelLabel ?? "模型 —",
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),
-      groups:
-        externalGroup === undefined
-          ? [...modelGroups(models, data?.recents ?? []), ...externalModelGroups(externalGroups)]
-          : externalModelGroups([externalGroup]),
+      groups: [...modelGroups(models, data?.recents ?? []), ...externalModelGroups(externalGroups)],
       onSelect: (value) => {
         setPicked((current) => ({ ...current, model: value }));
       },

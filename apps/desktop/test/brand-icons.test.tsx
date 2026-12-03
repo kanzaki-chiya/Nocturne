@@ -110,6 +110,8 @@ describe("modelIcon", () => {
     [{ provider: "any", model: "devstral-small" }, "mistral-color"],
     [{ provider: "any", model: "llama-4-scout" }, "meta-color"],
     [{ provider: "any", model: "hunyuan-turbo" }, "hunyuan-color"],
+    [{ provider: "any", model: "hy4" }, "hunyuan-color"],
+    [{ provider: "any", model: "hy4flash" }, "hunyuan-color"],
     [{ provider: "any", model: "ernie-4.5" }, "wenxin-color"],
     [{ provider: "any", model: "step-2-16k" }, "stepfun-color"],
     [{ provider: "any", model: "longcat-flash" }, "longcat"],
@@ -126,6 +128,10 @@ describe("modelIcon", () => {
     expect(modelIcon({ provider: "openrouter", model: "openai/some-model" }).name).toBe(
       "openrouter",
     );
+  });
+
+  it.each(["hydrogen-4", "custom-hy4", "hy4/other-model"])("%s 不命中混元简称", (model) => {
+    expect(modelIconKey({ provider: "any", model })).toBe("box_3");
   });
 
   it("覆盖指定实际模型 ID", () => {
