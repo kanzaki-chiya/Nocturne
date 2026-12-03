@@ -104,9 +104,13 @@ export function createTauriHost(): DesktopHost {
       setOrigins: (id, allowedOrigins) =>
         invoke("artifact_view_set_origins", { id, allowedOrigins }),
       layout: (id, bounds) => invoke("artifact_view_layout", { id, bounds }),
-      async capture(id) {
-        return new Uint8Array(await invoke<ArrayBuffer>("artifact_view_capture", { id }));
+      async capture(id, purpose) {
+        const thumbnail = purpose === "thumbnail";
+        return new Uint8Array(
+          await invoke<ArrayBuffer>("artifact_view_capture", { id, thumbnail }),
+        );
       },
+      clearSiteCookies: (origin) => invoke("artifact_view_clear_site_cookies", { origin }),
       destroy: (id) => invoke("artifact_view_destroy", { id }),
     },
     agentBrowser: {

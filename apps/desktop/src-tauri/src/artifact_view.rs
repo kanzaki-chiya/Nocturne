@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::ipc::Channel;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
+use tauri::webview::{Cookie, DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
 type CmdResult<T> = Result<T, CommandError>;
@@ -51,6 +51,8 @@ const ESCAPE_SCRIPT: &str = r#"
 pub enum ArtifactViewMessage {
     Loading {
         loading: bool,
+        #[serde(rename = "thumbnailAllowed", skip_serializing_if = "Option::is_none")]
+        thumbnail_allowed: Option<bool>,
     },
     Title {
         title: String,
@@ -74,6 +76,7 @@ struct ArtifactView {
     label: String,
     channel: Channel<ArtifactViewMessage>,
     allowed_origins: Mutex<Vec<String>>,
+    document_generation: AtomicU32,
 }
 
 impl ArtifactView {
@@ -136,13 +139,24 @@ impl ArtifactViewState {
             .ok_or_else(|| CommandError::new("unknown_artifact_view", "作品视图已关闭"))
     }
 
-    #[cfg(not(target_os = "macos"))]
-    fn user_data_dir(&self, app: &AppHandle) -> CmdResult<std::path::PathBuf> {
-        let local = app.path().app_local_data_dir().map_err(native_error)?;
-        Ok(browser_policy::artifact_data_dir(
-            &local,
+    fn builder(&self, app: &AppHandle, label: &str) -> CmdResult<WebviewBuilder<tauri::Wry>> {
+        let builder = WebviewBuilder::new(
+            label,
+            WebviewUrl::External("about:blank".parse().map_err(native_error)?),
+        );
+        #[cfg(target_os = "macos")]
+        let builder = {
+            let _ = app;
+            builder.data_store_identifier(browser_policy::artifact_data_store_id(
+                self.data_override.as_deref(),
+            ))
+        };
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.data_directory(browser_policy::artifact_data_dir(
+            &app.path().app_local_data_dir().map_err(native_error)?,
             self.data_override.as_deref(),
-        ))
+        ));
+        Ok(builder)
     }
 
     /// 页面重载或应用退出时关闭全部 Open Artifact 子 webview。
@@ -164,6 +178,38 @@ fn webview_of(app: &AppHandle, view: &ArtifactView) -> CmdResult<tauri::Webview>
 fn is_site_sign_in(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && (url.path().starts_with("/auth/") || url.path() == "/link/device")
+}
+
+fn is_embedded_sign_in(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(
+            url.path(),
+            "/auth/sign-in" | "/auth/owner-key" | "/auth/sign-out"
+        )
+}
+
+fn opens_site_sign_in_externally(url: &Url) -> bool {
+    is_site_sign_in(url) && !is_embedded_sign_in(url)
+}
+
+fn blocked_message(url: &Url, blocked: browser_policy::Blocked) -> ArtifactViewMessage {
+    ArtifactViewMessage::Blocked {
+        url: if is_site_sign_in(url) {
+            String::new()
+        } else {
+            url.to_string()
+        },
+        reason: blocked.reason(),
+        message: blocked.message(),
+    }
+}
+
+fn title_message(url: &Url, title: String) -> Option<ArtifactViewMessage> {
+    (!is_site_sign_in(url)).then_some(ArtifactViewMessage::Title { title })
+}
+
+fn can_capture_thumbnail(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && !is_site_sign_in(url)
 }
 
 fn open_site_sign_in(app: &AppHandle, url: &Url) {
@@ -193,13 +239,12 @@ pub async fn artifact_view_create(
     let window = app
         .get_window("main")
         .ok_or_else(|| CommandError::new("artifact_view_failed", "主窗口不存在"))?;
-    #[cfg(not(target_os = "macos"))]
-    let data_dir = state.user_data_dir(&app)?;
     let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let view = Arc::new(ArtifactView {
         label: browser_policy::artifact_label(id),
         channel,
         allowed_origins: Mutex::new(origins),
+        document_generation: AtomicU32::new(0),
     });
 
     let nav_view = Arc::clone(&view);
@@ -212,33 +257,28 @@ pub async fn artifact_view_create(
     let new_win_dev = dev.clone();
     let new_win_app = app.clone();
 
-    let builder = WebviewBuilder::new(
-        &view.label,
-        WebviewUrl::External("about:blank".parse().map_err(native_error)?),
-    );
+    let builder = state.builder(&app, &view.label)?;
     let builder = if close_on_escape {
         builder.initialization_script_for_all_frames(ESCAPE_SCRIPT)
     } else {
         builder
     };
-    #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(browser_policy::artifact_data_store_id(
-        state.data_override.as_deref(),
-    ));
-    #[cfg(not(target_os = "macos"))]
-    let builder = builder.data_directory(data_dir);
-
     let builder = builder
         .on_navigation(move |url| {
-            let allowed = lock(&nav_view.allowed_origins).clone();
-            if is_site_sign_in(url)
-                && browser_policy::allow_artifact_navigation(url, &allowed, dev.as_ref()).is_ok()
-            {
-                open_site_sign_in(&auth_app, url);
-                nav_view.send(ArtifactViewMessage::Loading { loading: false });
-                return false;
-            }
-            match browser_policy::allow_artifact_navigation(url, &allowed, dev.as_ref()) {
+            let allowed = browser_policy::allow_artifact_navigation(
+                url,
+                &lock(&nav_view.allowed_origins),
+                dev.as_ref(),
+            );
+            match allowed {
+                Ok(()) if opens_site_sign_in_externally(url) => {
+                    open_site_sign_in(&auth_app, url);
+                    nav_view.send(ArtifactViewMessage::Loading {
+                        loading: false,
+                        thumbnail_allowed: None,
+                    });
+                    false
+                }
                 Ok(()) => {
                     // 消费查看器自己的关闭信号，不向子视图开放 IPC，也不发出网络请求。
                     if close_on_escape && url.path() == ESCAPE_PATH {
@@ -246,16 +286,15 @@ pub async fn artifact_view_create(
                         return false;
                     }
                     if url.as_str() != "about:blank" {
-                        nav_view.send(ArtifactViewMessage::Loading { loading: true });
+                        nav_view.send(ArtifactViewMessage::Loading {
+                            loading: true,
+                            thumbnail_allowed: None,
+                        });
                     }
                     true
                 }
                 Err(blocked) => {
-                    nav_view.send(ArtifactViewMessage::Blocked {
-                        url: url.to_string(),
-                        reason: blocked.reason(),
-                        message: blocked.message(),
-                    });
+                    nav_view.send(blocked_message(url, blocked));
                     false
                 }
             }
@@ -272,24 +311,38 @@ pub async fn artifact_view_create(
                 }
                 Ok(()) => {}
                 Err(blocked) => {
-                    new_win_view.send(ArtifactViewMessage::Blocked {
-                        url: url.to_string(),
-                        reason: blocked.reason(),
-                        message: blocked.message(),
-                    });
+                    new_win_view.send(blocked_message(&url, blocked));
                 }
             }
             NewWindowResponse::Deny
         })
-        .on_document_title_changed(move |_, value| {
-            title_view.send(ArtifactViewMessage::Title { title: value });
+        .on_document_title_changed(move |webview, value| {
+            if let Some(message) = webview
+                .url()
+                .ok()
+                .and_then(|url| title_message(&url, value))
+            {
+                title_view.send(message);
+            }
         })
         .on_page_load(move |_, payload| {
-            if matches!(payload.event(), PageLoadEvent::Finished) {
-                load_view.send(ArtifactViewMessage::Loading { loading: false });
+            // wry 的提交/完成事件取主文档地址；导航策略回调在 WKWebView 也可能收到子框架地址。
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    load_view.document_generation.fetch_add(1, Ordering::AcqRel);
+                }
+                PageLoadEvent::Finished => {
+                    load_view.send(ArtifactViewMessage::Loading {
+                        loading: false,
+                        thumbnail_allowed: Some(can_capture_thumbnail(payload.url())),
+                    });
+                }
             }
         })
         .on_download(move |_, event| {
+            if matches!(&event, DownloadEvent::Requested { url, .. } | DownloadEvent::Finished { url, .. } if is_site_sign_in(url)) {
+                return false;
+            }
             let (name, finished_ok) = match &event {
                 DownloadEvent::Requested { destination, .. } => (
                     destination
@@ -423,11 +476,111 @@ pub async fn artifact_view_capture(
     app: AppHandle,
     state: tauri::State<'_, Arc<ArtifactViewState>>,
     id: u32,
+    thumbnail: Option<bool>,
 ) -> CmdResult<tauri::ipc::Response> {
     let view = state.get(id)?;
     let webview = webview_of(&app, &view)?;
+    if thumbnail != Some(true) {
+        return browser::capture_webview_png(&webview)
+            .await
+            .map(tauri::ipc::Response::new);
+    }
+    let generation = view.document_generation.load(Ordering::Acquire);
+    let capture_allowed = || {
+        webview.url().is_ok_and(|url| can_capture_thumbnail(&url))
+            && view.document_generation.load(Ordering::Acquire) == generation
+    };
+    if !capture_allowed() {
+        return Ok(tauri::ipc::Response::new(Vec::<u8>::new()));
+    }
     let bytes = browser::capture_webview_png(&webview).await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    Ok(tauri::ipc::Response::new(if capture_allowed() {
+        bytes
+    } else {
+        Vec::new()
+    }))
+}
+
+fn site_cookie(cookie: &Cookie<'_>, host: &str) -> bool {
+    cookie
+        .domain()
+        .is_some_and(|domain| domain.eq_ignore_ascii_case(host))
+}
+
+fn clear_site_error() -> CommandError {
+    CommandError::new("artifact_view_failed", "无法清除作品视图的站点登录状态")
+}
+
+fn clear_site_cookies(webview: &tauri::Webview, host: &str) -> CmdResult<()> {
+    // 枚举整个存储区以覆盖非根路径 cookie，再按域筛选，避免删除上级域的共享 cookie。
+    let cookies = webview.cookies().map_err(|_| clear_site_error())?;
+    for cookie in cookies
+        .into_iter()
+        .filter(|cookie| site_cookie(cookie, host))
+    {
+        webview
+            .delete_cookie(cookie)
+            .map_err(|_| clear_site_error())?;
+    }
+    // WebView2 的存储更新可能晚于派发返回，短暂等待原生存储确认。
+    for _ in 0..25 {
+        if !webview
+            .cookies()
+            .map_err(|_| clear_site_error())?
+            .iter()
+            .any(|cookie| site_cookie(cookie, host))
+        {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    Err(clear_site_error())
+}
+
+#[tauri::command]
+pub async fn artifact_view_clear_site_cookies(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<ArtifactViewState>>,
+    origin: String,
+) -> CmdResult<()> {
+    let origin = Url::parse(&origin).map_err(|_| clear_site_error())?;
+    if !matches!(origin.scheme(), "http" | "https")
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || browser_policy::check_target(&origin, browser::dev_url_for(&app).as_ref()).is_err()
+    {
+        return Err(clear_site_error());
+    }
+    let host = origin.host_str().ok_or_else(clear_site_error)?;
+    let window = app.get_window("main").ok_or_else(clear_site_error)?;
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+    // 用同一存储区的离屏空白视图，避免已打开的视图正好被销毁，也覆盖没有打开视图的情况。
+    let builder = state
+        .builder(&app, &browser_policy::artifact_label(id))
+        .map_err(|_| clear_site_error())?
+        .focused(false)
+        .on_navigation(|url| url.as_str() == "about:blank")
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    let webview = window
+        .add_child(
+            builder,
+            LogicalPosition::new(-20000.0, -20000.0),
+            LogicalSize::new(1.0, 1.0),
+        )
+        .map_err(|_| clear_site_error())?;
+    let _ = webview.hide();
+    // 和 Tauri 的 cookies 文档一致，在异步命令中从后台线程调用 WebView2。
+    let host = host.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = clear_site_cookies(&webview, &host);
+        browser::close_later(webview);
+        result
+    })
+    .await
+    .map_err(|_| clear_site_error())?
 }
 
 #[tauri::command]
@@ -447,7 +600,10 @@ pub fn artifact_view_destroy(
 
 #[cfg(test)]
 mod tests {
-    use super::is_site_sign_in;
+    use super::{
+        blocked_message, can_capture_thumbnail, is_site_sign_in, opens_site_sign_in_externally,
+        site_cookie, title_message,
+    };
     use crate::browser_policy;
     use tauri::Url;
 
@@ -464,12 +620,88 @@ mod tests {
         assert!(browser_policy::allow_artifact_navigation(&unconnected, &allowed, None).is_err());
         assert!(browser_policy::allow_artifact_navigation(&editor, &[local], None).is_err());
         assert!(is_site_sign_in(
-            &Url::parse("https://app.example.com/auth/sign-in").unwrap()
-        ));
-        assert!(is_site_sign_in(
             &Url::parse("https://app.example.com/link/device").unwrap()
         ));
         assert!(!is_site_sign_in(&editor));
+    }
+
+    #[test]
+    fn owner_sign_in_stays_on_the_declared_origin() {
+        let allowed = vec!["https://app.example.com".to_string()];
+        for path in ["/auth/sign-in", "/auth/owner-key", "/auth/sign-out"] {
+            let url = Url::parse(&format!("https://app.example.com{path}")).unwrap();
+            assert!(browser_policy::allow_artifact_navigation(&url, &allowed, None).is_ok());
+            assert!(
+                !opens_site_sign_in_externally(&url),
+                "{path} should stay in the view"
+            );
+            assert!(
+                is_site_sign_in(&url),
+                "new windows for {path} should still open externally"
+            );
+            let foreign = Url::parse(&format!("https://other.example.com{path}")).unwrap();
+            assert!(browser_policy::allow_artifact_navigation(&foreign, &allowed, None).is_err());
+        }
+    }
+
+    #[test]
+    fn other_sign_in_paths_still_open_externally() {
+        for path in [
+            "/auth/github/start",
+            "/auth/oidc:x/callback",
+            "/link/device",
+            "/auth/sign-in/x",
+            "/auth/sign-inx",
+            "/auth/Sign-in",
+            "/auth/%73ign-in",
+        ] {
+            let url = Url::parse(&format!("https://app.example.com{path}")).unwrap();
+            assert!(
+                opens_site_sign_in_externally(&url),
+                "{path} should open externally"
+            );
+        }
+        assert!(!is_site_sign_in(&Url::parse("about:blank").unwrap()));
+    }
+
+    #[test]
+    fn sign_in_does_not_publish_page_metadata() {
+        for path in ["sign-in", "owner-key", "sign-out"] {
+            let url = Url::parse(&format!(
+                "https://app.example.com/auth/{path}?return_to=/a/x#key=dummy"
+            ))
+            .unwrap();
+            assert!(!can_capture_thumbnail(&url));
+            assert!(title_message(&url, "Sign in".into()).is_none());
+            let blocked =
+                serde_json::to_value(blocked_message(&url, browser_policy::Blocked::Invalid))
+                    .unwrap();
+            assert_eq!(blocked["url"], "");
+        }
+        let editor = Url::parse("https://app.example.com/a/x").unwrap();
+        assert!(can_capture_thumbnail(&editor));
+        assert!(title_message(&editor, "Work".into()).is_some());
+    }
+
+    #[test]
+    fn cookie_selection_keeps_other_hosts_and_covers_non_root_paths() {
+        for (domain, expected) in [
+            ("app.example.com", true),
+            (".app.example.com", true),
+            ("example.com", false),
+            ("other.example.com", false),
+            ("127.0.0.1", false),
+        ] {
+            let cookie = super::Cookie::build(("example", "dummy"))
+                .domain(domain)
+                .path("/auth")
+                .build();
+            assert_eq!(
+                site_cookie(&cookie, "app.example.com"),
+                expected,
+                "{domain}"
+            );
+        }
     }
 
     #[test]

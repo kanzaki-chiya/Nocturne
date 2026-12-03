@@ -44,6 +44,7 @@ fn main() {
             "artifact_view_set_origins",
             "artifact_view_layout",
             "artifact_view_capture",
+            "artifact_view_clear_site_cookies",
             "artifact_view_destroy",
             "browser_data_sizes",
             "browser_data_clear",

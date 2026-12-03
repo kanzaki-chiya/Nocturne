@@ -11,9 +11,11 @@ import { Badge, Button, PageHeader, SettingsGroup, SettingsRow } from "./ui";
 export function ArtifactSitesSettings({
   client,
   active,
+  clearSiteCookies,
 }: {
   client: Pick<RpcClient["runtime"], "openArtifactSites"> | undefined;
   active: boolean;
+  clearSiteCookies?: ((origin: string) => Promise<void>) | undefined;
 }) {
   const addressId = useId();
   const [address, setAddress] = useState("");
@@ -21,8 +23,17 @@ export function ArtifactSitesSettings({
   const [pending, setPending] = useState<{ name: string; userCode: string | undefined }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const message = (failure: unknown) =>
-    failure instanceof Error ? failure.message : String(failure);
+  const message = (failure: unknown) => {
+    if (
+      typeof failure === "object" &&
+      failure !== null &&
+      "message" in failure &&
+      typeof failure.message === "string"
+    ) {
+      return failure.message;
+    }
+    return String(failure);
+  };
 
   useEffect(() => {
     if (!client || !active || pending || busy) return;
@@ -67,7 +78,7 @@ export function ArtifactSitesSettings({
     };
   }, [client, pending, busy]);
 
-  const update = async (input: OpenArtifactSitesRequest) => {
+  const update = async (input: OpenArtifactSitesRequest, disconnectedOrigin?: string) => {
     if (!client) return;
     setError(undefined);
     setBusy(true);
@@ -82,6 +93,9 @@ export function ArtifactSitesSettings({
       if (input.action === "connect") {
         setError(result.warning);
         if (!result.pending && result.warning === undefined) setAddress("");
+      }
+      if (input.action === "disconnect" && disconnectedOrigin !== undefined) {
+        await clearSiteCookies?.(disconnectedOrigin);
       }
     } catch (failure) {
       setError(message(failure));
@@ -157,7 +171,8 @@ export function ArtifactSitesSettings({
                         {
                           label: "断开",
                           disabled: !client || busy || !!pending,
-                          onSelect: () => void update({ action: "disconnect", name: site.name }),
+                          onSelect: () =>
+                            void update({ action: "disconnect", name: site.name }, site.origin),
                         },
                       ]}
                     />

@@ -2839,6 +2839,7 @@ export function App({ host }: { host: DesktopHost }) {
                       <ArtifactSitesSettings
                         client={host.artifactViews ? pageClient?.runtime : undefined}
                         active={page === settingsPage}
+                        clearSiteCookies={host.artifactViews?.clearSiteCookies}
                       />
                     </PaneErrorBoundary>
                   ) : settingsPage === "memory" ? (

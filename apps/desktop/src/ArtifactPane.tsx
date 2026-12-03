@@ -134,6 +134,7 @@ export function ArtifactPane({
   const thumbnailUpdatedAt = thumbnail?.updatedAt;
 
   const [loading, setLoading] = useState(true);
+  const [thumbnailAllowed, setThumbnailAllowed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; seq: number } | null>(null);
   const [cover, setCover] = useState<string | undefined>(undefined);
@@ -202,6 +203,7 @@ export function ArtifactPane({
       if (root.current === null) return;
       if (message.kind === "loading") {
         setLoading(message.loading);
+        if (message.thumbnailAllowed !== undefined) setThumbnailAllowed(message.thumbnailAllowed);
       } else if (message.kind === "title") {
         const nextTitle = message.title.trim();
         if (nextTitle !== "" && nextTitle !== "Open Artifact") {
@@ -451,6 +453,7 @@ export function ArtifactPane({
   useEffect(() => {
     if (
       loading ||
+      !thumbnailAllowed ||
       error !== null ||
       !visible ||
       moving ||
@@ -467,7 +470,7 @@ export function ArtifactPane({
       const id = viewIdRef.current;
       if (cancelled || id === null || coverState.current !== "live") return;
       void host
-        .capture(id)
+        .capture(id, "thumbnail")
         .then((png) => {
           if (!cancelled && png.byteLength > 0) {
             storeArtifactThumbnail(thumbnailApi, thumbnailId, thumbnailUpdatedAt, png);
@@ -481,6 +484,7 @@ export function ArtifactPane({
     };
   }, [
     loading,
+    thumbnailAllowed,
     error,
     visible,
     moving,

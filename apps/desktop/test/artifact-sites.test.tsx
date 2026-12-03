@@ -97,11 +97,130 @@ it("拒绝断开时保留上游错误", async () => {
     if (input.action === "disconnect") throw new Error(conflict);
     return { sites };
   });
-  render(<ArtifactSitesSettings active client={{ openArtifactSites }} />);
+  const clearSiteCookies = vi.fn(async () => undefined);
+  render(
+    <ArtifactSitesSettings
+      active
+      client={{ openArtifactSites }}
+      clearSiteCookies={clearSiteCookies}
+    />,
+  );
   fireEvent.click(await screen.findByRole("button", { name: "更多" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "断开" }));
   expect((await screen.findByRole("alert")).textContent).toBe(conflict);
   expect(screen.getByText(application)).toBeTruthy();
+  expect(clearSiteCookies).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("断开成功后按来源清除登录（清除失败：%s）", async (fails) => {
+  const site = { name: "app", origin: application, isDefault: true };
+  const clearError = "无法清除作品视图的站点登录状态";
+  let sites = [site];
+  const openArtifactSites = vi.fn(async (input: OpenArtifactSitesRequest) => {
+    if (input.action === "disconnect") sites = [];
+    return { sites };
+  });
+  const clearSiteCookies = vi.fn(async () => {
+    expect(sites).toEqual([]);
+    if (fails) return Promise.reject({ code: "artifact_view_failed", message: clearError });
+  });
+  render(
+    <ArtifactSitesSettings
+      active
+      client={{ openArtifactSites }}
+      clearSiteCookies={clearSiteCookies}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "更多" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "断开" }));
+  await waitFor(() => expect(screen.queryByText(application)).toBeNull());
+  expect(clearSiteCookies).toHaveBeenCalledExactlyOnceWith(application);
+  if (fails) expect((await screen.findByRole("alert")).textContent).toBe(clearError);
+  else expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("取消配对时不清除站点登录", async () => {
+  const openArtifactSites = vi.fn(async (input: OpenArtifactSitesRequest) => {
+    if (input.action === "connect") return { sites: [], pending: "app" };
+    if (input.action === "wait") return new Promise<OpenArtifactSitesResult>(() => undefined);
+    return { sites: [] };
+  });
+  const clearSiteCookies = vi.fn(async () => undefined);
+  render(
+    <ArtifactSitesSettings
+      active
+      client={{ openArtifactSites }}
+      clearSiteCookies={clearSiteCookies}
+    />,
+  );
+  const address = screen.getByRole("textbox", { name: "地址" });
+  fireEvent.change(address, { target: { value: application } });
+  fireEvent.submit(address);
+  fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+  await screen.findByRole("button", { name: "连接" });
+  expect(clearSiteCookies).not.toHaveBeenCalled();
+});
+
+it("登录页加载完成时保留原缩略图，返回作品后恢复捕获", async () => {
+  let send: ((message: ArtifactViewMessage) => void) | undefined;
+  const host: ArtifactViewHost = {
+    create: async (_url, _origins, _bounds, onMessage) => {
+      send = onMessage;
+      return 1;
+    },
+    navigate: async () => undefined,
+    setOrigins: async () => undefined,
+    layout: async () => undefined,
+    capture: vi.fn(async () => new Uint8Array()),
+    destroy: async () => undefined,
+  };
+  const url = "open-artifact://artifact/art_thumbnail";
+  const viewUrl = `${application}/a/art_thumbnail`;
+  const api: ArtifactPaneApi = {
+    openView: async () => ({
+      id: "art_thumbnail",
+      url,
+      viewUrl,
+      embedUrl: viewUrl,
+      allowedOrigins: [application],
+    }),
+    closeView: async () => undefined,
+    setTheme: async () => undefined,
+    resolveLocalUrl: async () => ({ url, viewUrl }),
+  };
+  const saveArtifactThumbnail = vi.fn(async () => undefined);
+  const onMetaChange = vi.fn();
+  render(
+    <ArtifactPane
+      visible
+      host={host}
+      api={api}
+      tab={{ kind: "artifact", id: "tab-1", title: "Test", artifactType: "page", url }}
+      openExternal={vi.fn(async () => undefined)}
+      thumbnail={{ id: "art_thumbnail", updatedAt: "2026-12-03" }}
+      thumbnailApi={{ saveArtifactThumbnail }}
+      onMetaChange={onMetaChange}
+    />,
+  );
+  await waitFor(() => expect(send).toBeDefined());
+  vi.useFakeTimers();
+  try {
+    await act(async () => send?.({ kind: "loading", loading: false, thumbnailAllowed: false }));
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(host.capture).not.toHaveBeenCalled();
+    expect(saveArtifactThumbnail).not.toHaveBeenCalled();
+    expect(onMetaChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      send?.({ kind: "title", title: "Updated work" });
+      send?.({ kind: "loading", loading: false, thumbnailAllowed: true });
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(onMetaChange).toHaveBeenCalledExactlyOnceWith({ title: "Updated work" });
+    expect(host.capture).toHaveBeenCalledExactlyOnceWith(1, "thumbnail");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["会话", "Artifacts"])("%s 的作品视图把分享外链交给系统浏览器", async (surface) => {

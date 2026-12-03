@@ -80,6 +80,7 @@
     "allow-artifact-view-set-origins",
     "allow-artifact-view-layout",
     "allow-artifact-view-capture",
+    "allow-artifact-view-clear-site-cookies",
     "allow-artifact-view-destroy",
     "allow-browser-data-sizes",
     "allow-browser-data-clear",

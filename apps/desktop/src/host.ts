@@ -223,7 +223,7 @@ export interface AgentBrowserStatus {
 }
 
 export type ArtifactViewMessage =
-  | { kind: "loading"; loading: boolean }
+  | { kind: "loading"; loading: boolean; thumbnailAllowed?: boolean }
   | { kind: "title"; title: string }
   | { kind: "escape" }
   | { kind: "newWindow"; url: string }
@@ -245,7 +245,8 @@ export interface ArtifactViewHost {
   navigate: (id: number, embedUrl: string, allowedOrigins: string[]) => Promise<void>;
   setOrigins: (id: number, allowedOrigins: string[]) => Promise<void>;
   layout: (id: number, bounds: BrowserBounds | null) => Promise<void>;
-  capture: (id: number) => Promise<Uint8Array>;
+  capture: (id: number, purpose?: "thumbnail") => Promise<Uint8Array>;
+  clearSiteCookies?: (origin: string) => Promise<void>;
   destroy: (id: number) => Promise<void>;
 }
 
