@@ -55,7 +55,8 @@
 | 授权 | 设置导航「数据与安全」组点「授权」 | `apps/desktop/src/GrantsPage.tsx` | `apps/desktop/test/grants.test.tsx` | `await click('text=设置'); await click('text=授权'); await waitFor('.grants-page');` |
 | 已归档的会话 | 设置导航「数据与安全」组点「已归档的会话」 | `apps/desktop/src/ArchivePage.tsx` | `apps/desktop/test/archive-page.test.tsx` | `await click('text=设置'); await click('text=已归档的会话'); await waitFor('section[aria-label="已归档的会话"]');` |
 | 用量 | 设置导航「数据与安全」组点「用量」 | `apps/desktop/src/UsagePage.tsx`、`apps/desktop/src/UsageCharts.tsx` | `apps/desktop/test/usage.test.tsx`、`apps/desktop/test/usage-details.test.tsx` | `await click('text=设置'); await click('text=用量'); await waitFor('.usage-body');` |
-| 后台日志 | 设置导航「数据与安全」组点「后台日志」 | `apps/desktop/src/BackendLogsPage.tsx` | `apps/desktop/test/app.test.tsx` | `await click('text=设置'); await click('text=后台日志'); await waitFor('[data-testid="logs-page"]');` |
+| 后台日志 | 设置导航「数据与安全」组点「后台日志」 | `apps/desktop/src/BackendLogsPage.tsx`、`apps/desktop/src/MoreMenu.tsx` | `apps/desktop/test/app.test.tsx`、`apps/desktop/test/backend-logs-page.test.tsx` | `await click('text=设置'); await click('text=后台日志'); await waitFor('[data-testid="logs-page"]');` |
+| 设置页「更多」菜单 | 设置页页头或列表行点「更多」图标按钮 | `apps/desktop/src/MoreMenu.tsx`、`apps/desktop/src/Menu.tsx` | `apps/desktop/test/mcp.test.tsx`、`apps/desktop/test/git-worktree-settings.test.tsx` | `await click('text=设置'); await click('text=MCP'); await click('.phead button[aria-label="更多"]'); await waitFor('[role="menu"]');` |
 
 ## 手机网页
 
