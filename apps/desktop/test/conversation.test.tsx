@@ -1235,6 +1235,25 @@ describe("Conversation 提问卡片", () => {
     expect(view.pendingQuestion).toBeDefined();
   });
 
+  it("不允许自由文本的选择题不显示「其他」，数字键也不能打开它", async () => {
+    const view = createSessionView();
+    view.pendingQuestion = question({
+      questions: [{ question: "选择存储", allowText: false, options: [{ label: "SQLite" }] }],
+    });
+    const { methods } = mount(view);
+    const card = screen.getByRole("region", { name: "提问" });
+    expect(within(card).queryByText("其他…")).toBeNull();
+    fireEvent.keyDown(card, { key: "2" });
+    expect(within(card).queryByRole("textbox", { name: "选择存储 · 其他" })).toBeNull();
+    fireEvent.click(within(card).getByRole("radio", { name: /SQLite/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "提交" }));
+    await waitFor(() =>
+      expect(methods.respondQuestion).toHaveBeenCalledWith("question-1", {
+        answers: [{ selected: ["SQLite"] }],
+      }),
+    );
+  });
+
   it("单选的其他文字清掉选项，逐题拒绝只回传 declined", async () => {
     const view = createSessionView();
     view.pendingQuestion = question();

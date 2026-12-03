@@ -1624,7 +1624,7 @@ it("后台退出和续接中保留原输入框、草稿、焦点和正文，续�
       payload: {
         requestId: "restart-question",
         callId: "restart-call",
-        questions: [{ question: "续接后回答" }],
+        questions: [{ question: "续接后回答", allowText: true, options: [{ label: "默认" }] }],
       },
     });
     shell.respond([]);
@@ -1657,7 +1657,12 @@ it("后台退出和续接中保留原输入框、草稿、焦点和正文，续�
   await waitFor(() => expect(screen.queryByText(/^后台已退出（退出码/)).toBeNull());
   expectEditor();
   expect(screen.getByRole("region", { name: "权限确认" }).closest("[inert]")).toBeNull();
-  expect(screen.getByRole("region", { name: "提问" }).closest("[inert]")).toBeNull();
+  const question = screen.getByRole("region", { name: "提问" });
+  expect(question.closest("[inert]")).toBeNull();
+  fireEvent.click(within(question).getByRole("radio", { name: /其他/ }));
+  expect(document.activeElement).toBe(
+    within(question).getByRole("textbox", { name: "续接后回答 · 其他" }),
+  );
   await act(async () => {
     host.emitEvent(replacement, "beta", {
       type: "turn.completed",
@@ -1665,6 +1670,7 @@ it("后台退出和续接中保留原输入框、草稿、焦点和正文，续�
     });
   });
   expect(screen.queryByRole("region", { name: "提问" })).toBeNull();
+  act(() => field.focus());
   fireEvent.keyDown(field, { key: "Enter" });
   await waitFor(() =>
     expect(host.calls).toContainEqual(
