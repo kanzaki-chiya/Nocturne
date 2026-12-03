@@ -6259,7 +6259,8 @@ function ConversationContent({
     view.status === "waiting_user";
   const compactionRunning = compaction?.active?.status === "running";
   const { parts, now } = useReasoning(subscribeEvents, compactionRunning);
-  const Row = enableFind && !virtualize && readOnly === undefined ? MemoEntryView : EntryView;
+  // The main conversation keeps the same row type when its cached preview becomes live.
+  const Row = enableFind && !virtualize ? MemoEntryView : EntryView;
   const shellTasks = new Map(view.backgroundShells.map((task) => [task.callId, task]));
   const taskPermissions = new Set(view.pendingSubagentPermissions.map((item) => item.parentCallId));
   const pages = useMemo(
