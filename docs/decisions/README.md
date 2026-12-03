@@ -135,7 +135,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0125](ADR-0125-open-artifact-replaces-cadenza.md) | 用 Open Artifact 替换华彩（第一批清退 `/cadenza` 与 `render_html` 面板创建/更新，保留聊天内嵌图表与历史只读查看；第二批接入 Open Artifact） | 已接受 |
 | [ADR-0126](ADR-0126-conversation-math.md) | 聊天正文中的数学公式（KaTeX 本地资产按需加载、四种定界符的 marked tokenizer、`render` 直建 DOM 不放宽 CSP） | 已接受 |
 | [ADR-0127](ADR-0127-acp-capability-roadmap.md) | ACP 能力分期：派单选模型与思考档位、跨进程恢复、宿主提问、附件与进度、外部 agent 续派 | 已接受 |
-| [ADR-0128](ADR-0128-stable-streaming-markdown.md) | 会话流式输出的阅读稳定性（已定型段落稳定、表格列结构确定后排版、围栏代码闭合后高亮、实时转历史保留正文与选区） | 已接受 |
+| [ADR-0128](ADR-0128-stable-streaming-markdown.md) | 会话输出的阅读稳定性（2026-12-04 修订：助手正文整条显示，跟随最新时停在末尾，交接保留阅读位置与选区） | 已接受 |
 | [ADR-0129](ADR-0129-markdown-local-file-links.md) | 会话 Markdown 链接引用本地文件（保留标题样式、复用 `session.resolveFiles` 与文件引用打开/右键菜单边界、拦截非本地与危险 URI） | 已接受 |
 | [ADR-0130](ADR-0130-external-agents-settings.md) | 桌面设置将「外部 Agent」独立，首版接入 Claude Code（一键发现 CLI、准备受管适配器、真实握手后保存启用） | 已接受 |
 | [ADR-0131](ADR-0131-ensemble-overview-board.md) | 合奏概览、常驻搜索与留言筛选（指挥维护的目标/检查点/工作线/任务、`ensemble_overview` 增量工具、留言板常驻搜索与来自/发给筛选） | 已接受 |

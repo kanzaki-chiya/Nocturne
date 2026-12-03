@@ -22,6 +22,7 @@ import {
   type SessionViewTracker,
 } from "@nocturne/rpc/client";
 import type { ComposerSubmit } from "../Composer";
+import { shouldRefreshConversation } from "../reply-updates";
 import { conversationStatus } from "../conversations";
 import {
   acceptOutgoing,
@@ -615,7 +616,8 @@ export class PhoneSessions {
             pendingRevision += 1;
             entry.pendingInputs = event.payload;
           }
-          syncPhoneOutgoing(entry);
+          const refresh = shouldRefreshConversation(entry.view, event);
+          if (refresh) syncPhoneOutgoing(entry);
           const at = Date.parse(event.time);
           const live =
             subscribed || !("seq" in event) || (!Number.isNaN(at) && at >= subscribeStart);
@@ -629,7 +631,7 @@ export class PhoneSessions {
             event.time,
           );
           this.onSessionEvent?.(session.id, event, live, entry, this.turnStarts.get(session.id));
-          if (entry.replaying !== true) {
+          if (entry.replaying !== true && refresh) {
             for (const listener of entry.listeners) listener();
             this.changed();
           }

@@ -18,6 +18,7 @@ import {
   type SubagentReadEnd,
   type SubagentSummary,
 } from "@nocturne/core/protocol";
+import { shouldRefreshConversation } from "./reply-updates";
 
 /** RpcRuntime.observeSubagent 的最小形状；测试里换成假实现 */
 export interface WatchRuntime {
@@ -203,7 +204,7 @@ export class SubagentWatcher {
             // 监听者异常不影响视图
           }
         }
-        this.bump();
+        if (shouldRefreshConversation(state.view, event)) this.bump();
       },
       onEnd: (end) => {
         if (!alive()) return;

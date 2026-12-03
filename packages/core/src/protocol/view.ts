@@ -287,7 +287,14 @@ export function inlineFilesOfTool(
   return filterInlinePageFiles(entry.result.files);
 }
 
-export interface AssistantEntry {
+interface ReplyTiming {
+  /** 首个非空正文分片的事件时间（毫秒），旧视图可能缺失。 */
+  replyStartedAt?: number | undefined;
+  /** 思考或工具接手时的正文长度；后续正文从此处另计时。 */
+  replyTextOffset?: number | undefined;
+}
+
+export interface AssistantEntry extends ReplyTiming {
   kind: "assistant";
   key: string;
   turnId: string;
@@ -302,6 +309,8 @@ export interface AssistantEntry {
   /** 请求计时；旧日志没有 */
   timing?: AssistantTiming | undefined;
   finishReason: FinishReason | "aborted";
+  /** 外部 agent 正在追加的助手段；段结束时移除。 */
+  receivingExternal?: true;
 }
 
 export type ToolEntryStatus = "awaiting_permission" | "running" | ToolCallStatus;
@@ -378,7 +387,7 @@ export interface NoticeEntry {
   payload: unknown;
 }
 
-export interface LiveAssistant {
+export interface LiveAssistant extends ReplyTiming {
   kind: "assistant";
   messageId: string;
   turnId: string | undefined;
@@ -484,6 +493,11 @@ function book(view: SessionView): Bookkeeping {
 }
 
 // ── API ────────────────────────────────────────────────────
+
+/** 正在追加的外部助手段。权限等事件可在它之后插入其他条目。 */
+export function currentExternalAssistant(view: SessionView): AssistantEntry | undefined {
+  return (view as InternalView)[BOOKKEEPING]?.externalAssistant;
+}
 
 export function createSessionView(): SessionView {
   return {
@@ -726,6 +740,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "message.user": {
       if (event.payload.steer === true && b.externalAssistant !== undefined) {
+        finishExternalReply(b.externalAssistant);
         b.externalAssistant.finishReason = "stop";
         b.externalAssistant = undefined;
       }
@@ -919,6 +934,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "tool.started": {
       const p = event.payload;
+      for (const live of view.live.assistants) {
+        if (live.turnId === turnId) pauseReply(live);
+      }
       const id = p.externalToolCallId ?? p.callId;
       const entry = promoteTool(view, b, id, turnId ?? "", event.seq, p.parentCallId);
       if (p.externalToolCallId !== undefined) {
@@ -1050,6 +1068,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const p = event.payload;
       const reason = p.stopReason === "cancelled" ? "aborted" : p.error ? "error" : "done";
       if (b.externalAssistant !== undefined) {
+        finishExternalReply(b.externalAssistant);
         b.externalAssistant.finishReason = reason === "aborted" ? "aborted" : "stop";
         b.externalAssistant = undefined;
       }
@@ -1124,6 +1143,27 @@ function externalRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function appendReply(entry: LiveAssistant | AssistantEntry, delta: string, time: string): void {
+  if (!delta) return;
+  if (entry.text.length === (entry.replyTextOffset ?? 0)) {
+    const started = Date.parse(time);
+    if (Number.isFinite(started)) entry.replyStartedAt = started;
+  }
+  entry.text += delta;
+}
+
+function pauseReply(entry: LiveAssistant | AssistantEntry): void {
+  if (!entry.text) return;
+  delete entry.replyStartedAt;
+  entry.replyTextOffset = entry.text.length;
+}
+
+function finishExternalReply(entry: AssistantEntry): void {
+  delete entry.receivingExternal;
+  delete entry.replyStartedAt;
+  delete entry.replyTextOffset;
+}
+
 function reduceExternalUpdate(
   view: SessionView,
   book: Bookkeeping,
@@ -1142,11 +1182,13 @@ function reduceExternalUpdate(
         return;
       let entry = book.externalAssistant;
       if (entry?.turnId !== (event.turnId ?? "")) {
+        if (entry !== undefined) finishExternalReply(entry);
         const messageId = `external:${event.seq}`;
         entry = {
           kind: "assistant",
           key: `a:${messageId}`,
           messageId,
+          receivingExternal: true,
           turnId: event.turnId ?? "",
           seq: event.seq,
           time: event.time,
@@ -1160,15 +1202,22 @@ function reduceExternalUpdate(
         book.externalAssistant = entry;
         view.entries.push(entry);
       }
-      if (update.sessionUpdate === "agent_message_chunk") entry.text += content.text;
-      else entry.reasoning += content.text;
+      if (update.sessionUpdate === "agent_message_chunk")
+        appendReply(entry, content.text, event.time);
+      else if (content.text) {
+        pauseReply(entry);
+        entry.reasoning += content.text;
+      }
       break;
     }
     case "tool_call":
     case "tool_call_update": {
       const callId = update.toolCallId;
       if (typeof callId !== "string") return;
-      if (update.sessionUpdate === "tool_call") book.externalAssistant = undefined;
+      if (update.sessionUpdate === "tool_call" && book.externalAssistant !== undefined) {
+        finishExternalReply(book.externalAssistant);
+        book.externalAssistant = undefined;
+      }
       const name = typeof update.name === "string" ? update.name : undefined;
       const input = update.rawInput ?? update.args;
       const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
@@ -1479,14 +1528,20 @@ function reduceEphemeral(view: SessionView, event: EphemeralEvent): void {
         };
         view.live.assistants.push(a);
       }
-      if (p.kind === "text") a.text += p.delta;
-      else a.reasoning += p.delta;
+      if (p.kind === "text") appendReply(a, p.delta, event.time);
+      else if (p.delta) {
+        pauseReply(a);
+        a.reasoning += p.delta;
+      }
       break;
     }
     case "tool.input.delta": {
       const p = event.payload;
       let t = view.live.tools.find((x) => x.callId === p.callId);
       if (t === undefined) {
+        for (const live of view.live.assistants) {
+          if (live.turnId === event.turnId) pauseReply(live);
+        }
         t = { kind: "tool", callId: p.callId, name: p.name, turnId: event.turnId, inputText: "" };
         view.live.tools.push(t);
       }

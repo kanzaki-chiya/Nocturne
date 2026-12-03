@@ -909,7 +909,8 @@ it("后台重启（换了连接）：旧订阅作废，从保留的持久 seq �
       payload: { messageId: "m3", kind: "text", delta: "半截的流式文字" },
     } as unknown as RuntimeEvent);
   });
-  expect(screen.getByText("半截的流式文字")).toBeTruthy();
+  expect(screen.getByRole("status", { name: "回复中" })).toBeTruthy();
+  expect(screen.queryByText("半截的流式文字")).toBeNull();
   const next = fakeBackend();
   next.state.list = backend.state.list;
   view.rerender(
@@ -927,6 +928,7 @@ it("后台重启（换了连接）：旧订阅作废，从保留的持久 seq �
   expect(next.state.subscriptions[0]?.afterSeq).toBe(2);
   // 持久内容保留，瞬态清掉（不补造）
   expect(screen.getByText("已有内容")).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
   expect(screen.queryByText("半截的流式文字")).toBeNull();
   // 目录也按新连接重查
   expect(next.state.listCalls).toContain("p");

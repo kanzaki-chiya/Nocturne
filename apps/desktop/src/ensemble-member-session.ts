@@ -18,6 +18,7 @@ import {
   type SkillOverview,
 } from "@nocturne/core/protocol";
 import type { RpcClient, RpcSession } from "@nocturne/rpc/client";
+import { shouldRefreshConversation } from "./reply-updates";
 
 /** 成员会话的技能摘要（与 Composer 的 skills 入参同形） */
 export type SkillSummary = SkillOverview;
@@ -186,7 +187,7 @@ export function useEnsembleMemberSession(
               // 订阅者异常不影响视图折叠（events.md 第 6 节）
             }
           }
-          if (live) publish();
+          if (live && shouldRefreshConversation(view, event)) publish();
         });
         stopSubscription = () => subscription.unsubscribe();
         live = true;

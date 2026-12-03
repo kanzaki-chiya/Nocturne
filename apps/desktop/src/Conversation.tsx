@@ -125,6 +125,7 @@ import {
   shellDialect,
   type SkillOverview,
   thinkingPhrase,
+  replyPhrase,
   type FileAttachment,
   type MessageQuote,
   type WorkModeName,
@@ -258,7 +259,7 @@ import { goalCheckFailedItems, goalCheckUnavailableReason, isGoalUnverified } fr
 import {
   isClosedCodeFence,
   lexMarkdown,
-  lexMarkdownBlocks,
+  markdownBlocks,
   type MarkdownBlock,
 } from "./streaming-markdown";
 import { type MathToken } from "./marked-math";
@@ -354,6 +355,7 @@ export interface ConversationProps {
   hideRequests?: boolean;
   /** 桌面后台续接中，保留已经显示的确认卡但暂停操作。 */
   suspendRequests?: boolean;
+  backendUnavailable?: boolean | undefined;
   turnChanges?: ReadonlyMap<number, TurnChanges>;
   onRewindFiles?: (seq: number) => Promise<void>;
   loadChangeDiff?: (seq: number, path: string) => Promise<TurnChangeDiff>;
@@ -1029,7 +1031,6 @@ export function Markdown({
   mentions,
   highlight,
   quoteSourceSeq,
-  streaming = false,
 }: {
   text: string;
   openUrl: OpenUrl;
@@ -1039,15 +1040,14 @@ export function Markdown({
   /** 大小写不敏感的命中高亮（合奏留言板搜索，ADR-0131 §7） */
   highlight?: string | undefined;
   quoteSourceSeq?: string | undefined;
-  streaming?: boolean | undefined;
 }) {
   const openUrlRef = useRef(openUrl);
   openUrlRef.current = openUrl;
   const stableOpenUrl = useCallback<OpenUrl>((url) => {
     openUrlRef.current(url);
   }, []);
-  const blocks = useMemo(() => lexMarkdownBlocks(markdown, streaming), [markdown, streaming]);
   const tokens = useMemo(() => lexMarkdown(markdown), [markdown]);
+  const blocks = useMemo(() => markdownBlocks(tokens), [tokens]);
   const [refs, setRefs] = useState<Map<string, ResolvedCodeRef> | null>(null);
   useEffect(() => {
     if (session === undefined || fileLinks === undefined) {
@@ -1535,6 +1535,39 @@ function ThinkPhrase({
         <span className={shimmer ? "shim" : undefined}>{transition.current}</span>
       </span>
     </span>
+  );
+}
+
+function ReplyWaiting({ startedAt }: { startedAt: number | undefined }) {
+  const frozen = useContext(FrozenContext);
+  const motion = useMotionAllowed();
+  const shimmer = !frozen && motion;
+  const label = useRef<HTMLSpanElement>(null);
+  const [now, setNow] = useState(Date.now);
+  useLayoutEffect(() => {
+    if (shimmer) syncShimmerPhase(label.current);
+  }, [shimmer]);
+  useEffect(() => {
+    if (frozen || startedAt === undefined) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      timer = setTimeout(tick, 1000 - (Math.max(0, time - startedAt) % 1000));
+    };
+    tick();
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [startedAt, frozen]);
+  const seconds = startedAt === undefined ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
+  return (
+    <div className="think" role="status" aria-label="回复中">
+      <span ref={label} className={`think-label${shimmer ? " shim" : ""}`} aria-hidden="true">
+        <ThinkPhrase phrase={replyPhrase(startedAt, now)} animate={shimmer} shimmer={shimmer} />
+        {seconds >= 1 && ` ${seconds}s`}
+      </span>
+    </div>
   );
 }
 
@@ -3990,6 +4023,8 @@ function liveAssistantEntry(assistant: LiveAssistant): AssistantEntry {
     seq: 0,
     time: "",
     text: assistant.text,
+    replyStartedAt: assistant.replyStartedAt,
+    replyTextOffset: assistant.replyTextOffset,
     reasoning: assistant.reasoning,
     toolCalls: [],
     model: { provider: "", model: "" },
@@ -4313,6 +4348,8 @@ function EntryView({
   onApprovePlan,
   changesCard,
   streaming = false,
+  showPartial = false,
+  generatingToolInput = false,
   preparing = false,
   queued = false,
   waitingCallId,
@@ -4351,6 +4388,8 @@ function EntryView({
   changesCard: ReactNode;
   /** 实时流式助手回复：与正式 AssistantEntry 共用组件树与 key，交接时不卸载重挂（ADR-0128） */
   streaming?: boolean;
+  showPartial?: boolean;
+  generatingToolInput?: boolean;
   /** 实时工具行（参数尚在流式接收或排队等待执行）以合成 ToolEntry 走同一条渲染路径 */
   preparing?: boolean;
   queued?: boolean;
@@ -4585,14 +4624,25 @@ function EntryView({
           aria-label={streaming ? "助手实时回复" : "助手消息"}
         >
           <Think messageId={entry.messageId} text={entry.reasoning} parts={parts} now={now} />
-          <Markdown
-            text={entry.text}
-            openUrl={openUrl}
-            streaming={streaming}
-            session={streaming ? undefined : isLiveSession(session) ? session : undefined}
-            fileLinks={streaming ? undefined : fileLinks}
-            quoteSourceSeq={!streaming && quotable ? String(entry.seq) : undefined}
-          />
+          {(streaming || entry.receivingExternal) && !showPartial ? (
+            !generatingToolInput &&
+            parts.get(entry.messageId)?.at(-1)?.active !== true &&
+            entry.text.length > (entry.replyTextOffset ?? 0) && (
+              <ReplyWaiting startedAt={entry.replyStartedAt} />
+            )
+          ) : (
+            <Markdown
+              text={entry.text}
+              openUrl={openUrl}
+              session={
+                !streaming && !entry.receivingExternal && isLiveSession(session)
+                  ? session
+                  : undefined
+              }
+              fileLinks={fileLinks}
+              quoteSourceSeq={!streaming && quotable ? String(entry.seq) : undefined}
+            />
+          )}
           {!streaming && entry.finishReason === "aborted" ? (
             <p className="conversation-review">回复已中断</p>
           ) : null}
@@ -6071,6 +6121,7 @@ function ConversationContent({
   hidePersistentPermissions,
   hideRequests = false,
   suspendRequests = false,
+  backendUnavailable = false,
   openWarnings,
   readOnly,
   scheduleSource,
@@ -6105,6 +6156,12 @@ function ConversationContent({
   } | null>(null);
   const quoteFlashNonceRef = useRef(0);
   const quotable = onQuote !== undefined && readOnly === undefined;
+  const paused = backendUnavailable || suspendRequests || readOnly?.frozen === true;
+  const externalWaiting =
+    view.pendingPermission !== undefined ||
+    view.pendingQuestion !== undefined ||
+    view.status === "waiting_permission" ||
+    view.status === "waiting_user";
   const compactionRunning = compaction?.active?.status === "running";
   const { parts, now } = useReasoning(subscribeEvents, compactionRunning);
   const liveRuleEligibleRef = useRef<Map<string, boolean>>(new Map());
@@ -6765,10 +6822,6 @@ function ConversationContent({
   const activeFindSeq =
     findOpen && findCurrentIndex >= 0 ? findMatches[findCurrentIndex]?.seq : undefined;
 
-  const liveTextVersion = view.live.assistants
-    .map((assistant) => `${assistant.messageId}:${String(assistant.text.length)}`)
-    .join(",");
-
   useLayoutEffect(() => {
     if (!findOpen || debouncedFindQuery.trim() === "") {
       clearConversationHighlights();
@@ -6786,7 +6839,6 @@ function ConversationContent({
     debouncedFindQuery,
     activeFindSeq,
     entriesVersion,
-    liveTextVersion,
     effectiveRange.start,
     effectiveRange.end,
   ]);
@@ -7278,6 +7330,7 @@ function ConversationContent({
                       matchesSearchSeq(entry, highlightedSeq) ||
                       matchesSearchSeq(entry, findFallbackSeq)
                     }
+                    showPartial={paused || externalWaiting}
                     searchExpand={
                       matchesSearchSeq(entry, searchTarget?.seq) ||
                       matchesSearchSeq(entry, activeFindSeq)
@@ -7354,6 +7407,10 @@ function ConversationContent({
                     showReplyActions={false}
                     changesCard={null}
                     streaming
+                    showPartial={paused}
+                    generatingToolInput={view.live.tools.some(
+                      (tool) => !tool.queued && tool.turnId === entry.turnId,
+                    )}
                   />
                   {false}
                   {[]}

@@ -47,7 +47,7 @@ export function findConversationMatches(
       if (userEntryText(entry).toLowerCase().includes(needle)) {
         matches.push({ seq: entry.seq, entryIndex: i, kind: "user" });
       }
-    } else if (entry.kind === "assistant") {
+    } else if (entry.kind === "assistant" && !entry.receivingExternal) {
       if (entry.text !== "" && entry.text.toLowerCase().includes(needle)) {
         matches.push({ seq: entry.seq, entryIndex: i, kind: "assistant" });
       }

@@ -67,7 +67,7 @@ describe("会话公式渲染（ADR-0126 §2/§3/§4，真实 katex）", () => {
 
   it("未闭合公式按源码原样显示，反斜杠不丢", () => {
     const { container } = render(
-      <Markdown text={"前提 \\(\\delta_L,\\delta_R 还是"} openUrl={openUrl} streaming />,
+      <Markdown text={"前提 \\(\\delta_L,\\delta_R 还是"} openUrl={openUrl} />,
     );
     const paragraph = container.querySelector(".conversation-markdown p");
     expect(paragraph?.textContent).toContain("\\(\\delta_L,\\delta_R 还是");
@@ -75,17 +75,17 @@ describe("会话公式渲染（ADR-0126 §2/§3/§4，真实 katex）", () => {
     expect(container.querySelector(".math-bad")).toBeNull();
   });
 
-  it("流式闭合后同位置排版为公式", async () => {
+  it("补全定界符后同位置排版为公式", async () => {
     const openUrlFn = vi.fn();
     const { container, rerender } = render(
-      <Markdown text={"上界：$$\\sum_{i=1}^n"} openUrl={openUrlFn} streaming />,
+      <Markdown text={"上界：$$\\sum_{i=1}^n"} openUrl={openUrlFn} />,
     );
     expect(container.querySelector(".conversation-markdown")?.textContent).toContain(
       "$$\\sum_{i=1}^n",
     );
     expect(container.querySelector(".katex")).toBeNull();
 
-    rerender(<Markdown text={"上界：$$\\sum_{i=1}^n$$"} openUrl={openUrlFn} streaming />);
+    rerender(<Markdown text={"上界：$$\\sum_{i=1}^n$$"} openUrl={openUrlFn} />);
     await waitFor(() => {
       expect(container.querySelector(".math-display .katex")).not.toBeNull();
     });

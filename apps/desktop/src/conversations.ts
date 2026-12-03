@@ -24,6 +24,7 @@ import {
 } from "@nocturne/rpc/client";
 
 import type { ComposerSubmit } from "./Composer";
+import { shouldRefreshConversation } from "./reply-updates";
 import { CompactionFeedbackStore, runSessionCompaction } from "./compaction-feedback";
 import { validateDraftAttachments } from "./draft-attachments";
 import {
@@ -526,7 +527,7 @@ export class Conversations {
             } else if (event.type === "context.compacted") {
               this.compaction.reconcile(entry.session.id, entry.view.entries);
             }
-            if (entry.replaying !== true) {
+            if (entry.replaying !== true && shouldRefreshConversation(entry.view, event)) {
               this.syncOutgoing(entry);
               for (const listener of entry.listeners) listener();
               this.changed();

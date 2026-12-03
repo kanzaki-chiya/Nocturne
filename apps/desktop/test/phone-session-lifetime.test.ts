@@ -43,6 +43,27 @@ function harness(subscribeGate?: Promise<void>) {
 }
 afterEach(() => vi.restoreAllMocks());
 
+it("手机实时订阅持续接收正文，等待行出现后后续分片不刷新会话", async () => {
+  const h = harness();
+  await h.sessions.connected(h.client);
+  const entry = await h.sessions.open("s");
+  const listener = vi.fn();
+  entry.listeners.add(listener);
+  h.changed.mockClear();
+  for (const delta of ["这", "是", "回复"]) {
+    h.listeners.get("s")?.({
+      type: "message.assistant.delta",
+      sessionId: "s",
+      time: "2026-12-03T00:00:00Z",
+      payload: { messageId: "m", kind: "text", delta },
+    } as RuntimeEvent);
+  }
+  expect(entry.view.live.assistants[0]?.text).toBe("这是回复");
+  expect(h.changed).toHaveBeenCalledTimes(1);
+  expect(listener).toHaveBeenCalledTimes(1);
+  h.client.close();
+});
+
 it("手机回放逐条折叠、记录 turnStarts，仅结束时通知 listeners", async () => {
   let release!: () => void;
   const h = harness(

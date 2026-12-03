@@ -471,6 +471,30 @@ function fixture(
   };
 }
 
+it("纯正文分片只在首次进入等待状态时通知界面，完成事件正常刷新", async () => {
+  const f = fixture();
+  await f.controller.open("a", "project");
+  const sendText = (delta: string) =>
+    f.emitEphemeral("a", "message.assistant.delta", { messageId: "m", kind: "text", delta });
+  sendText("一");
+  await vi.waitFor(() => expect(f.controller.selected?.view.live.assistants[0]?.text).toBe("一"));
+  f.changed.mockClear();
+  sendText("二");
+  sendText("三");
+  await vi.waitFor(() =>
+    expect(f.controller.selected?.view.live.assistants[0]?.text).toBe("一二三"),
+  );
+  expect(f.changed).not.toHaveBeenCalled();
+  f.event("a", "message.assistant", {
+    messageId: "m",
+    content: [{ type: "text", text: "一二三" }],
+    toolCalls: [],
+    finishReason: "stop",
+  });
+  await vi.waitFor(() => expect(f.changed).toHaveBeenCalled());
+  expect(f.controller.selected?.view.entries.at(-1)).toMatchObject({ text: "一二三" });
+});
+
 describe("recent desktop session history", () => {
   it("先展示已关闭会话的历史，校验后增量归约到同一视图", async () => {
     const deferred = new Set<string>();

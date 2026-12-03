@@ -541,7 +541,8 @@ describe("会话 Markdown 本地文件链接（ADR-0129）", () => {
       fileLinks,
       resolveFiles: resolver,
     });
-    expect(screen.getByText("验收报告")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "回复中" })).toBeTruthy();
+    expect(screen.queryByText("验收报告")).toBeNull();
     expect(screen.queryByRole("button", { name: "验收报告" })).toBeNull();
     expect(streaming.resolveFiles).not.toHaveBeenCalled();
 

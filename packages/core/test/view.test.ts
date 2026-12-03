@@ -32,6 +32,61 @@ import type * as platformModule from "../src/platform/platform.js";
 import { createProcessCleanup, removeTempDirs } from "../../../scripts/test/process-cleanup.mjs";
 
 const tmpRoots: string[] = [];
+
+it.each(["native", "external"])("%s 正文计时取首个非空分片的事件时间，工具接手时清除", (source) => {
+  const view = createSessionView();
+  view.config.model = { provider: "test", model: "test" };
+  let seq = 0;
+  function emit(type: string, payload: unknown, time: string) {
+    const position = type.endsWith(".delta")
+      ? { runId: "r", eseq: ++seq, afterSeq: view.lastSeq }
+      : { seq: ++seq };
+    reduceSessionView(view, {
+      sessionId: "s",
+      turnId: "t",
+      type,
+      payload,
+      time,
+      ...position,
+    } as RuntimeEvent);
+  }
+  function chunk(text: string, time: string) {
+    if (source === "native")
+      emit("message.assistant.delta", { messageId: "m", kind: "text", delta: text }, time);
+    else
+      emit(
+        "external.update",
+        { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
+        time,
+      );
+  }
+  chunk("", "2020-01-01T00:00:00Z");
+  const entry = source === "native" ? view.live.assistants[0] : view.entries[0];
+  assert(entry?.kind === "assistant");
+  expect(entry.replyStartedAt).toBeUndefined();
+  chunk("开", "2020-01-01T00:00:01Z");
+  chunk("始", "2020-01-01T00:00:03Z");
+  expect(entry.replyStartedAt).toBe(Date.UTC(2020, 0, 1, 0, 0, 1));
+  if (source === "native")
+    emit(
+      "tool.started",
+      {
+        callId: "c",
+        name: "read",
+        input: {},
+        subjects: [],
+        permission: { action: "allow", source: "default" },
+      },
+      "2020-01-01T00:00:04Z",
+    );
+  else
+    emit(
+      "external.update",
+      { update: { sessionUpdate: "tool_call", toolCallId: "c", title: "read" } },
+      "2020-01-01T00:00:04Z",
+    );
+  expect(entry.replyStartedAt).toBeUndefined();
+});
 const processes = createProcessCleanup();
 vi.mock("../src/platform/platform.js", async (original) => {
   const module = await original<typeof platformModule>();

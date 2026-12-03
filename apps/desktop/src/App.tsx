@@ -3546,7 +3546,7 @@ interface SessionPaneProps {
   restoringDead: boolean;
   workspace: string;
   id: string;
-  live: { session: RpcSession; client: RpcClient } | undefined;
+  live: { session: RpcSession; client: RpcClient; dead?: boolean | undefined } | undefined;
   previewClient: RpcClient | undefined;
   shellKind: string | undefined;
   prefs: PrefsStore;
@@ -3788,6 +3788,7 @@ function SessionPane({
         images={images}
         busy={running}
         suspendRequests={restoringDead}
+        backendUnavailable={live?.dead}
         compaction={session === undefined ? undefined : compaction}
         scheduleSource={composer.scheduleSource}
         searchTarget={searchTarget}

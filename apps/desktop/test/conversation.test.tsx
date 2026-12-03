@@ -1706,7 +1706,7 @@ describe("Conversation 渲染与滚动", () => {
     expect(article.textContent).toContain("源文件行");
   });
 
-  it("live 助手文字/思考、工具参数和运行工具输出随原地 reducer 更新", () => {
+  it("待完成的助手正文保持隐藏，思考和工具参数仍随视图更新", () => {
     const view = createSessionView();
     view.live.assistants = [
       {
@@ -1740,7 +1740,8 @@ describe("Conversation 渲染与滚动", () => {
     liveTool.inputText += '"pwd"}';
     view.revision += 1;
     rendered.rerender(<Conversation view={view} {...conversationProps(rendered)} />);
-    expect(screen.getByText("回复", { selector: "strong" })).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+    expect(screen.queryByText("回复", { selector: "strong" })).toBeNull();
     expect(liveRow.querySelector(".tool-arg")?.textContent).toBe("pwd");
     expect(liveRow.textContent).not.toContain('{"command"');
   });

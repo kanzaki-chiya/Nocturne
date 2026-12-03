@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionView,
@@ -13,7 +13,8 @@ import type { RpcSession } from "@nocturne/rpc/client";
 
 import { Conversation, Markdown } from "../src/Conversation";
 import { createAttachmentImageSource } from "../src/attachment-images";
-import { lexMarkdownBlocks } from "../src/streaming-markdown";
+import { shouldRefreshConversation } from "../src/reply-updates";
+import { lexMarkdown, markdownBlocks } from "../src/streaming-markdown";
 
 const STREAM_CHUNKS = [
   "第一段先说明核心结论：在流式回答持续输出期间，已经定型的正文节点必须保持原位，避免选区丢失与阅读位置跳动。\n\n",
@@ -31,7 +32,6 @@ const STREAM_CHUNKS = [
 ];
 
 const FULL_REPLY = STREAM_CHUNKS.join("");
-const SELECTED_PHRASE = "已经定型的正文节点必须保持原位";
 
 function stubSession(id = "stream-session"): RpcSession {
   return {
@@ -122,7 +122,7 @@ function mockScrollMetrics(
     configurable: true,
     get: () => top,
     set: (val: number) => {
-      top = val;
+      top = Math.max(0, Math.min(val, metrics.scrollHeight - metrics.clientHeight));
     },
   });
 }
@@ -132,14 +132,13 @@ afterEach(() => {
   cleanup();
 });
 
-describe("lexMarkdownBlocks 流式块稳定化（ADR-0128）", () => {
+describe("Markdown 块签名（ADR-0128）", () => {
   it("忽略 space 与 def 保持可见块键稳定，且段落签名不受尾随换行变化影响", () => {
-    const b1 = lexMarkdownBlocks("第一段正文", true);
-    const b2 = lexMarkdownBlocks("第一段正文\n", true);
-    const b3 = lexMarkdownBlocks("第一段正文\n\n", true);
-    const b4 = lexMarkdownBlocks(
-      "第一段正文\n\n第二段 [链接][ref]\n\n[ref]: https://example.com",
-      true,
+    const b1 = markdownBlocks(lexMarkdown("第一段正文"));
+    const b2 = markdownBlocks(lexMarkdown("第一段正文\n"));
+    const b3 = markdownBlocks(lexMarkdown("第一段正文\n\n"));
+    const b4 = markdownBlocks(
+      lexMarkdown("第一段正文\n\n第二段 [链接][ref]\n\n[ref]: https://example.com"),
     );
 
     expect(b1[0]?.key).toBe("b:0");
@@ -155,36 +154,329 @@ describe("lexMarkdownBlocks 流式块稳定化（ADR-0128）", () => {
     // 含引用的第二段 linksKey 捕获后置定义
     expect(b4[1]?.linksKey).toContain("https://example.com");
   });
-
-  it("流式期表格分隔行未以换行闭合时暂不排版为 table，闭合后立即排版；非流式按原 Markdown 语义", () => {
-    const partialNoNl = "前文\n\n| A | B |\n| --- | --- |";
-    const closedNl = `${partialNoNl}\n`;
-
-    const streamingPartial = lexMarkdownBlocks(partialNoNl, true);
-    expect(streamingPartial[1]?.type).toBe("paragraph");
-
-    const streamingClosed = lexMarkdownBlocks(closedNl, true);
-    expect(streamingClosed[1]?.type).toBe("table");
-
-    // 结束或中断（streaming=false）按原有 Markdown 语义渲染
-    const finalizedPartial = lexMarkdownBlocks(partialNoNl, false);
-    expect(finalizedPartial[1]?.type).toBe("table");
-  });
-
-  it("流式期未闭合 Setext 下划线前缀不把上文段落提前改写为 heading", () => {
-    const s1 = lexMarkdownBlocks("第一段正文\n", true);
-    const s2 = lexMarkdownBlocks("第一段正文\n-", true);
-    const s3 = lexMarkdownBlocks("第一段正文\n- 列表项", true);
-
-    expect(s1[0]).toMatchObject({ key: "b:0", type: "paragraph", sig: "第一段正文" });
-    expect(s2[0]).toMatchObject({ key: "b:0", type: "paragraph", sig: "第一段正文" });
-    expect(s3[0]).toMatchObject({ key: "b:0", type: "paragraph", sig: "第一段正文" });
-    expect(s3[1]?.type).toBe("list");
-  });
 });
 
 describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () => {
-  it("短会话：追加分片与实时消息转为正式条目期间，首段 DOM 节点与浏览器选区保持不变且终态与历史回放一致", () => {
+  function fixture() {
+    const view = createSessionView();
+    view.config.model = { provider: "test", model: "test" };
+    let seq = 0;
+    function emit(type: string, payload: unknown) {
+      const position =
+        type === "message.assistant.delta" || type === "tool.input.delta"
+          ? { eseq: 1, afterSeq: seq, runId: "r" }
+          : { seq: ++seq };
+      const event = {
+        type,
+        payload,
+        sessionId: "s",
+        turnId: "t",
+        ...position,
+        time: new Date().toISOString(),
+      } as RuntimeEvent;
+      reduceSessionView(view, event);
+      return shouldRefreshConversation(view, event);
+    }
+    emit("turn.started", { turnIndex: 1 });
+    return {
+      view,
+      emit,
+      props: {
+        view,
+        session: stubSession("s"),
+        cwd: "project",
+        openUrl: vi.fn(),
+        subscribeEvents: () => () => undefined,
+        images: createAttachmentImageSource(),
+        busy: true,
+      },
+      chunk: (sessionUpdate: string, text: string) =>
+        emit("external.update", { update: { sessionUpdate, content: { type: "text", text } } }),
+      pending: () =>
+        emit("message.assistant.delta", { messageId: "m", kind: "text", delta: "已收到的正文" }),
+      complete: () =>
+        emit("message.assistant", {
+          messageId: "m",
+          content: [{ type: "text", text: "已收到的正文" }],
+          model: view.config.model,
+          toolCalls: [],
+          finishReason: "stop",
+        }),
+    };
+  }
+
+  it("外部会话只有思考时隐藏等待行", () => {
+    const f = fixture();
+    f.chunk("agent_thought_chunk", "正在推理");
+    render(<Conversation {...f.props} />);
+    expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+    expect(screen.getByTitle("展开思考")).toBeTruthy();
+  });
+
+  it.each(["native", "external"])(
+    "%s 等待行按首个正文事件计时，组件重挂后延续且不刷新会话",
+    (source) => {
+      vi.useFakeTimers();
+      try {
+        const f = fixture();
+        const chunk = (text: string) =>
+          source === "native"
+            ? f.emit("message.assistant.delta", { messageId: "m", kind: "text", delta: text })
+            : f.chunk("agent_message_chunk", text);
+        if (source === "native")
+          f.emit("message.assistant.delta", { messageId: "m", kind: "reasoning", delta: "推理" });
+        else f.chunk("agent_thought_chunk", "推理");
+        chunk("");
+        vi.advanceTimersByTime(9000);
+        chunk("正文");
+        const mount = () => render(<Conversation {...f.props} />);
+        let rendered = mount();
+        const label = () =>
+          screen.getByRole("status", { name: "回复中" }).querySelector(".think-label")?.textContent;
+        expect(label()).toBe("回复中");
+        const { currentTurn } = f.view;
+        const readTurn = vi.fn(() => currentTurn);
+        Object.defineProperty(f.view, "currentTurn", { configurable: true, get: readTurn });
+        act(() => vi.advanceTimersByTime(1000));
+        expect(label()).toBe("回复中 1s");
+        expect(readTurn).not.toHaveBeenCalled();
+        chunk("继续");
+        readTurn.mockClear(); // 归约本身也会读取当前回合，只统计计秒期间的读取。
+        act(() => vi.advanceTimersByTime(3000));
+        expect(label()).toBe("撰写回复 4s");
+        expect(readTurn).not.toHaveBeenCalled();
+        rendered.unmount();
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(4000);
+        rendered = mount();
+        expect(label()).toBe("组织语言 8s");
+        Object.defineProperty(f.view, "currentTurn", {
+          configurable: true,
+          writable: true,
+          value: currentTurn,
+        });
+        if (source === "external")
+          f.emit("external.update", {
+            update: { sessionUpdate: "tool_call", toolCallId: "tool", title: "读取" },
+          });
+        else f.emit("tool.input.delta", { callId: "tool", name: "read", delta: "{" });
+        rendered.rerender(<Conversation {...f.props} />);
+        expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+        rendered.unmount();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        cleanup();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["native", "external"])(
+    "%s 缺少起点保持首句，思考与正文交替后重新计时，结算清除时钟",
+    (source) => {
+      vi.useFakeTimers();
+      try {
+        const f = fixture();
+        function delta(kind: "text" | "reasoning", text: string) {
+          return source === "external"
+            ? f.chunk(kind === "text" ? "agent_message_chunk" : "agent_thought_chunk", text)
+            : f.emit("message.assistant.delta", { messageId: "m", kind, delta: text });
+        }
+        delta("text", "已有");
+        const entry = source === "external" ? f.view.entries.at(-1) : f.view.live.assistants[0];
+        if (entry?.kind !== "assistant") throw new Error("missing assistant");
+        delete entry.replyStartedAt; // 模拟缺少起始时间的旧视图
+        const rendered = render(<Conversation {...f.props} />);
+        const redraw = () => rendered.rerender(<Conversation {...f.props} />);
+        const wait = () => screen.queryByRole("status", { name: "回复中" });
+        delta("text", "更多");
+        redraw();
+        act(() => vi.advanceTimersByTime(12000));
+        expect(wait()?.textContent).toBe("回复中");
+        expect(vi.getTimerCount()).toBe(0);
+        delta("reasoning", "推敲");
+        redraw();
+        expect(wait()).toBeNull();
+        expect(delta("text", "新段")).toBe(true);
+        redraw();
+        expect(wait()?.textContent).toBe("回复中");
+        expect(vi.getTimerCount()).toBe(1);
+        act(() => vi.advanceTimersByTime(1000));
+        expect(wait()?.textContent).toBe("回复中 1s");
+        if (source === "external") f.emit("external.turn_completed", { stopReason: "cancelled" });
+        else f.complete();
+        redraw();
+        expect(wait()).toBeNull();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(f.view.entries.at(-1)).not.toHaveProperty("replyStartedAt");
+      } finally {
+        cleanup();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("减少动态效果时直接换句，冻结观察后时钟清除", () => {
+    vi.useFakeTimers();
+    document.documentElement.setAttribute("data-reduce-motion", "");
+    try {
+      const f = fixture();
+      f.pending();
+      const rendered = render(<Conversation {...f.props} />);
+      act(() => vi.advanceTimersByTime(4000));
+      const status = screen.getByRole("status", { name: "回复中" });
+      expect(status.textContent).toBe("撰写回复 4s");
+      expect(status.querySelector(".shim,.think-phrase-slot,button")).toBeNull();
+      expect(status.querySelector(".think-label")?.getAttribute("aria-hidden")).toBe("true");
+      rendered.rerender(
+        <Conversation
+          {...f.props}
+          session={{ id: "s", readOnly: true, readAttachment: f.props.session.readAttachment }}
+          readOnly={{ frozen: true }}
+        />,
+      );
+      expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+      expect(rendered.container.querySelector(".shim,.think-phrase-slot")).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      cleanup();
+      document.documentElement.removeAttribute("data-reduce-motion");
+      vi.useRealTimers();
+    }
+  });
+
+  it("外部思考之后的首个非空正文分片恰好刷新一次", () => {
+    const f = fixture();
+    f.chunk("agent_thought_chunk", "正在推理");
+    expect(["", "一", "二", ""].map((text) => f.chunk("agent_message_chunk", text))).toEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it.each(["dead", "restoringDead", "frozen", "permission", "question"])(
+    "%s 时保留部分正文",
+    (mode) => {
+      const f = fixture();
+      if (mode === "permission" || mode === "question") {
+        f.chunk("agent_message_chunk", "已收到的正文");
+        if (mode === "permission")
+          f.emit("permission.requested", {
+            requestId: "p",
+            callId: "c",
+            subjects: [],
+            options: [],
+            reason: "test",
+          });
+        else
+          f.view.pendingQuestion = { requestId: "q", callId: "c", questions: [], external: true };
+      } else {
+        f.pending();
+        expect(f.view.live.assistants[0]?.text).toBe("已收到的正文");
+      }
+      if (mode === "frozen")
+        render(
+          <Conversation
+            {...f.props}
+            session={{ id: "s", readOnly: true, readAttachment: f.props.session.readAttachment }}
+            readOnly={{ frozen: true }}
+          />,
+        );
+      else
+        render(
+          <Conversation
+            {...f.props}
+            backendUnavailable={mode === "dead"}
+            suspendRequests={mode === "restoringDead"}
+            hideRequests
+          />,
+        );
+      expect(screen.queryByText("已收到的正文")).toBeTruthy();
+      expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+    },
+  );
+
+  describe.each([false, true])("新回复滚动 virtualize=%s", (virtualize) => {
+    it.each(["long", "short", "scrolled"])("%s", (mode) => {
+      const f = fixture();
+      f.pending();
+      const element = () => <Conversation {...f.props} virtualize={virtualize} />;
+      const rendered = render(element());
+      const region = screen.getByRole("region", { name: "会话消息" });
+      mockScrollMetrics(region, { clientHeight: 400, scrollHeight: 1200, scrollTop: 300 });
+      const rect = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          const row = this.matches("article.a, .conversation-virtual-item");
+          return new DOMRect(
+            0,
+            row ? 700 - region.scrollTop : 0,
+            500,
+            row ? (mode === "short" ? 120 : 700) : 400,
+          );
+        });
+      try {
+        if (mode === "scrolled") fireEvent.wheel(region, { deltaY: -10 });
+        f.complete();
+        rendered.rerender(element());
+        expect(region.scrollTop).toBe(
+          mode === "scrolled" ? 300 : region.scrollHeight - region.clientHeight,
+        );
+        expect(!!screen.queryByRole("button", { name: "回到最新消息" })).toBe(mode === "scrolled");
+      } finally {
+        rect.mockRestore();
+      }
+    });
+  });
+
+  it.each(["tool_call", "steer", "cancel"])("外部 Agent 在 %s 边界一次展示已有正文", (boundary) => {
+    const view = createSessionView();
+    view.config.model = { provider: "external", model: "test" };
+    let seq = 0;
+    const emit = (type: string, payload: unknown) =>
+      reduceSessionView(view, {
+        type,
+        payload,
+        sessionId: "external",
+        turnId: "turn",
+        seq: ++seq,
+        time: "2026-12-03T00:00:00Z",
+      } as RuntimeEvent);
+    const chunk = (text: string) =>
+      emit("external.update", {
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+      });
+    chunk("外部");
+    const props = {
+      session: stubSession(),
+      view,
+      openUrl: vi.fn(),
+      cwd: "Z:/project",
+      subscribeEvents: () => () => undefined,
+      images: createAttachmentImageSource(),
+      busy: true,
+    };
+    const rendered = render(<Conversation {...props} />);
+    chunk("回答");
+    rendered.rerender(<Conversation {...props} />);
+    expect(screen.getByRole("status", { name: "回复中" })).toBeTruthy();
+    expect(screen.queryByText("外部回答")).toBeNull();
+    if (boundary === "tool_call")
+      emit("external.update", {
+        update: { sessionUpdate: "tool_call", toolCallId: "tool", title: "读取" },
+      });
+    if (boundary === "steer")
+      emit("message.user", { steer: true, content: [{ type: "text", text: "追加" }] });
+    if (boundary === "cancel") emit("external.turn_completed", { stopReason: "cancelled" });
+    rendered.rerender(<Conversation {...props} />);
+    expect(screen.getByText("外部回答")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "回复中" })).toBeNull();
+    if (boundary === "cancel") expect(screen.getByText("回复已中断")).toBeTruthy();
+  });
+
+  it("短会话在无关重绘期间仍隐藏分片，消息完成后一次显示和回放一致的 Markdown", () => {
     const view = createSessionView();
     const session = stubSession("short-handoff");
     const images = createAttachmentImageSource();
@@ -227,10 +519,10 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     );
 
     const articleBefore = container.querySelector<HTMLElement>("article.a");
-    const p1Before = articleBefore?.querySelector<HTMLParagraphElement>(".conversation-markdown p");
-    if (!articleBefore || !p1Before) throw new Error("expected live assistant paragraph");
-    const textNodeBefore = selectPhraseIn(p1Before, SELECTED_PHRASE);
-    expect(window.getSelection()?.toString()).toBe(SELECTED_PHRASE);
+    if (!articleBefore) throw new Error("expected pending assistant");
+    expect(articleBefore.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(
+      "回复中",
+    );
 
     // 依次流入表格（含未闭合分隔行）、Lean 代码块与后置链接定义
     for (let i = 3; i < STREAM_CHUNKS.length; i += 1) {
@@ -250,19 +542,10 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
           busy
         />,
       );
-      if (i === 5) {
-        // 分隔行尚未换行，不提前排版表格
-        expect(articleBefore.querySelector("table")).toBeNull();
-      }
-      if (i === 6) {
-        // 分隔行换行闭合后立即排版表格
-        expect(articleBefore.querySelector("table")).not.toBeNull();
-      }
-      expect(container.querySelector("article.a")).toBe(articleBefore);
-      expect(articleBefore.querySelector(".conversation-markdown p")).toBe(p1Before);
-      expect(textNodeBefore.isConnected).toBe(true);
-      expect(window.getSelection()?.toString()).toBe(SELECTED_PHRASE);
-      expect(window.getSelection()?.getRangeAt(0).startContainer).toBe(textNodeBefore);
+      expect(articleBefore.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(
+        "回复中",
+      );
+      expect(articleBefore.querySelector(".conversation-markdown")).toBeNull();
     }
 
     // 实时回复转为正式条目并完成本轮
@@ -302,13 +585,10 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
       />,
     );
 
-    // 交接后为同一个 DOM 节点，选区完整保留
+    // 等待行原地变成已完成的消息
     expect(container.querySelector("article.a")).toBe(articleBefore);
     expect(articleBefore.getAttribute("aria-label")).toBe("助手消息");
-    expect(articleBefore.querySelector(".conversation-markdown p")).toBe(p1Before);
-    expect(textNodeBefore.isConnected).toBe(true);
-    expect(window.getSelection()?.toString()).toBe(SELECTED_PHRASE);
-    expect(window.getSelection()?.getRangeAt(0).startContainer).toBe(textNodeBefore);
+    expect(articleBefore.querySelector("table")).not.toBeNull();
 
     // 后置链接定义解析结果与直接历史回放一致
     const link = articleBefore.querySelector<HTMLAnchorElement>(
@@ -321,7 +601,7 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     expect(liveFinalHtml).toBe(replay.container.querySelector(".conversation-markdown")?.innerHTML);
   });
 
-  it("启用虚拟列表的长会话：用户上滚并选中首段后，实时消息转为正式条目不消失、不卸载、保留选区", () => {
+  it("启用虚拟列表的长会话：用户上滚时保留历史选区，待完成的正文只在交接后出现", () => {
     const { view, nextSeq } = buildLongHistoryView(120);
     let seq = nextSeq;
     const session = stubSession("virtual-handoff");
@@ -375,9 +655,9 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     const liveArticle = container.querySelector<HTMLElement>(
       'article.a[aria-label="助手实时回复"]',
     );
-    const p1Before = liveArticle?.querySelector<HTMLParagraphElement>(".conversation-markdown p");
-    if (!liveArticle || !p1Before) throw new Error("expected virtualized live assistant");
-    const textNodeBefore = selectPhraseIn(p1Before, SELECTED_PHRASE);
+    if (!liveArticle) throw new Error("expected virtualized live assistant");
+    expect(liveArticle.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("回复中");
+    const textNodeBefore = selectPhraseIn(region, "历史回复");
 
     // 流入后续内容并完成交接
     for (let i = 3; i < STREAM_CHUNKS.length; i += 1) {
@@ -440,9 +720,10 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     // 正式条目不得落进 spacer 消失，且复用同一个 DOM 节点与选区
     expect(liveArticle.isConnected).toBe(true);
     expect(liveArticle.getAttribute("aria-label")).toBe("助手消息");
+    expect(liveArticle.querySelector("table")).not.toBeNull();
     expect(liveArticle.closest(".conversation-virtual-list")).not.toBeNull();
     expect(textNodeBefore.isConnected).toBe(true);
-    expect(window.getSelection()?.toString()).toBe(SELECTED_PHRASE);
+    expect(window.getSelection()?.toString()).toBe("历史回复");
     expect(window.getSelection()?.getRangeAt(0).startContainer).toBe(textNodeBefore);
 
     // 清空选区并滚到顶部后，该条目可被正常虚拟化回收
@@ -452,7 +733,7 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     expect(liveArticle.isConnected).toBe(false);
   });
 
-  it("停止中断后保留已收到的未闭合内容、原 DOM 节点和选区，并展示中断标记", () => {
+  it("停止前隐藏部分正文，停止后展示已收到的未闭合内容和中断标记", () => {
     const view = createSessionView();
     const session = stubSession("abort-handoff");
     const images = createAttachmentImageSource();
@@ -498,9 +779,10 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     );
 
     const articleBefore = container.querySelector<HTMLElement>("article.a");
-    const p1Before = articleBefore?.querySelector<HTMLParagraphElement>(".conversation-markdown p");
-    if (!articleBefore || !p1Before) throw new Error("expected live assistant");
-    const textNodeBefore = selectPhraseIn(p1Before, SELECTED_PHRASE);
+    if (!articleBefore) throw new Error("expected pending assistant");
+    expect(articleBefore.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(
+      "回复中",
+    );
 
     for (let i = 3; i < partialChunks.length; i += 1) {
       emit({
@@ -558,34 +840,8 @@ describe("Conversation 流式输出与实时转历史交接（ADR-0128）", () =
     );
 
     expect(container.querySelector("article.a")).toBe(articleBefore);
-    expect(textNodeBefore.isConnected).toBe(true);
-    expect(window.getSelection()?.toString()).toBe(SELECTED_PHRASE);
     expect(articleBefore.textContent).toContain("theorem add_comm_demo");
     expect(articleBefore.textContent).toContain("回复已中断");
-  });
-
-  it("流式期 Setext 下划线前缀到达时不把上方段落临时改成 h2 导致选区丢失", () => {
-    const openUrl = vi.fn();
-    const { container, rerender } = render(
-      <Markdown text={"第一段需要稳定选中的文字\n"} openUrl={openUrl} streaming />,
-    );
-    const p1 = container.querySelector<HTMLParagraphElement>(".conversation-markdown p");
-    if (!p1) throw new Error("expected paragraph");
-    const textNode = selectPhraseIn(p1, "需要稳定选中");
-
-    rerender(<Markdown text={"第一段需要稳定选中的文字\n-"} openUrl={openUrl} streaming />);
-    expect(container.querySelector("h2")).toBeNull();
-    expect(container.querySelector(".conversation-markdown p")).toBe(p1);
-    expect(textNode.isConnected).toBe(true);
-    expect(window.getSelection()?.toString()).toBe("需要稳定选中");
-
-    rerender(
-      <Markdown text={"第一段需要稳定选中的文字\n- 列表第一项"} openUrl={openUrl} streaming />,
-    );
-    expect(container.querySelector(".conversation-markdown p")).toBe(p1);
-    expect(container.querySelector("ul li")?.textContent).toContain("列表第一项");
-    expect(textNode.isConnected).toBe(true);
-    expect(window.getSelection()?.toString()).toBe("需要稳定选中");
   });
 
   it("交接完成后文件链接解析与复制回复原文正常工作", async () => {

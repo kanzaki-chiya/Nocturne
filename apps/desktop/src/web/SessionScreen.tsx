@@ -486,6 +486,7 @@ export function SessionScreen({
         shellKind={controls.shell?.effective?.kind}
         images={images}
         busy={running}
+        backendUnavailable={entry.dead}
         localEntries={localTurnEntries(entry.outgoing, (key, data, mimeType) => {
           images.preview(key, data, mimeType);
         })}

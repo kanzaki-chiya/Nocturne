@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Token, Tokens } from "marked";
 
 import type { MathToken } from "../src/marked-math";
-import { lexMarkdown, lexMarkdownBlocks } from "../src/streaming-markdown";
+import { lexMarkdown, markdownBlocks } from "../src/streaming-markdown";
 
 /** 展平 token 树为 `类型:文本` 列表，便于断言行内结构 */
 function flatInline(tokens: readonly Token[]): { type: string; text: string }[] {
@@ -260,14 +260,14 @@ describe("数学 tokenizer（ADR-0126 §1）", () => {
     });
 
     it("ADR-0128 分块下未闭合公式到达时，前面已定型块的 key/type/sig 不变", () => {
-      const before = lexMarkdownBlocks("第一段 $x^2$ 收尾。\n\n", true);
-      const streaming = lexMarkdownBlocks("第一段 $x^2$ 收尾。\n\n$$\\sum_{i=1}^n", true);
+      const before = markdownBlocks(lexMarkdown("第一段 $x^2$ 收尾。\n\n"));
+      const streaming = markdownBlocks(lexMarkdown("第一段 $x^2$ 收尾。\n\n$$\\sum_{i=1}^n"));
       expect(before[0]?.key).toBe("b:0");
       expect(streaming[0]?.key).toBe(before[0]?.key);
       expect(streaming[0]?.type).toBe(before[0]?.type);
       expect(streaming[0]?.sig).toBe(before[0]?.sig);
       expect(streaming[1]?.type).toBe("text");
-      const closed = lexMarkdownBlocks("第一段 $x^2$ 收尾。\n\n$$\\sum_{i=1}^n$$", true);
+      const closed = markdownBlocks(lexMarkdown("第一段 $x^2$ 收尾。\n\n$$\\sum_{i=1}^n$$"));
       expect(closed[0]?.key).toBe(before[0]?.key);
       expect(closed[0]?.sig).toBe(before[0]?.sig);
       expect(closed[1]?.type).toBe("math_block");
@@ -275,14 +275,14 @@ describe("数学 tokenizer（ADR-0126 §1）", () => {
 
     it("跨行 $$…$$ 在同一块内，不被切进两个块", () => {
       const md = "$$\\begin{aligned}\na &= b \\\\\n &= c\n\\end{aligned}\n$$";
-      const blocks = lexMarkdownBlocks(md, false);
+      const blocks = markdownBlocks(lexMarkdown(md));
       expect(blocks).toHaveLength(1);
       expect(blocks[0]?.type).toBe("math_block");
     });
 
     it("跨行 \\[…\\] 在同一块内", () => {
       const md = "\\[\n(a,b)=(1,1)\n\\]";
-      const blocks = lexMarkdownBlocks(md, false);
+      const blocks = markdownBlocks(lexMarkdown(md));
       expect(blocks).toHaveLength(1);
       expect(blocks[0]?.type).toBe("math_block");
     });
