@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionView, type ModelRef, type SessionView } from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
+import { createConversationPresentation } from "../src/conversation-presentation";
 import {
   clearModelCatalogCache,
   modelGroups,
@@ -162,6 +163,60 @@ describe("Antigravity 模型菜单", () => {
       agent: { recipe: "antigravity" },
       permissionPreset: "default",
     });
+  });
+
+  it("缓存模型名字和档位仅用于同配方同模型的显示，菜单等待实时数据", () => {
+    const ref = antigravityRef("gemini-4-hydrogen");
+    const presentation = createConversationPresentation();
+    presentation.externalModel = { recipe: "antigravity", ref, name: "Gemini 4 Hydrogen" };
+    presentation.controls = {
+      recipe: "antigravity",
+      model: ref,
+      preset: "auto-edit",
+      effort: { current: "medium", available: ["medium", "high"] },
+      shell: undefined,
+    };
+    const hook = renderHook(
+      ({ recipe, model }) => {
+        const view = makeView(model);
+        view.meta = {
+          cwd: "",
+          workspaceRoot: "",
+          formatVersion: 1,
+          nocturneVersion: "test",
+          agent: { recipe },
+        };
+        return useSessionControls(
+          undefined,
+          undefined,
+          view,
+          undefined,
+          0,
+          undefined,
+          true,
+          false,
+          true,
+          presentation,
+        );
+      },
+      { initialProps: { recipe: "antigravity", model: ref } },
+    );
+    const optionValues = (control: "model" | "effort" | "preset") =>
+      hook.result.current.controls[control].groups.flatMap((group) =>
+        group.options.map((option) => option.value),
+      );
+    expect(hook.result.current.externalModelName).toBe("Gemini 4 Hydrogen");
+    expect(hook.result.current.controls.effort.value).toBe("medium");
+    expect(optionValues("model")).toEqual([]);
+    expect(optionValues("effort")).toEqual([]);
+    expect(optionValues("preset")).toEqual(["read-only", "default", "auto-edit", "bypass"]);
+    hook.rerender({ recipe: "different-recipe", model: ref });
+    expect(hook.result.current.externalModelName).toBeUndefined();
+    expect(hook.result.current.controls.model.label).toBe(ref.model);
+    expect(hook.result.current.controls.effort.value).toBeUndefined();
+    hook.rerender({ recipe: "antigravity", model: antigravityRef("claude-sonnet-5-5") });
+    expect(hook.result.current.externalModelName).toBeUndefined();
+    expect(hook.result.current.controls.model.label).toBe("claude-sonnet-5-5");
   });
 
   it("已有对话的普通会话只列普通模型，已建的外部会话只列自己的配方", async () => {

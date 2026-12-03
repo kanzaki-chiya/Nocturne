@@ -119,7 +119,11 @@ function useExternalModelGroups(
   enabled: boolean,
   providersVersion: number,
 ) {
-  const [groups, setGroups] = useState<ExternalAgentSessionGroup[]>([]);
+  const [catalog, setCatalog] = useState<{
+    runtime: RpcRuntime;
+    groups: ExternalAgentSessionGroup[];
+  }>();
+  const current = enabled && catalog?.runtime === runtime ? catalog : undefined;
   const [retry, setRetry] = useState(0);
   const failed = useRef(false);
   useEffect(() => {
@@ -134,7 +138,7 @@ function useExternalModelGroups(
           failed.current = loaded.some(
             (group) => group.error !== undefined && group.models.length === 0,
           );
-          setGroups(loaded);
+          setCatalog({ runtime, groups: loaded });
         },
         () => {
           if (active) failed.current = true;
@@ -145,7 +149,8 @@ function useExternalModelGroups(
     };
   }, [runtime, enabled, providersVersion, retry]);
   return {
-    groups: enabled ? groups : [],
+    groups: current?.groups ?? [],
+    loaded: current !== undefined,
     onOpen: () => {
       if (failed.current) setRetry((value) => value + 1);
     },
@@ -201,7 +206,11 @@ export function useSessionControls(
   const cacheKey = workspaceCacheKey(workspace);
   const externalRecipe = view.meta?.agent?.recipe;
   const empty = view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
-  const { groups: externalGroups, onOpen: openModelSelector } = useExternalModelGroups(
+  const {
+    groups: externalGroups,
+    loaded: externalGroupsLoaded,
+    onOpen: openModelSelector,
+  } = useExternalModelGroups(
     runtime,
     session !== undefined &&
       !observed &&
@@ -240,6 +249,7 @@ export function useSessionControls(
               : {}),
           };
           setSnapshot({
+            recipe: externalRecipe,
             model: modelRef,
             preset: view.config.permissionPreset,
             effort,
@@ -262,6 +272,7 @@ export function useSessionControls(
         if (!isCurrent()) return;
         modelCatalogCache.set(targetKey, { models, recents });
         const values = {
+          recipe: externalRecipe,
           model: state.config.model,
           preset: state.config.permissionPreset,
           effort,
@@ -290,6 +301,7 @@ export function useSessionControls(
     view.config.model?.model,
     view.config.reasoningEffort,
     view.config.permissionPreset,
+    externalRecipe,
   ]);
 
   useEffect(() => {
@@ -351,8 +363,18 @@ export function useSessionControls(
   const cachedCatalog = modelCatalogCache.get(cacheKey);
   const models = snapshot?.models ?? cachedCatalog?.models ?? [];
   const recents = snapshot?.recents ?? cachedCatalog?.recents ?? [];
-  const values = snapshot ?? presentation?.controls;
-  const model = values?.model ?? view.config.model;
+  const viewModel = view.config.model;
+  const matchesConfig = (values: SessionControlValues | null | undefined) =>
+    values !== undefined &&
+    values !== null &&
+    values.recipe === externalRecipe &&
+    (externalRecipe === undefined ||
+      viewModel === undefined ||
+      (values.model?.provider === viewModel.provider && values.model.model === viewModel.model));
+  const liveValues = matchesConfig(snapshot) ? snapshot : undefined;
+  const cachedValues = presentation?.controls;
+  const values = liveValues ?? (matchesConfig(cachedValues) ? cachedValues : undefined);
+  const model = values?.model ?? viewModel;
   const busy = view.status !== "idle" && view.status !== "failed";
   const effort = values?.effort;
   const currentModel =
@@ -366,7 +388,39 @@ export function useSessionControls(
   const externalModel = displayedExternalGroups
     .find((group) => group.recipe === externalRecipe)
     ?.models.find((item) => item.id === model?.model);
-  const modelLabel = externalModel?.name ?? currentModel?.displayName ?? model?.model;
+  const modelProvider = model?.provider;
+  const modelId = model?.model;
+  const liveExternalName = externalModel?.name;
+  const cachedExternalModel = presentation?.externalModel;
+  const externalModelName = externalGroupsLoaded
+    ? liveExternalName
+    : cachedExternalModel !== undefined &&
+        cachedExternalModel.recipe === externalRecipe &&
+        cachedExternalModel.ref.provider === modelProvider &&
+        cachedExternalModel.ref.model === modelId
+      ? cachedExternalModel.name
+      : undefined;
+  useEffect(() => {
+    if (presentation === undefined || !externalGroupsLoaded || externalRecipe === undefined) return;
+    presentation.externalModel =
+      liveExternalName !== undefined && modelProvider !== undefined && modelId !== undefined
+        ? {
+            recipe: externalRecipe,
+            ref: { provider: modelProvider, model: modelId },
+            name: liveExternalName,
+          }
+        : undefined;
+  }, [
+    presentation,
+    externalGroupsLoaded,
+    externalRecipe,
+    modelProvider,
+    modelId,
+    liveExternalName,
+  ]);
+  const modelLabel = externalModelName ?? currentModel?.displayName ?? modelId;
+  const effortOptions =
+    externalRecipe === undefined ? effort?.available : liveValues?.effort?.available;
   const modelControl: ChoiceControl = {
     onOpen: openModelSelector,
     value: model === undefined ? undefined : refKey(model),
@@ -400,10 +454,9 @@ export function useSessionControls(
     heading: `思考档位（${modelLabel ?? "—"}）`,
     groups: [
       {
-        options: [
-          ...(externalRecipe === undefined ? ["off"] : []),
-          ...(effort?.available ?? []),
-        ].map(effortOption),
+        options: [...(externalRecipe === undefined ? ["off"] : []), ...(effortOptions ?? [])].map(
+          effortOption,
+        ),
       },
     ],
     ...(externalRecipe === undefined && effort?.available.length === 0
@@ -465,7 +518,7 @@ export function useSessionControls(
 
   return {
     controls,
-    externalModelName: externalModel?.name,
+    externalModelName,
     shellControl,
     shell,
     shells,

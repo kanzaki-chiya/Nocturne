@@ -19,6 +19,7 @@ type SnapshotEffort = Omit<EffortInfo, "current" | "effective"> & {
 };
 
 export interface SessionControlValues {
+  recipe?: string | undefined;
   model: ModelRef | undefined;
   preset: string | undefined;
   effort: SnapshotEffort | undefined;
@@ -28,6 +29,7 @@ export interface SessionControlValues {
 /** Display data owned by an open conversation and its bounded history entry. */
 export interface ConversationPresentation {
   controls?: SessionControlValues;
+  externalModel?: { recipe: string; ref: ModelRef; name: string } | undefined;
   context?: ContextSummary;
   branch?: {
     workspace: string;

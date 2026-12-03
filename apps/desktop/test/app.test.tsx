@@ -32,6 +32,7 @@ function replayHost(
   emptyNewSession = false,
   seedTurnChanges?: (sessionId: string) => object[],
   supportsHistoryBoundary = false,
+  rpcResult?: (request: Omit<RpcCall, "backendId">) => { result: unknown } | undefined,
 ) {
   const channels = new Map<number, (message: BackendMessage) => void>();
   /** 被 deferRpc 扣下的请求：respond 把结果发回客户端，reject 模拟拒收 */
@@ -288,6 +289,14 @@ function replayHost(
               error: { code: "internal", message: `${request.method} 测试失败` },
             }),
           ],
+        });
+        return;
+      }
+      const reply = rpcResult?.(request);
+      if (reply !== undefined) {
+        channel({
+          kind: "lines",
+          lines: [JSON.stringify({ jsonrpc: "2.0", id: request.id, result: reply.result })],
         });
         return;
       }
@@ -962,6 +971,191 @@ it("续接前的输入框保留上次的草稿，并在组合输入期间原位�
     3,
   ]);
   fireEvent.compositionEnd(textarea);
+});
+
+const externalModels = [
+  { id: "gemini-fixture", name: "Gemini Fixture" },
+  { id: "claude-fixture", name: "Claude Fixture" },
+];
+const externalGroups = [
+  { recipe: "antigravity", displayName: "Antigravity", models: externalModels },
+];
+
+async function openExternalGamma() {
+  let model = "gemini-fixture";
+  let holdResume = false;
+  let holdGroups = false;
+  const agent = { recipe: "antigravity" };
+  const config = () => ({
+    model: { provider: agent.recipe, model },
+    permissionPreset: "auto-edit",
+    reasoningEffort: "medium",
+  });
+  const opened = () => ({
+    sessionId: "gamma",
+    meta: { id: "gamma", cwd: "Z:/qa-gamma", agent },
+    config: config(),
+    warnings: [],
+    lastSeq: 2,
+  });
+  const host = replayHost(
+    [],
+    undefined,
+    ({ method, params }) =>
+      (holdResume && method === "runtime.resumeSession" && params.sessionId === "gamma") ||
+      (holdGroups && method === "agents.listSessionModels"),
+    undefined,
+    (id) =>
+      id === "gamma"
+        ? [
+            {
+              type: "session.created",
+              payload: {
+                ...config(),
+                agent,
+                cwd: "Z:/qa-gamma",
+                workspaceRoot: "Z:/qa-gamma",
+                formatVersion: 1,
+                nocturneVersion: "test",
+              },
+            },
+          ]
+        : [],
+    false,
+    undefined,
+    true,
+    ({ method, params }) => {
+      if (method === "agents.listSessionModels") return { result: externalGroups };
+      if (params.sessionId !== "gamma") return undefined;
+      if (method === "runtime.resumeSession") return { result: opened() };
+      if (method === "session.state") return { result: { config: config() } };
+      if (method === "session.reasoningEffortInfo") {
+        return { result: { current: "high", effective: "high", available: ["medium", "high"] } };
+      }
+      if (method === "session.readExternalQuota") {
+        return {
+          result: {
+            groups: [
+              {
+                name: "其他模型",
+                models: ["Other Model"],
+                windows: [{ label: "每周", remainingPercent: 75 }],
+              },
+              {
+                name: "当前模型",
+                models: externalModels.map(({ name }) => name),
+                windows: [{ label: "每周", remainingPercent: 25 }],
+              },
+            ],
+          },
+        };
+      }
+      return undefined;
+    },
+  );
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByText("gamma 会话"));
+  const button = (name: string) => screen.getByRole("button", { name });
+  const modelButton = () => button("切换模型");
+  const controls = () => ({
+    model: modelButton().querySelector(".t")?.textContent,
+    icon: modelButton().querySelector(".brand-icon svg path")?.getAttribute("d"),
+    effort: screen.queryByRole("button", { name: "切换思考档位" })?.textContent,
+    preset: button("切换权限预设").textContent,
+  });
+  await waitFor(() =>
+    expect(controls()).toMatchObject({
+      model: "Gemini Fixture",
+      effort: "high",
+      preset: "auto-edit",
+    }),
+  );
+  async function reopen() {
+    const calls = host.calls.length;
+    fireEvent.click(screen.getByText("alpha 会话"));
+    await within(await screen.findByRole("region", { name: "会话消息" })).findByText("alpha 正文");
+    await waitFor(() =>
+      expect(host.calls.slice(calls)).toContainEqual(
+        expect.objectContaining({ method: "session.close", params: { sessionId: "gamma" } }),
+      ),
+    );
+    holdResume = true;
+    holdGroups = true;
+    fireEvent.click(screen.getByText("gamma 会话"));
+    await waitFor(() => expect(host.deferred).toHaveLength(1));
+  }
+  return {
+    button,
+    modelButton,
+    controls,
+    reopen,
+    setModel: (id: string) => {
+      const backendId = host.calls.find(({ method }) => method === "session.state")?.backendId;
+      if (backendId === undefined) throw new Error("夹具会话尚未打开");
+      model = id;
+      host.emitEvent(backendId, "gamma", { type: "session.config_changed", payload: config() });
+    },
+    releaseResume: async () => {
+      holdResume = false;
+      await act(async () => host.deferred[0]?.respond(opened()));
+      await waitFor(() =>
+        expect(host.deferred[1]?.request.method).toBe("agents.listSessionModels"),
+      );
+    },
+    releaseGroups: async (groups = externalGroups) => {
+      holdGroups = false;
+      await act(async () => host.deferred[1]?.respond(groups));
+    },
+  };
+}
+
+it("外部会话在等待续接和模型清单时保留控件，并按当前模型名称排序额度", async () => {
+  const f = await openExternalGamma();
+  const before = f.controls();
+  expect(before.icon).toBeTruthy();
+  await f.reopen();
+  expect(f.modelButton().getAttribute("aria-disabled")).toBe("true");
+  expect.soft(f.controls()).toEqual(before);
+  await f.releaseResume();
+  expect(f.modelButton().getAttribute("aria-disabled")).toBeNull();
+  expect.soft(f.controls()).toEqual(before);
+  fireEvent.click(screen.getByRole("button", { name: /上下文用量/ }));
+  const quota = within(screen.getByRole("dialog", { name: "上下文用量" }));
+  await quota.findByRole("region", { name: "当前模型" });
+  expect.soft(quota.getAllByRole("region")[0]?.getAttribute("aria-label")).toBe("当前模型");
+  const latestGroups = externalGroups.map((group) => ({
+    ...group,
+    models: [
+      ...group.models.filter(({ id }) => id !== "claude-fixture"),
+      { id: "new-model", name: "New Model" },
+    ],
+  }));
+  await f.releaseGroups(latestGroups);
+  expect(f.controls()).toEqual(before);
+  fireEvent.click(screen.getByRole("button", { name: /上下文用量/ }));
+  fireEvent.click(f.modelButton());
+  expect(screen.getByRole("menuitemradio", { name: /New Model/ })).toBeTruthy();
+  expect(screen.queryByRole("menuitemradio", { name: /Claude Fixture/ })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(f.button("切换权限预设"));
+  expect(screen.getAllByRole("menuitemradio")).toEqual(
+    ["read-only", "default", "auto-edit", "bypass"].map((name) =>
+      screen.getByRole("menuitemradio", { name: new RegExp(name) }),
+    ),
+  );
+});
+
+it("外部会话换模型后切回显示新模型，清单移除该模型时恢复原有显示规则", async () => {
+  const f = await openExternalGamma();
+  act(() => f.setModel("claude-fixture"));
+  await waitFor(() => expect(f.controls().model).toBe("Claude Fixture"));
+  const changed = f.controls();
+  await f.reopen();
+  expect.soft(f.controls()).toEqual(changed);
+  await f.releaseResume();
+  expect.soft(f.controls()).toEqual(changed);
+  await f.releaseGroups([{ recipe: "antigravity", displayName: "Antigravity", models: [] }]);
+  expect(f.controls().model).toBe("claude-fixture");
 });
 
 it("缓存续接前可打开作品卡，并立即显示待提交消息", async () => {
