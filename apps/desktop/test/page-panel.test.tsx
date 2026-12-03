@@ -151,7 +151,7 @@ function DesktopHarness({
   onController,
   onPushEvent,
 }: DesktopHarnessProps) {
-  const [view, setView] = useState<SessionView>(initialView);
+  const [view] = useState<SessionView>(initialView);
   const [, setTick] = useState(0);
   const sessionRef = useRef<RpcSession>({
     id: "sess-1",
@@ -203,19 +203,15 @@ function DesktopHarness({
   onController?.(sidePanel);
   const sidePanelRef = useRef(sidePanel);
   sidePanelRef.current = sidePanel;
-  const viewRef = useRef(view);
-  viewRef.current = view;
 
   onPushEvent?.((ev, live) => {
-    const next = structuredClone(viewRef.current);
-    reduceSessionView(next, ev);
-    setView(next);
+    reduceSessionView(view, ev);
     setTick((n) => n + 1);
     if (live && ev.type === "tool.completed" && ev.payload.status === "ok") {
       const f = ev.payload.files?.[0];
       const inlinePage = f?.inline?.page;
       if (inlinePage !== undefined) {
-        const p = next.pages.find((item) => item.page === inlinePage);
+        const p = view.pages.find((item) => item.page === inlinePage);
         if (p?.display === "panel") {
           sidePanelRef.current.onLivePanelPage("sess-1", p.page);
         }

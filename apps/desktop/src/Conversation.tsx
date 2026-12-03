@@ -191,7 +191,6 @@ import {
   ensemblePostHead,
   ensembleReadFilterParts,
   ensembleReadPostsFromOutput,
-  ensembleStatusDot,
   ensembleToolSummary,
   partitionEnsemblePermissions,
   splitEnsembleMentions,
@@ -1414,7 +1413,7 @@ interface PageRowContextValue {
 }
 
 interface EnsembleRowContextValue {
-  ensemble: EnsembleView | undefined;
+  members: EnsembleView["members"] | undefined;
   currentInitKey: string | undefined;
   onOpen: () => void;
   awaitingMembers: EnsembleView["awaitingPermissionMembers"] | undefined;
@@ -2823,14 +2822,31 @@ export function toolArgument(
   cwd: string,
   sessionTitles?: ReadonlyMap<string, string>,
 ): string {
-  return toolArgumentValue(entry, cwd, sessionTitles).text;
+  return toolArgumentValue(entry, cwd, sessionToolArgument(entry, sessionTitles)).text;
+}
+
+function sessionToolArgument(
+  entry: ToolEntry,
+  titles?: ReadonlyMap<string, string>,
+): string | undefined {
+  const name = effectiveToolName(entry);
+  if (!name.startsWith("session_") && name !== "model_list") return undefined;
+  const input = inputOf(entry);
+  const argument = sessionToolSummary(name, input, titles);
+  if (argument === undefined) return undefined;
+  // 权限提示出现时工具入参可能还没有到达，显示权限主体的标题。
+  const subject =
+    input === undefined ? entry.subjects.find((item) => item.kind === "session") : undefined;
+  return subject === undefined
+    ? argument
+    : sessionSubjectLabel(subject.target, subject.detail, titles);
 }
 
 /** 参数位原文；path 为真时行头按「文件名 + 淡色目录」拆开显示，mono 仅用于代码/路径/命令等机器值。 */
 function toolArgumentValue(
   entry: ToolEntry,
   cwd: string,
-  sessionTitles?: ReadonlyMap<string, string>,
+  sessionArgument?: string,
 ): { text: string; path: boolean; mono: boolean } {
   const plain = (value: string, mono = false) => ({ text: value, path: false, mono });
   const externalPath = entry.externalPaths?.[0];
@@ -2843,18 +2859,7 @@ function toolArgumentValue(
   const name = effectiveToolName(entry);
   const ensembleArg = ensembleToolSummary(name, input);
   if (ensembleArg !== undefined) return plain(ensembleArg, false);
-  const sessionArg = sessionToolSummary(name, input, sessionTitles);
-  if (sessionArg !== undefined) {
-    // 等待确认（及其后被中断）的行尚无入参，按权限主体取同样的显示名
-    const subject =
-      input === undefined ? entry.subjects.find((s) => s.kind === "session") : undefined;
-    return plain(
-      subject !== undefined
-        ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)
-        : sessionArg,
-      false,
-    );
-  }
+  if (sessionArgument !== undefined) return plain(sessionArgument);
   switch (name) {
     case "note_write":
       return plain(noteWriteSummary(entry)?.text ?? "", false);
@@ -3101,6 +3106,10 @@ export function deniedLine(
   cwd: string,
   sessionTitles?: ReadonlyMap<string, string>,
 ): string {
+  return deniedToolLine(entry, cwd, sessionToolArgument(entry, sessionTitles));
+}
+
+function deniedToolLine(entry: ToolEntry, cwd: string, sessionArgument?: string): string {
   const input = inputOf(entry);
   const name = effectiveToolName(entry);
   const target = (value: unknown): string =>
@@ -3120,7 +3129,7 @@ export function deniedLine(
     case "web_fetch":
       return `✕ 已拒绝访问 ${text(input?.url)}`;
     default:
-      return `✕ 已拒绝${toolMeta(name, entry.subjects).label} ${toolArgument(entry, cwd, sessionTitles)}`.trim();
+      return `✕ 已拒绝${toolMeta(name, entry.subjects).label} ${toolArgumentValue(entry, cwd, sessionArgument).text}`.trim();
   }
 }
 
@@ -3739,7 +3748,7 @@ function ToolRow({
   waiting = false,
   images,
   session,
-  sessionTitles,
+  sessionArgument,
   subagentLinks,
   shellTask,
   backgroundStatus,
@@ -3754,7 +3763,7 @@ function ToolRow({
   waiting?: boolean;
   images?: AttachmentImageSource | undefined;
   session?: Pick<RpcSession, "readAttachment"> | undefined;
-  sessionTitles?: ConversationProps["sessionTitles"];
+  sessionArgument?: string | undefined;
   subagentLinks?: SubagentLinks | undefined;
   shellTask?: BackgroundShellTask | undefined;
   backgroundStatus?: string | undefined;
@@ -3798,7 +3807,7 @@ function ToolRow({
     shownName === "ensemble_read" && entry.status === "ok"
       ? ensembleReadPostsFromOutput(entry.result?.output)
       : undefined;
-  const argument = toolArgumentValue(entry, cwd, sessionTitles);
+  const argument = toolArgumentValue(entry, cwd, sessionArgument);
   const arg: ArgParts =
     summary !== undefined
       ? { name: summary.count, dir: summary.note, title: summary.text }
@@ -4117,17 +4126,15 @@ function EnsembleInitRow({
   const shownName = effectiveToolName(entry);
   const meta = toolMeta(shownName, entry.subjects);
   const title = ensembleToolSummary(shownName, inputOf(entry)) ?? "";
-  const isCurrent = ensembleRow.ensemble !== undefined && ensembleRow.currentInitKey === entry.key;
-  const ensemble = isCurrent ? ensembleRow.ensemble : undefined;
-  const active = ensemble?.status === "active";
-  const activeMembers = active
-    ? ensemble.members.filter((member) => member.status !== "removed")
-    : [];
+  const isCurrent = ensembleRow.currentInitKey === entry.key;
+  const active = isCurrent && ensembleRow.status === "active";
+  const members = ensembleRow.members ?? [];
+  const activeMembers = active ? members.filter((member) => member.status !== "removed") : [];
   const awaitingChildIds = active
     ? new Set(ensembleRow.pendingPermissions.map((item) => item.childSessionId))
     : undefined;
   const dot = active
-    ? ensembleStatusDot(ensemble) === "warn" ||
+    ? (ensembleRow.awaitingMembers?.length ?? 0) > 0 ||
       activeMembers.some((member) => awaitingChildIds?.has(member.childSessionId) === true)
       ? "warn"
       : "ok"
@@ -4147,7 +4154,7 @@ function EnsembleInitRow({
               <EnsembleAvatar
                 key={member.name}
                 kind="member"
-                color={ensembleAuthorColor(ensemble.members, member.name, "member")}
+                color={ensembleAuthorColor(members, member.name, "member")}
                 size="sm"
                 warn={
                   member.pendingPermissions.length > 0 ||
@@ -4206,7 +4213,7 @@ function ToolEntryView({
   waiting = false,
   images,
   session,
-  sessionTitles,
+  sessionArgument,
   subagentLinks,
   shellTask,
   backgroundStatus,
@@ -4225,7 +4232,7 @@ function ToolEntryView({
   waiting?: boolean;
   images?: AttachmentImageSource | undefined;
   session?: Pick<RpcSession, "readAttachment"> | undefined;
-  sessionTitles?: ConversationProps["sessionTitles"];
+  sessionArgument?: string | undefined;
   subagentLinks?: SubagentLinks | undefined;
   shellTask?: BackgroundShellTask | undefined;
   backgroundStatus?: string | undefined;
@@ -4244,7 +4251,7 @@ function ToolEntryView({
         title={entry.resolution?.feedback ?? undefined}
         aria-label={`工具 ${shownName || entry.callId} 被拒绝`}
       >
-        {deniedLine(entry, cwd, sessionTitles)}
+        {deniedToolLine(entry, cwd, sessionArgument)}
       </div>
     );
   }
@@ -4352,7 +4359,7 @@ function ToolEntryView({
       waiting={waiting}
       images={images}
       session={session}
-      sessionTitles={sessionTitles}
+      sessionArgument={sessionArgument}
       subagentLinks={subagentLinks}
       shellTask={shellTask}
       backgroundStatus={backgroundStatus}
@@ -4419,7 +4426,7 @@ function EntryView({
   compactionRunningSeq,
   compactionPendingSucceededSeq,
   subagentLinks,
-  sessionTitles,
+  sessionArgument,
   shellTask,
   backgroundStatus,
   childPermission,
@@ -4482,7 +4489,7 @@ function EntryView({
   compactionRunningSeq?: number | undefined;
   compactionPendingSucceededSeq?: number | undefined;
   subagentLinks?: SubagentLinks | undefined;
-  sessionTitles?: ConversationProps["sessionTitles"];
+  sessionArgument?: string | undefined;
   shellTask?: BackgroundShellTask | undefined;
   backgroundStatus?: string | undefined;
   childPermission?: boolean | undefined;
@@ -4753,7 +4760,7 @@ function EntryView({
           preparing={preparing}
           queued={queued}
           waiting={entry.callId === waitingCallId}
-          sessionTitles={sessionTitles}
+          sessionArgument={sessionArgument}
           subagentLinks={subagentLinks}
           shellTask={shellTask}
           backgroundStatus={backgroundStatus}
@@ -7466,10 +7473,8 @@ function ConversationContent({
                           ? (ensembleRow ?? undefined)
                           : undefined
                       }
-                      sessionTitles={
-                        tool !== undefined && effectiveToolName(tool).startsWith("session_")
-                          ? sessionTitles
-                          : undefined
+                      sessionArgument={
+                        tool === undefined ? undefined : sessionToolArgument(tool, sessionTitles)
                       }
                       searchHit={
                         matchesSearchSeq(entry, highlightedSeq) ||
@@ -7756,11 +7761,7 @@ function ConversationContent({
                               fileLinks={fileLinks}
                               showReplyActions={false}
                               preparing
-                              sessionTitles={
-                                effectiveToolName(entry).startsWith("session_")
-                                  ? sessionTitles
-                                  : undefined
-                              }
+                              sessionArgument={sessionToolArgument(entry, sessionTitles)}
                               queued={tool.queued === true}
                             />
                             {null}
@@ -7941,13 +7942,14 @@ export function Conversation(
     ? currentEnsembleInitKey(props.view.entries, ensemble)
     : undefined;
   const pendingPermissions = props.view.pendingSubagentPermissions;
+  const members = ensemble?.members;
   const awaitingMembers = ensemble?.awaitingPermissionMembers;
   const ensembleStatus = ensemble?.status;
   const ensembleRow = useMemo<EnsembleRowContextValue | null>(
     () =>
       ensembleEnabled
         ? {
-            ensemble,
+            members,
             currentInitKey,
             onOpen: onOpenEnsemble,
             awaitingMembers,
@@ -7958,7 +7960,7 @@ export function Conversation(
     [
       ensembleEnabled,
       onOpenEnsemble,
-      ensemble,
+      members,
       currentInitKey,
       awaitingMembers,
       ensembleStatus,

@@ -1882,22 +1882,22 @@ export function App({ host }: { host: DesktopHost }) {
     for (const s of displayedSessions) titles.set(s.id, s.firstText ?? "未命名会话");
     return titles;
   }, [displayedSessions, suites]);
+  const listedSessionRoutes = useRef({ suites, displayedSessions, selectSuite, selectSession });
+  listedSessionRoutes.current = { suites, displayedSessions, selectSuite, selectSession };
   /** 按 id 打开列表里的会话：侧栏点选、来源图标与派发回报行共用（ADR-0136 §6、§7） */
-  const openListedSession = useCallback(
-    (id: string) => {
-      const target = resolveOpenTarget(id, suites, displayedSessions);
-      if (target?.kind === "suite") {
-        void selectSuite(target.suiteId);
-      } else if (target !== undefined) {
-        setPage(null);
-        setSchedulesOpen(false);
-        setSuitesOpen(false);
-        setPagesOpen(false);
-        void selectSession(target.id, target.cwd);
-      }
-    },
-    [suites, displayedSessions, selectSuite, selectSession],
-  );
+  const openListedSession = useCallback((id: string) => {
+    const routes = listedSessionRoutes.current;
+    const target = resolveOpenTarget(id, routes.suites, routes.displayedSessions);
+    if (target?.kind === "suite") {
+      void routes.selectSuite(target.suiteId);
+    } else if (target !== undefined) {
+      setPage(null);
+      setSchedulesOpen(false);
+      setSuitesOpen(false);
+      setPagesOpen(false);
+      void routes.selectSession(target.id, target.cwd);
+    }
+  }, []);
   const tree = useMemo(
     () =>
       buildSessionTree(displayedSessions, p, {
@@ -3744,6 +3744,20 @@ function SessionPane({
   const session = live?.session;
   const client = live?.client;
   const entryKey = useCallback((key: string) => outgoing.keys.get(key) ?? key, [outgoing.keys]);
+  const suite = view.suite;
+  const openSuiteThreadById = useCallback(
+    (threadId: string) => {
+      const thread = suite?.threads.find((item) => item.threadId === threadId);
+      if (thread !== undefined) {
+        onOpenSuiteThread?.({
+          threadId,
+          childSessionId: thread.childSessionId,
+          title: thread.title,
+        });
+      }
+    },
+    [suite, onOpenSuiteThread],
+  );
   const readOnlySession = useMemo<ReadOnlySessionRef>(
     () => ({
       id,
@@ -3864,17 +3878,8 @@ function SessionPane({
         onOpenSession={onOpenSession}
         sessionTitles={sessionTitles}
         onOpenSuiteThread={
-          session !== undefined && view.suite !== undefined && onOpenSuiteThread !== undefined
-            ? (threadId) => {
-                const thread = view.suite?.threads.find((item) => item.threadId === threadId);
-                if (thread !== undefined) {
-                  onOpenSuiteThread({
-                    threadId: thread.threadId,
-                    childSessionId: thread.childSessionId,
-                    title: thread.title,
-                  });
-                }
-              }
+          session !== undefined && suite !== undefined && onOpenSuiteThread !== undefined
+            ? openSuiteThreadById
             : undefined
         }
         localEntries={localTurnEntries(outgoing, (key, data, mimeType) => {

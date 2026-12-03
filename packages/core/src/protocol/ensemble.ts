@@ -759,8 +759,10 @@ export function reduceEnsembleDurable(
         activity: charterActivity(p.charter),
         pendingPermissions: [],
       };
-      if (existingIdx >= 0) ensemble.members[existingIdx] = member;
-      else ensemble.members.push(member);
+      ensemble.members =
+        existingIdx >= 0
+          ? ensemble.members.with(existingIdx, member)
+          : [...ensemble.members, member];
       return ensemble;
     }
     case "ensemble.posted": {

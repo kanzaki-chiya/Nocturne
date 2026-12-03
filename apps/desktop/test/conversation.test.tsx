@@ -578,30 +578,57 @@ describe("桌面主对话条目更新", () => {
 
   it("后台命令和子代理在原工具条目上更新状态", () => {
     const view = createSessionView();
-    const backgroundResult = (id: string): NonNullable<ToolEntry["result"]> => ({
-      status: "ok",
-      modelContent: "已启动后台任务",
-      output: { background: true, taskId: id },
-      error: undefined,
-      truncated: false,
-      spillPath: undefined,
-      durationMs: 12,
+    const durable = { sessionId: "session-1", time: ephemeral.time, turnId: "turn-1" };
+    reduceSessionView(view, {
+      ...durable,
+      seq: 1,
+      type: "tool.started",
+      payload: {
+        callId: "shell",
+        name: "shell",
+        input: { command: "git status", background: true },
+        subjects: [],
+        permission: { action: "allow", source: "rule" },
+      },
     });
-    view.entries = [
-      tool({ name: "shell", callId: "shell", result: backgroundResult("shell-id") }),
-      tool({ name: "task", callId: "task", key: "task", result: backgroundResult("task-id") }),
-    ];
-    const shell: SessionView["backgroundShells"][number] = {
-      callId: "shell",
-      taskId: "shell-id",
-      command: "git status",
-      name: "检查",
-      logPath: "log",
-      outputChars: 0,
-      startedAt: ephemeral.time,
-      status: "running",
-    };
-    view.backgroundShells.push(shell);
+    reduceSessionView(view, {
+      ...durable,
+      seq: 2,
+      type: "tool.completed",
+      payload: {
+        callId: "shell",
+        name: "shell",
+        status: "ok",
+        modelContent: "已启动后台命令",
+        output: { background: true, taskId: "shell-id", logPath: "log" },
+      },
+    });
+    reduceSessionView(view, {
+      ...durable,
+      seq: 3,
+      type: "tool.started",
+      payload: {
+        callId: "task",
+        name: "task",
+        input: { task: "检查" },
+        subjects: [],
+        permission: { action: "allow", source: "rule" },
+      },
+    });
+    reduceSessionView(view, {
+      ...durable,
+      seq: 4,
+      type: "tool.completed",
+      payload: {
+        callId: "task",
+        name: "task",
+        status: "ok",
+        modelContent: "已启动子代理",
+        output: { background: true, taskId: "task-id" },
+      },
+    });
+    const shell = view.backgroundShells[0];
+    if (shell === undefined) throw new Error("缺少后台命令");
     const props = {
       ...conversationProps({ ...sessionFixture(), openUrl: vi.fn() }),
       enableFind: true,
@@ -609,11 +636,33 @@ describe("桌面主对话条目更新", () => {
     const { rerender } = render(<Conversation {...props} view={view} />);
     expect(screen.getByText("后台")).toBeTruthy();
     expect(screen.getByText("后台运行中")).toBeTruthy();
-    shell.status = "exited";
-    shell.exitCode = 7;
-    view.revision += 1;
+    const shellRow = screen.getByRole("article", { name: "工具 shell" });
+    reduceSessionView(view, {
+      ...ephemeral,
+      afterSeq: 4,
+      eseq: 1,
+      type: "shell.task_updated",
+      payload: { task: { ...shell, outputChars: 12, status: "exited", exitCode: 7 } },
+    });
     rerender(<Conversation {...props} view={view} />);
-    expect(screen.getByText("退出码 7")).toBeTruthy();
+    expect(within(shellRow).getByText("退出码 7")).toBeTruthy();
+    const updated = view.backgroundShells[0];
+    expect(updated).not.toBe(shell);
+    reduceSessionView(view, {
+      ...durable,
+      seq: 5,
+      type: "shell.task_stopped",
+      payload: {
+        callId: "shell",
+        taskId: "shell-id",
+        source: "user",
+        status: "killed",
+        exitCode: 9,
+      },
+    });
+    expect(view.backgroundShells[0]).toBe(updated);
+    rerender(<Conversation {...props} view={view} />);
+    expect(within(shellRow).getByText("退出码 9")).toBeTruthy();
     reduceSessionView(view, {
       type: "message.user",
       sessionId: "session-1",

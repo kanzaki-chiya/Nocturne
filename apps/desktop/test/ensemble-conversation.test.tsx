@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSessionView,
   formatEnsemblePostForModel,
+  reduceSessionView,
   replaySessionView,
+  type DurableEvent,
+  type DurablePayload,
+  type DurableType,
+  type EphemeralEvent,
+  type EphemeralPayload,
+  type EphemeralType,
   type EnsembleMemberView,
   type EnsemblePostView,
   type EnsembleView,
@@ -412,35 +419,47 @@ describe("Ensemble 对话内渲染", () => {
     expect(container.textContent).toContain("@maestro 旧日志提醒");
   });
 
-  it("合奏入口行覆盖进行中、有成员待确认、已结束三种状态，且不含「完成」", () => {
-    const onOpenEnsemble = vi.fn();
-    const initEntry: ToolEntry = {
-      ...makeToolEntry(3, "ensemble_init", { title: "r1121j 合奏入口" }),
-      completedSeq: 5,
-    };
-    const baseEnsemble: EnsembleView = {
-      createdSeq: 4,
-      title: "r1121j 合奏入口",
-      status: "active",
-      maestro: {
-        model: { provider: "anthropic", model: "claude-opus-5.5" },
-        status: "working",
-        awaitingPermission: false,
-      },
-      members: [
-        makeMember("impl", { status: "working" }),
-        makeMember("verify", { status: "waiting" }),
-        makeMember("old", { status: "removed" }),
-      ],
-      awaitingPermissionMembers: [],
-      posts: [],
-    };
+  function mountEnsembleEntry() {
     const view = createSessionView();
-    view.entries = [initEntry];
-    view.ensemble = baseEnsemble;
-
+    const session = fakeSession();
+    const time = "2026-11-12T13:31:00.000Z";
+    const envelope = { sessionId: session.id, time, turnId: "turn-init" };
+    let seq = 0;
+    let eseq = 0;
+    const durable = <T extends DurableType>(type: T, payload: DurablePayload<T>) => {
+      reduceSessionView(view, { ...envelope, type, payload, seq: ++seq } as DurableEvent);
+    };
+    const transient = <T extends EphemeralType>(type: T, payload: EphemeralPayload<T>) => {
+      reduceSessionView(view, {
+        ...envelope,
+        type,
+        payload,
+        runId: "run",
+        eseq: ++eseq,
+        afterSeq: seq,
+      } as EphemeralEvent);
+    };
+    const onOpenEnsemble = vi.fn();
+    durable("message.user", { messageId: "u", content: [{ type: "text", text: "建合奏" }] });
+    durable("tool.started", {
+      callId: "init",
+      name: "ensemble_init",
+      input: { title: "合奏入口" },
+      subjects: [],
+      permission: { action: "allow", source: "rule" },
+    });
+    durable("ensemble.created", { title: "合奏入口" });
+    durable("tool.completed", {
+      callId: "init",
+      name: "ensemble_init",
+      status: "ok",
+      output: {},
+      modelContent: "已创建",
+      durationMs: 5,
+    });
+    durable("message.user", { messageId: "next", content: [{ type: "text", text: "加成员" }] });
     const props = {
-      session: fakeSession(),
+      session,
       view,
       openUrl: vi.fn(),
       cwd: "/repo",
@@ -451,79 +470,171 @@ describe("Ensemble 对话内渲染", () => {
       enableFind: true,
     };
     const { container, rerender } = render(<Conversation {...props} />);
+    const row = () => {
+      const button = container.querySelector("button.ensemble-row");
+      if (button === null) throw new Error("缺少合奏入口");
+      return button;
+    };
+    const add = (name: string, childSessionId = `child-${name}`) => {
+      const { charter, model, preset, isolated } = makeMember(name);
+      durable("ensemble.member_added", { name, childSessionId, charter, model, preset, isolated });
+    };
+    const ask = {
+      requestId: "req-1",
+      callId: "c-1",
+      reason: "执行命令",
+      subjects: [{ kind: "shell", target: "pnpm test" }],
+      options: ["allow_once", "deny"],
+    } satisfies NonNullable<
+      EphemeralPayload<"ensemble.member_updated">["pendingPermissions"]
+    >[number];
+    const redraw = () => rerender(<Conversation {...props} />);
+    const avatars = () => row().querySelectorAll(".ensemble-row-avatars .ensemble-av");
+    const warningCount = () =>
+      row().querySelectorAll(".ensemble-row-avatars .ensemble-av.warn").length;
+    return {
+      view,
+      durable,
+      transient,
+      onOpenEnsemble,
+      add,
+      ask,
+      redraw,
+      row,
+      avatars,
+      warningCount,
+    };
+  }
 
-    const row = container.querySelector("button.ensemble-row");
-    expect(row).not.toBeNull();
-    expect(row?.textContent).toContain("合奏");
-    expect(row?.textContent).toContain("r1121j 合奏入口");
-    expect(row?.textContent).not.toContain("完成");
-    expect(row?.textContent).not.toContain("已结束");
-    // 头像组包含指挥 + 2 名未移除成员（排除 removed），均无 warn
-    const avatars = row?.querySelectorAll(".ensemble-row-avatars .ensemble-av");
-    expect(avatars?.length).toBe(3);
-    expect(row?.querySelectorAll(".ensemble-row-avatars .ensemble-av.warn").length).toBe(0);
-    const dot = row?.querySelector(".sp-ensemble-dot");
-    expect(dot?.classList.contains("ok")).toBe(true);
-    expect(dot?.classList.contains("warn")).toBe(false);
-    expect(row?.querySelector(".ensemble-row-chevron")).not.toBeNull();
+  it("合奏入口收到 member_added 时立即追加头像，并保持可点击", () => {
+    const h = mountEnsembleEntry();
+    const before = h.row();
+    expect(before.textContent).toContain("合奏入口");
+    expect(before.textContent).not.toContain("完成");
+    expect(h.avatars()).toHaveLength(1);
+    h.add("impl");
+    h.redraw();
+    expect(h.avatars()).toHaveLength(2);
+    expect(h.row()).toBe(before);
+    expect(h.row().querySelector(".sp-ensemble-dot.ok")).not.toBeNull();
+    expect(h.row().querySelector(".ensemble-row-chevron")).not.toBeNull();
+    fireEvent.click(before);
+    fireEvent.keyDown(before, { key: "Enter" });
+    expect(h.onOpenEnsemble).toHaveBeenCalledTimes(2);
+  });
 
-    // 点击与 Enter 调用 openEnsemble
-    if (!row) throw new Error("missing ensemble-row");
-    fireEvent.click(row);
-    fireEvent.keyDown(row, { key: "Enter" });
-    expect(onOpenEnsemble).toHaveBeenCalledTimes(2);
-
-    // 有成员待确认：待确认成员头像加 warn 描边，圆点变 warn
-    const askEnsemble: EnsembleView = {
-      ...baseEnsemble,
-      members: [
-        makeMember("impl", { status: "working" }),
-        makeMember("verify", {
-          status: "working",
-          pendingPermissions: [
-            {
-              requestId: "req-1",
-              callId: "c-1",
-              reason: "执行命令",
-              subjects: [{ kind: "shell", target: "pnpm test" }],
-              options: ["allow_once", "deny"],
-            },
-          ],
-        }),
-        makeMember("old", { status: "removed" }),
+  it("合奏入口同名替换后立即按新子会话匹配待确认头像", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.transient("subagent.permissions", {
+      pending: [
+        {
+          ...h.ask,
+          childSessionId: "child-impl",
+          parentCallId: "parent",
+          profile: "general",
+          taskSummary: "实现",
+          afterSeq: h.view.lastSeq,
+          order: 1,
+          toolName: "shell",
+        },
       ],
-      awaitingPermissionMembers: ["verify"],
-    };
-    Object.assign(baseEnsemble, askEnsemble);
-    rerender(<Conversation {...props} />);
+    });
+    h.redraw();
+    expect(h.warningCount()).toBe(1);
+    h.add("impl", "new-child");
+    h.redraw();
+    expect(h.avatars()).toHaveLength(2);
+    expect(h.warningCount()).toBe(0);
+    expect(h.row().querySelector(".sp-ensemble-dot.ok")).not.toBeNull();
+  });
 
-    const askRow = container.querySelector("button.ensemble-row");
-    expect(askRow?.querySelectorAll(".ensemble-row-avatars .ensemble-av").length).toBe(3);
-    expect(askRow?.querySelectorAll(".ensemble-row-avatars .ensemble-av.warn").length).toBe(1);
-    expect(askRow?.querySelector(".sp-ensemble-dot")?.classList.contains("warn")).toBe(true);
-    expect(askRow?.textContent).not.toContain("完成");
+  it("合奏入口跟随 member_updated 的待确认请求出现与消失", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.add("verify");
+    h.redraw();
+    h.transient("ensemble.member_updated", {
+      name: "verify",
+      status: "working",
+      pendingPermissions: [h.ask],
+    });
+    h.redraw();
+    expect(h.avatars()).toHaveLength(3);
+    expect(h.warningCount()).toBe(1);
+    expect(h.row().querySelector(".sp-ensemble-dot.warn")).not.toBeNull();
+    h.transient("ensemble.member_updated", { name: "verify", status: "waiting" });
+    h.redraw();
+    expect(h.warningCount()).toBe(0);
+    expect(h.row().querySelector(".sp-ensemble-dot.ok")).not.toBeNull();
+  });
 
-    // 已结束：右侧只写「已结束」，无头像组与圆点，仍保留箭头且可点/Enter
-    const endedEnsemble: EnsembleView = {
-      ...baseEnsemble,
-      status: "ended",
-      endedSeq: 10,
-      endedReason: "maestro",
-    };
-    Object.assign(baseEnsemble, endedEnsemble);
-    rerender(<Conversation {...props} />);
+  it("合奏入口收到 member_removed 时立即移除待确认成员头像", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.add("verify");
+    h.transient("ensemble.member_updated", {
+      name: "verify",
+      status: "working",
+      pendingPermissions: [h.ask],
+    });
+    h.redraw();
+    expect(h.avatars()).toHaveLength(3);
+    expect(h.warningCount()).toBe(1);
+    h.durable("ensemble.member_removed", { name: "verify" });
+    h.redraw();
+    expect(h.avatars()).toHaveLength(2);
+    expect(h.warningCount()).toBe(0);
+    expect(h.row().querySelector(".sp-ensemble-dot.ok")).not.toBeNull();
+  });
 
-    const endedRow = container.querySelector("button.ensemble-row");
-    expect(endedRow).not.toBeNull();
-    expect(endedRow?.querySelector(".ensemble-row-avatars")).toBeNull();
-    expect(endedRow?.querySelector(".sp-ensemble-dot")).toBeNull();
-    expect(endedRow?.querySelector(".tool-res")?.textContent).toBe("已结束");
-    expect(endedRow?.textContent).not.toContain("完成");
-    expect(endedRow?.querySelector(".ensemble-row-chevron")).not.toBeNull();
-    if (!endedRow) throw new Error("missing ended ensemble-row");
-    fireEvent.click(endedRow);
-    fireEvent.keyDown(endedRow, { key: "Enter" });
-    expect(onOpenEnsemble).toHaveBeenCalledTimes(4);
+  it("合奏入口在 member_model_changed 后仍沿用成员颜色与状态", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.redraw();
+    const avatars = Array.from(h.avatars(), (avatar) => avatar.outerHTML);
+    const model = { provider: "test", model: "replacement" };
+    h.durable("ensemble.member_model_changed", { name: "impl", model });
+    h.redraw();
+    expect(h.view.ensemble?.members[0]?.model).toEqual(model);
+    expect(Array.from(h.avatars(), (avatar) => avatar.outerHTML)).toEqual(avatars);
+    expect(h.row().textContent).not.toContain("replacement");
+  });
+
+  it("合奏入口收到 ended 后只显示已结束，仍可点击和键盘进入", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.redraw();
+    h.durable("ensemble.ended", { reason: "maestro" });
+    h.redraw();
+    expect(h.row().querySelector(".tool-res")?.textContent).toBe("已结束");
+    expect(h.avatars()).toHaveLength(0);
+    expect(h.row().querySelector(".sp-ensemble-dot")).toBeNull();
+    expect(h.row().textContent).not.toContain("完成");
+    expect(h.row().querySelector(".ensemble-row-chevron")).not.toBeNull();
+    fireEvent.click(h.row());
+    fireEvent.keyDown(h.row(), { key: "Enter" });
+    expect(h.onOpenEnsemble).toHaveBeenCalledTimes(2);
+  });
+
+  it("回退重建合奏后入口立即显示回放所得的成员列表", () => {
+    const h = mountEnsembleEntry();
+    h.add("impl");
+    h.redraw();
+    const targetSeq = h.view.lastSeq + 1;
+    h.durable("message.user", {
+      messageId: "restart",
+      content: [{ type: "text", text: "这一轮加验证成员" }],
+    });
+    h.add("verify");
+    h.redraw();
+    expect(h.avatars()).toHaveLength(3);
+    const previous = h.view.ensemble;
+    h.durable("session.rewound", { targetSeq, mode: "conversation", files: [] });
+    h.redraw();
+    expect(h.view.ensemble).not.toBe(previous);
+    expect(h.avatars()).toHaveLength(2);
+    expect(h.row().querySelector(".sp-ensemble-dot.ok")).not.toBeNull();
   });
 
   it("多次合奏时较早的 ensemble_init 行显示「已结束」且无箭头、不可点", () => {

@@ -1,7 +1,9 @@
-import { StrictMode } from "react";
+import { StrictMode, type ComponentType } from "react";
+import type * as ReactModule from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RPC_PROTOCOL_VERSION } from "@nocturne/rpc/client";
+import type { ViewEntry } from "@nocturne/core/protocol";
 
 import { App, shouldBlockGlobalRefresh } from "../src/App";
 import { WindowFrame } from "../src/WindowFrame";
@@ -9,6 +11,27 @@ import { SESSIONS_CACHE_KEY, writeSessionsCache } from "../src/sessions-cache";
 import type { DesktopHost } from "../src/host";
 import type { SessionSummary } from "../src/session-tree";
 import type { BackendMessage } from "../src/types";
+
+const entryRenderProbe = vi.hoisted(() => ({
+  record: undefined as ((entry: ViewEntry) => void) | undefined,
+}));
+
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof ReactModule>();
+  return {
+    ...react,
+    memo(
+      component: ComponentType<{ entry: ViewEntry }>,
+      compare?: Parameters<typeof react.memo>[1],
+    ) {
+      if (component.name !== "EntryView") return react.memo(component, compare);
+      return react.memo((props: { entry: ViewEntry }) => {
+        entryRenderProbe.record?.(props.entry);
+        return react.createElement(component, props);
+      }, compare);
+    },
+  };
+});
 
 interface RpcCall {
   backendId: number;
@@ -668,6 +691,7 @@ function replayHost(
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
+  entryRenderProbe.record = undefined;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -2679,6 +2703,112 @@ it("一次切换只刷新一次会话列表", async () => {
   await waitFor(() => expect(lists()).toBe(boot + 2));
   await flushAsync();
   expect(lists()).toBe(boot + 2);
+});
+
+it("工具输出、思考增量和侧栏刷新复用 App 历史行", async () => {
+  const started = (callId: string, name: string, input: object) => ({
+    type: "tool.started",
+    payload: { callId, name, input, subjects: [], permission: { action: "allow", source: "rule" } },
+  });
+  const completed = (callId: string, name: string) => ({
+    type: "tool.completed",
+    payload: { callId, name, status: "ok", modelContent: "完成", durationMs: 5 },
+  });
+  const host = replayHost([], undefined, undefined, undefined, (id) =>
+    id !== "gamma"
+      ? []
+      : [
+          {
+            type: "message.assistant",
+            payload: {
+              messageId: "history-reply",
+              content: [{ type: "text", text: "历史正文" }],
+              toolCalls: [],
+              finishReason: "stop",
+            },
+          },
+          started("old-read", "session_read", { sessionId: "beta" }),
+          completed("old-read", "session_read"),
+          {
+            type: "session.dispatched",
+            payload: { dispatchId: "d1", targetSessionId: "beta", action: "start" },
+          },
+          {
+            type: "message.user",
+            payload: {
+              messageId: "history-report",
+              content: [{ type: "text", text: "收到会话回报" }],
+              sessionReport: {
+                dispatchId: "d1",
+                targetSessionId: "beta",
+                kind: "final",
+                status: "idle",
+                turnOutcome: "done",
+              },
+            },
+          },
+          started("live-shell", "shell", { command: "git status" }),
+        ],
+  );
+  const entryRenders = vi.fn<(key: string) => void>();
+  entryRenderProbe.record = (entry) => entryRenders(entry.key);
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^gamma (?:会话|正文)/ }));
+  const stream = await screen.findByRole("region", { name: "会话消息" });
+  await within(stream).findByText("历史正文");
+  const shell = await within(stream).findByRole("article", { name: "工具 shell" });
+  const history = new Set(["u:user-gamma", "a:history-reply", "t:old-read", "u:history-report"]);
+  const historicalRenders = () =>
+    entryRenders.mock.calls.map(([key]) => key).filter((key) => history.has(key));
+  expect(new Set(historicalRenders())).toEqual(history);
+  const backend = host.calls.find(
+    (call) => call.method === "runtime.resumeSession" && call.params.sessionId === "gamma",
+  );
+  if (backend === undefined) throw new Error("缺少会话后台");
+  await flushAsync();
+  const emit = (event: object) =>
+    act(async () => {
+      host.emitEvent(backend.backendId, "gamma", {
+        seq: undefined,
+        afterSeq: 7,
+        runId: "live",
+        ...event,
+      });
+    });
+  entryRenders.mockClear();
+  await emit({
+    type: "tool.progress",
+    eseq: 1,
+    payload: { callId: "live-shell", stream: "stdout", chunk: "新工具输出" },
+  });
+  expect(within(shell).getByText("新工具输出")).toBeTruthy();
+  expect(historicalRenders(), "工具输出").toEqual([]);
+  entryRenders.mockClear();
+  await emit({
+    type: "message.assistant.delta",
+    eseq: 2,
+    payload: { messageId: "live-think", kind: "reasoning", delta: "分析新输出" },
+  });
+  expect(historicalRenders(), "思考增量").toEqual([]);
+  const thinking = stream.querySelector(".think-h");
+  if (thinking === null) throw new Error("缺少新思考行");
+  fireEvent.click(thinking);
+  expect(within(stream).getByText("分析新输出")).toBeTruthy();
+  entryRenders.mockClear();
+  const alpha = host.sessions.find((item) => item.id === "alpha");
+  if (alpha === undefined) throw new Error("缺少侧栏会话");
+  alpha.firstText = "侧栏新标题";
+  await act(async () => host.providerNotify(backend.backendId, "runtime.providersChanged"));
+  await screen.findByRole("button", { name: "侧栏新标题" });
+  expect(historicalRenders(), "侧栏刷新").toEqual([]);
+
+  const beta = host.sessions.find((item) => item.id === "beta");
+  if (beta === undefined) throw new Error("缺少工具引用的会话");
+  beta.firstText = "工具引用新标题";
+  entryRenders.mockClear();
+  await act(async () => host.providerNotify(backend.backendId, "runtime.providersChanged"));
+  expect(await within(stream).findByText("工具引用新标题")).toBeTruthy();
+  expect(new Set(historicalRenders())).toEqual(new Set(["t:old-read"]));
 });
 
 // ── 自动更新（ADR-0050 第 3 节）──────────────────────────────
