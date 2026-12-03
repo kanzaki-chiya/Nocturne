@@ -115,7 +115,7 @@ HTTP 的启动是连接 → initialize → tools/list，受启动超时约束；
   inputSchema: <服务器 inputSchema 原样>,   // AJV 编译失败 → 跳过该工具并警告
   traits: {
     mutates: !(annotations?.readOnlyHint === true),
-    concurrencySafe: annotations?.readOnlyHint === true && annotations?.destructiveHint !== true,
+    concurrencySafe: false,
     timeoutMs: server.callTimeoutMs ?? 60_000,
     // 仅受信运行时来源（callerMetadata: true）：_meta["nocturne/fileEffects"] === "none"
     fileEffects?: "none",
@@ -124,6 +124,8 @@ HTTP 的启动是连接 → initialize → tools/list，受启动超时约束；
   execute: (input, ctx) => /* tools/call 调用与结果映射（第 6 节） */,
 }
 ```
+
+MCP 工具始终独占执行。`readOnlyHint` 与 `destructiveHint` 由服务器自行声明，不能作为并发安全的依据。
 
 `fileEffects` 只采信受信运行时来源（第 10 节）在工具 `_meta["nocturne/fileEffects"]` 上的声明；用户配置的服务器即使声明也忽略，其可写工具照常计入回退的未追踪调用。
 

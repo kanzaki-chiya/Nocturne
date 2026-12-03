@@ -49,7 +49,7 @@ Nocturne 要提供同样的能力，作为设置里的实验开关，可以随�
 - 每次嵌套调用都走完整的 `ToolExecutor.execute` 管线：查找、校验、PreToolUse Hook、权限主体、权限闸门（含审查、Grant、确认卡片）、`tool.started`、执行、PostToolUse Hook、`tool.completed`。工具实现和权限层不知道自己是否被代码调用。
 - 执行能力经注入接口 `CodeToolInvoker` 交给 `execute`（与 `SubagentLauncher` 同一手法，tools 层不依赖 session）：Runtime 用会话执行环境为每次嵌套调用组装 `ExecutionScope`（带 `parentCallId`），交给只认目录工具的执行器；嵌套调用读写子目录时与 Agent Loop 一样补读子目录指令（[ADR-0118](ADR-0118-subdir-instructions.md)）。
 - 嵌套调用的 `callId` 为 `<execute callId>-n<k>`，`k` 从 1 起按代码发起顺序编号。
-- **并发**：遵守 `concurrencySafe`。声明为并发安全的调用可同时执行；其他调用独占执行，开始前等待正在执行的调用全部结束，执行期间新的调用排队（按到达顺序）。
+- **并发**：遵守入口工具的 `concurrencySafe`。声明为并发安全的调用可同时执行；其他调用独占执行，开始前等待正在执行的调用全部结束，执行期间新的调用排队（按到达顺序）。
 - **中断**：Turn 中断时，终止代码运行环境，所有已开始的嵌套调用按既有中断语义结算，最后结算 `execute`。每个 `tool.started` 仍恰好对应一个 `tool.completed`。Turn 收尾与恢复修复补结算时同样嵌套在前、所属 `execute` 在后（`settlementOrder`）。嵌套权限确认选择「拒绝并停止」时，Runtime 在该调用结算为 `denied` 后中断 Turn。
 - **不设时长、调用次数上限**。纯计算的死循环必须能被中断（见第 5 节）。
 - 嵌套调用返回的图片附件按调用顺序并入 `execute` 结果的附件，受 [ADR-0023](ADR-0023-image-input.md) 既有上限约束（每次请求的图片上限在上下文构建时执行）。

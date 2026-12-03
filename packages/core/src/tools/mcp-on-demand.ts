@@ -331,7 +331,7 @@ export function createMcpOnDemandTools(
       ...(mcpTools.length > 0 && mcpTools.every((t) => t.traits.fileEffects === "none")
         ? { fileEffects: "none" as const }
         : {}),
-      concurrencySafe: true,
+      concurrencySafe: false,
       timeoutMs: 60_000,
       async dispatch(raw, signal) {
         const input = raw as { tool?: unknown; arguments?: unknown };

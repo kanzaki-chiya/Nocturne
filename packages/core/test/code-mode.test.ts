@@ -29,6 +29,7 @@ import {
   type ToolContext,
   type ToolDefinition,
 } from "../src/tools/index.js";
+import { createMcpOnDemandTools } from "../src/tools/mcp-on-demand.js";
 
 const roots: string[] = [];
 const runtimes: Runtime[] = [];
@@ -684,6 +685,79 @@ describe("并发（ADR-0137 §4）", { timeout: 30_000 }, () => {
       execute: () => Promise.resolve({ status: "ok", modelContent: "" }),
     };
   }
+
+  it.each([false, true])("mcp_call 独占执行（从空池恢复：%s）", async (recover) => {
+    let ready = !recover;
+    const target: ToolDefinition = {
+      ...fakeTool("mcp__fake__work", false),
+      async execute() {
+        // 给同一批工具消息留出进入执行管线的时间。
+        // eslint-disable-next-line no-restricted-syntax
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return { status: "ok", modelContent: "worked" };
+      },
+    };
+    const recoverTools = vi.fn(async () => {
+      ready = true;
+      return { add: [target], remove: [] };
+    });
+    const env = await setup({
+      handler: (req) =>
+        hasToolResult(req)
+          ? stop()
+          : execute(
+              "proxy",
+              'const call = () => tools.mcp_call({ tool: "mcp__fake__work" });' +
+                'return await Promise.all([call(), call(), tools.read({ path: "a.txt" })]);',
+            ),
+      runtime: {
+        mcpToolSearch: "always",
+        mcp: {
+          probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+          open: async () => ({
+            startup: async () => undefined,
+            tools: () => (recover ? [] : [target]),
+            status: () => [
+              {
+                name: "fake",
+                state: ready ? "ready" : "failed",
+                restarts: 0,
+                toolCount: ready ? 1 : 0,
+              },
+            ],
+            recoverTools,
+            applyPendingTools: () => ({ add: [], remove: [] }),
+            reconcile: async () => undefined,
+            close: async () => undefined,
+          }),
+        },
+      },
+    });
+    writeFileSync(path.join(env.ws, "a.txt"), "hello");
+    const session = await open(env, { permissionPreset: "bypass" });
+    await session.submit({ text: "run the batch" });
+    const calls = session.durableEvents().flatMap((event) => {
+      if (event.type === "tool.started" && event.payload.parentCallId !== undefined)
+        return ["start " + (event.payload.target?.name ?? event.payload.name)];
+      if (event.type === "tool.completed" && event.payload.parentCallId !== undefined)
+        return ["end " + event.payload.name + " " + event.payload.status];
+      return [];
+    });
+    expect(calls).toEqual([
+      "start mcp__fake__work",
+      "end mcp_call ok",
+      "start mcp__fake__work",
+      "end mcp_call ok",
+      "start read",
+      "end read ok",
+    ]);
+    expect(recoverTools).toHaveBeenCalledTimes(recover ? 1 : 0);
+  });
+
+  it("mcp_search 保持可并发", () => {
+    const { searchTool } = createMcpOnDemandTools([]);
+    expect(searchTool.traits.concurrencySafe).toBe(true);
+  });
 
   it("两个 concurrencySafe 调用重叠执行；非并发安全调用独占执行", async () => {
     const timeline: string[] = [];
