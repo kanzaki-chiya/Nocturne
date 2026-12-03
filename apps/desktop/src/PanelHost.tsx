@@ -2407,7 +2407,8 @@ export function useSidePanel({
     <>
       <TitlebarButtons
         overviewOpen={overviewVisible}
-        overviewDisabled={active === undefined || settingsOpen}
+        overviewDisabled={(active === undefined && cachedView === undefined) || settingsOpen}
+        overviewWaiting={active === undefined && cachedView !== undefined}
         panelOpen={shown}
         panelDisabled={!hasPanel}
         onToggleOverview={() => {

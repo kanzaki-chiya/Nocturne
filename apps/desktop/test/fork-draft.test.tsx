@@ -257,28 +257,22 @@ it("分叉后清空输入框，切走再切回，原消息不再填一次", asyn
     within(screen.getByRole("region", { name: "会话消息" })).queryAllByRole("article", {
       name: "用户消息",
     }).length;
-  /** 两个侧栏项都叫「第一条普通消息」：点当前会话不变，点另一个才切换 */
-  const switchTo = async (expected: number) => {
-    for (const button of screen.getAllByRole("button", { name: /^第一条普通消息/ })) {
-      fireEvent.click(button);
-      try {
-        await waitFor(
-          () => {
-            expect(count()).toBe(expected);
-          },
-          { timeout: 5000 },
-        );
-        return;
-      } catch {
-        // 点到的是当前会话，换另一个
-      }
-    }
-    throw new Error(`没能切到有 ${expected} 条用户消息的会话`);
-  };
   for (const expected of [3, 1, 3, 1]) {
-    await switchTo(expected);
-    // 正文可先于输入框出现，等会话恢复操作后再检查草稿没有被重新填入。
-    const field = await screen.findByLabelText<HTMLTextAreaElement>("消息输入");
-    expect(field.value).toBe("");
+    // 两条记录同名。按当前选中状态找另一条，避免等超时时列表刷新替换按钮。
+    const other = screen
+      .getAllByRole("button", { name: /^第一条普通消息/ })
+      .find((button) => !button.classList.contains("on"));
+    expect(other).toBeDefined();
+    fireEvent.click(other!);
+    await waitFor(
+      () => {
+        expect(count()).toBe(expected);
+        expect(
+          screen.getByRole("button", { name: "切换模型" }).getAttribute("aria-disabled"),
+        ).toBeNull();
+        expect(screen.getByLabelText<HTMLTextAreaElement>("消息输入").value).toBe("");
+      },
+      { timeout: 10_000 },
+    );
   }
 }, 60_000);

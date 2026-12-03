@@ -47,6 +47,7 @@ export function TitlebarPortal({ children }: { children: ReactNode }) {
 export function TitlebarButtons({
   overviewOpen,
   overviewDisabled,
+  overviewWaiting = false,
   panelOpen,
   panelDisabled = false,
   onToggleOverview,
@@ -54,6 +55,7 @@ export function TitlebarButtons({
 }: {
   overviewOpen: boolean;
   overviewDisabled: boolean;
+  overviewWaiting?: boolean;
   panelOpen: boolean;
   /** 没有会话（首页、新建会话页）时面板不可用 */
   panelDisabled?: boolean;
@@ -69,7 +71,8 @@ export function TitlebarButtons({
         aria-expanded={overviewOpen}
         aria-pressed={overviewOpen}
         disabled={overviewDisabled}
-        onClick={onToggleOverview}
+        aria-disabled={overviewWaiting || undefined}
+        onClick={overviewWaiting ? undefined : onToggleOverview}
       >
         <Icon name="list_check" size={ICON_MD} />
       </IconButton>
