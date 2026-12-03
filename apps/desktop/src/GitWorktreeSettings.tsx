@@ -787,6 +787,7 @@ export function WorktreeSettingsSection({
   );
 
   const disabled = client === undefined;
+  const effectiveSubagentRoot = desc?.effectiveSubagentRoot ?? "";
 
   return (
     <>
@@ -909,13 +910,14 @@ export function WorktreeSettingsSection({
         </SettingsRow>
         <SettingsOpenRow
           label="打开目录"
-          value={desc?.effectiveSubagentRoot}
-          valueTitle={desc?.effectiveSubagentRoot || undefined}
+          value={effectiveSubagentRoot}
+          valueTitle={effectiveSubagentRoot === "" ? undefined : effectiveSubagentRoot}
           mono
-          disabled={disabled || (desc?.effectiveSubagentRoot ?? "") === ""}
+          disabled={disabled || effectiveSubagentRoot === ""}
           onClick={() => {
-            const target = desc?.effectiveSubagentRoot ?? "";
-            if (target !== "") void openDir(target, "worktree.subagentRoot");
+            if (effectiveSubagentRoot !== "") {
+              void openDir(effectiveSubagentRoot, "worktree.subagentRoot");
+            }
           }}
         />
       </SettingsGroup>
