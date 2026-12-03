@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ManagedWorktreesDescription,
@@ -173,6 +173,10 @@ describe("Git 设置页", () => {
       name: "自动分支前缀",
     })) as HTMLInputElement;
     expect(prefixInput.value).toBe("nocturne/");
+    // 设置项在 act 外到达：先刷掉挂载时同步草稿的 effect，避免它在输入后才执行覆盖草稿
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     // 非法分支前缀：报错并恢复原值，不发 RPC
     fireEvent.change(prefixInput, { target: { value: "bad prefix" } });
