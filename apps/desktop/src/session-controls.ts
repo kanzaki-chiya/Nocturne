@@ -164,6 +164,7 @@ function sessionPresetOptions(recipe: string | undefined) {
 
 export interface SessionControls {
   controls: ComposerControls;
+  externalModelName: string | undefined;
   /** 状态栏 Shell 菜单数据（打开时先调 loadShells 探测） */
   shellControl: ChoiceControl;
   shell: ShellInfo | undefined;
@@ -458,7 +459,16 @@ export function useSessionControls(
     return `当前模型 ${currentModel === undefined ? "—" : `${currentModel.provider}/${currentModel.model}`} 未声明支持图片输入，图片不会发给模型`;
   }, [session, view.config.model]);
 
-  return { controls, shellControl, shell, shells, loadShells, setShell, visionHint };
+  return {
+    controls,
+    externalModelName: externalModel?.name,
+    shellControl,
+    shell,
+    shells,
+    loadShells,
+    setShell,
+    visionHint,
+  };
 }
 
 export interface DraftCreateOptions {

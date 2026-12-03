@@ -4,7 +4,7 @@ import path from "node:path";
 import { createRuntime, FakeProvider } from "@nocturne/core";
 import { createSessionView, type SessionView } from "@nocturne/core/protocol";
 import type { ContextSummary, RpcSession } from "@nocturne/rpc/client";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextPanel, contextRows, contextSourceLabel, segmentWidths } from "../src/context-panel";
@@ -53,6 +53,136 @@ function fixture() {
   };
 }
 
+function externalView(view: SessionView): SessionView {
+  return {
+    ...view,
+    meta: {
+      cwd: "",
+      workspaceRoot: "",
+      formatVersion: 1,
+      nocturneVersion: "test",
+      agent: { recipe: "antigravity" },
+    },
+    externalContextUsage: { used: 100, size: 200 },
+  };
+}
+
+const quotaGroups = [
+  {
+    name: "Gemini",
+    models: ["Gemini 4 Hydrogen"],
+    windows: [
+      { label: "每周", remainingPercent: 92 },
+      { label: "每月", remainingPercent: 42 },
+      { label: "5 小时", remainingPercent: 100 },
+      { label: "每日", remainingPercent: 70 },
+    ],
+  },
+  {
+    name: "Claude 和 GPT",
+    models: ["Claude Sonnet 5.5"],
+    windows: [{ label: "5 小时", remainingPercent: 100 }],
+  },
+];
+
+describe("外部订阅额度", () => {
+  it("每组占一个分段，5 小时和每周在前，其他窗口保持返回顺序", async () => {
+    const f = fixture();
+    f.api.readExternalQuota.mockResolvedValue({ groups: quotaGroups });
+    render(<ContextUsage session={f.session} view={externalView(f.view)} panel="context" />);
+    const gemini = await screen.findByRole("region", { name: "Gemini" });
+    const claude = screen.getByRole("region", { name: "Claude 和 GPT" });
+    expect(gemini).toBe(screen.getByText("上下文用量").parentElement?.nextElementSibling);
+    expect(claude).toBe(gemini.nextElementSibling);
+    expect(screen.getByText("累计 0 tokens").parentElement).toBe(claude.nextElementSibling);
+    expect(within(gemini).getAllByRole("progressbar")).toEqual(
+      ["5 小时", "每周", "每月", "每日"].map((label) =>
+        within(gemini).getByRole("progressbar", { name: `Gemini ${label}` }),
+      ),
+    );
+    expect(within(claude).getByRole("progressbar", { name: "Claude 和 GPT 5 小时" })).toBeTruthy();
+  });
+
+  it.each([
+    ["cLaUdE sOnNeT 5.5", ["Claude 和 GPT", "Gemini"]],
+    ["Claude Sonnet", ["Gemini", "Claude 和 GPT"]],
+  ])("按当前模型显示名完整匹配分组（%s）", async (externalModelName, names) => {
+    const f = fixture();
+    f.api.readExternalQuota.mockResolvedValue({ groups: quotaGroups });
+    render(
+      <ContextUsage
+        session={f.session}
+        view={externalView(f.view)}
+        externalModelName={externalModelName}
+        panel="context"
+      />,
+    );
+    await screen.findByRole("region", { name: "Gemini" });
+    expect(screen.getAllByRole("region")).toEqual(
+      names.map((name) => screen.getByRole("region", { name })),
+    );
+  });
+
+  it("用固定本地时区显示当天、今年和跨年的未来重置时间", async () => {
+    vi.stubEnv("TZ", "Asia/Shanghai");
+    vi.setSystemTime(new Date("2026-12-04T01:00:00Z"));
+    try {
+      const f = fixture();
+      f.api.readExternalQuota.mockResolvedValue({
+        groups: [
+          {
+            name: "Gemini",
+            windows: [
+              { label: "5 小时", remainingPercent: 100, resetsAt: "2026-12-04T10:04:00Z" },
+              { label: "每周", remainingPercent: 92, resetsAt: "2026-12-08T10:04:50Z" },
+              { label: "跨年", remainingPercent: 100, resetsAt: "2026-12-31T16:00:00Z" },
+              { label: "已过期", remainingPercent: 100, resetsAt: "2026-12-04T00:00:00Z" },
+              { label: "无重置时间", remainingPercent: 100 },
+            ],
+          },
+        ],
+      });
+      render(<ContextUsage session={f.session} view={externalView(f.view)} panel="context" />);
+      await screen.findByText("18:04 重置");
+      expect(screen.getByText("12月8日 18:04 重置")).toBeTruthy();
+      expect(screen.getByText("2027年1月1日 00:00 重置")).toBeTruthy();
+      expect(screen.getAllByText(/重置$/, { selector: "time" })).toHaveLength(3);
+      expect(screen.getByRole("progressbar", { name: "Gemini 已过期" })).toBeTruthy();
+      expect(screen.getByRole("progressbar", { name: "Gemini 无重置时间" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("不足 10% 时百分比和进度条使用警告样式，恰好 10% 时沿用默认样式", async () => {
+    const f = fixture();
+    f.api.readExternalQuota.mockResolvedValue({
+      groups: [
+        {
+          name: "Gemini",
+          windows: [
+            { label: "5 小时", remainingPercent: 9.9 },
+            { label: "每周", remainingPercent: 10 },
+          ],
+        },
+      ],
+    });
+    render(<ContextUsage session={f.session} view={externalView(f.view)} panel="context" />);
+    const low = await screen.findByRole("progressbar", {
+      name: "Gemini 5 小时",
+      value: { now: 9.9 },
+    });
+    const boundary = screen.getByRole("progressbar", { name: "Gemini 每周", value: { now: 10 } });
+    expect(low.parentElement?.classList.contains("context-quota-low")).toBe(true);
+    expect(boundary.parentElement?.classList.contains("context-quota-low")).toBe(false);
+    expect(low.parentElement?.querySelector(".context-quota-remaining")?.textContent).toBe(
+      "剩余 10%",
+    );
+    expect(low.firstElementChild?.getAttribute("style")).toBe("width: 9.9%;");
+  });
+});
+
 describe("上下文 breakdown", () => {
   it("打开外部会话弹层时显示额度，空结果省略，普通会话不查询", async () => {
     const f = fixture();
@@ -60,17 +190,13 @@ describe("上下文 breakdown", () => {
     expect(f.api.readExternalQuota).not.toHaveBeenCalled();
     local.unmount();
 
-    const view = { ...f.view, meta: { agent: { recipe: "antigravity" } } } as SessionView;
-    view.externalContextUsage = { used: 100, size: 200 };
+    const view = externalView(f.view);
     f.api.readExternalQuota.mockResolvedValueOnce({
-      groups: [{ name: "Gemini Models", windows: [{ label: "每周", remainingPercent: 72 }] }],
+      groups: [{ name: "Gemini", windows: [{ label: "每周", remainingPercent: 72 }] }],
     });
     const mounted = render(<ContextUsage session={f.session} view={view} panel="context" />);
     await screen.findByText("剩余 72%");
-    expect(screen.getByText("Gemini Models 每周")).toBeTruthy();
-    expect(screen.getByText("上下文用量").parentElement?.nextElementSibling?.textContent).toContain(
-      "Gemini Models",
-    );
+    expect(screen.getByRole("region", { name: "Gemini" })).toBeTruthy();
     view.lastTurn = {
       turnIndex: 1,
       reason: "done",
@@ -430,13 +556,12 @@ describe("上下文圆环", () => {
       expect(dialog.style.right).toBe("152px"); // 900 - 748
       expect(dialog.style.maxWidth).toBe("740px"); // 748 - 8，右侧对齐且不超出窗口左边
 
-      // 窄窗口：圆环 right 仅 300px 时，maxWidth 限制为 300 - 8 = 292px
-      Object.defineProperty(window, "innerWidth", { value: 420, configurable: true });
+      Object.defineProperty(window, "innerWidth", { value: 320, configurable: true });
       ring.getBoundingClientRect = () =>
-        ({ top: 650, left: 272, right: 300, bottom: 678, width: 28, height: 28 }) as DOMRect;
+        ({ top: 650, left: 172, right: 200, bottom: 678, width: 28, height: 28 }) as DOMRect;
       fireEvent(window, new Event("resize"));
-      expect(dialog.style.right).toBe("120px"); // 420 - 300
-      expect(dialog.style.maxWidth).toBe("292px");
+      expect(dialog.style.right).toBe("120px");
+      expect(dialog.style.maxWidth).toBe("192px");
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
       Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });

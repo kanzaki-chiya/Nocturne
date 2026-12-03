@@ -4,22 +4,35 @@ import { createPlatform, type PipeProcess } from "@nocturne/core";
 import { describe, expect, it, vi } from "vitest";
 import { parseUsageCommandJson, readExternalSessionQuota } from "../src/session-quota.js";
 
-// agy 1.5.18, probe/phase2-c.log:22, with descriptive metadata removed.
+// agy 1.5.22 group data from the task sample, wrapped in the existing command envelope.
 const output = readFileSync(new URL("./fixtures/agy-usage.json", import.meta.url), "utf8");
 
 describe("external session quota", () => {
-  it("normalizes each window from the measured JSON response", () => {
+  it("normalizes names, model lists, remaining percentages and reset times from the sample", () => {
     expect(parseUsageCommandJson(output)).toEqual({
       groups: [
         {
-          name: "Gemini Models",
+          name: "Gemini",
+          models: [
+            "Gemini 4 Neon",
+            "Gemini 4 Carbon",
+            "Gemini 4 Hydrogen",
+            "Orchestrator (Neon)",
+            "Orchestrator (Carbon)",
+            "Orchestrator (Argon)",
+          ],
           windows: [
-            { label: "每周", remainingPercent: 93 },
-            { label: "5 小时", remainingPercent: 92 },
+            {
+              label: "每周",
+              remainingPercent: expect.closeTo(91.7186439037323, 10),
+              resetsAt: "2026-12-08T10:04:50.000Z",
+            },
+            { label: "5 小时", remainingPercent: 100, resetsAt: "2026-12-03T23:45:38.000Z" },
           ],
         },
         {
-          name: "Claude and GPT models",
+          name: "Claude 和 GPT",
+          models: ["Claude Opus 5.5", "Claude Sonnet 5.5"],
           windows: [
             { label: "每周", remainingPercent: 100 },
             { label: "5 小时", remainingPercent: 100 },
@@ -27,11 +40,47 @@ describe("external session quota", () => {
         },
       ],
     });
-    expect(
-      parseUsageCommandJson(output.replace('"window": "weekly"', '"window": "new"'))?.groups[0]
-        ?.windows[0]?.label,
-    ).toBe("Weekly Limit Remaining");
   });
+
+  it.each([undefined, "Other description: Model A", "Models within this group:  ,  "])(
+    "keeps an unknown group and its windows when the description is %s",
+    (description) => {
+      const raw = {
+        status: "SUCCESS",
+        conversation_id: "",
+        num_turns: 0,
+        usage: { total_tokens: 0 },
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Other Models",
+                description,
+                buckets: [
+                  { window: "weekly", remaining_fraction: 0.099, reset_time: "not a date" },
+                  { window: "5h", remaining_fraction: 0.1, reset_time: "1970-12-31T23:59:59Z" },
+                  { window: "new", name: "Daily Limit", remaining_fraction: 0.45 },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      expect(parseUsageCommandJson(JSON.stringify(raw))).toEqual({
+        groups: [
+          {
+            name: "Other Models",
+            windows: [
+              { label: "每周", remainingPercent: 9.9 },
+              { label: "5 小时", remainingPercent: 10 },
+              { label: "Daily Limit", remainingPercent: 45 },
+            ],
+          },
+        ],
+      });
+    },
+  );
 
   it("ignores unknown formats and results associated with a conversation or token use", () => {
     for (const source of [

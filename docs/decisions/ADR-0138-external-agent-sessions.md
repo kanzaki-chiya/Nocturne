@@ -171,10 +171,17 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 ### 12. 订阅额度
 
-- 配方 `session.quota: { args, format }` 声明读取命令与输出格式。命令由 Runtime 在临时目录启动，预算 30 秒。输出解析在 `packages/acp`，按 `format` 选择，Core 只处理归一化结果：`groups[{ name, windows[{ label, remainingPercent }] }]`。
+- 配方 `session.quota: { args, format }` 声明读取命令与输出格式。命令由 Runtime 在临时目录启动，预算 30 秒。`packages/acp` 按 `format` 解析输出，Core 接收归一化的 `groups[{ name, models?, windows[{ label, remainingPercent, resetsAt? }] }]`。
 - 只有命令不产生 token 用量、也不新建对话时才声明此项。agy 1.5.18 的 `agy -p /usage --output-format json` 报告空会话 ID、零轮次与零 token，退出码为 0，ACP 会话列表前后相同。
 - 打开上下文弹层时读取，60 秒内复用，没有轮询。弹层打开期间 Turn 结束时，缓存过期则重读一次。失败或没有额度数据时不显示。
 - 不写入会话日志，不记录原始输出和账号信息。远程通道不开放。
+
+**修订（2026-12-04）**
+
+- `description` 以 `Models within this group:` 开头时，按逗号提取模型显示名，去掉首尾空白和空项，写入可选的 `models`。`reset_time` 可解析且 UTC 年份大于 1970 时，以 ISO 字符串写入可选的 `resetsAt`。字段缺失或无效时保留额度。`remainingPercent` 保留来源精度。
+- `Gemini Models` 归一化为 `Gemini`，`Claude and GPT models` 归一化为 `Claude 和 GPT`，其余组名保留原值。
+- 桌面弹层按组分段。当前 ACP 模型显示名与 `models` 逐项完整匹配，忽略大小写。首个匹配组移到最前，其余组保持返回顺序。没有匹配时沿用返回顺序。组内先显示「5 小时」，再显示「每周」，其余窗口保持返回顺序。
+- 每个窗口显示整数剩余百分比和等比例进度条。实际剩余低于 10% 时，百分比和进度条使用警告色。有效的未来重置时间按本地时区显示，当天省略日期，跨年带年份。
 
 ## 后果
 

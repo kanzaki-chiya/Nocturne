@@ -4000,6 +4000,7 @@ function SessionComposer({
           <ContextUsage
             session={session}
             view={view}
+            externalModelName={controls.externalModelName}
             replaying={replaying}
             panel={panel}
             onPanelChange={onPanelChange}

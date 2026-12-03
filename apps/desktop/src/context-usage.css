@@ -38,6 +38,62 @@
   border-top: 1px solid var(--a-border);
   color: var(--a-muted);
 }
+.context-quota-group {
+  display: grid;
+  gap: var(--space-2);
+  justify-content: stretch;
+}
+.context-quota-name {
+  color: var(--a-text);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.context-quota-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.context-quota-window {
+  flex: none;
+  max-width: 45%;
+  overflow-wrap: anywhere;
+}
+.context-quota-details {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--space-0-5) var(--space-2);
+  min-width: 0;
+  margin-left: auto;
+}
+.context-quota-reset {
+  text-align: right;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.context-quota-remaining {
+  flex: none;
+  white-space: nowrap;
+}
+.context-quota-track {
+  height: var(--space-1);
+  margin-top: var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--a-raised);
+}
+.context-quota-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--a-accent);
+}
+.context-quota-low .context-quota-remaining {
+  color: var(--a-warning);
+}
+.context-quota-low .context-quota-fill {
+  background: var(--a-warning);
+}
 .status-error {
   color: var(--a-error);
 }

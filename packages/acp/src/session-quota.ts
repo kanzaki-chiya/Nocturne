@@ -5,6 +5,27 @@ import { externalSessionEnv } from "./session-env.js";
 
 const QUOTA_TIMEOUT_MS = 30_000;
 const MAX_STDOUT_BYTES = 1024 * 1024;
+const MODELS_PREFIX = "Models within this group:";
+const GROUP_NAMES = new Map([
+  ["Gemini Models", "Gemini"],
+  ["Claude and GPT models", "Claude 和 GPT"],
+]);
+
+function resetTime(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const date = new Date(value);
+  return date.getUTCFullYear() > 1970 ? date.toISOString() : undefined;
+}
+
+function quotaModels(description: unknown): string[] | undefined {
+  if (typeof description !== "string" || !description.startsWith(MODELS_PREFIX)) return undefined;
+  const models = description
+    .slice(MODELS_PREFIX.length)
+    .split(",")
+    .map((model) => model.trim())
+    .filter(Boolean);
+  return models.length > 0 ? models : undefined;
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -50,9 +71,16 @@ export function parseUsageCommandJson(output: string): ExternalSessionQuota | nu
       const label =
         bucket?.window === "weekly" ? "每周" : bucket?.window === "5h" ? "5 小时" : bucket?.name;
       if (typeof label !== "string" || !label.trim()) continue;
-      windows.push({ label, remainingPercent: Math.round(fraction * 100) });
+      const resetsAt = resetTime(bucket?.reset_time);
+      windows.push({ label, remainingPercent: fraction * 100, ...(resetsAt && { resetsAt }) });
     }
-    if (windows.length > 0) groups.push({ name: group.name, windows });
+    if (windows.length === 0) continue;
+    const models = quotaModels(group.description);
+    groups.push({
+      name: GROUP_NAMES.get(group.name) ?? group.name,
+      windows,
+      ...(models && { models }),
+    });
   }
   return groups.length > 0 ? { groups } : null;
 }

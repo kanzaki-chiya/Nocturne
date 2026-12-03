@@ -1,7 +1,7 @@
 /**
  * Ensemble 界面的纯逻辑（ADR-0089）：工具行参数、活动摘要组词、状态圆点、作者与提及文案、
  * 留言板筛选与搜索、成员分组、入口行计数，以及正文按 `mentions` 切分高亮。
- * 桌面端与手机网页共用；只依赖 `@nocturne/core/protocol` 与 `./tool-meta`，不依赖 React。
+ * 桌面端与手机网页共用，不依赖 React。
  */
 import type {
   AggregatedPendingPermission,
@@ -17,6 +17,7 @@ import type {
   ViewEntry,
 } from "@nocturne/core/protocol";
 
+import { formatLocalClock } from "./local-time";
 import { toolMeta } from "./tool-meta";
 
 /** 状态圆点色调：work 在跑、ask 等确认、pause 暂停、wait 等待、retired 已移除 */
@@ -540,10 +541,7 @@ export function groupEnsembleMembers<T extends Pick<EnsembleMemberView, "status"
 /** 本地时间 `HH:MM` */
 export function formatEnsembleTime(iso: string): string {
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  return Number.isNaN(date.getTime()) ? "" : formatLocalClock(date);
 }
 
 // ── 合奏概览（ADR-0131）────────────────────────────────────

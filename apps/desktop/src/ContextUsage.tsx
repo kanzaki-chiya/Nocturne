@@ -14,6 +14,7 @@ import {
 } from "@nocturne/core/protocol";
 import type { ContextSummary, RpcSession } from "@nocturne/rpc/client";
 import { ContextPanel, number, percent } from "./context-panel";
+import { formatLocalClock } from "./local-time";
 import { useSessionRefresh } from "./use-session-refresh";
 import { ContextRing } from "./web/icons";
 import { IconButton } from "./ui";
@@ -24,15 +25,101 @@ export type StatusPanel = "context";
 export interface ContextUsageProps {
   session: RpcSession;
   view: SessionView;
+  externalModelName?: string | undefined;
   replaying?: boolean;
   panel?: StatusPanel | null;
   onPanelChange?: (panel: StatusPanel | null) => void;
   home?: string | null;
 }
 
+function quotaGroups(quota: ExternalSessionQuota, modelName: string | undefined) {
+  const { groups } = quota;
+  if (!modelName) return groups;
+  const name = modelName.toLowerCase();
+  const index = groups.findIndex((group) =>
+    group.models?.some((model) => model.toLowerCase() === name),
+  );
+  if (index <= 0) return groups;
+  const ordered = [...groups];
+  ordered.unshift(...ordered.splice(index, 1));
+  return ordered;
+}
+
+function quotaWindowOrder(label: string): number {
+  if (label === "5 小时") return 0;
+  if (label === "每周") return 1;
+  return 2;
+}
+
+function quotaResetLabel(resetsAt: string | undefined, now: Date): string | undefined {
+  if (resetsAt === undefined) return undefined;
+  const reset = new Date(resetsAt);
+  if (!(reset.getTime() > now.getTime())) return undefined;
+  const clock = `${formatLocalClock(reset)} 重置`;
+  const day = `${reset.getMonth() + 1}月${reset.getDate()}日`;
+  if (reset.getFullYear() !== now.getFullYear()) return `${reset.getFullYear()}年${day} ${clock}`;
+  if (reset.getMonth() === now.getMonth() && reset.getDate() === now.getDate()) return clock;
+  return `${day} ${clock}`;
+}
+
+function QuotaGroups({
+  quota,
+  modelName,
+}: {
+  quota: ExternalSessionQuota;
+  modelName: string | undefined;
+}) {
+  const now = new Date();
+  return quotaGroups(quota, modelName).map((group, groupIndex) => (
+    <section
+      key={groupIndex}
+      className="context-usage-footer context-quota-group"
+      aria-label={group.name}
+    >
+      <div className="context-quota-name">{group.name}</div>
+      {group.windows
+        .toSorted((a, b) => quotaWindowOrder(a.label) - quotaWindowOrder(b.label))
+        .map(({ label, remainingPercent, resetsAt }, windowIndex) => {
+          const resetLabel = quotaResetLabel(resetsAt, now);
+          return (
+            <div
+              className={remainingPercent < 10 ? "context-quota-low" : undefined}
+              key={windowIndex}
+            >
+              <div className="context-quota-line">
+                <span className="context-quota-window">{label}</span>
+                <div className="context-quota-details">
+                  {resetLabel && (
+                    <time className="context-quota-reset" dateTime={resetsAt}>
+                      {resetLabel}
+                    </time>
+                  )}
+                  <span className="context-quota-remaining">
+                    剩余 {Math.round(remainingPercent)}%
+                  </span>
+                </div>
+              </div>
+              <div
+                className="context-quota-track"
+                role="progressbar"
+                aria-label={`${group.name} ${label}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={remainingPercent}
+              >
+                <div className="context-quota-fill" style={{ width: `${remainingPercent}%` }} />
+              </div>
+            </div>
+          );
+        })}
+    </section>
+  ));
+}
+
 export function ContextUsage({
   session,
   view,
+  externalModelName,
   replaying = false,
   panel,
   onPanelChange,
@@ -214,20 +301,7 @@ export function ContextUsage({
               </span>
             </div>
           )}
-          {external &&
-            quota?.groups.flatMap((group, groupIndex) =>
-              group.windows.map((window, windowIndex) => (
-                <div
-                  className="context-usage-footer"
-                  key={String(groupIndex) + ":" + String(windowIndex)}
-                >
-                  <span>
-                    {group.name} {window.label}
-                  </span>
-                  <span>剩余 {window.remainingPercent}%</span>
-                </div>
-              )),
-            )}
+          {external && quota && <QuotaGroups quota={quota} modelName={externalModelName} />}
           <div className="context-usage-footer">
             <span>累计 {number.format(usage.inputTokens + usage.outputTokens)} tokens</span>
             <span>缓存 {cache === null ? "—" : `${cache}%`}</span>

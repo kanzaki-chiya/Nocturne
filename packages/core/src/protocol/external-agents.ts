@@ -169,7 +169,11 @@ export interface ExternalSessionQuotaSpec {
 }
 
 export interface ExternalSessionQuota {
-  groups: { name: string; windows: { label: string; remainingPercent: number }[] }[];
+  groups: {
+    name: string;
+    models?: string[];
+    windows: { label: string; remainingPercent: number; resetsAt?: string }[];
+  }[];
 }
 
 /** 外部 agent 会话模型选择器中的单个模型选项（ADR-0138 §1）。 */
