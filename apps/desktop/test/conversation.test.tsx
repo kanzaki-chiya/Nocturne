@@ -511,7 +511,7 @@ describe("桌面主对话条目更新", () => {
       ...ephemeral,
       type: "tool.progress",
       eseq: 1,
-      payload: { callId: "shell", chunk: "new stdout" },
+      payload: { callId: "shell", stream: "stdout", chunk: "new stdout" },
     });
     rerender(<Conversation {...props} view={view} />);
     expect(view.entries[1]).toBe(running);
@@ -578,15 +578,20 @@ describe("桌面主对话条目更新", () => {
 
   it("后台命令和子代理在原工具条目上更新状态", () => {
     const view = createSessionView();
-    const backgroundResult = (id: string) => ({
-      ...tool().result!,
+    const backgroundResult = (id: string): NonNullable<ToolEntry["result"]> => ({
+      status: "ok",
+      modelContent: "已启动后台任务",
       output: { background: true, taskId: id },
+      error: undefined,
+      truncated: false,
+      spillPath: undefined,
+      durationMs: 12,
     });
     view.entries = [
       tool({ name: "shell", callId: "shell", result: backgroundResult("shell-id") }),
       tool({ name: "task", callId: "task", key: "task", result: backgroundResult("task-id") }),
     ];
-    const shell = {
+    const shell: SessionView["backgroundShells"][number] = {
       callId: "shell",
       taskId: "shell-id",
       command: "git status",
@@ -594,8 +599,7 @@ describe("桌面主对话条目更新", () => {
       logPath: "log",
       outputChars: 0,
       startedAt: ephemeral.time,
-      status: "running" as "running" | "exited",
-      exitCode: undefined as number | undefined,
+      status: "running",
     };
     view.backgroundShells.push(shell);
     const props = {

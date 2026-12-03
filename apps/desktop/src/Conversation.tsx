@@ -7944,7 +7944,7 @@ export function Conversation(
   const ensembleStatus = ensemble?.status;
   const ensembleRow = useMemo<EnsembleRowContextValue | null>(
     () =>
-      ensembleEnabled && onOpenEnsemble !== undefined
+      ensembleEnabled
         ? {
             ensemble,
             currentInitKey,

@@ -1170,7 +1170,7 @@ it("运行中工具的进度只推进该工具的版本", () => {
     eseq: 1,
     afterSeq: 2,
     time: "t",
-    payload: { callId: "tool", chunk: "stdout" },
+    payload: { callId: "tool", stream: "stdout", chunk: "stdout" },
   } as const;
   reduceSessionView(view, event);
   expect(view.entries[1]).toBe(tool);

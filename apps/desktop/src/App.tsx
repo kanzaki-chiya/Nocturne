@@ -1203,85 +1203,91 @@ export function App({ host }: { host: DesktopHost }) {
     for (const dir of pending) addProject(dir);
   }, [listed, addProject]);
 
-  const selectSession = async (id: string, workspace: string, force = false, model?: ModelRef) => {
-    const request = ++navigationRequest.current;
-    // 选中立即生效：会话区先显示「正在打开…」，内容到了再渲染（ADR-0051）
-    selectedIdRef.current = id;
-    setSelectedId(id);
-    setPanel(null);
-    setLockedSession(null);
-    // 用户看到这个会话了：撤掉它的系统通知与侧栏留痕（ADR-0056）
-    markSeen(id);
-    if (!listed) {
-      pendingSelection.current = { id, workspace, force, model };
-      return;
-    }
-    pendingSelection.current = null;
-    try {
-      const suite = suites.find((item) => item.coordinatorSessionId === id);
-      if (suite !== undefined) {
-        await conversations.openSuite(suite, force, model);
-      } else {
-        await conversations.open(id, workspace, force, model);
+  const selectSession = useCallback(
+    async (id: string, workspace: string, force = false, model?: ModelRef) => {
+      const request = ++navigationRequest.current;
+      // 选中立即生效：会话区先显示「正在打开…」，内容到了再渲染（ADR-0051）
+      selectedIdRef.current = id;
+      setSelectedId(id);
+      setPanel(null);
+      setLockedSession(null);
+      // 用户看到这个会话了：撤掉它的系统通知与侧栏留痕（ADR-0056）
+      markSeen(id);
+      if (!listed) {
+        pendingSelection.current = { id, workspace, force, model };
+        return;
       }
-      if (request !== navigationRequest.current) return;
-      selectedIdRef.current = conversations.selectedId;
-      setSelectedId(conversations.selectedId);
-      await refresh();
-    } catch (error) {
-      if (
-        request === navigationRequest.current &&
-        conversations.selectedId === id &&
-        conversations.openErrors.get(id)?.code === "session_locked" &&
-        error instanceof RpcError &&
-        error.code === "session_locked"
-      ) {
-        setLockedSession({ id, cwd: workspace, ...(model !== undefined ? { model } : {}) });
+      pendingSelection.current = null;
+      try {
+        const suite = suites.find((item) => item.coordinatorSessionId === id);
+        if (suite !== undefined) {
+          await conversations.openSuite(suite, force, model);
+        } else {
+          await conversations.open(id, workspace, force, model);
+        }
+        if (request !== navigationRequest.current) return;
+        selectedIdRef.current = conversations.selectedId;
+        setSelectedId(conversations.selectedId);
+        await refresh();
+      } catch (error) {
+        if (
+          request === navigationRequest.current &&
+          conversations.selectedId === id &&
+          conversations.openErrors.get(id)?.code === "session_locked" &&
+          error instanceof RpcError &&
+          error.code === "session_locked"
+        ) {
+          setLockedSession({ id, cwd: workspace, ...(model !== undefined ? { model } : {}) });
+        }
+        // 其他失败：openErrors 已按错误码记录，占位区显示「换模型」卡片或错误与「重试」
       }
-      // 其他失败：openErrors 已按错误码记录，占位区显示「换模型」卡片或错误与「重试」
-    }
-  };
+    },
+    [markSeen, listed, suites, conversations, refresh],
+  );
 
-  const selectSuite = async (id: string, force = false, model?: ModelRef) => {
-    const request = ++navigationRequest.current;
-    const client = pool.get();
-    const existing =
-      suites.find((item) => item.id === id) ??
-      (client !== undefined
-        ? (await refreshSuites(client)).find((item) => item.id === id)
-        : undefined);
-    if (existing === undefined || request !== navigationRequest.current) return;
-    setPage(null);
-    setSchedulesOpen(false);
-    setSuitesOpen(false);
-    setPagesOpen(false);
-    selectedIdRef.current = existing.coordinatorSessionId;
-    setSelectedId(existing.coordinatorSessionId);
-    setPanel(null);
-    setLockedSession(null);
-    markSeen(existing.coordinatorSessionId);
-    try {
-      await conversations.openSuite(existing, force, model);
-      if (request !== navigationRequest.current) return;
-      selectedIdRef.current = conversations.selectedId;
-      setSelectedId(conversations.selectedId);
-      await refresh();
-    } catch (error) {
-      if (
-        request === navigationRequest.current &&
-        conversations.selectedId === existing.coordinatorSessionId &&
-        conversations.openErrors.get(existing.coordinatorSessionId)?.code === "session_locked" &&
-        error instanceof RpcError &&
-        error.code === "session_locked"
-      ) {
-        setLockedSession({
-          id: existing.coordinatorSessionId,
-          cwd: existing.workspaces[0] ?? effectiveWorkspace ?? "",
-          ...(model !== undefined ? { model } : {}),
-        });
+  const selectSuite = useCallback(
+    async (id: string, force = false, model?: ModelRef) => {
+      const request = ++navigationRequest.current;
+      const client = pool.get();
+      const existing =
+        suites.find((item) => item.id === id) ??
+        (client !== undefined
+          ? (await refreshSuites(client)).find((item) => item.id === id)
+          : undefined);
+      if (existing === undefined || request !== navigationRequest.current) return;
+      setPage(null);
+      setSchedulesOpen(false);
+      setSuitesOpen(false);
+      setPagesOpen(false);
+      selectedIdRef.current = existing.coordinatorSessionId;
+      setSelectedId(existing.coordinatorSessionId);
+      setPanel(null);
+      setLockedSession(null);
+      markSeen(existing.coordinatorSessionId);
+      try {
+        await conversations.openSuite(existing, force, model);
+        if (request !== navigationRequest.current) return;
+        selectedIdRef.current = conversations.selectedId;
+        setSelectedId(conversations.selectedId);
+        await refresh();
+      } catch (error) {
+        if (
+          request === navigationRequest.current &&
+          conversations.selectedId === existing.coordinatorSessionId &&
+          conversations.openErrors.get(existing.coordinatorSessionId)?.code === "session_locked" &&
+          error instanceof RpcError &&
+          error.code === "session_locked"
+        ) {
+          setLockedSession({
+            id: existing.coordinatorSessionId,
+            cwd: existing.workspaces[0] ?? effectiveWorkspace ?? "",
+            ...(model !== undefined ? { model } : {}),
+          });
+        }
       }
-    }
-  };
+    },
+    [pool, suites, refreshSuites, markSeen, conversations, refresh, effectiveWorkspace],
+  );
 
   const forkAt = useCallback(
     async (targetSeq: number): Promise<void> => {
