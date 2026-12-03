@@ -26,15 +26,17 @@ export function recordReasoning(
     const list = parts.get(messageId) ?? [];
     if (kind === "reasoning" && delta !== "") {
       const last = list.at(-1);
-      if (last?.active) last.text += delta;
-      else list.push({ text: delta, started: now, active: true });
-      parts.set(messageId, list);
+      parts.set(
+        messageId,
+        last?.active
+          ? [...list.slice(0, -1), { ...last, text: last.text + delta }]
+          : [...list, { text: delta, started: now, active: true }],
+      );
       return true;
     }
     const last = list.at(-1);
     if (kind === "text" && last?.active) {
-      last.active = false;
-      last.ended = now;
+      parts.set(messageId, [...list.slice(0, -1), { ...last, active: false, ended: now }]);
       return true;
     }
   }
@@ -44,11 +46,10 @@ export function recordReasoning(
     event.type === "turn.completed"
   ) {
     let changed = false;
-    for (const list of parts.values()) {
+    for (const [messageId, list] of parts) {
       const last = list.at(-1);
       if (last?.active) {
-        last.active = false;
-        last.ended = now;
+        parts.set(messageId, [...list.slice(0, -1), { ...last, active: false, ended: now }]);
         changed = true;
       }
     }

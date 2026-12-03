@@ -439,18 +439,18 @@ describe("Ensemble 对话内渲染", () => {
     view.entries = [initEntry];
     view.ensemble = baseEnsemble;
 
-    const { container, rerender } = render(
-      <Conversation
-        session={fakeSession()}
-        view={view}
-        openUrl={vi.fn()}
-        cwd="/repo"
-        subscribeEvents={() => () => undefined}
-        images={createAttachmentImageSource()}
-        busy={false}
-        onOpenEnsemble={onOpenEnsemble}
-      />,
-    );
+    const props = {
+      session: fakeSession(),
+      view,
+      openUrl: vi.fn(),
+      cwd: "/repo",
+      subscribeEvents: () => () => undefined,
+      images: createAttachmentImageSource(),
+      busy: false,
+      onOpenEnsemble,
+      enableFind: true,
+    };
+    const { container, rerender } = render(<Conversation {...props} />);
 
     const row = container.querySelector("button.ensemble-row");
     expect(row).not.toBeNull();
@@ -494,18 +494,8 @@ describe("Ensemble 对话内渲染", () => {
       ],
       awaitingPermissionMembers: ["verify"],
     };
-    rerender(
-      <Conversation
-        session={fakeSession()}
-        view={{ ...view, ensemble: askEnsemble }}
-        openUrl={vi.fn()}
-        cwd="/repo"
-        subscribeEvents={() => () => undefined}
-        images={createAttachmentImageSource()}
-        busy={false}
-        onOpenEnsemble={onOpenEnsemble}
-      />,
-    );
+    Object.assign(baseEnsemble, askEnsemble);
+    rerender(<Conversation {...props} />);
 
     const askRow = container.querySelector("button.ensemble-row");
     expect(askRow?.querySelectorAll(".ensemble-row-avatars .ensemble-av").length).toBe(3);
@@ -520,18 +510,8 @@ describe("Ensemble 对话内渲染", () => {
       endedSeq: 10,
       endedReason: "maestro",
     };
-    rerender(
-      <Conversation
-        session={fakeSession()}
-        view={{ ...view, ensemble: endedEnsemble }}
-        openUrl={vi.fn()}
-        cwd="/repo"
-        subscribeEvents={() => () => undefined}
-        images={createAttachmentImageSource()}
-        busy={false}
-        onOpenEnsemble={onOpenEnsemble}
-      />,
-    );
+    Object.assign(baseEnsemble, endedEnsemble);
+    rerender(<Conversation {...props} />);
 
     const endedRow = container.querySelector("button.ensemble-row");
     expect(endedRow).not.toBeNull();

@@ -1283,32 +1283,36 @@ export function App({ host }: { host: DesktopHost }) {
     }
   };
 
-  const forkAt = async (targetSeq: number): Promise<void> => {
-    const active = conversations.selected;
-    if (active === undefined) throw new Error("请先打开会话");
-    const request = navigationRequest.current;
-    await openForkedSession(
-      {
-        sessionId: active.session.id,
-        workspace: active.workspace,
-        forkSession: (sessionId, seq) =>
-          active.client.runtime.forkSession(sessionId, { targetSeq: seq }),
-        rewindTargets: () => active.session.rewindTargets(),
-      },
-      targetSeq,
-      async (id, workspace) => {
-        if (request === navigationRequest.current) await selectSession(id, workspace);
-        else await refresh();
-      },
-      (id, text, quotes) => {
-        if (request !== navigationRequest.current) return;
-        if (text !== "") setForkDraft({ id, text });
-        if (quotes !== undefined && quotes.length > 0) {
-          setDraftQuotesBySession((prev) => new Map(prev).set(id, quotes));
-        }
-      },
-    );
-  };
+  const forkAt = useCallback(
+    async (targetSeq: number): Promise<void> => {
+      const active = conversations.selected;
+      if (active === undefined) throw new Error("请先打开会话");
+      const request = navigationRequest.current;
+      await openForkedSession(
+        {
+          sessionId: active.session.id,
+          workspace: active.workspace,
+          forkSession: (sessionId, seq) =>
+            active.client.runtime.forkSession(sessionId, { targetSeq: seq }),
+          rewindTargets: () => active.session.rewindTargets(),
+        },
+        targetSeq,
+        async (id, workspace) => {
+          if (request === navigationRequest.current)
+            await selectSessionRef.current?.(id, workspace);
+          else await refresh();
+        },
+        (id, text, quotes) => {
+          if (request !== navigationRequest.current) return;
+          if (text !== "") setForkDraft({ id, text });
+          if (quotes !== undefined && quotes.length > 0) {
+            setDraftQuotesBySession((prev) => new Map(prev).set(id, quotes));
+          }
+        },
+      );
+    },
+    [conversations, refresh],
+  );
   // 通知被点击时要切到那个会话：经 ref 读最新的列表与选择函数（监听只注册一次）
   const selectSessionRef = useRef<typeof selectSession | null>(null);
   selectSessionRef.current = selectSession;
@@ -1700,19 +1704,22 @@ export function App({ host }: { host: DesktopHost }) {
   };
 
   // 重发/编辑重发（U-01）：rewind 走会话串行锁，发送后同步会话列表
-  const resubmit = async (
-    targetSeq: number,
-    text: string,
-    mode: RewindMode,
-    workMode?: WorkModeName,
-    quotes?: MessageQuote[],
-    attachments?: ComposerSubmit["attachments"],
-  ): Promise<void> => {
-    await conversations.resubmit(targetSeq, text, mode, workMode, quotes, attachments);
-    selectedIdRef.current = conversations.selectedId;
-    setSelectedId(conversations.selectedId);
-    await refresh();
-  };
+  const resubmit = useCallback(
+    async (
+      targetSeq: number,
+      text: string,
+      mode: RewindMode,
+      workMode?: WorkModeName,
+      quotes?: MessageQuote[],
+      attachments?: ComposerSubmit["attachments"],
+    ): Promise<void> => {
+      await conversations.resubmit(targetSeq, text, mode, workMode, quotes, attachments);
+      selectedIdRef.current = conversations.selectedId;
+      setSelectedId(conversations.selectedId);
+      await refresh();
+    },
+    [conversations, refresh],
+  );
 
   const runSlash = async (line: string): Promise<boolean> => {
     const parsed = parseSlash(line);
@@ -1870,18 +1877,21 @@ export function App({ host }: { host: DesktopHost }) {
     return titles;
   }, [displayedSessions, suites]);
   /** 按 id 打开列表里的会话：侧栏点选、来源图标与派发回报行共用（ADR-0136 §6、§7） */
-  const openListedSession = (id: string) => {
-    const target = resolveOpenTarget(id, suites, displayedSessions);
-    if (target?.kind === "suite") {
-      void selectSuite(target.suiteId);
-    } else if (target !== undefined) {
-      setPage(null);
-      setSchedulesOpen(false);
-      setSuitesOpen(false);
-      setPagesOpen(false);
-      void selectSession(target.id, target.cwd);
-    }
-  };
+  const openListedSession = useCallback(
+    (id: string) => {
+      const target = resolveOpenTarget(id, suites, displayedSessions);
+      if (target?.kind === "suite") {
+        void selectSuite(target.suiteId);
+      } else if (target !== undefined) {
+        setPage(null);
+        setSchedulesOpen(false);
+        setSuitesOpen(false);
+        setPagesOpen(false);
+        void selectSession(target.id, target.cwd);
+      }
+    },
+    [suites, displayedSessions, selectSuite, selectSession],
+  );
   const tree = useMemo(
     () =>
       buildSessionTree(displayedSessions, p, {
@@ -2027,6 +2037,21 @@ export function App({ host }: { host: DesktopHost }) {
   const displayedId = cached?.id ?? active?.session.id;
   const displayedView = cached?.displayView ?? active?.view;
   const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
+  const onQuote = useCallback(
+    (quote: MessageQuote) => {
+      if (displayedId !== undefined) handleAddQuote(displayedId, quote);
+    },
+    [displayedId, handleAddQuote],
+  );
+  const rewindFiles = useCallback((seq: number) => conversations.rewindFiles(seq), [conversations]);
+  const loadChangeDiff = useMemo(
+    () =>
+      active === undefined
+        ? undefined
+        : (seq: number, path: string) => conversations.turnChangeDiff(active, seq, path),
+    [active, conversations],
+  );
+  const pickImages = useCallback(() => host.pickImages(), [host]);
   const composerDraft =
     displayedId === undefined ? undefined : composerDrafts.current.get(displayedId)?.draft;
   const currentDraftReset = composerDraftReset.current;
@@ -3182,19 +3207,13 @@ export function App({ host }: { host: DesktopHost }) {
                       conversations.approvePlan();
                     }}
                     turnChanges={cached?.turnChanges ?? active?.turnChanges}
-                    onRewindFiles={(seq) => conversations.rewindFiles(seq)}
-                    loadChangeDiff={
-                      active === undefined
-                        ? undefined
-                        : (seq, path) => conversations.turnChangeDiff(active, seq, path)
-                    }
+                    onRewindFiles={rewindFiles}
+                    loadChangeDiff={loadChangeDiff}
                     onViewChanges={sidePanel.viewChanges}
                     subagentLinks={sidePanel.subagentLinks}
                     onSubmit={(input, mode) => submitInput(input, mode)}
                     quotes={draftQuotesBySession.get(displayedId)}
-                    onQuote={(quote) => {
-                      handleAddQuote(displayedId, quote);
-                    }}
+                    onQuote={onQuote}
                     onRemoveQuote={(index) => {
                       handleRemoveQuote(displayedId, index);
                     }}
@@ -3212,7 +3231,7 @@ export function App({ host }: { host: DesktopHost }) {
                     onCancelPending={cancelPending}
                     onResumePending={resumePending}
                     onSlash={runSlash}
-                    pickImages={() => host.pickImages()}
+                    pickImages={pickImages}
                     openUrl={openReplyLink}
                     panel={panel}
                     onPanelChange={setPanel}
@@ -3240,15 +3259,9 @@ export function App({ host }: { host: DesktopHost }) {
                         item.id === displayedView.suite?.suiteId ||
                         item.coordinatorSessionId === displayedId,
                     )}
-                    onOpenEnsemble={(options) => {
-                      sidePanel.openEnsemble(options);
-                    }}
-                    onOpenEnsembleMember={(member) => {
-                      sidePanel.openEnsembleMember(member);
-                    }}
-                    onOpenSuiteThread={(thread) => {
-                      sidePanel.openSuiteThread(thread);
-                    }}
+                    onOpenEnsemble={sidePanel.openEnsemble}
+                    onOpenEnsembleMember={sidePanel.openEnsembleMember}
+                    onOpenSuiteThread={sidePanel.openSuiteThread}
                     onOpenSession={openListedSession}
                     sessionTitles={sessionTitles}
                     onOpenPage={sidePanel.openPage}
@@ -3724,6 +3737,7 @@ function SessionPane({
 }: SessionPaneProps) {
   const session = live?.session;
   const client = live?.client;
+  const entryKey = useCallback((key: string) => outgoing.keys.get(key) ?? key, [outgoing.keys]);
   const readOnlySession = useMemo<ReadOnlySessionRef>(
     () => ({
       id,
@@ -3860,7 +3874,7 @@ function SessionPane({
         localEntries={localTurnEntries(outgoing, (key, data, mimeType) => {
           images.preview(key, data, mimeType);
         })}
-        entryKey={(key) => outgoing.keys.get(key) ?? key}
+        entryKey={entryKey}
       />
       <SessionComposer
         id={id}

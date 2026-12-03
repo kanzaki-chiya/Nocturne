@@ -118,6 +118,7 @@ function fixture() {
     subscribeEvents: () => () => undefined,
     images: createAttachmentImageSource(),
     onResubmit: vi.fn(),
+    enableFind: true,
     turnChanges: new Map([
       [2, first],
       [8, latest],
@@ -219,6 +220,17 @@ it("撤销调用 files 模式，成功后结果与收起；失败保留确认区
   expect(h.rewind).toHaveBeenLastCalledWith(8, "files");
   expect(screen.queryByRole("button", { name: "↶ 撤销" })).toBeNull();
   expect(screen.getByRole("button", { name: "文件差异 src/a.ts" })).toBeDefined();
+});
+
+it("桌面收到撤销结果时原卡立即显示结果并移除按钮", () => {
+  const h = fixture();
+  const card = screen.getByRole("region", { name: "本轮文件更改 8" });
+  expect(within(card).getByRole("button", { name: "↶ 撤销" })).toBeTruthy();
+  h.latest.reverted = { seq: 20, files: [{ path: "Z:/project/src/a.ts", result: "restored" }] };
+  h.rendered.rerender(<Conversation {...h.props} />);
+  expect(screen.getByRole("region", { name: "本轮文件更改 8" })).toBe(card);
+  expect(within(card).getByText("已撤销，还原 1 个文件")).toBeTruthy();
+  expect(within(card).queryByRole("button", { name: "↶ 撤销" })).toBeNull();
 });
 
 it("确认期间新增用户轮立即关闭旧轮确认，不允许撤销较早轮", async () => {

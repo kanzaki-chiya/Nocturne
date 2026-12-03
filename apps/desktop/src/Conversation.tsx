@@ -102,6 +102,7 @@ export function GrantedTag({
 }
 import {
   allPendingPermissions,
+  entryVersion,
   inlineFilesOfTool,
   isHiddenToolResult,
   pageCommentsLabel,
@@ -145,7 +146,8 @@ import {
   type RuntimeEvent,
   type SessionView,
   type EnsembleView,
-  type SuiteView,
+  type BackgroundShellTask,
+  type SessionPage,
   type ToolEntry,
   type TurnEndReason,
   type UserEntry,
@@ -211,7 +213,7 @@ import {
 import type { ConversationPresentation, ResolvedCodeRef } from "./conversation-presentation";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { TodoList, TodoProgress, todoSummary } from "./TodoList";
-import { useReasoning, type ReasoningMap } from "./reasoning";
+import { useReasoning, type ReasoningPart } from "./reasoning";
 import {
   compactionFailedText,
   compactionRunningText,
@@ -501,6 +503,8 @@ type CachedConversationProps = Omit<ConversationProps, "session"> & {
 };
 
 type ContentProps = Omit<ConversationProps, "session"> & {
+  pageRow: PageRowContextValue;
+  ensembleRow: EnsembleRowContextValue | null;
   session: RpcSession | ReadOnlySessionRef;
   readOnly?: ReadOnlyMode | undefined;
 };
@@ -1398,16 +1402,6 @@ const MessageSkillsContext = createContext<readonly SkillOverview[] | undefined>
 /** 侧栏会话列表的 id → 标题，供会话工具行与确认卡片显示目标会话（ADR-0136 §7） */
 const SessionTitlesContext = createContext<ReadonlyMap<string, string> | undefined>(undefined);
 const ShellSessionContext = createContext<ShellSession | undefined>(undefined);
-const BackgroundViewContext = createContext<
-  Pick<SessionView, "entries" | "backgroundShells" | "pendingSubagentPermissions" | "pages">
->({
-  entries: [],
-  backgroundShells: [],
-  pendingSubagentPermissions: [],
-  pages: [],
-});
-const SubagentLinksContext = createContext<SubagentLinks | null>(null);
-
 interface PageRowContextValue {
   remote?: boolean | undefined;
   onOpenPage?: ((page: string, version?: number) => void) | undefined;
@@ -1417,14 +1411,15 @@ interface PageRowContextValue {
     | undefined;
   activeArtifactUrl?: string | undefined;
 }
-const PageRowContext = createContext<PageRowContextValue | null>(null);
 
 interface EnsembleRowContextValue {
   ensemble: EnsembleView | undefined;
   currentInitKey: string | undefined;
   onOpen: () => void;
+  awaitingMembers: EnsembleView["awaitingPermissionMembers"] | undefined;
+  status: EnsembleView["status"] | undefined;
+  pendingPermissions: SessionView["pendingSubagentPermissions"];
 }
-const EnsembleRowContext = createContext<EnsembleRowContextValue | null>(null);
 
 interface EntryUiStateStore {
   getToggle: (key: string) => boolean | undefined;
@@ -1604,12 +1599,12 @@ function ReplyWaiting({ startedAt }: { startedAt: number | undefined }) {
 function Think({
   messageId,
   text: reasoning,
-  parts,
+  part,
   now,
 }: {
   messageId: string;
   text: string;
-  parts: ReasoningMap;
+  part: ReasoningPart | undefined;
   now: number;
 }) {
   const scroll = useContext(ThinkScrollContext);
@@ -1621,7 +1616,6 @@ function Think({
   const labelRef = useRef<HTMLSpanElement>(null);
   const bodyRef = useRef<HTMLPreElement>(null);
   const reveal = useRef(false);
-  const part = parts.get(messageId)?.at(-1);
   const body = reasoning !== "" ? reasoning : (part?.text ?? "");
   const active = part?.active === true;
   const shimmer = !frozen && active && motion;
@@ -3744,6 +3738,11 @@ function ToolRow({
   waiting = false,
   images,
   session,
+  sessionTitles,
+  subagentLinks,
+  shellTask,
+  backgroundStatus,
+  childPermission,
 }: {
   entry: ToolEntry;
   searchHit?: boolean;
@@ -3754,6 +3753,11 @@ function ToolRow({
   waiting?: boolean;
   images?: AttachmentImageSource | undefined;
   session?: Pick<RpcSession, "readAttachment"> | undefined;
+  sessionTitles?: ConversationProps["sessionTitles"];
+  subagentLinks?: SubagentLinks | undefined;
+  shellTask?: BackgroundShellTask | undefined;
+  backgroundStatus?: string | undefined;
+  childPermission?: boolean | undefined;
 }) {
   const [open, setOpen] = usePersistedToggle(`tool:${entry.key}`, searchExpand);
   const [fileOpen, setFileOpen] = usePersistedRecord(`tool-files:${entry.key}`);
@@ -3793,7 +3797,6 @@ function ToolRow({
     shownName === "ensemble_read" && entry.status === "ok"
       ? ensembleReadPostsFromOutput(entry.result?.output)
       : undefined;
-  const sessionTitles = useContext(SessionTitlesContext);
   const argument = toolArgumentValue(entry, cwd, sessionTitles);
   const arg: ArgParts =
     summary !== undefined
@@ -3813,18 +3816,10 @@ function ToolRow({
   const frozen = useContext(FrozenContext) && running;
   const animating = running && !frozen;
   const motion = useMotionAllowed();
-  const links = useContext(SubagentLinksContext);
-  const subagentLink = links !== null && !preparing ? links.link(entry) : undefined;
+  const subagentLink = !preparing ? subagentLinks?.link(entry) : undefined;
   const result = toolResultText(entry);
-  const backgroundView = useContext(BackgroundViewContext);
   const shellSession = useContext(ShellSessionContext);
-  const shellTask = backgroundView.backgroundShells.find((task) => task.callId === entry.callId);
-  const backgroundStatus =
-    shellToolStatus(entry, backgroundView) ?? backgroundToolStatus(entry, backgroundView.entries);
-  const childAwaitingPermission =
-    !frozen &&
-    entry.name === "task" &&
-    backgroundView.pendingSubagentPermissions.some((p) => p.parentCallId === entry.callId);
+  const childAwaitingPermission = !frozen && childPermission === true;
   const selfAwaitingPermission =
     !frozen && entry.name === "task" && entry.status === "awaiting_permission";
   const seconds = useRunningSeconds(animating && !waiting && !childAwaitingPermission);
@@ -3905,22 +3900,24 @@ function ToolRow({
           审查：{permissionReviewLabel(entry.review.verdict)}
         </span>
       )}
-      {subagentLink !== undefined && subagentLink.kind !== "none" && links !== null && (
-        // 独立按钮：不触发行的展开/收起（ADR-0060 第 6 节）
-        <button
-          type="button"
-          className="subagent-view"
-          disabled={subagentLink.kind === "locating"}
-          title={subagentLink.kind === "locating" ? "正在定位子代理…" : "查看"}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (subagentLink.kind === "ready") links.open(subagentLink.childSessionId);
-          }}
-        >
-          {subagentLink.kind === "locating" ? "正在定位…" : "在面板中查看"}
-        </button>
-      )}
+      {subagentLink !== undefined &&
+        subagentLink.kind !== "none" &&
+        subagentLinks !== undefined && (
+          // 独立按钮：不触发行的展开/收起（ADR-0060 第 6 节）
+          <button
+            type="button"
+            className="subagent-view"
+            disabled={subagentLink.kind === "locating"}
+            title={subagentLink.kind === "locating" ? "正在定位子代理…" : "查看"}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (subagentLink.kind === "ready") subagentLinks.open(subagentLink.childSessionId);
+            }}
+          >
+            {subagentLink.kind === "locating" ? "正在定位…" : "在面板中查看"}
+          </button>
+        )}
       {preview !== "" && (
         <span className="tool-live" title={entry.liveOutput}>
           {preview}
@@ -4116,7 +4113,6 @@ function EnsembleInitRow({
   searchHit: boolean;
   ensembleRow: EnsembleRowContextValue;
 }) {
-  const backgroundView = useContext(BackgroundViewContext);
   const shownName = effectiveToolName(entry);
   const meta = toolMeta(shownName, entry.subjects);
   const title = ensembleToolSummary(shownName, inputOf(entry)) ?? "";
@@ -4127,7 +4123,7 @@ function EnsembleInitRow({
     ? ensemble.members.filter((member) => member.status !== "removed")
     : [];
   const awaitingChildIds = active
-    ? new Set(backgroundView.pendingSubagentPermissions.map((item) => item.childSessionId))
+    ? new Set(ensembleRow.pendingPermissions.map((item) => item.childSessionId))
     : undefined;
   const dot = active
     ? ensembleStatusDot(ensemble) === "warn" ||
@@ -4209,6 +4205,14 @@ function ToolEntryView({
   waiting = false,
   images,
   session,
+  sessionTitles,
+  subagentLinks,
+  shellTask,
+  backgroundStatus,
+  childPermission,
+  pages,
+  pageRow,
+  ensembleRow,
 }: {
   entry: ToolEntry;
   searchHit?: boolean;
@@ -4220,12 +4224,16 @@ function ToolEntryView({
   waiting?: boolean;
   images?: AttachmentImageSource | undefined;
   session?: Pick<RpcSession, "readAttachment"> | undefined;
+  sessionTitles?: ConversationProps["sessionTitles"];
+  subagentLinks?: SubagentLinks | undefined;
+  shellTask?: BackgroundShellTask | undefined;
+  backgroundStatus?: string | undefined;
+  childPermission?: boolean | undefined;
+  pages?: ReadonlyMap<string, SessionPage> | undefined;
+  pageRow?: PageRowContextValue | undefined;
+  ensembleRow?: EnsembleRowContextValue | undefined;
 }) {
   const thinkScroll = useContext(ThinkScrollContext);
-  const ensembleRow = useContext(EnsembleRowContext);
-  const backgroundView = useContext(BackgroundViewContext);
-  const pageRow = useContext(PageRowContext);
-  const sessionTitles = useContext(SessionTitlesContext);
   if (isHiddenToolResult(entry.status, entry.result?.error?.code)) return null;
   if (entry.status === "denied") {
     const shownName = effectiveToolName(entry);
@@ -4269,7 +4277,7 @@ function ToolEntryView({
       <>
         {inlineFiles.map((file, idx) => {
           const pageId = resolveInlinePageId(file);
-          const sessionPage = backgroundView.pages.find((p) => p.page === pageId);
+          const sessionPage = pages?.get(pageId);
           const display = sessionPage?.display ?? resolveInlinePageDisplay(file);
           const version =
             sessionPage?.versions.find((v) => v.file.file === file.file)?.version ??
@@ -4328,7 +4336,7 @@ function ToolEntryView({
     !preparing &&
     effectiveToolName(entry) === "ensemble_init" &&
     entry.status === "ok" &&
-    ensembleRow !== null
+    ensembleRow !== undefined
   ) {
     return <EnsembleInitRow entry={entry} searchHit={searchHit} ensembleRow={ensembleRow} />;
   }
@@ -4343,6 +4351,11 @@ function ToolEntryView({
       waiting={waiting}
       images={images}
       session={session}
+      sessionTitles={sessionTitles}
+      subagentLinks={subagentLinks}
+      shellTask={shellTask}
+      backgroundStatus={backgroundStatus}
+      childPermission={childPermission}
     />
   );
 }
@@ -4368,8 +4381,8 @@ function EntryView({
   searchExpand = false,
   openUrl,
   cwd,
-  parts,
-  now,
+  reasoningPart,
+  now = 0,
   images,
   session,
   busy,
@@ -4380,7 +4393,8 @@ function EntryView({
   fileLinks,
   showReplyActions,
   onApprovePlan,
-  changesCard,
+  changes,
+  renderChanges,
   streaming = false,
   showPartial = false,
   generatingToolInput = false,
@@ -4390,7 +4404,9 @@ function EntryView({
   userRole,
   scheduleSource,
   ensembleRecipientLabel,
-  viewSuite,
+  suiteTitle,
+  suiteLine,
+  suiteTone,
   onOpenSuiteThread,
   onOpenSession,
   quoteFlash = false,
@@ -4401,14 +4417,31 @@ function EntryView({
   compaction,
   compactionRunningSeq,
   compactionPendingSucceededSeq,
+  subagentLinks,
+  sessionTitles,
+  shellTask,
+  backgroundStatus,
+  childPermission,
+  pages,
+  pageRow,
+  ensembleRow,
 }: {
   entry: ViewEntry;
+  /** Snapshots are captured as props before the mutable reducer runs again. */
+  version?: number;
+  shellOutputChars?: number | undefined;
+  shellEndedAt?: string | undefined;
+  shellExitCode?: number | undefined;
+  changesReverted?: TurnChanges["reverted"];
+  changeFiles?: TurnChanges["files"] | undefined;
+  untrackedChangeCalls?: number | undefined;
+  untrackedChangesByKind?: TurnChanges["untrackedByKind"];
   searchHit?: boolean;
   searchExpand?: boolean;
   openUrl: OpenUrl;
   cwd: string;
-  parts: ReasoningMap;
-  now: number;
+  reasoningPart?: ReasoningPart | undefined;
+  now?: number | undefined;
   images: AttachmentImageSource;
   session: RpcSession | ReadOnlySessionRef;
   busy: boolean;
@@ -4419,7 +4452,8 @@ function EntryView({
   fileLinks: ConversationProps["fileLinks"];
   showReplyActions: boolean;
   onApprovePlan?: (() => void) | undefined;
-  changesCard: ReactNode;
+  changes?: TurnChanges | undefined;
+  renderChanges?: ((turn: TurnChanges) => ReactNode) | undefined;
   /** 实时流式助手回复：与正式 AssistantEntry 共用组件树与 key，交接时不卸载重挂（ADR-0128） */
   streaming?: boolean;
   showPartial?: boolean;
@@ -4433,7 +4467,9 @@ function EntryView({
   userRole?: "task" | "nudge" | undefined;
   scheduleSource?: ConversationProps["scheduleSource"];
   ensembleRecipientLabel?: string | undefined;
-  viewSuite?: SuiteView | undefined;
+  suiteTitle?: string | undefined;
+  suiteLine?: string | undefined;
+  suiteTone?: ReturnType<typeof suiteReportDotTone> | undefined;
   onOpenSuiteThread?: ((threadId: string) => void) | undefined;
   onOpenSession?: ((sessionId: string) => void) | undefined;
   quoteFlash?: boolean;
@@ -4444,9 +4480,15 @@ function EntryView({
   compaction?: SessionCompactionFeedback | undefined;
   compactionRunningSeq?: number | undefined;
   compactionPendingSucceededSeq?: number | undefined;
+  subagentLinks?: SubagentLinks | undefined;
+  sessionTitles?: ConversationProps["sessionTitles"];
+  shellTask?: BackgroundShellTask | undefined;
+  backgroundStatus?: string | undefined;
+  childPermission?: boolean | undefined;
+  pages?: ReadonlyMap<string, SessionPage> | undefined;
+  pageRow?: PageRowContextValue | undefined;
+  ensembleRow?: EnsembleRowContextValue | undefined;
 }) {
-  const subagentLinks = useContext(SubagentLinksContext);
-  const backgroundView = useContext(BackgroundViewContext);
   switch (entry.kind) {
     case "user":
       // 手机端一期按普通用户消息显示（ADR-0136 §7），只有传入跳转的桌面端渲染单行回报
@@ -4475,10 +4517,9 @@ function EntryView({
       if (entry.suiteReport !== undefined) {
         const report = entry.suiteReport;
         const parsed = parseSuiteThreadReport(userText(entry));
-        const thread = viewSuite?.threads.find((item) => item.threadId === report.threadId);
-        const title = thread?.title ?? parsed?.title ?? report.threadId;
-        const line = parsed?.line ?? thread?.lastReportLine ?? "";
-        const dotTone = suiteReportDotTone(report.status, thread);
+        const title = suiteTitle ?? parsed?.title ?? report.threadId;
+        const line = parsed?.line ?? suiteLine ?? "";
+        const dotTone = suiteTone ?? suiteReportDotTone(report.status);
         return (
           <button
             type="button"
@@ -4522,7 +4563,7 @@ function EntryView({
             <summary>
               <Icon name="right_small" size={ICON_SM} className="fold-arrow" />
               <Icon name="terminal" size={ICON_SM} />
-              <span className="ro-user-preview">{shellResultSummary(entry, backgroundView)}</span>
+              <span className="ro-user-preview">{backgroundStatus}</span>
             </summary>
             <pre className="conversation-tool-output">{shellResultText(userText(entry))}</pre>
           </details>
@@ -4639,11 +4680,12 @@ function EntryView({
           quotable={quotable}
         />
       );
-    case "assistant":
+    case "assistant": {
+      const changesCard = changes && renderChanges?.(changes);
       if (
         !streaming &&
         entry.reasoning === "" &&
-        parts.get(entry.messageId)?.at(-1) === undefined &&
+        reasoningPart === undefined &&
         entry.text.trim() === "" &&
         entry.finishReason !== "aborted" &&
         (changesCard === null || changesCard === undefined || changesCard === false) &&
@@ -4658,10 +4700,15 @@ function EntryView({
           data-quote-flash={quoteFlash ? (quoteFlashMode ?? "message") : undefined}
           aria-label={streaming ? "助手实时回复" : "助手消息"}
         >
-          <Think messageId={entry.messageId} text={entry.reasoning} parts={parts} now={now} />
+          <Think
+            messageId={entry.messageId}
+            text={entry.reasoning}
+            part={reasoningPart}
+            now={now}
+          />
           {(streaming || entry.receivingExternal) && !showPartial ? (
             !generatingToolInput &&
-            parts.get(entry.messageId)?.at(-1)?.active !== true &&
+            reasoningPart?.active !== true &&
             entry.text.length > (entry.replyTextOffset ?? 0) && (
               <ReplyWaiting startedAt={entry.replyStartedAt} />
             )
@@ -4694,6 +4741,7 @@ function EntryView({
           )}
         </article>
       );
+    }
     case "tool":
       return (
         <ToolEntryView
@@ -4704,6 +4752,14 @@ function EntryView({
           preparing={preparing}
           queued={queued}
           waiting={entry.callId === waitingCallId}
+          sessionTitles={sessionTitles}
+          subagentLinks={subagentLinks}
+          shellTask={shellTask}
+          backgroundStatus={backgroundStatus}
+          childPermission={childPermission}
+          pages={pages}
+          pageRow={pageRow}
+          ensembleRow={ensembleRow}
           images={images}
           session={session}
         />
@@ -4738,6 +4794,8 @@ function EntryView({
     }
   }
 }
+
+const MemoEntryView = memo(EntryView);
 
 // ── 权限与提问卡片 ──
 
@@ -6135,6 +6193,10 @@ function ConversationContent({
   openUrl,
   cwd,
   shellKind,
+  subagentLinks,
+  sessionTitles,
+  pageRow,
+  ensembleRow,
   ruleEligibleCalls,
   subscribeEvents,
   images,
@@ -6196,6 +6258,13 @@ function ConversationContent({
     view.status === "waiting_user";
   const compactionRunning = compaction?.active?.status === "running";
   const { parts, now } = useReasoning(subscribeEvents, compactionRunning);
+  const Row = enableFind && !virtualize && readOnly === undefined ? MemoEntryView : EntryView;
+  const shellTasks = new Map(view.backgroundShells.map((task) => [task.callId, task]));
+  const taskPermissions = new Set(view.pendingSubagentPermissions.map((item) => item.parentCallId));
+  const pages = useMemo(
+    () => new Map(view.pages.map((page) => [page.page, page])),
+    [view.pages, view.lastSeq],
+  );
   const liveRuleEligibleRef = useRef<Map<string, boolean>>(new Map());
   useEffect(() => {
     liveRuleEligibleRef.current = new Map();
@@ -6247,21 +6316,24 @@ function ConversationContent({
     }
     return map;
   }, [users, turnChanges, lastSeq, view.currentTurn, view.entries, entriesVersion]);
-  const renderChanges = (turn: TurnChanges | undefined) =>
-    turn && onRewindFiles ? (
-      <TurnChangesCard
-        key={turn.seq}
-        turn={turn}
-        latest={turn.seq === lastSeq}
-        busy={busy}
-        cwd={cwd}
-        session={isLiveSession(session) ? session : undefined}
-        onRewind={onRewindFiles}
-        loadDiff={loadChangeDiff}
-        renderDiff={(diff, path) => <DiffBody diff={diff} path={path} />}
-        onViewChanges={onViewChanges}
-      />
-    ) : null;
+  const renderChanges = useCallback(
+    (turn: TurnChanges) =>
+      onRewindFiles ? (
+        <TurnChangesCard
+          key={turn.seq}
+          turn={turn}
+          latest={turn.seq === lastSeq}
+          busy={busy}
+          cwd={cwd}
+          session={isLiveSession(session) ? session : undefined}
+          onRewind={onRewindFiles}
+          loadDiff={loadChangeDiff}
+          renderDiff={(diff, path) => <DiffBody diff={diff} path={path} />}
+          onViewChanges={onViewChanges}
+        />
+      ) : null,
+    [onRewindFiles, lastSeq, busy, cwd, session, loadChangeDiff, onViewChanges],
+  );
   const { replyActionKeys, latestReplyKey } = useMemo(() => {
     const replies = new Map<string, string>();
     let userSeq: number | undefined;
@@ -6522,9 +6594,11 @@ function ConversationContent({
     return set;
   }, [view.entries, entriesVersion]);
 
+  const availableSeqsRef = useRef(availableSeqs);
+  availableSeqsRef.current = availableSeqs;
   const handleJumpQuote = useCallback(
     (quote: MessageQuote) => {
-      if (quote.seq === undefined || !availableSeqs.has(quote.seq)) return;
+      if (quote.seq === undefined || !availableSeqsRef.current.has(quote.seq)) return;
       jumpToSeq(quote.seq);
       quoteFlashNonceRef.current += 1;
       setQuoteFlash({
@@ -6534,7 +6608,7 @@ function ConversationContent({
         mode: "message",
       });
     },
-    [availableSeqs, jumpToSeq],
+    [jumpToSeq],
   );
 
   const appliedQuoteFlashNonce = useRef<number | undefined>(undefined);
@@ -7354,82 +7428,154 @@ function ConversationContent({
                   renderTerminalCompaction()
                 ) : null;
 
-              const renderEntryBlock = (entry: ViewEntry, entryIndex: number) => (
-                <>
-                  <EntryView
-                    entry={entry}
-                    searchHit={
-                      matchesSearchSeq(entry, highlightedSeq) ||
-                      matchesSearchSeq(entry, findFallbackSeq)
-                    }
-                    showPartial={paused || externalWaiting}
-                    searchExpand={
-                      matchesSearchSeq(entry, searchTarget?.seq) ||
-                      matchesSearchSeq(entry, activeFindSeq)
-                    }
-                    openUrl={openUrl}
-                    cwd={cwd}
-                    parts={parts}
-                    now={now}
-                    images={images}
-                    session={session}
-                    busy={busy}
-                    waitingCallId={view.pendingQuestion?.callId}
-                    userRole={roleOf(entry)}
-                    repliesAfter={entry.kind === "user" ? (repliesAfter.get(entry.seq) ?? 0) : 0}
-                    scheduleSource={
-                      entry.kind === "user" && entry.seq === firstUserSeq
-                        ? scheduleSource
-                        : undefined
-                    }
-                    ensembleRecipientLabel={ensembleRecipientLabel}
-                    viewSuite={view.suite}
-                    onOpenSuiteThread={onOpenSuiteThread}
-                    onOpenSession={onOpenSession}
-                    onResubmit={onResubmit}
-                    pickImages={pickImages}
-                    onFork={onFork}
-                    fileLinks={fileLinks}
-                    quoteFlash={quoteFlash?.seq === entry.seq}
-                    quoteFlashMode={quoteFlash?.seq === entry.seq ? quoteFlash.mode : undefined}
-                    availableSeqs={availableSeqs}
-                    onJumpQuote={handleJumpQuote}
-                    quotable={quotable}
-                    compaction={compaction}
-                    compactionRunningSeq={inPlaceRunningSeq}
-                    compactionPendingSucceededSeq={pendingMatchedSucceededSeq}
-                    showReplyActions={replyActionKeys.has(entry.key)}
-                    onApprovePlan={
-                      canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
-                    }
-                    changesCard={
-                      entry.kind === "assistant" ? renderChanges(changesByKey.get(entry.key)) : null
-                    }
-                  />
-                  {entry.kind !== "assistant" && renderChanges(changesByKey.get(entry.key))}
-                  {(byAfterEntry.get(entryIndex + 1) ?? []).map(renderNotice)}
-                  {terminalCompactionPos !== undefined &&
-                  terminalCompactionPos < view.entries.length &&
-                  terminalCompactionPos === entryIndex + 1
-                    ? renderTerminalCompaction()
-                    : null}
-                  {ensembleEnded !== undefined && ensembleEndedAfterIdx === entryIndex ? (
-                    <EnsembleEndedRow
-                      key={`ensemble-ended:${ensembleEnded.createdSeq}`}
-                      ensemble={ensembleEnded}
+              const renderEntryBlock = (entry: ViewEntry, entryIndex: number) => {
+                const user = entry.kind === "user" ? entry : undefined;
+                const tool = entry.kind === "tool" ? entry : undefined;
+                const part =
+                  entry.kind === "assistant" ? parts.get(entry.messageId)?.at(-1) : undefined;
+                const compacted = entry.kind === "notice" && entry.subtype === "compacted";
+                const changes = changesByKey.get(entry.key);
+                const shell = tool === undefined ? undefined : shellTasks.get(tool.callId);
+                const report = user?.suiteReport;
+                const thread =
+                  report === undefined
+                    ? undefined
+                    : view.suite?.threads.find((item) => item.threadId === report.threadId);
+                const hasInlineFiles = tool?.status === "ok" && inlineFilesOfTool(tool).length > 0;
+                const shellStatus =
+                  user?.backgroundShell !== undefined
+                    ? shellResultSummary(user, view)
+                    : tool === undefined
+                      ? undefined
+                      : (shellToolStatus(tool, view) ?? backgroundToolStatus(tool, view.entries));
+                return (
+                  <>
+                    <Row
+                      entry={entry}
+                      version={entryVersion(entry)}
+                      shellOutputChars={shell?.outputChars}
+                      shellEndedAt={shell?.endedAt}
+                      shellExitCode={shell?.exitCode}
+                      changesReverted={changes?.reverted}
+                      changeFiles={changes?.files}
+                      untrackedChangeCalls={changes?.untrackedCalls}
+                      untrackedChangesByKind={changes?.untrackedByKind}
+                      subagentLinks={
+                        user?.subagent !== undefined || tool?.name === "task"
+                          ? subagentLinks
+                          : undefined
+                      }
+                      shellTask={shell}
+                      backgroundStatus={shellStatus}
+                      childPermission={tool?.name === "task" && taskPermissions.has(tool.callId)}
+                      pages={hasInlineFiles ? pages : undefined}
+                      pageRow={
+                        hasInlineFiles || tool?.result?.artifact !== undefined ? pageRow : undefined
+                      }
+                      ensembleRow={
+                        tool?.status === "ok" && effectiveToolName(tool) === "ensemble_init"
+                          ? (ensembleRow ?? undefined)
+                          : undefined
+                      }
+                      sessionTitles={
+                        tool !== undefined && effectiveToolName(tool).startsWith("session_")
+                          ? sessionTitles
+                          : undefined
+                      }
+                      searchHit={
+                        matchesSearchSeq(entry, highlightedSeq) ||
+                        matchesSearchSeq(entry, findFallbackSeq)
+                      }
+                      showPartial={
+                        entry.kind === "assistant" &&
+                        entry.receivingExternal === true &&
+                        (paused || externalWaiting)
+                      }
+                      searchExpand={
+                        matchesSearchSeq(entry, searchTarget?.seq) ||
+                        matchesSearchSeq(entry, activeFindSeq)
+                      }
+                      openUrl={openUrl}
+                      cwd={cwd}
+                      reasoningPart={part}
+                      now={
+                        part?.active === true || (compacted && inPlaceRunningSeq === entry.seq)
+                          ? now
+                          : undefined
+                      }
+                      images={images}
+                      session={session}
+                      busy={user !== undefined && busy}
+                      waitingCallId={
+                        view.pendingQuestion?.callId === tool?.callId ? tool?.callId : undefined
+                      }
+                      userRole={roleOf(entry)}
+                      repliesAfter={entry.kind === "user" ? (repliesAfter.get(entry.seq) ?? 0) : 0}
+                      scheduleSource={
+                        entry.kind === "user" && entry.seq === firstUserSeq
+                          ? scheduleSource
+                          : undefined
+                      }
+                      ensembleRecipientLabel={
+                        user?.ensemble !== undefined ? ensembleRecipientLabel : undefined
+                      }
+                      suiteTitle={thread?.title}
+                      suiteLine={thread?.lastReportLine}
+                      suiteTone={
+                        report === undefined ? undefined : suiteReportDotTone(report.status, thread)
+                      }
+                      onOpenSuiteThread={report === undefined ? undefined : onOpenSuiteThread}
+                      onOpenSession={user?.sessionReport === undefined ? undefined : onOpenSession}
+                      onResubmit={user === undefined ? undefined : onResubmit}
+                      pickImages={user === undefined ? undefined : pickImages}
+                      onFork={user === undefined ? undefined : onFork}
+                      fileLinks={fileLinks}
+                      quoteFlash={quoteFlash?.seq === entry.seq}
+                      quoteFlashMode={quoteFlash?.seq === entry.seq ? quoteFlash.mode : undefined}
+                      availableSeqs={user?.quotes?.length ? availableSeqs : undefined}
+                      onJumpQuote={user?.quotes?.length ? handleJumpQuote : undefined}
+                      quotable={quotable}
+                      compaction={compacted ? compaction : undefined}
+                      compactionRunningSeq={compacted ? inPlaceRunningSeq : undefined}
+                      compactionPendingSucceededSeq={
+                        compacted ? pendingMatchedSucceededSeq : undefined
+                      }
+                      showReplyActions={replyActionKeys.has(entry.key)}
+                      onApprovePlan={
+                        canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
+                      }
+                      changes={entry.kind === "assistant" ? changes : undefined}
+                      renderChanges={
+                        entry.kind === "assistant" && changes !== undefined
+                          ? renderChanges
+                          : undefined
+                      }
                     />
-                  ) : null}
-                </>
-              );
+                    {entry.kind !== "assistant" && changes !== undefined && renderChanges(changes)}
+                    {(byAfterEntry.get(entryIndex + 1) ?? []).map(renderNotice)}
+                    {terminalCompactionPos !== undefined &&
+                    terminalCompactionPos < view.entries.length &&
+                    terminalCompactionPos === entryIndex + 1
+                      ? renderTerminalCompaction()
+                      : null}
+                    {ensembleEnded !== undefined && ensembleEndedAfterIdx === entryIndex ? (
+                      <EnsembleEndedRow
+                        key={`ensemble-ended:${ensembleEnded.createdSeq}`}
+                        ensemble={ensembleEnded}
+                      />
+                    ) : null}
+                  </>
+                );
+              };
 
               const renderLiveAssistantBlock = (entry: AssistantEntry) => (
                 <>
-                  <EntryView
+                  <Row
                     entry={entry}
                     openUrl={openUrl}
                     cwd={cwd}
-                    parts={parts}
-                    now={now}
+                    reasoningPart={parts.get(entry.messageId)?.at(-1)}
+                    now={parts.get(entry.messageId)?.at(-1)?.active === true ? now : undefined}
                     images={images}
                     session={session}
                     busy={busy}
@@ -7437,7 +7583,6 @@ function ConversationContent({
                     onResubmit={onResubmit}
                     fileLinks={fileLinks}
                     showReplyActions={false}
-                    changesCard={null}
                     streaming
                     showPartial={paused}
                     generatingToolInput={view.live.tools.some(
@@ -7574,12 +7719,10 @@ function ConversationContent({
                     ...(virtualize ? [] : (renderEntries() as ReactNode[])),
                     ...localEntries.map((entry) => (
                       <Fragment key={entry.key}>
-                        <EntryView
+                        <Row
                           entry={entry}
                           openUrl={openUrl}
                           cwd={cwd}
-                          parts={parts}
-                          now={now}
                           images={images}
                           session={session}
                           busy={busy}
@@ -7591,7 +7734,6 @@ function ConversationContent({
                           availableSeqs={availableSeqs}
                           onJumpQuote={handleJumpQuote}
                           showReplyActions={false}
-                          changesCard={null}
                         />
                       </Fragment>
                     )),
@@ -7613,12 +7755,10 @@ function ConversationContent({
                         const entry = preparingEntry(tool);
                         return (
                           <Fragment key={entry.key}>
-                            <EntryView
+                            <Row
                               entry={entry}
                               openUrl={openUrl}
                               cwd={cwd}
-                              parts={parts}
-                              now={now}
                               images={images}
                               session={session}
                               busy={busy}
@@ -7626,8 +7766,12 @@ function ConversationContent({
                               onResubmit={onResubmit}
                               fileLinks={fileLinks}
                               showReplyActions={false}
-                              changesCard={null}
                               preparing
+                              sessionTitles={
+                                effectiveToolName(entry).startsWith("session_")
+                                  ? sessionTitles
+                                  : undefined
+                              }
                               queued={tool.queued === true}
                             />
                             {null}
@@ -7783,44 +7927,78 @@ export function Conversation(
   const onOpenArtifact = "onOpenArtifact" in props ? props.onOpenArtifact : undefined;
   const activeArtifactUrl = "activeArtifactUrl" in props ? props.activeArtifactUrl : undefined;
   const sessionTitles = "sessionTitles" in props ? props.sessionTitles : undefined;
-  const pageRow: PageRowContextValue | null =
-    readOnly === undefined || readOnly.preserveUserMessages === true
-      ? { onOpenPage, activePage, onOpenArtifact, activeArtifactUrl, remote: props.remote }
-      : { remote: props.remote };
-  const ensembleRow: EnsembleRowContextValue | null =
-    readOnly === undefined && onOpenEnsemble !== undefined
-      ? {
-          ensemble: props.view.ensemble,
-          currentInitKey: currentEnsembleInitKey(props.view.entries, props.view.ensemble),
-          onOpen: onOpenEnsemble,
-        }
-      : null;
+  const pageActions = readOnly === undefined || readOnly.preserveUserMessages === true;
+  const pageId = activePage?.page;
+  const pageVersion = activePage?.version;
+  const pageRow = useMemo<PageRowContextValue>(
+    () =>
+      pageActions
+        ? {
+            onOpenPage,
+            activePage:
+              pageId !== undefined && pageVersion !== undefined
+                ? { page: pageId, version: pageVersion }
+                : undefined,
+            onOpenArtifact,
+            activeArtifactUrl,
+            remote: props.remote,
+          }
+        : { remote: props.remote },
+    [pageActions, onOpenPage, pageId, pageVersion, onOpenArtifact, activeArtifactUrl, props.remote],
+  );
+  const ensembleEnabled = readOnly === undefined && onOpenEnsemble !== undefined;
+  const ensemble = props.view.ensemble;
+  const currentInitKey = ensembleEnabled
+    ? currentEnsembleInitKey(props.view.entries, ensemble)
+    : undefined;
+  const pendingPermissions = props.view.pendingSubagentPermissions;
+  const awaitingMembers = ensemble?.awaitingPermissionMembers;
+  const ensembleStatus = ensemble?.status;
+  const ensembleRow = useMemo<EnsembleRowContextValue | null>(
+    () =>
+      ensembleEnabled && onOpenEnsemble !== undefined
+        ? {
+            ensemble,
+            currentInitKey,
+            onOpen: onOpenEnsemble,
+            awaitingMembers,
+            status: ensembleStatus,
+            pendingPermissions,
+          }
+        : null,
+    [
+      ensembleEnabled,
+      onOpenEnsemble,
+      ensemble,
+      currentInitKey,
+      awaitingMembers,
+      ensembleStatus,
+      pendingPermissions,
+    ],
+  );
   return (
     <ImageViewerBoundary saveFile={props.saveFile}>
       <PresentationContext.Provider value={props.presentation}>
         <SessionOpeningContext.Provider value={readOnly?.preserveUserMessages === true}>
           <FrozenContext.Provider value={readOnly?.frozen === true}>
-            <SubagentLinksContext.Provider value={readOnly === undefined ? (links ?? null) : null}>
-              <EnsembleRowContext.Provider value={ensembleRow}>
-                <PageRowContext.Provider value={pageRow}>
-                  <BackgroundViewContext.Provider value={props.view}>
-                    <ShellSessionContext.Provider
-                      value={
-                        readOnly === undefined && isLiveSession(props.session)
-                          ? props.session
-                          : undefined
-                      }
-                    >
-                      <MessageSkillsContext.Provider value={props.skills}>
-                        <SessionTitlesContext.Provider value={sessionTitles}>
-                          <ConversationContent key={props.session.id} {...props} />
-                        </SessionTitlesContext.Provider>
-                      </MessageSkillsContext.Provider>
-                    </ShellSessionContext.Provider>
-                  </BackgroundViewContext.Provider>
-                </PageRowContext.Provider>
-              </EnsembleRowContext.Provider>
-            </SubagentLinksContext.Provider>
+            <ShellSessionContext.Provider
+              value={
+                readOnly === undefined && isLiveSession(props.session) ? props.session : undefined
+              }
+            >
+              <MessageSkillsContext.Provider value={props.skills}>
+                <SessionTitlesContext.Provider value={sessionTitles}>
+                  <ConversationContent
+                    key={props.session.id}
+                    {...props}
+                    subagentLinks={readOnly === undefined ? links : undefined}
+                    sessionTitles={sessionTitles}
+                    pageRow={pageRow}
+                    ensembleRow={ensembleRow}
+                  />
+                </SessionTitlesContext.Provider>
+              </MessageSkillsContext.Provider>
+            </ShellSessionContext.Provider>
           </FrozenContext.Provider>
         </SessionOpeningContext.Provider>
       </PresentationContext.Provider>

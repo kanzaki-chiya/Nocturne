@@ -468,6 +468,167 @@ function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
   };
 }
 
+describe("桌面主对话条目更新", () => {
+  const ephemeral = {
+    sessionId: "session-1",
+    runId: "run-1",
+    afterSeq: 10,
+    time: "2026-10-08T02:00:00.000Z",
+  };
+
+  it("仅工具进度改变时更新原行，其他条目跳过渲染", () => {
+    const view = createSessionView();
+    view.entries = [assistant()];
+    reduceSessionView(view, {
+      type: "tool.started",
+      sessionId: "session-1",
+      turnId: "turn-1",
+      seq: 10,
+      time: ephemeral.time,
+      payload: {
+        callId: "shell",
+        name: "shell",
+        input: { command: "git status" },
+        subjects: [],
+        permission: { action: "allow", source: "rule" },
+      },
+    });
+    const [reply, running] = view.entries;
+    if (reply?.kind !== "assistant" || running?.kind !== "tool")
+      throw new Error("fixture missing entries");
+    const reasoning = reply.reasoning;
+    const historyRenders = vi.fn(() => reasoning);
+    Object.defineProperty(reply, "reasoning", { get: historyRenders });
+    const props = {
+      ...conversationProps({ ...sessionFixture(), openUrl: vi.fn() }),
+      enableFind: true,
+    };
+    const { rerender } = render(<Conversation {...props} view={view} />);
+    expect(historyRenders).toHaveBeenCalled();
+    historyRenders.mockClear();
+    const shellRow = screen.getByRole("article", { name: "工具 shell" });
+    reduceSessionView(view, {
+      ...ephemeral,
+      type: "tool.progress",
+      eseq: 1,
+      payload: { callId: "shell", chunk: "new stdout" },
+    });
+    rerender(<Conversation {...props} view={view} />);
+    expect(view.entries[1]).toBe(running);
+    expect(screen.getByRole("article", { name: "工具 shell" })).toBe(shellRow);
+    expect(within(shellRow).getByText("new stdout")).toBeTruthy();
+    expect(historyRenders).not.toHaveBeenCalled();
+  });
+
+  it("思考跳秒只重渲染仍在思考的助手条目", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(ephemeral.time));
+    try {
+      const view = createSessionView();
+      const finished = vi.fn(() => "旧思考");
+      const thinking = vi.fn(() => "");
+      view.entries = [
+        assistant(),
+        assistant({ key: "a:live", messageId: "live", seq: 3, text: "" }),
+      ];
+      Object.defineProperty(view.entries[0], "reasoning", { get: finished });
+      Object.defineProperty(view.entries[1], "reasoning", { get: thinking });
+      const listeners = new Set<(event: RuntimeEvent) => void>();
+      render(
+        <Conversation
+          {...conversationProps({ ...sessionFixture(), openUrl: vi.fn() })}
+          view={view}
+          enableFind
+          subscribeEvents={(listener) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          }}
+        />,
+      );
+      const fire = (kind: "reasoning" | "text", eseq: number) => {
+        for (const listener of listeners)
+          listener({
+            ...ephemeral,
+            type: "message.assistant.delta",
+            eseq,
+            payload: { messageId: "live", kind, delta: "思考内容" },
+          });
+      };
+      act(() => {
+        fire("reasoning", 1);
+      });
+      finished.mockClear();
+      thinking.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText("思考中 1s", { selector: ".think-label" })).toBeTruthy();
+      expect(thinking).toHaveBeenCalled();
+      expect(finished).not.toHaveBeenCalled();
+      act(() => {
+        fire("text", 2);
+      });
+      expect(screen.getByText("思考了 1s", { selector: ".think-label" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("后台命令和子代理在原工具条目上更新状态", () => {
+    const view = createSessionView();
+    const backgroundResult = (id: string) => ({
+      ...tool().result!,
+      output: { background: true, taskId: id },
+    });
+    view.entries = [
+      tool({ name: "shell", callId: "shell", result: backgroundResult("shell-id") }),
+      tool({ name: "task", callId: "task", key: "task", result: backgroundResult("task-id") }),
+    ];
+    const shell = {
+      callId: "shell",
+      taskId: "shell-id",
+      command: "git status",
+      name: "检查",
+      logPath: "log",
+      outputChars: 0,
+      startedAt: ephemeral.time,
+      status: "running" as "running" | "exited",
+      exitCode: undefined as number | undefined,
+    };
+    view.backgroundShells.push(shell);
+    const props = {
+      ...conversationProps({ ...sessionFixture(), openUrl: vi.fn() }),
+      enableFind: true,
+    };
+    const { rerender } = render(<Conversation {...props} view={view} />);
+    expect(screen.getByText("后台")).toBeTruthy();
+    expect(screen.getByText("后台运行中")).toBeTruthy();
+    shell.status = "exited";
+    shell.exitCode = 7;
+    view.revision += 1;
+    rerender(<Conversation {...props} view={view} />);
+    expect(screen.getByText("退出码 7")).toBeTruthy();
+    reduceSessionView(view, {
+      type: "message.user",
+      sessionId: "session-1",
+      seq: 11,
+      time: ephemeral.time,
+      payload: {
+        messageId: "child-result",
+        content: [{ type: "text", text: "子代理已完成" }],
+        subagent: { callId: "task", childSessionId: "child", status: "ok", profile: "default" },
+      },
+    });
+    rerender(<Conversation {...props} view={view} />);
+    expect(screen.queryByText("后台运行中")).toBeNull();
+    expect(
+      within(screen.getByRole("article", { name: "工具 task" })).getByText("完成"),
+    ).toBeTruthy();
+  });
+});
+
 function failedTool(code: string, message: string): ToolEntry {
   const entry = tool({ status: "error" });
   if (!entry.result) throw new Error("fixture 缺少结果");

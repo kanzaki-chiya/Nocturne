@@ -447,6 +447,7 @@ describe("桌面选中引用回复（ADR-0116）", () => {
         busy={false}
         openUrl={vi.fn()}
         onQuote={vi.fn()}
+        enableFind
       />,
     );
 

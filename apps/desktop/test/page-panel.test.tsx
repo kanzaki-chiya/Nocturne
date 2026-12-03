@@ -232,6 +232,7 @@ function DesktopHarness({
           <div className={`main${sidePanel.mainClass}`}>
             {sidePanel.mainOverlays}
             <Conversation
+              enableFind
               session={sessionRef.current}
               view={view}
               openUrl={() => undefined}
