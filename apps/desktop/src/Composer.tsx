@@ -173,6 +173,8 @@ export interface ComposerSubmit {
   quotes?: MessageQuote[];
 }
 
+export type ComposerSubmitResult = boolean | "rejected-draft";
+
 export interface ComposerProps {
   hidden?: boolean;
   todos?: readonly TodoItem[];
@@ -188,9 +190,13 @@ export interface ComposerProps {
   /**
    * 调用前输入框已经清空。resolve true 表示已接受；false 或抛错表示未接受，
    * 输入框把这次的文字和附件放回去（期间用户又输入过则不覆盖）。
+   * rejected-draft 表示调用方已经登记待恢复的新会话草稿。
    * mode：Turn 运行中提交时为 steer（插话）或 queue（排队），空闲时为 undefined。
    */
-  onSubmit: (input: ComposerSubmit, mode?: "steer" | "queue") => boolean | Promise<boolean>;
+  onSubmit: (
+    input: ComposerSubmit,
+    mode?: "steer" | "queue",
+  ) => ComposerSubmitResult | Promise<ComposerSubmitResult>;
   onInterrupt: () => void | Promise<void>;
   /** 待发输入快照（ADR-0070）；默认空列表 */
   pendingInputs?: PendingInputsSnapshot | undefined;
@@ -564,19 +570,54 @@ export function Composer({
     initialDraftUsed.current?.();
   }, []);
   const appliedPrefillSeq = useRef<number | null>(null);
-  const appliedRejectedDraft = useRef<typeof rejectedDraft>(null);
+  const [pendingDraftSends, setPendingDraftSends] = useState(0);
+  const appliedRejectedDraft = useRef<{
+    draft: NonNullable<typeof rejectedDraft>;
+    workspace: typeof historyKey;
+    attachments: DraftAttachment[];
+    onUsed: typeof onRejectedDraftUsed;
+  } | null>(null);
+  const consumeRejectedDraft = () => {
+    appliedRejectedDraft.current?.onUsed?.();
+    appliedRejectedDraft.current = null;
+  };
   useEffect(() => {
-    if (
-      rejectedDraft == null ||
-      rejectedDraft === appliedRejectedDraft.current ||
-      draft !== "" ||
-      attachments.length > 0
-    )
-      return;
-    appliedRejectedDraft.current = rejectedDraft;
+    let applied = appliedRejectedDraft.current;
+    if (applied !== null && applied.workspace !== historyKey) {
+      // The visible recovery belongs to the old workspace. Keep its saved copy.
+      appliedRejectedDraft.current = null;
+      applied = null;
+      revokeDraftAttachments(attachmentsRef.current);
+      draftRef.current = "";
+      attachmentsRef.current = [];
+      workModeRef.current = null;
+      setDraft("");
+      setAttachments([]);
+      setWorkMode(null);
+      setError(null);
+    }
+    if (rejectedDraft == null || rejectedDraft === applied?.draft || pendingDraftSends > 0) return;
+    if (applied === null) {
+      if (draftRef.current !== "" || attachmentsRef.current.length > 0) return;
+    } else {
+      // Late failures can extend the visible recovery while it is still untouched.
+      if (
+        draftRef.current !== applied.draft.text ||
+        attachmentsRef.current !== applied.attachments ||
+        workModeRef.current !== (applied.draft.workMode ?? null)
+      )
+        return;
+      revokeDraftAttachments(applied.attachments);
+    }
     revision.current += 1;
     draftRef.current = rejectedDraft.text;
     const restored = rejectedDraft.attachments.map(materializeAttachment);
+    appliedRejectedDraft.current = {
+      draft: rejectedDraft,
+      workspace: historyKey,
+      attachments: restored,
+      onUsed: onRejectedDraftUsed,
+    };
     attachmentsRef.current = restored;
     workModeRef.current = rejectedDraft.workMode ?? null;
     pendingCaret.current = rejectedDraft.text.length;
@@ -587,8 +628,7 @@ export function Composer({
     setCaret(rejectedDraft.text.length);
     setError(`发送失败：${rejectedDraft.error}`);
     textarea.current?.focus();
-    onRejectedDraftUsed?.();
-  }, [attachments.length, draft, onRejectedDraftUsed, rejectedDraft]);
+  }, [attachments, draft, historyKey, onRejectedDraftUsed, pendingDraftSends, rejectedDraft]);
   const onPrefillDraftUsedRef = useRef(onPrefillDraftUsed);
   onPrefillDraftUsedRef.current = onPrefillDraftUsed;
   useEffect(() => {
@@ -652,6 +692,7 @@ export function Composer({
   }, [historyKey]);
 
   const updateDraft = (text: string, fromHistory = false) => {
+    if (text === "" && attachmentsRef.current.length === 0) consumeRejectedDraft();
     revision.current += 1;
     draftRef.current = text;
     setDraft(text);
@@ -822,11 +863,13 @@ export function Composer({
   }, []);
 
   const removeAttachment = (index: number) => {
-    setAttachments((current) => {
-      const removed = current[index];
-      if (removed !== undefined) URL.revokeObjectURL(removed.url);
-      return current.filter((_, i) => i !== index);
-    });
+    const removed = attachmentsRef.current[index];
+    if (removed === undefined) return;
+    URL.revokeObjectURL(removed.url);
+    const next = attachmentsRef.current.filter((_, i) => i !== index);
+    attachmentsRef.current = next;
+    if (next.length === 0 && draftRef.current === "") consumeRejectedDraft();
+    setAttachments(next);
   };
 
   useEffect(
@@ -914,6 +957,8 @@ export function Composer({
       attachments: toSubmitAttachments(snapshot),
     };
     // 同一轮事件里清空。不等 Core 接受；拒收再放回。连发时第二次读到的是空草稿。
+    consumeRejectedDraft();
+    if (!isSession) setPendingDraftSends((count) => count + 1);
     historyIndex.current = null;
     updateDraft("");
     if (workModeFromTag) updateWorkMode(null);
@@ -943,6 +988,10 @@ export function Composer({
       try {
         const accepted =
           mode === undefined ? await onSubmit(payload) : await onSubmit(payload, mode);
+        if (accepted === "rejected-draft") {
+          dropSnapshot();
+          return;
+        }
         if (!accepted) {
           restore();
           return;
@@ -963,6 +1012,8 @@ export function Composer({
       } catch (reason) {
         restore();
         if (mounted.current) setError(`发送失败：${errorText(reason)}`);
+      } finally {
+        if (!isSession && mounted.current) setPendingDraftSends((count) => count - 1);
       }
     })();
   };

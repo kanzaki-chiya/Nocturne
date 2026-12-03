@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RPC_PROTOCOL_VERSION } from "@nocturne/rpc/client";
 
 import { App, shouldBlockGlobalRefresh } from "../src/App";
@@ -3126,6 +3126,150 @@ it("创建失败发生在切走后，草稿只在原新会话页恢复", async (
     expect(screen.getByLabelText<HTMLTextAreaElement>("消息输入").value).toBe("保留原工作区的草稿"),
   );
   expect(screen.getByRole("alert").textContent).toContain("创建失败：合成夹具");
+});
+
+describe("新会话拒收草稿", () => {
+  const editor = () => screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+  const input = (value: string) => fireEvent.change(editor(), { target: { value } });
+  const send = (value: string) => {
+    input(value);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  };
+  const held = (host: ReturnType<typeof replayHost>, method: string, index = 0) =>
+    waitFor(() => {
+      const request = host.deferred.filter((item) => item.request.method === method)[index];
+      if (request === undefined) throw new Error(`缺少待处理的 ${method}`);
+      return request;
+    });
+  const newDraft = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "新会话" }));
+    await screen.findByRole("heading", { name: "有什么可以帮你？" });
+  };
+  const switchToBeta = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: /^beta (?:会话|正文)/ }));
+    const region = await screen.findByRole("region", { name: "会话消息" });
+    await within(region).findByText("beta 正文");
+  };
+
+  it("同页换目录后失败的草稿只在原工作区恢复一次", async () => {
+    const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+    render(<App host={host} />);
+    await screen.findByLabelText("消息输入");
+    const chooseDirectory = async (name: RegExp) => {
+      fireEvent.click(await screen.findByRole("button", { name: "切换目录" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name }));
+    };
+    send("甲草稿");
+    const creation = await held(host, "runtime.createSession");
+    const original = editor();
+    await chooseDirectory(/qa-alpha/);
+    await act(async () => creation.reject("io", "创建失败甲"));
+    await screen.findByRole("heading", { name: /要在 qa-alpha 里做什么/ });
+    expect(editor()).toBe(original);
+    expect.soft(editor().value).toBe("");
+    expect.soft(screen.queryByText(/创建失败甲/)).toBeNull();
+    await chooseDirectory(/普通对话/);
+    await waitFor(() => expect(editor().value).toBe("甲草稿"));
+    expect(screen.getByRole("alert").textContent).toContain("创建失败甲");
+    input("");
+    input("还未发送的文字");
+    await chooseDirectory(/qa-alpha/);
+    await screen.findByRole("heading", { name: /要在 qa-alpha 里做什么/ });
+    expect(editor().value).toBe("还未发送的文字");
+    input("");
+    await chooseDirectory(/普通对话/);
+    await screen.findByRole("heading", { name: "有什么可以帮你？" });
+    expect(editor().value).toBe("");
+  });
+
+  it("发送清空输入时保留等待恢复的草稿，下次进入时才填回", async () => {
+    const host = replayHost(
+      [],
+      undefined,
+      (req) => req.method === "session.submit",
+      undefined,
+      undefined,
+      true,
+    );
+    render(<App host={host} />);
+    await screen.findByLabelText("消息输入");
+    send("前一条");
+    const first = await held(host, "session.submit");
+    await switchToBeta();
+    await newDraft();
+    input("后一条");
+    await act(async () => first.reject("io", "前一条被拒"));
+    expect(editor().value).toBe("后一条");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    const second = await held(host, "session.submit", 1);
+    await act(async () => second.respond(null));
+    await newDraft();
+    expect(editor().value).toBe("前一条");
+    expect(screen.getByRole("alert").textContent).toContain("前一条被拒");
+    await switchToBeta();
+    await newDraft();
+    expect(editor().value).toBe("前一条");
+  });
+
+  it("连发失败按发送顺序恢复两条草稿，切走后或仍在原页都保留", async () => {
+    using createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:fixture-draft");
+    using revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    for (const leave of [true, false]) {
+      const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+      let index = 0;
+      host.pickImages = async () => [
+        { name: `草稿附件${++index}.png`, data: new Uint8Array([index]) },
+      ];
+      const view = render(<App host={host} />);
+      await screen.findByLabelText("消息输入");
+      const attachWithMode = async (mode: "目标" | "计划", name: string) => {
+        fireEvent.click(screen.getByRole("button", { name: "添加" }));
+        const menu = await screen.findByRole("menu", { name: "添加" });
+        fireEvent.click(within(menu).getByRole("menuitem", { name: mode }));
+        fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
+        await screen.findByRole("button", { name: `移除 ${name}` });
+      };
+      await attachWithMode("目标", "草稿附件1.png");
+      send("第一条");
+      await attachWithMode("计划", "草稿附件2.png");
+      send("第二条");
+      const creation = await held(host, "runtime.createSession");
+      if (leave)
+        fireEvent.click(await screen.findByRole("button", { name: /^beta (?:会话|正文)/ }));
+      await act(async () => creation.reject("io", "两条都失败"));
+      if (leave) {
+        const region = await screen.findByRole("region", { name: "会话消息" });
+        await within(region).findByText("beta 正文");
+        await newDraft();
+      }
+      await waitFor(() => expect.soft(editor().value).toBe("第一条\n\n第二条"));
+      expect(screen.getByRole("alert").textContent).toContain("两条都失败");
+      expect(screen.getByRole("button", { name: "取消计划" })).toBeTruthy();
+      expect(
+        screen
+          .getAllByRole("button", { name: /移除 草稿附件/ })
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["移除 草稿附件1.png", "移除 草稿附件2.png"]);
+      expect(host.calls.filter((call) => call.method === "runtime.createSession")).toHaveLength(1);
+      view.unmount();
+    }
+    expect(revokeObjectUrl).toHaveBeenCalledTimes(createObjectUrl.mock.calls.length);
+  });
+
+  it("一直在原草稿页时失败只恢复一次，清空再回来仍为空", async () => {
+    const host = replayHost([], undefined, (req) => req.method === "runtime.createSession");
+    render(<App host={host} />);
+    await screen.findByLabelText("消息输入");
+    send("原页草稿");
+    const creation = await held(host, "runtime.createSession");
+    await act(async () => creation.reject("io", "原页失败"));
+    expect(editor().value).toBe("原页草稿");
+    expect(screen.getByRole("alert").textContent).toContain("原页失败");
+    input("");
+    await switchToBeta();
+    await newDraft();
+    expect(editor().value).toBe("");
+  });
 });
 
 const LEGACY_OPEN_ERROR = "日志包含不认识的持久化事件类型: swarm.created";

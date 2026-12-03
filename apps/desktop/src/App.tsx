@@ -63,6 +63,7 @@ import {
   Composer,
   type ComposerDraft,
   type ComposerSubmit,
+  type ComposerSubmitResult,
   type DraftBranchChoice,
   type WorkspaceChoice,
 } from "./Composer";
@@ -371,7 +372,10 @@ export function App({ host }: { host: DesktopHost }) {
   const composerDrafts = useRef(new Map<string, { workspace: string; draft: ComposerDraft }>());
   const composerDraftReset = useRef<{ id: string; revision: number } | null>(null);
   /** 新会话被拒后放回草稿页的输入 */
-  const [draftRestores, setDraftRestores] = useState(new Map<string, RejectedDraft>());
+  const draftSendOrder = useRef(0);
+  const [draftRestores, setDraftRestores] = useState(
+    new Map<string, readonly (RejectedDraft & { order: number })[]>(),
+  );
   /** 不带错误的草稿预填（插件详情「立即试用」） */
   const [draftPrefill, setDraftPrefill] = useState<{ text: string; seq: number } | null>(null);
   /** 插件页面 ui/message 写入对应会话输入框草稿（ADR-0101 第 6 节） */
@@ -1555,11 +1559,11 @@ export function App({ host }: { host: DesktopHost }) {
     input: ComposerSubmit,
     mode?: "steer" | "queue",
     create?: CreateSessionChoice,
-  ): Promise<boolean> => {
+  ): Promise<ComposerSubmitResult> => {
     const activeSessionId = conversations.selectedId;
     const request = navigationRequest.current;
     const origin = conversations.selected;
-    const submission = { createdSessionSelected: false };
+    const order = draftSendOrder.current++;
     const sentQuotes =
       activeSessionId !== null && input.quotes !== undefined && input.quotes.length > 0
         ? input.quotes
@@ -1576,10 +1580,6 @@ export function App({ host }: { host: DesktopHost }) {
       // ADR-0070：Turn 运行中 Enter 排队、Alt+Enter 插话；空闲时都是普通发送
       // 新会话 createSession 一返回就选中，侧栏随即出现（treeSessions 合入本地会话）
       await conversations.submitInput(input, mode ?? "steer", create, () => {
-        submission.createdSessionSelected =
-          activeSessionId === null &&
-          request === navigationRequest.current &&
-          conversations.selectedId !== null;
         selectedIdRef.current = conversations.selectedId;
         setSelectedId(conversations.selectedId);
       });
@@ -1599,9 +1599,14 @@ export function App({ host }: { host: DesktopHost }) {
       setSelectedId(conversations.selectedId);
       const rejected = conversations.takeRejectedDraft(input);
       if (rejected !== undefined) {
-        if (submission.createdSessionSelected || request !== navigationRequest.current) {
-          setDraftRestores((prev) => new Map(prev).set(projectKey(rejected.workspace), rejected));
-        }
+        const key = projectKey(rejected.workspace);
+        setDraftRestores((prev) =>
+          new Map(prev).set(
+            key,
+            [...(prev.get(key) ?? []), { ...rejected, order }].sort((a, b) => a.order - b.order),
+          ),
+        );
+        return "rejected-draft";
       } else if (
         activeSessionId !== null &&
         conversations.openErrors.has(activeSessionId) &&
@@ -1960,7 +1965,20 @@ export function App({ host }: { host: DesktopHost }) {
   const cached = active === undefined ? conversations.cachedSelection : undefined;
   const draftWorkspace = conversations.draftWorkspace ?? effectiveWorkspace;
   const draftKey = draftWorkspace === null ? null : projectKey(draftWorkspace);
-  const draftRestore = draftKey === null ? undefined : draftRestores.get(draftKey);
+  const rejectedDrafts = draftKey === null ? undefined : draftRestores.get(draftKey);
+  const draftRestore = useMemo(() => {
+    const last = rejectedDrafts?.at(-1);
+    if (rejectedDrafts === undefined || last === undefined) return null;
+    return {
+      text: rejectedDrafts
+        .map((draft) => draft.text)
+        .filter(Boolean)
+        .join("\n\n"),
+      attachments: rejectedDrafts.flatMap((draft) => draft.attachments),
+      workMode: last.workMode,
+      error: last.error,
+    };
+  }, [rejectedDrafts]);
   const displayedId = cached?.id ?? active?.session.id;
   const displayedView = cached?.view ?? active?.view;
   const displayedWorkspace = cached?.workspace ?? active?.workspace ?? "";
@@ -3278,13 +3296,18 @@ export function App({ host }: { host: DesktopHost }) {
                     onManagePlugins={() => {
                       setPage("plugins");
                     }}
-                    restoreDraft={draftRestore ?? null}
+                    restoreDraft={draftRestore}
                     onRestoreDraftUsed={() => {
                       if (draftKey === null) return;
                       setDraftRestores((prev) => {
-                        if (prev.get(draftKey) !== draftRestore) return prev;
+                        const pending = prev.get(draftKey);
+                        if (pending === undefined || rejectedDrafts === undefined) return prev;
+                        const remaining = pending.filter(
+                          (draft) => !rejectedDrafts.includes(draft),
+                        );
                         const next = new Map(prev);
-                        next.delete(draftKey);
+                        if (remaining.length === 0) next.delete(draftKey);
+                        else next.set(draftKey, remaining);
                         return next;
                       });
                     }}
@@ -3557,7 +3580,7 @@ interface SessionPaneProps {
   onViewChanges: (seq: number) => void;
   /** task 行的「在面板中查看」（右侧面板打开子代理标签）；没连着后台时没有 */
   subagentLinks: SubagentLinks | undefined;
-  onSubmit: (input: ComposerSubmit, mode?: "steer" | "queue") => Promise<boolean>;
+  onSubmit: (input: ComposerSubmit, mode?: "steer" | "queue") => Promise<ComposerSubmitResult>;
   onInterrupt: () => void;
   /** 待发输入快照（ADR-0070）与它的编辑/撤回/恢复入口 */
   pendingInputs: PendingInputsSnapshot;
@@ -4054,7 +4077,7 @@ interface DraftPaneProps {
     input: ComposerSubmit,
     mode: "steer" | "queue" | undefined,
     create: CreateSessionChoice,
-  ) => Promise<boolean>;
+  ) => Promise<ComposerSubmitResult>;
   onSlash: (line: string) => Promise<boolean>;
   pickImages: DesktopHost["pickImages"];
   onSelectPlain: () => void;
@@ -4071,7 +4094,7 @@ interface DraftPaneProps {
   /** 「+」->「技能」子菜单底部「管理技能」 */
   onManageSkills: () => void;
   onManagePlugins: () => void;
-  /** 新会话被拒后放回的草稿；只在这次挂载取用 */
+  /** 新会话拒收的草稿，发送或清空前留在原工作区。 */
   restoreDraft?: {
     text: string;
     attachments: ComposerSubmit["attachments"];
