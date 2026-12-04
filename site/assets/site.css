@@ -533,6 +533,8 @@ main.night {
 .row b {
   font-weight: 500;
   color: var(--ink);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .row code {
   font-family: var(--mono);
@@ -764,18 +766,29 @@ main.night {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding-inline: 16px;
+  gap: 8px;
+  padding-inline: 12px;
   border-bottom: 1px solid var(--line);
   color: var(--caption);
-  font: 12px var(--mono);
+  font-size: 12px;
 }
-.pver .vv {
-  position: relative;
-  display: inline-grid;
+.pver .pbadge {
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line2);
+  background: var(--raised);
+  color: var(--body);
+  font-size: 11px;
+  line-height: 1.6;
+  flex: none;
 }
-.pver .vv > * {
-  grid-area: 1 / 1;
+.pver .ptitle {
+  color: var(--ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .pver .cm {
   margin-left: auto;
@@ -989,6 +1002,15 @@ main.night {
 .pbody .card {
   padding: 6px 10px;
   font-size: 12px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.pbody .card .hint {
+  width: 100%;
+  padding-left: 24px;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--caption);
 }
 .pcomp {
   flex: none;

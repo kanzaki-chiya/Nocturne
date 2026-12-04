@@ -9,8 +9,8 @@
 中英双语主页结构完全一致，按 23:00–07:00 夜间时间轴组织：
 
 1. **23:00 首屏**：大标题、副标题、按系统切换的主下载按钮（默认 Windows 安装包）与次级平台下拉菜单（macOS、终端 `nctrn`、安卓 APK）、GitHub 链接。
-2. **23:10 / 23:40 / 23:41 滚动演示区（`.story`）**：使用 CSS 滚动驱动动画（`view-timeline`、`animation-timeline`）依次演示三段流程——23:10 写代码（工具调用与权限审批）、23:40 让它画出来（选中回复文字引用追问、通过华彩在右侧面板生成页面并直接在图上评论）、23:41 离开电脑接着聊（手机远程打开同一会话，继续发消息与审批工具调用）。不支持滚动驱动动画的浏览器以及 `prefers-reduced-motion: reduce` 环境下退化为静态可读版面。
-3. **00:30–06:30 实机截图与能力章节**：依次展示桌面端会话与右侧「变更」面板（00:30）、权限预设与智能审查确认（01:15）、合奏（`/ensemble`）多成员协作（02:30）、终端 `nctrn` 全屏界面与 `--resume` 恢复（04:00）、定时任务与运行历史（05:30）、服务商预设、用量热力图与能力索引（06:30）。
+2. **23:10 / 23:40 / 23:41 滚动演示区（`.story`）**：使用 CSS 滚动驱动动画（`view-timeline`、`animation-timeline`）依次演示三段流程——23:10 写代码（工具调用与权限审批）、23:40 让它画出来（选中回复文字引用追问、通过 `/artifact` 在右侧面板打开 Open Artifact 作品并直接在图上评论）、23:41 离开电脑接着聊（手机远程打开同一会话，继续发消息与审批工具调用）。不支持滚动驱动动画的浏览器以及 `prefers-reduced-motion: reduce` 环境下退化为静态可读版面。
+3. **00:30–06:30 实机截图与能力章节**：依次展示桌面端会话与右侧「变更」面板（00:30）、权限预设与智能审查确认（01:15）、合奏（`/ensemble`）多成员协作（02:30）、左栏 Artifacts 卡片网格（03:15）、终端 `nctrn` 全屏界面与 `--resume` 恢复（04:00）、定时任务与运行历史（05:30）、服务商预设、用量热力图与能力索引（06:30）。
 4. **07:00 下载收尾与多栏页脚**：全平台下载入口、版本号（`{{version}}`）、GPL-3.0 开源信息，以及按 `site-docs/nav.json` 真实 slug 组织的文档导航和语言互链。
 
 脚本限制由 `scripts/test/build-site.test.mjs` 自动守护：主页只能包含恰好一段内联、无 `src` 的脚本；更新日志页与 `/docs/` 页面不得出现 `<script>` 标签。
@@ -77,6 +77,7 @@ pnpm exec vitest run --root scripts test/build-site.test.mjs
 | `desktop-<语言>-<主题>.webp` | 桌面端整窗，会话与右侧变更面板 | 深、浅 | 中、英 | 2880×1800 |
 | `perm-<语言>-<主题>.webp` | 桌面端会话与命令权限审批卡片 | 深、浅 | 中、英 | 2880×1800 |
 | `ensemble-<语言>-<主题>.webp` | 桌面端会话与右侧合奏面板（留言板 / 成员） | 深、浅 | 中、英 | 2880×1800 |
+| `artifacts-<语言>-<主题>.webp` | 桌面端左栏 Artifacts 卡片网格 | 深、浅 | 中、英 | 2880×1800 |
 | `terminal-<语言>-<主题>.webp` | 终端 `nctrn --resume` | 深、浅 | 中、英 | 960×600 |
 | `sched-<语言>-<主题>.webp` | 桌面端定时任务列表与运行历史 | 深、浅 | 中、英 | 2880×1800 |
 | `usage-<语言>-<主题>.webp` | 桌面端「设置 › 用量」统计行和热力图（裁切） | 深、浅 | 中、英 | 1824×809 |
@@ -86,7 +87,7 @@ pnpm exec vitest run --root scripts test/build-site.test.mjs
 
 ### 1. 准备隔离 home 与假模型
 
-每种语言使用独立根目录（含隔离 `home`、演示仓库 `root/echoes`、`wv` 缓存目录）。只在启动脚本里设置 `NOCTURNE_HOME`、`WEBVIEW2_USER_DATA_FOLDER`、`SITE_DEMO_KEY=demo-placeholder`（桌面截图时另设 `NOCTURNE_DESKTOP_BACKEND`、`NOCTURNE_OFFSCREEN=1` 与 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`），不要指向真实 `~/.nocturne`。先在当前工作树执行 `pnpm build`。
+每种语言使用独立根目录（含隔离 `home`、演示仓库 `root/echoes`、隔离 `oa-home` 与 `oa-workspace`、`wv` 缓存目录）。只在启动脚本里设置 `NOCTURNE_HOME`、`OPEN_ARTIFACT_HOME`、`OPEN_ARTIFACT_HOME_WORKSPACE`、`OPEN_ARTIFACT_PORT`、`WEBVIEW2_USER_DATA_FOLDER`、`SITE_DEMO_KEY=demo-placeholder`（桌面截图时另设 `NOCTURNE_DESKTOP_BACKEND`、`NOCTURNE_OFFSCREEN=1` 与 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`），不要指向真实 `~/.nocturne`、`~/.agents/open-artifact` 或 `~/OpenArtifact`。先在当前工作树执行 `pnpm build`。
 
 演示仓库 `root/echoes` 放 `package.json`（`version: "1.3.0"`、`type: "module"`、`scripts.test: "node --test"`）、`src/login.mjs`（原为 `return await request()`）、三项回归测试 `test/login.test.mjs`（`timeout can be retried`、`login succeeds`、`network errors remain visible`）与 `CHANGELOG.md`（初始含 `1.3.0` 记录），再 `git init -b main` 提交初始 commit。内容与分支/任务命名可保留乐队/专辑/曲名彩蛋，但**不得出现任何歌词**。
 
@@ -110,7 +111,7 @@ pnpm exec vitest run --root scripts test/build-site.test.mjs
 
 用 Node 的 `spawn(..., { detached: true, windowsHide: true, stdio: ["ignore", outFd, errFd] })`（或 `Start-Process -PassThru`）启动本地假模型、独立端口的 Vite（或静态构建后的调试版桌面 exe，不要占用已有开发实例端口 31420）以及调试版桌面 exe（WebView 开启 `--remote-debugging-port=<空闲端口>`）。若需让截图时间戳对齐章节时刻，可把 `NOCTURNE_DESKTOP_BACKEND` 指向一个薄包装脚本（监视 `clock.txt` 覆盖后端 `Date` 后再导入工作树 `apps/cli/dist/main.js`），前端同时通过 CDP `Page.addScriptToEvaluateOnNewDocument` 注入同等偏移的 `Date`（合奏剧本在关键 `ensemble_init` / `ensemble_post` 时顺次推进 `clock.txt`）；不需要对齐时刻时直接指向工作树 `apps/cli/dist/main.js`。PID 写入文件，结束时只停这些 PID 及其子进程，不按进程名结束；不碰正在运行的安装版或开发版。启动脚本的子进程会占住输出管道，单独启动，不要和截图命令串在一起。每次操作前核对 CDP 端口对应的 exe 路径。
 
-### 3. 桌面五场景（desktop / perm / ensemble / sched / usage）
+### 3. 桌面六场景（desktop / perm / ensemble / artifacts / sched / usage）
 
 在调试页的 `localStorage['nocturne.desktop.prefs.v1']` 中设置 `theme`（深浅模式；保持默认「工作台」与「标准」宽度）、`autoUpdate: false`、`projects: [<echoes 绝对路径>]`，刷新后分别执行各场景。截图前隐藏页面中所有以盘符开头的叶子节点文字（标题栏本地路径），每种主题同时设置 `Emulation.setEmulatedMedia` 和 `document.documentElement.dataset.theme`，并读取 `body` 背景色确认主题生效。除 `usage` 裁切外，其余四场景均以 1440×900、`deviceScaleFactor: 2` 拍摄整窗（输出 2880×1800）：
 
@@ -123,6 +124,7 @@ Page.captureScreenshot {"format":"png","captureBeyondViewport":false}
 - **desktop**：在 `echoes` 新建会话，发送登录超时修复请求（中文「修一个登录超时：超时后允许重试，保留其他错误。改完跑测试。」，英文 `"Fix a login timeout: allow retries on timeout and preserve other errors. Run the tests."`）；等完成回复出现后，点击改动卡片里的「查看变更」（或「右侧面板」→「变更」）加载 `src/login.mjs` 与 `CHANGELOG.md` 的 Diff，若底部 `✓4/4` 任务条已展开则折叠，滚动对话到底部后截深浅双图。
 - **perm**：先在 `echoes` 仓库执行 `git checkout -b rock-and-roll-all-nite`，新建会话发送发布请求（中文「跑完测试，打 tag 推上去」，英文 `"Run the tests, tag 1.4.0, and push"`）；待审查器拦截 `git push --force origin rock-and-roll-all-nite` 并弹出审批卡片后截深浅双图，拍完点击「拒绝并停止」结束回合。
 - **ensemble**：在 `echoes` 新建会话发送合奏请求（中文「/ensemble 把设置页迁移到新的表单组件并补齐测试」，英文 `"/ensemble Migrate the settings pages to the new form components and add tests"`）；待指挥与 `violin-1`、`violin-2`、`cello-1` 完成协作并输出最终总结后，点击对话中生成的合奏卡片按钮（含合奏标题与「合奏」字样）打开右侧合奏面板（留言板 / 成员），截深浅双图。
+- **artifacts**：在隔离 `OPEN_ARTIFACT_HOME` 与 `OPEN_ARTIFACT_HOME_WORKSPACE` 中由本地假模型会话通过 `Artifact` 工具创建五至六个不同类型的离线作品（如 `page`、`design`、`slides`、`whiteboard`、`docs`、`sheets`，不引用任何外部资源，标题沿用乐队/专辑彩蛋且不含歌词），先在桌面端依次打开生成缩略图缓存（深浅两版各自刷新缩略图），随后切到左栏「Artifacts」卡片网格，截深浅双图（2880×1800）。
 - **sched**：先停止桌面端，用种子脚本向隔离 `home` 写入 `schedules.json`（三条任务：`before-dawn` 每天 05:30 启用、`time` 每天 07:00 启用、`weekly-deps` 每周一 09:00 停用；中文名「黎明前巡检」/ `Time` /「依赖周报」，英文名 `Pre-dawn check` / `Time` / `Weekly deps`）与 `schedules/history/before-dawn.jsonl`（七条运行历史，覆盖 `done`、`skipped`/`missed`、`denied: 1`、`error`/`provider_error`）。重启桌面端后点侧边栏「定时任务」→ 选中第一条任务 → 点「历史」标签，截深浅双图。
 - **usage**：同样在桌面端停止时，用种子脚本以演示会话为 `parent` 在隔离 `home/sessions/` 写入近一年多天的子会话 `.jsonl`（每条含 `session.created`、`turn.started`、带 `usage` 与 `toolCalls: []` / `finishReason: "stop"` 的 `message.assistant` 和 `turn.completed`，最长一次额外含 `message.user`；并在热力图第 41 列附近排布月牙与星点），写完用 Core 的 `decodeDurableEvent` 逐行校验，任何一行不合契约整条日志会被统计跳过。重启桌面端后进「设置 › 用量」，范围选「全部」；视口设为 `1188×900`、`deviceScaleFactor: 2`，量取 `.usage-body` 到 `.usage-heat-footer` 的边界并加边距（`x - 16, y - 8, w + 32, bottom - y + 28`），用 `Page.captureScreenshot` 的 `clip`（`scale: 1`）裁切出深浅双图（输出 1824×809），确保统计数字与图例完整显示且不切入下一节标题。
 
@@ -140,6 +142,7 @@ Page.captureScreenshot {"format":"png","captureBeyondViewport":false}
 ffmpeg -i desktop-zh-dark.png -c:v libwebp -quality 86 desktop-zh-dark.webp
 ffmpeg -i perm-zh-dark.png -c:v libwebp -quality 86 perm-zh-dark.webp
 ffmpeg -i ensemble-zh-dark.png -c:v libwebp -quality 86 ensemble-zh-dark.webp
+ffmpeg -i artifacts-zh-dark.png -c:v libwebp -quality 86 artifacts-zh-dark.webp
 ffmpeg -i sched-zh-dark.png -c:v libwebp -quality 86 sched-zh-dark.webp
 ffmpeg -i terminal-zh-dark.png -c:v libwebp -quality 88 terminal-zh-dark.webp
 ffmpeg -i usage-zh-dark.png -c:v libwebp -quality 90 usage-zh-dark.webp

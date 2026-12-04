@@ -67,7 +67,7 @@
                 x2="786"
                 y2="802"
               >
-                <stop offset=".1" stop-color="var(--moon)" />
+                <stop offset=".1" stop-color="var(--mark)" />
                 <stop offset=".9" stop-color="var(--moon-alt)" />
               </linearGradient>
               <clipPath id="wordmark-moon-clip">
@@ -167,8 +167,9 @@
                   <span class="time">23:40</span>
                   <h2>Have it draw diagrams</h2>
                   <p class="say">
-                    Select text in any reply to quote and follow up. Visual explanations render as
-                    pages in the side panel, where you can comment directly on the diagram.
+                    Select text in any reply to quote and follow up. Create an Open Artifact with
+                    <code>/artifact</code>, edit it in the side panel, or comment directly on the
+                    diagram.
                   </p>
                 </div>
                 <div class="when x-in" style="--r: 66.5% 69.5%">
@@ -186,7 +187,7 @@
                 <div class="tbar">
                   <svg viewBox="143 143 738 738" aria-hidden="true">
                     <path
-                      fill="var(--moon)"
+                      fill="var(--mark)"
                       d="M499.1 212.3A300 300 0 1 0 792.1 619.5A252 252 0 0 1 499.1 212.3Z"
                     />
                   </svg>
@@ -226,7 +227,7 @@
                       <svg class="i" viewBox="0 0 16 16">
                         <path d="M4 2.5h5l3 3v8H4z" />
                         <path d="M9 2.5v3h3" /></svg
-                      >页面
+                      >Artifacts
                     </div>
                     <div class="h">对话</div>
                     <div class="on">Session fork tests</div>
@@ -261,16 +262,16 @@
                         <div class="blk">
                           <div class="u">Add fork tests for rewind, verify they pass, and push</div>
                           <div class="row x-in" style="--r: 2% 4%">
-                            <span class="k">›</span><b>read</b
+                            <span class="k">›</span><b>读取</b
                             ><code>packages/core/src/session/rewind.ts</code
                             ><span class="st">完成</span>
                           </div>
                           <div class="row x-in" style="--r: 5% 7%">
-                            <span class="k">›</span><b>search</b><code>forkSession</code
+                            <span class="k">›</span><b>搜索</b><code>forkSession</code
                             ><span class="st">6 处 · 完成</span>
                           </div>
                           <div class="row x-in" style="--r: 8% 10%">
-                            <span class="k">⌄</span><b>edit</b
+                            <span class="k">⌄</span><b>编辑</b
                             ><code>packages/core/test/rewind.test.ts</code
                             ><span class="st"
                               ><span class="n"
@@ -287,7 +288,7 @@
                             <div class="ad">+     expect(fork.events).toEqual(log.events.slice(0, 7));</div>
                           </div>
                           <div class="row x-in" style="--r: 14% 16%">
-                            <span class="k">›</span><b>shell</b><code>pnpm vitest run rewind</code
+                            <span class="k">›</span><b>命令</b><code>pnpm vitest run rewind</code
                             ><span class="st"
                               ><span class="tag x-fade" style="--r: 16% 18%">审查：放行</span
                               >完成</span
@@ -305,7 +306,7 @@
                             </div>
                             <div class="done-row x-fade" style="--r: 27% 28.5%">
                               <div class="row" style="width: 100%">
-                                <span class="k">›</span><b>shell</b
+                                <span class="k">›</span><b>命令</b
                                 ><code>git push origin r1124-fork</code><span class="st">完成</span>
                               </div>
                             </div>
@@ -339,38 +340,35 @@
                                 >
                                   <rect x="2" y="3" width="12" height="10" rx="1.5" />
                                   <path d="M9.5 3v10" /></svg
-                                >华彩</span
+                                >Open Artifact</span
                               >
                               Draw a diagram to explain</span
                             >
                           </div>
                           <div class="card x-in" style="--r: 46% 48%">
                             <svg class="i" viewBox="0 0 16 16">
-                              <path d="M4 2.5h5l3 3v8H4z" />
-                              <path d="M9 2.5v3h3" /></svg
-                            >Session fork<span class="v">v1 ›</span>
+                              <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                              <path d="M9.5 3v10" /></svg
+                            >Session fork<span class="v">Page ›</span>
                           </div>
                           <div class="chip x-in" style="--r: 55% 57%">
                             <svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
                               <path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" /></svg
-                            >Session fork v1 · 1
+                            >Session fork › Turn 2
                           </div>
                           <div class="row x-in" style="--r: 58% 59.5%">
-                            <span class="k">›</span><b>reply_page_comment</b
-                            ><span class="st">完成</span>
+                            <span class="k">›</span><b>作品评论</b><span class="st">完成</span>
                           </div>
-                          <div class="card x-in" style="--r: 58.5% 60%">
-                            <svg class="i" viewBox="0 0 16 16">
-                              <path d="M4 2.5h5l3 3v8H4z" />
-                              <path d="M9 2.5v3h3" /></svg
-                            >Session fork<span class="v">v2 ›</span>
+                          <div class="row x-in" style="--r: 58.5% 60%">
+                            <span class="k">›</span><b>作品</b><code>Session fork</code
+                            ><span class="st">完成</span>
                           </div>
                           <div class="txt x-in" style="--r: 60% 61.5%">
                             Marked the rewind point at turn 2.
                           </div>
                           <div class="u x-in" style="--r: 84% 86%">Add one more test</div>
                           <div class="row x-in" style="--r: 87% 89%">
-                            <span class="k">›</span><b>edit</b
+                            <span class="k">›</span><b>编辑</b
                             ><code>packages/core/test/rewind.test.ts</code
                             ><span class="st"><span class="spin"></span></span>
                           </div>
@@ -396,18 +394,14 @@
                     <div class="ptabs">
                       <span class="ptab"
                         ><svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
-                          <path d="M4 2.5h5l3 3v8H4z" />
-                          <path d="M9 2.5v3h3" /></svg
+                          <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                          <path d="M9.5 3v10" /></svg
                         >Session fork <span class="x">×</span></span
                       >
                     </div>
                     <div class="pver">
-                      ‹
-                      <span class="vv"
-                        ><span class="x-gone" style="--r: 59% 59.5%">1 / 1</span
-                        ><span class="x-fade" style="--r: 59.5% 60%">2 / 2</span></span
-                      >
-                      ›
+                      <span class="pbadge">Page</span>
+                      <span class="ptitle">Session fork</span>
                       <span class="cm"
                         ><svg class="i" viewBox="0 0 16 16">
                           <path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" /></svg
@@ -451,13 +445,9 @@
                         >
                         <div class="pop x-fadeout" style="--r: 56% 57%; --r2: 62% 63%">
                           <span class="ck">✓</span>
-                          <div class="m">
-                            <span class="w">你 <small>v1</small></span
-                            >Mark the rewind point
-                          </div>
+                          <div class="m"><span class="w">你</span>Mark the rewind point</div>
                           <div class="m x-in" style="--r: 60.5% 61.5%">
-                            <span class="w">Nocturne <small>v2</small></span
-                            >Marked the rewind point at turn 2.
+                            <span class="w">Nocturne</span>Marked the rewind point at turn 2.
                           </div>
                         </div>
                       </div>
@@ -486,16 +476,17 @@
                           ><svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
                             <rect x="2" y="3" width="12" height="10" rx="1.5" />
                             <path d="M9.5 3v10" /></svg
-                          >华彩</span
+                          >Open Artifact</span
                         >
                         Draw a diagram to explain</span
                       >
                     </div>
                     <div class="card">
                       <svg class="i" viewBox="0 0 16 16">
-                        <path d="M4 2.5h5l3 3v8H4z" />
-                        <path d="M9 2.5v3h3" /></svg
-                      >Session fork<span class="v">v2 ›</span>
+                        <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                        <path d="M9.5 3v10" /></svg
+                      >Session fork<span class="v">Page</span>
+                      <span class="hint">请在桌面端打开</span>
                     </div>
                     <div class="txt">Marked the rewind point at turn 2.</div>
                     <div class="u x-in" style="--r: 80% 82%">Add one more test</div>
@@ -550,8 +541,9 @@
           <span class="time">01:15</span>
           <h2>Ask only when needed</h2>
           <p class="say">
-            Six permission presets control which actions run automatically. The Smart preset runs a
-            reviewer first, allowing low-risk commands and escalating uncertain ones to you.
+            Permission presets control which actions run automatically. The Smart preset runs a
+            security reviewer first, allowing low-risk commands and escalating uncertain ones to
+            you.
           </p>
         </div>
         <div class="bleed">
@@ -581,7 +573,8 @@
           <h2>Work as a team</h2>
           <p class="say">
             Start an ensemble with <code>/ensemble</code>: the maestro decomposes work, assigns
-            tasks, and verifies results while named members implement in parallel on a shared board.
+            tasks, and verifies results while named members collaborate on a shared board and
+            progress stays summarized in Overview.
           </p>
         </div>
         <div class="bleed">
@@ -599,6 +592,36 @@
                 height="1800"
                 loading="lazy"
                 alt="Ensemble Migrate settings forms: the maestro collaborating with violin-1, violin-2, and cello-1 on the shared board"
+              />
+            </picture>
+          </figure>
+        </div>
+      </section>
+
+      <section class="ch shot">
+        <div class="side-col">
+          <span class="time">03:15</span>
+          <h2>Every artifact in one place</h2>
+          <p class="say">
+            Artifacts in the sidebar gathers pages, designs, and slides across projects as a
+            thumbnail grid. Open any card to view it or jump back to its conversation.
+          </p>
+        </div>
+        <div class="bleed">
+          <figure class="frame fit">
+            <picture>
+              <source
+                media="(prefers-color-scheme: light)"
+                srcset="../assets/images/artifacts-en-light.webp"
+                width="2880"
+                height="1800"
+              />
+              <img
+                src="../assets/images/artifacts-en-dark.webp"
+                width="2880"
+                height="1800"
+                loading="lazy"
+                alt="Nocturne desktop Artifacts card grid in the sidebar showing thumbnails across artifact types"
               />
             </picture>
           </figure>
@@ -674,8 +697,8 @@
           <span class="time">06:30</span>
           <h2>And more</h2>
           <p class="say">
-            Ships with 79 built-in provider presets, and connects to any OpenAI-compatible or
-            Anthropic-compatible endpoint.
+            Built-in presets for major providers, routers, and local runtimes, plus any
+            OpenAI-compatible, Anthropic, or Gemini endpoint.
           </p>
         </div>
         <div class="main-col">
@@ -700,7 +723,8 @@
             <div>
               <dt>Rewind and fork</dt>
               <dd>
-                Rewind or fork from any message, restoring both conversation history and files.
+                Rewind to any message with optional file restore, or fork a new session to try
+                another approach.
               </dd>
             </div>
             <div>
@@ -713,7 +737,7 @@
               <dt>Goal mode</dt>
               <dd>
                 Hand off multi-step deliverables with <code>/goal</code>; the model drives through
-                until verified.
+                until verified, with optional independent goal verification.
               </dd>
             </div>
             <div>
@@ -738,8 +762,39 @@
               </dd>
             </div>
             <div>
+              <dt>Sessions</dt>
+              <dd>
+                Start or message sibling sessions directly from a top-level session, with results
+                reporting back automatically.
+              </dd>
+            </div>
+            <div>
+              <dt>Open Artifact</dt>
+              <dd>
+                Create and edit pages, designs, and slides with <code>/artifact</code>, with
+                optional publishing to your own site.
+              </dd>
+            </div>
+            <div>
+              <dt>Outside agents</dt>
+              <dd>
+                One-click setup for Claude Code, Codex, Antigravity, and more; open Antigravity
+                sessions directly or run <code>nctrn acp</code>.
+              </dd>
+            </div>
+            <div>
+              <dt>Git and worktrees</dt>
+              <dd>
+                Switch or create branches, and pin, clean up, or restore project worktrees from
+                snapshots.
+              </dd>
+            </div>
+            <div>
               <dt>Memory</dt>
-              <dd>Persist preferences, corrections, and project constraints across sessions.</dd>
+              <dd>
+                Persist preferences, corrections, and project constraints across sessions, with
+                per-project browsing and cleanup.
+              </dd>
             </div>
             <div>
               <dt>Skills</dt>
@@ -748,8 +803,8 @@
             <div>
               <dt>Context and usage</dt>
               <dd>
-                Automatic two-stage compaction near context limits, with cross-session token and
-                cost tracking.
+                Automatic compaction near context limits with post-compaction history recall, plus
+                cross-session token and cost tracking.
               </dd>
             </div>
             <div>
@@ -766,10 +821,6 @@
             <div>
               <dt>Hooks</dt>
               <dd>Run external commands at defined lifecycle hook points.</dd>
-            </div>
-            <div>
-              <dt>Outside agents</dt>
-              <dd>Integrate CLI agents such as Codex and omp over ACP.</dd>
             </div>
             <div>
               <dt>Computer use</dt>

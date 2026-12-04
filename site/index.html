@@ -52,7 +52,7 @@
                 x2="786"
                 y2="802"
               >
-                <stop offset=".1" stop-color="var(--moon)" />
+                <stop offset=".1" stop-color="var(--mark)" />
                 <stop offset=".9" stop-color="var(--moon-alt)" />
               </linearGradient>
               <clipPath id="wordmark-moon-clip">
@@ -149,7 +149,8 @@
                   <span class="time">23:40</span>
                   <h2>让它画出来</h2>
                   <p class="say">
-                    选中回复中的文字即可引用追问。需要图示的内容生成为页面，在右侧面板打开，可直接在图上评论。
+                    选中回复中的文字即可引用追问。用 <code>/artifact</code> 生成 Open Artifact
+                    作品，在右侧面板打开编辑，也可直接在图上评论。
                   </p>
                 </div>
                 <div class="when x-in" style="--r: 66.5% 69.5%">
@@ -164,7 +165,7 @@
                 <div class="tbar">
                   <svg viewBox="143 143 738 738" aria-hidden="true">
                     <path
-                      fill="var(--moon)"
+                      fill="var(--mark)"
                       d="M499.1 212.3A300 300 0 1 0 792.1 619.5A252 252 0 0 1 499.1 212.3Z"
                     />
                   </svg>
@@ -204,7 +205,7 @@
                       <svg class="i" viewBox="0 0 16 16">
                         <path d="M4 2.5h5l3 3v8H4z" />
                         <path d="M9 2.5v3h3" /></svg
-                      >页面
+                      >Artifacts
                     </div>
                     <div class="h">对话</div>
                     <div class="on">会话分叉测试</div>
@@ -239,16 +240,16 @@
                         <div class="blk">
                           <div class="u">给 rewind 补上分叉测试，跑通后推上去</div>
                           <div class="row x-in" style="--r: 2% 4%">
-                            <span class="k">›</span><b>read</b
+                            <span class="k">›</span><b>读取</b
                             ><code>packages/core/src/session/rewind.ts</code
                             ><span class="st">完成</span>
                           </div>
                           <div class="row x-in" style="--r: 5% 7%">
-                            <span class="k">›</span><b>search</b><code>forkSession</code
+                            <span class="k">›</span><b>搜索</b><code>forkSession</code
                             ><span class="st">6 处 · 完成</span>
                           </div>
                           <div class="row x-in" style="--r: 8% 10%">
-                            <span class="k">⌄</span><b>edit</b
+                            <span class="k">⌄</span><b>编辑</b
                             ><code>packages/core/test/rewind.test.ts</code
                             ><span class="st"
                               ><span class="n"
@@ -265,7 +266,7 @@
                             <div class="ad">+     expect(fork.events).toEqual(log.events.slice(0, 7));</div>
                           </div>
                           <div class="row x-in" style="--r: 14% 16%">
-                            <span class="k">›</span><b>shell</b><code>pnpm vitest run rewind</code
+                            <span class="k">›</span><b>命令</b><code>pnpm vitest run rewind</code
                             ><span class="st"
                               ><span class="tag x-fade" style="--r: 16% 18%">审查：放行</span
                               >完成</span
@@ -283,7 +284,7 @@
                             </div>
                             <div class="done-row x-fade" style="--r: 27% 28.5%">
                               <div class="row" style="width: 100%">
-                                <span class="k">›</span><b>shell</b
+                                <span class="k">›</span><b>命令</b
                                 ><code>git push origin r1124-fork</code><span class="st">完成</span>
                               </div>
                             </div>
@@ -315,36 +316,33 @@
                                 >
                                   <rect x="2" y="3" width="12" height="10" rx="1.5" />
                                   <path d="M9.5 3v10" /></svg
-                                >华彩</span
+                                >Open Artifact</span
                               >
                               画张图讲讲</span
                             >
                           </div>
                           <div class="card x-in" style="--r: 46% 48%">
                             <svg class="i" viewBox="0 0 16 16">
-                              <path d="M4 2.5h5l3 3v8H4z" />
-                              <path d="M9 2.5v3h3" /></svg
-                            >会话分叉<span class="v">v1 ›</span>
+                              <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                              <path d="M9.5 3v10" /></svg
+                            >会话分叉<span class="v">Page ›</span>
                           </div>
                           <div class="chip x-in" style="--r: 55% 57%">
                             <svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
                               <path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" /></svg
-                            >会话分叉 v1 · 1
+                            >会话分叉 › 第 2 轮
                           </div>
                           <div class="row x-in" style="--r: 58% 59.5%">
-                            <span class="k">›</span><b>reply_page_comment</b
-                            ><span class="st">完成</span>
+                            <span class="k">›</span><b>作品评论</b><span class="st">完成</span>
                           </div>
-                          <div class="card x-in" style="--r: 58.5% 60%">
-                            <svg class="i" viewBox="0 0 16 16">
-                              <path d="M4 2.5h5l3 3v8H4z" />
-                              <path d="M9 2.5v3h3" /></svg
-                            >会话分叉<span class="v">v2 ›</span>
+                          <div class="row x-in" style="--r: 58.5% 60%">
+                            <span class="k">›</span><b>作品</b><code>会话分叉</code
+                            ><span class="st">完成</span>
                           </div>
                           <div class="txt x-in" style="--r: 60% 61.5%">已在第 2 轮标出回退点。</div>
                           <div class="u x-in" style="--r: 84% 86%">再加一个测试</div>
                           <div class="row x-in" style="--r: 87% 89%">
-                            <span class="k">›</span><b>edit</b
+                            <span class="k">›</span><b>编辑</b
                             ><code>packages/core/test/rewind.test.ts</code
                             ><span class="st"><span class="spin"></span></span>
                           </div>
@@ -370,18 +368,14 @@
                     <div class="ptabs">
                       <span class="ptab"
                         ><svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
-                          <path d="M4 2.5h5l3 3v8H4z" />
-                          <path d="M9 2.5v3h3" /></svg
+                          <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                          <path d="M9.5 3v10" /></svg
                         >会话分叉 <span class="x">×</span></span
                       >
                     </div>
                     <div class="pver">
-                      ‹
-                      <span class="vv"
-                        ><span class="x-gone" style="--r: 59% 59.5%">1 / 1</span
-                        ><span class="x-fade" style="--r: 59.5% 60%">2 / 2</span></span
-                      >
-                      ›
+                      <span class="pbadge">Page</span>
+                      <span class="ptitle">会话分叉</span>
                       <span class="cm"
                         ><svg class="i" viewBox="0 0 16 16">
                           <path d="M3 3.5h10v7H7l-3 2.5v-2.5H3z" /></svg
@@ -425,13 +419,9 @@
                         >
                         <div class="pop x-fadeout" style="--r: 56% 57%; --r2: 62% 63%">
                           <span class="ck">✓</span>
-                          <div class="m">
-                            <span class="w">你 <small>v1</small></span
-                            >标出回退点
-                          </div>
+                          <div class="m"><span class="w">你</span>标出回退点</div>
                           <div class="m x-in" style="--r: 60.5% 61.5%">
-                            <span class="w">Nocturne <small>v2</small></span
-                            >已在第 2 轮标出回退点。
+                            <span class="w">Nocturne</span>已在第 2 轮标出回退点。
                           </div>
                         </div>
                       </div>
@@ -459,16 +449,17 @@
                           ><svg class="i" viewBox="0 0 16 16" style="width: 12px; height: 12px">
                             <rect x="2" y="3" width="12" height="10" rx="1.5" />
                             <path d="M9.5 3v10" /></svg
-                          >华彩</span
+                          >Open Artifact</span
                         >
                         画张图讲讲</span
                       >
                     </div>
                     <div class="card">
                       <svg class="i" viewBox="0 0 16 16">
-                        <path d="M4 2.5h5l3 3v8H4z" />
-                        <path d="M9 2.5v3h3" /></svg
-                      >会话分叉<span class="v">v2 ›</span>
+                        <rect x="2" y="3" width="12" height="10" rx="1.5" />
+                        <path d="M9.5 3v10" /></svg
+                      >会话分叉<span class="v">Page</span>
+                      <span class="hint">请在桌面端打开</span>
                     </div>
                     <div class="txt">已在第 2 轮标出回退点。</div>
                     <div class="u x-in" style="--r: 80% 82%">再加一个测试</div>
@@ -522,7 +513,7 @@
           <span class="time">01:15</span>
           <h2>该问的才问</h2>
           <p class="say">
-            六种权限预设决定哪些操作自动执行。「智能」预设先交由审查器判断，无风险的直接放行，拿不准的再交给你确认。
+            权限预设决定哪些操作自动执行。「智能」预设先交由安全审查器判断，无风险的直接放行，拿不准的再交给你确认。
           </p>
         </div>
         <div class="bleed">
@@ -553,7 +544,7 @@
           <p class="say">
             用
             <code>/ensemble</code>
-            组建合奏：指挥负责拆解、派活和验收，有名字的成员各自实现，在公共留言板上协作。
+            组建合奏：指挥负责拆解、派活和验收，有名字的成员在公共留言板上协作，进度汇总在「概览」面板。
           </p>
         </div>
         <div class="bleed">
@@ -571,6 +562,36 @@
                 height="1800"
                 loading="lazy"
                 alt="合奏「迁移设置页表单」：指挥与 violin-1、violin-2、cello-1 在留言板协作"
+              />
+            </picture>
+          </figure>
+        </div>
+      </section>
+
+      <section class="ch shot">
+        <div class="side-col">
+          <span class="time">03:15</span>
+          <h2>作品收在一处</h2>
+          <p class="say">
+            左栏 Artifacts
+            以缩略图网格汇集各项目生成的页面、设计稿与演示文稿，点开即可查看或回到原对话继续修改。
+          </p>
+        </div>
+        <div class="bleed">
+          <figure class="frame fit">
+            <picture>
+              <source
+                media="(prefers-color-scheme: light)"
+                srcset="assets/images/artifacts-zh-light.webp"
+                width="2880"
+                height="1800"
+              />
+              <img
+                src="assets/images/artifacts-zh-dark.webp"
+                width="2880"
+                height="1800"
+                loading="lazy"
+                alt="Nocturne 桌面端左栏 Artifacts 卡片网格，展示不同类型作品的缩略图"
               />
             </picture>
           </figure>
@@ -643,7 +664,9 @@
         <div class="side-col">
           <span class="time">06:30</span>
           <h2>还有这些</h2>
-          <p class="say">内置 79 个服务商预设，也可接入任意 OpenAI 兼容或 Anthropic 兼容接口。</p>
+          <p class="say">
+            内置主流厂商、中转与本地服务商预设，也可接入任意 OpenAI 兼容、Anthropic 或 Gemini 接口。
+          </p>
         </div>
         <div class="main-col">
           <figure class="usage-shot">
@@ -666,7 +689,7 @@
           <dl class="idx">
             <div>
               <dt>回退和分叉</dt>
-              <dd>从任一条消息回退或分叉，对话与文件一并还原。</dd>
+              <dd>从任一条消息回退并按需还原文件，或分叉出新会话尝试不同方案。</dd>
             </div>
             <div>
               <dt>排队和插话</dt>
@@ -674,7 +697,9 @@
             </div>
             <div>
               <dt>目标模式</dt>
-              <dd><code>/goal</code> 交办多步目标，模型自行推进到验证通过。</dd>
+              <dd>
+                <code>/goal</code> 交办多步目标，模型推进到验证通过，可开启「目标核对」独立复核。
+              </dd>
             </div>
             <div>
               <dt>多代理攻坚</dt>
@@ -689,8 +714,29 @@
               <dd>查找、调研或跨文件修改交给独立子会话，只带回结果。</dd>
             </div>
             <div>
+              <dt>会话</dt>
+              <dd>顶层会话可直接新建会话或给已有会话发消息，结果自动回报并可一键跳回。</dd>
+            </div>
+            <div>
+              <dt>Open Artifact</dt>
+              <dd>
+                用 <code>/artifact</code> 创建并编辑页面、设计稿与演示文稿，可选发布到自有站点。
+              </dd>
+            </div>
+            <div>
+              <dt>外部 Agent</dt>
+              <dd>
+                一键接入 Claude Code、Codex、Antigravity 等工具，Antigravity 可直接开会话，也支持
+                <code>nctrn acp</code>。
+              </dd>
+            </div>
+            <div>
+              <dt>Git 与工作树</dt>
+              <dd>切换与新建分支，在设置中按项目置顶、清理和从快照恢复工作树。</dd>
+            </div>
+            <div>
               <dt>记忆</dt>
-              <dd>跨会话保存偏好、纠正过的做法和项目约束。</dd>
+              <dd>跨会话保存偏好、纠正过的做法和项目约束，支持按项目浏览和清理。</dd>
             </div>
             <div>
               <dt>技能</dt>
@@ -698,7 +744,7 @@
             </div>
             <div>
               <dt>上下文和用量</dt>
-              <dd>接近上限时自动两级压缩，跨会话统计 Token 与费用。</dd>
+              <dd>接近上限时自动压缩并支持压缩后回读，跨会话统计 Token 与费用。</dd>
             </div>
             <div>
               <dt>MCP</dt>
@@ -711,10 +757,6 @@
             <div>
               <dt>Hook</dt>
               <dd>在固定的生命周期事件点运行外部命令。</dd>
-            </div>
-            <div>
-              <dt>外部 Agent</dt>
-              <dd>通过 ACP 接入 Codex、omp 等命令行工具。</dd>
             </div>
             <div>
               <dt>电脑操控</dt>
