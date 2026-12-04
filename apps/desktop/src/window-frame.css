@@ -6,14 +6,13 @@
   min-height: 0;
 }
 .window-titlebar {
-  --window-brand-inset: var(--space-5);
   position: relative;
   z-index: 21;
   flex: none;
   display: flex;
   align-items: center;
   height: var(--h-titlebar);
-  padding-left: var(--window-brand-inset);
+  padding-left: var(--space-5);
   background: var(--a-side);
   border-bottom: 1px solid var(--a-border);
   color: var(--a-muted);
@@ -21,16 +20,15 @@
 }
 /* macOS 使用系统红黄绿按钮（trafficLightPosition x=16，三钮占至 ~70px），品牌区左侧让位 */
 .window-titlebar.is-macos {
-  --window-brand-inset: 84px;
+  --macos-traffic-light-inset: 84px;
+  padding-left: var(--macos-traffic-light-inset);
 }
 .window-brand {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   flex: none;
-  width: calc(var(--w-sidebar) - var(--window-brand-inset));
   height: 100%;
-  border-right: 1px solid var(--a-border);
   color: var(--a-text);
   font-size: var(--fs-2);
   font-weight: var(--fw-medium);
