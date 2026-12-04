@@ -95,7 +95,8 @@ function writeLog(dir: string, id: string, lines: string[], mtimeMs = 1000): voi
 
 describe("跨会话全文搜索", () => {
   it("先交付标题和正文，再追加工具命中并原位补齐标题行", async () => {
-    const { dir, search } = fixture();
+    const { dir, search, platform } = fixture();
+    const read = vi.spyOn(platform.fs, "readLines");
     writeLog(dir, "title", [created("title"), tool("title", 2, "工具 needle")], 3000);
     writeFileSync(path.join(dir, "title.title.json"), JSON.stringify({ title: "needle", seq: 3 }));
     writeLog(dir, "tool", [created("tool"), tool("tool", 2, "工具 needle")], 4000);
@@ -126,6 +127,74 @@ describe("跨会话全文搜索", () => {
       ["title", 2],
       ["body", 3],
       ["tool", 2],
+    ]);
+    expect(read.mock.calls.map(([file]) => path.basename(file)).sort()).toEqual([
+      "body.jsonl",
+      "title.jsonl",
+      "tool.jsonl",
+    ]);
+  });
+
+  it("工具原文预过滤在冷扫描与热扫描中逐行保留完整解析的匹配", async () => {
+    const { dir, platform } = fixture();
+    const store = createSessionStore({ platform, sessionsDir: dir });
+    const ids = ["literal", "escaped", "rewound", "noise"];
+    const lines = [
+      [tool("literal", 2, '先与 AbCd\nEf "Quote" \\Path \u0001 CTRL 中文😀 Kelvin İST')],
+      [
+        tool("escaped", 2, 'AbCd\nEf "Quote" \\Path \u0001 CTRL 中文😀 Kelvin İST')
+          .replaceAll("AbCd", "\\u0041b\\u0043d")
+          .replaceAll("中文😀", "\\u4e2d\\u6587\\ud83d\\ude00")
+          .replaceAll('\\"Quote\\"', "\\u0022Quote\\u0022"),
+      ],
+      [
+        tool("rewound", 2, 'AbCd\nEf "Quote" \\Path \u0001 CTRL 中文😀 Kelvin İST'),
+        event("rewound", 3, "session.rewound", { targetSeq: 2, mode: "conversation", files: [] }),
+        tool("rewound", 4, "Kelvin"),
+      ],
+      [tool("noise", 2, "unrelated", "Quote 中文 Kelvin")],
+    ];
+    ids.forEach((id, index) =>
+      writeLog(dir, id, [created(id), ...(lines[index] ?? [])], 5000 - index),
+    );
+    const cases = [
+      ["abcd\nef", ["literal", "escaped"]],
+      ['"quote"', ["literal", "escaped"]],
+      ["\\PATH", ["literal", "escaped"]],
+      ["\u0001 ctrl", ["literal", "escaped"]],
+      ["ABcD", ["literal", "escaped"]],
+      ["中文😀", ["literal", "escaped"]],
+      ["kelvin", ["literal", "escaped", "rewound"]],
+      ["i\u0307st", ["literal", "escaped"]],
+      ["no-match", []],
+    ] as const;
+    for (const [query, expectedIds] of cases) {
+      const search = createSessionSearch(platform, store, dir);
+      const unfiltered = createSessionSearch(platform, store, dir, () => () => true);
+      const expected = await unfiltered(query);
+      expect(expected.map(({ sessionId }) => sessionId)).toEqual(expectedIds);
+      expect(await search(query)).toEqual(expected);
+      expect(await search(query)).toEqual(await unfiltered(query));
+    }
+  });
+
+  it("追加时分段读工具输出，尾部回退清除已越过边界的前缀命中", async () => {
+    const { dir, search, platform } = fixture();
+    const id = "tool-tail";
+    const file = path.join(dir, `${id}.jsonl`);
+    const prefix = [created(id), tool(id, 2, "first needle")];
+    writeLog(dir, id, prefix);
+    expect(await search("needle")).toMatchObject([{ seq: 2 }]);
+    appendFileSync(
+      file,
+      `${event(id, 3, "session.rewound", { targetSeq: 2, mode: "conversation", files: [] })}\n${tool(id, 4, "later needle")}\n`,
+    );
+    const read = vi.spyOn(platform.fs, "readLines");
+    expect(await search("needle")).toMatchObject([{ seq: 4, snippet: "later needle" }]);
+    const boundary = Buffer.byteLength(`${prefix.join("\n")}\n`);
+    expect(read.mock.calls.map(([, , range]) => range)).toEqual([
+      { start: boundary, end: expect.any(Number) },
+      { start: 0, end: boundary },
     ]);
   });
 
@@ -215,6 +284,24 @@ describe("跨会话全文搜索", () => {
     const results = await pending;
     expect(batches.flat()).toEqual(results);
     expect(results.map((item) => item.sessionId)).toEqual(["s0", "s1", "s2", "s3", "s4"]);
+  });
+
+  it("冷扫描达到上限就停，后续查询按需补较旧的会话", async () => {
+    const { dir, platform, search } = fixture();
+    for (let i = 0; i < 205; i++) {
+      const id = `newer-${i}`;
+      writeLog(dir, id, [created(id), user(id, 2, "needle")], 5000 - i);
+    }
+    writeLog(dir, "older", [created("older"), user("older", 2, "another")]);
+    const read = vi.spyOn(platform.fs, "readLines");
+    expect(await search("needle")).toHaveLength(200);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(203);
+    expect(read.mock.calls.some(([file]) => path.basename(file) === "older.jsonl")).toBe(false);
+    read.mockClear();
+    expect(await search("another")).toMatchObject([{ sessionId: "older", seq: 2 }]);
+    const files = read.mock.calls.map(([file]) => path.basename(file));
+    expect(files).toContain("older.jsonl");
+    expect(files).not.toContain("newer-0.jsonl");
   });
 
   it("工具读取尚未完成时，新查询先交付正文，旧查询不再发进度", async () => {

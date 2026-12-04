@@ -52,6 +52,29 @@ interface ToolCandidate {
   file: SearchFile;
   summary: Pick<SessionSummary, "id" | "mtimeMs">;
   titleIndex: number | undefined;
+  prefixEnd: number;
+  cutoff: number;
+  tailMatch: ToolMatch | undefined;
+}
+
+type ToolMatch = Pick<SessionSearchResult, "snippet" | "ranges"> & { seq: number };
+
+// An ASCII word in the decoded text must also occur in the raw string, unless
+// a Unicode escape supplies a letter or lowercasing expands U+0130 to i + dot.
+// Unicode regexp folding includes Kelvin sign, which lowercases to ASCII k.
+function toolPrefilter(lowerQuery: string): (line: string) => boolean {
+  let word = "";
+  for (const [part] of lowerQuery.matchAll(/[a-z0-9]+/g)) {
+    if (part.length > word.length) word = part;
+  }
+  if (word === "") {
+    const han = /\p{Script=Han}+/u.exec(lowerQuery)?.[0];
+    return han === undefined ? () => true : (line) => line.includes(han) || line.includes("\\u");
+  }
+  const literal = new RegExp(word, word.includes("k") ? "iu" : "i");
+  const checkDottedI = word.includes("i");
+  return (line) =>
+    literal.test(line) || line.includes("\\u") || (checkDottedI && line.includes("İ"));
 }
 
 function decode(line: string): DurableEvent | undefined {
@@ -66,6 +89,13 @@ function decode(line: string): DurableEvent | undefined {
 function excerpt(result: SessionSearchResult, hit: BodyEntry, query: string): SessionSearchResult {
   const { text, ranges } = historySearchSnippet(hit.text, query);
   return { ...result, snippet: text, ranges, seq: hit.seq };
+}
+
+function matchTool(event: DurableEvent, query: string, lowerQuery: string): ToolMatch | undefined {
+  const text = historySearchText(event);
+  if (text?.toLowerCase().includes(lowerQuery) !== true) return undefined;
+  const { text: snippet, ranges } = historySearchSnippet(text, query);
+  return { snippet: Buffer.from(snippet, "utf16le").toString("utf16le"), ranges, seq: event.seq };
 }
 
 function sameFile(a: FileStat, b: FileStat): boolean {
@@ -124,6 +154,7 @@ export function createSessionSearch(
   platform: Platform,
   sidecars: SessionSummarySidecars,
   sessionsDir: string,
+  prefilter = toolPrefilter,
 ) {
   const { fs } = platform;
   const logs = new Map<string, SearchLog>();
@@ -163,11 +194,16 @@ export function createSessionSearch(
     return files.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
   }
 
-  async function refresh({ entry, stat }: SearchFile, signal: AbortSignal): Promise<SearchLog> {
+  async function refresh(
+    { entry, stat }: SearchFile,
+    match: (event: DurableEvent) => ToolMatch | undefined,
+    couldMatch: (line: string) => boolean,
+    signal: AbortSignal,
+  ) {
     const cached = logs.get(entry.path);
     const same = cached !== undefined && sameFile(cached.stat, stat);
     if (same && cached.stat.size === stat.size && cached.stat.mtimeMs === stat.mtimeMs) {
-      return cached;
+      return { log: cached, prefixEnd: cached.hasTools ? cached.end : 0, cutoff: Infinity };
     }
     const previous = same && cached.stat.size < stat.size && cached.end > 0 ? cached : undefined;
     const log: SearchLog = {
@@ -180,6 +216,8 @@ export function createSessionSearch(
       hasTools: previous?.hasTools ?? false,
     };
     const yieldSlice = yieldAfterSlice(signal);
+    let tailMatch: ToolMatch | undefined;
+    let cutoff = Infinity;
     for await (const { text, end } of fs.readLines(entry.path, signal, {
       start: log.end,
       end: stat.size,
@@ -204,21 +242,26 @@ export function createSessionSearch(
       if (log.sessionId === undefined) break;
       log.end = end;
       const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
-      if (type === "tool.completed") log.hasTools = true;
-      if (type !== undefined && !BODY_TYPES.has(type)) continue;
+      if (type === "tool.completed") {
+        log.hasTools = true;
+        if (tailMatch !== undefined || !couldMatch(text)) continue;
+      } else if (type !== undefined && !BODY_TYPES.has(type)) continue;
       const event = decode(text);
       if (event === undefined) continue;
       if (event.type === "tool.completed") {
         log.hasTools = true;
+        tailMatch ??= match(event);
         continue;
       }
       if (end <= LIST_HEAD_BYTES) {
         summarizeLogEvent(log.head, event);
       }
       if (log.head.sawUser !== true) summarizeLogEvent(log.fallback, event);
-      const cutoff = conversationRewindTarget(event);
-      if (cutoff !== undefined) {
-        log.body = log.body.filter(({ seq }) => seq < cutoff);
+      const target = conversationRewindTarget(event);
+      if (target !== undefined) {
+        log.body = log.body.filter(({ seq }) => seq < target);
+        cutoff = Math.min(cutoff, target);
+        if (tailMatch !== undefined && tailMatch.seq >= target) tailMatch = undefined;
       } else {
         const bodyText = historySearchText(event);
         if (bodyText) {
@@ -232,18 +275,25 @@ export function createSessionSearch(
     }
     signal.throwIfAborted();
     if (logs.get(entry.path) === cached) logs.set(entry.path, log);
-    return log;
+    return { log, prefixEnd: previous?.hasTools === true ? previous.end : 0, cutoff, tailMatch };
   }
 
   async function readToolMatch(
     candidate: ToolCandidate,
-    lowerQuery: string,
+    match: (event: DurableEvent) => ToolMatch | undefined,
+    couldMatch: (line: string) => boolean,
     signal: AbortSignal,
-  ): Promise<BodyEntry | undefined> {
-    const { entry, stat } = candidate.file;
+  ): Promise<ToolMatch | undefined> {
+    const {
+      file: { entry },
+      prefixEnd,
+      cutoff,
+      tailMatch,
+    } = candidate;
+    if (prefixEnd === 0) return tailMatch;
     const yieldSlice = yieldAfterSlice(signal);
-    let hit: BodyEntry | undefined;
-    for await (const { text } of fs.readLines(entry.path, signal, { start: 0, end: stat.size })) {
+    let hit: ToolMatch | undefined;
+    for await (const { text } of fs.readLines(entry.path, signal, { start: 0, end: prefixEnd })) {
       const pause = yieldSlice();
       if (pause !== undefined) await pause;
       const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
@@ -253,19 +303,17 @@ export function createSessionSearch(
         (hit !== undefined || type !== "tool.completed")
       )
         continue;
+      if (type === "tool.completed" && !couldMatch(text)) continue;
       const event = decode(text);
       if (event === undefined) continue;
       if (hit !== undefined) {
         const cutoff = conversationRewindTarget(event);
         if (cutoff !== undefined && hit.seq >= cutoff) hit = undefined;
-      } else if (event.type === "tool.completed") {
-        const toolText = historySearchText(event);
-        if (toolText?.toLowerCase().includes(lowerQuery) === true) {
-          hit = { seq: event.seq, text: toolText };
-        }
+      } else if (event.type === "tool.completed" && event.seq < cutoff) {
+        hit = match(event);
       }
     }
-    return hit;
+    return hit ?? tailMatch;
   }
 
   return async (
@@ -275,6 +323,8 @@ export function createSessionSearch(
     if (query === "") return [];
     const signal = options.signal ?? new AbortController().signal;
     const lowerQuery = query.toLowerCase();
+    const couldMatch = prefilter(lowerQuery);
+    const match = (event: DurableEvent) => matchTool(event, query, lowerQuery);
     const files = await listFiles(signal);
     const results: SessionSearchResult[] = [];
     const toolCandidates: ToolCandidate[] = [];
@@ -312,10 +362,11 @@ export function createSessionSearch(
               ? await sidecars.readArchivedAt(id)
               : undefined;
           if (archivedAt !== undefined) return undefined;
-          const [log, customTitle] = await Promise.all([
-            refresh(file, signal),
+          const [scan, customTitle] = await Promise.all([
+            refresh(file, match, couldMatch, signal),
             file.hasTitle ? sidecars.readTitle(id) : undefined,
           ]);
+          const { log } = scan;
           if (log.sessionId === undefined) return undefined;
           const logSummary = log.head.sawUser === true ? log.head : log.fallback;
           const summary: Pick<SessionSummary, "id" | "mtimeMs" | "firstText"> = {
@@ -327,7 +378,8 @@ export function createSessionSearch(
           const hit = log.body.find(({ text }) => text.toLowerCase().includes(lowerQuery));
           const titleMatches = summary.firstText?.toLowerCase().includes(lowerQuery) === true;
           if (hit !== undefined || titleMatches) bodyFound += 1;
-          return { file, summary, result, hit, titleMatches, hasTools: log.hasTools };
+          const { prefixEnd, cutoff, tailMatch } = scan;
+          return { file, summary, result, hit, titleMatches, prefixEnd, cutoff, tailMatch };
         } catch {
           signal.throwIfAborted();
           return undefined;
@@ -350,7 +402,10 @@ export function createSessionSearch(
           pending.push(result);
           scheduleFlush();
         }
-        if (row.hasTools) toolCandidates.push({ file, summary, titleIndex });
+        const { prefixEnd, cutoff, tailMatch } = row;
+        if (prefixEnd > 0 || tailMatch !== undefined) {
+          toolCandidates.push({ file, summary, titleIndex, prefixEnd, cutoff, tailMatch });
+        }
         return results.length < RESULT_LIMIT;
       },
     );
@@ -368,7 +423,7 @@ export function createSessionSearch(
       async (candidate) => {
         if (found >= remaining && candidate.titleIndex === undefined) return undefined;
         try {
-          const hit = await readToolMatch(candidate, lowerQuery, signal);
+          const hit = await readToolMatch(candidate, match, couldMatch, signal);
           if (hit !== undefined && candidate.titleIndex === undefined) found += 1;
           return hit === undefined ? undefined : { candidate, hit };
         } catch {
@@ -382,7 +437,7 @@ export function createSessionSearch(
           hit,
           candidate: { titleIndex, summary },
         } = row;
-        const result = excerpt({ sessionId: summary.id, mtimeMs: summary.mtimeMs }, hit, query);
+        const result = { sessionId: summary.id, mtimeMs: summary.mtimeMs, ...hit };
         if (titleIndex !== undefined) {
           results[titleIndex] = result;
           updates.push(result);
