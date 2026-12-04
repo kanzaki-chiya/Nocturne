@@ -23,9 +23,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@csstools/css-tokenizer": "4.0.2",
     "@nocturne/core": "workspace:*",
     "@open-artifact/cli": "0.19.2",
     "@open-artifact/harness-kit": "0.19.2",
-    "@open-artifact/protocol": "0.19.2"
+    "@open-artifact/protocol": "0.19.2",
+    "es-module-lexer": "2.3.2",
+    "parse5": "8.0.1"
   }
 }

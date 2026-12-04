@@ -5,7 +5,7 @@ import type { Harness, HarnessOptions } from "@open-artifact/harness-kit";
 import { startFakeDaemon } from "@open-artifact/harness-kit/testing";
 import type { WakeDeliverParams } from "@open-artifact/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OpenArtifactHostEvent, OpenArtifactWakeDelivery } from "@nocturne/core";
+import type { OpenArtifactHostEvent, OpenArtifactWakeDelivery, ToolContext } from "@nocturne/core";
 import {
   createOpenArtifactConnector,
   extractCompletedArtifact,
@@ -312,6 +312,42 @@ describe("createOpenArtifactConnector", () => {
     connector.close();
     expect(closeConn).toHaveBeenCalledTimes(1);
     expect(stopDaemon).not.toHaveBeenCalled();
+  });
+
+  it("uses the local Library record when publishing files to an existing Page", async () => {
+    const id = "art_testpage01";
+    const url = `open-artifact://artifact/${id}`;
+    const root = makeTmp("nct-oa-deps-");
+    const original = { url, written: [{ path: "index.html" }] };
+    const fake = await startFakeDaemon({ onToolCall: () => original });
+    const connector = createOpenArtifactConnector({
+      home: fake.home,
+      autoStart: false,
+      embedMode: "none",
+    });
+    try {
+      writeFileSync(
+        path.join(root, "index.html"),
+        '<script src="//example.test/runtime.js"></script>',
+      );
+      fake.setArtifact({ id, type: "page", root });
+      const tool = connector
+        .tools({ mainSession: true })
+        .find((entry) => entry.name === "Artifact");
+      if (!tool) throw new Error("Artifact tool unavailable");
+      const result = await tool.execute({ action: "publish", url, files: {} }, {
+        sessionId: "s-page",
+        cwd: root,
+        signal: new AbortController().signal,
+      } as ToolContext);
+      expect(result.status).toBe("ok");
+      expect(result.output).toEqual(original);
+      expect(result.modelContent).toContain('"index.html": "//example.test/runtime.js"');
+      expect(fake.calls.filter(({ method }) => method === "tools.call")).toHaveLength(1);
+    } finally {
+      connector.close();
+      await fake.close();
+    }
   });
 
   it("真实 WebSocket fake daemon：attach、wake 投递、断线重连后重新 attach 且关闭不停 daemon", async () => {

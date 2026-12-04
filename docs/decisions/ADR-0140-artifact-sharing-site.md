@@ -55,3 +55,4 @@ ADR-0125 中原来排除的公开分享由本 ADR 接入。
 - 本机 `openArtifact.sites` 的 `connect` 响应将 daemon 的 `user_code` 作为 `userCode` 返回给设置页，用于在等待批准时核对。`device_code`、`verification_uri` 和 `verification_uri_complete` 仍不进入 Nocturne 的 RPC、日志、通知或会话事件。配对代码本身只随 `connect` 响应返回，不写入日志、通知或会话事件。
 - 站点设置入口移到「设置 › 连接 › Open Artifact」。
 - 2026-12-03：已连接站点的所有者密钥登录和退出留在作品视图，登录状态保存在作品视图独立的数据目录。第三方登录和设备批准仍走系统浏览器。断开站点后清除该应用源的登录状态。取舍是本机多保存一份站点登录状态，作品内容在不同站点的子框架内，读不到它。本条取代 §4 中「站点编辑器需要登录时也转到系统浏览器继续」一句。
+- 2026-12-04：站点默认 CSP 只允许 Page 作品加载同源网络资源，本机内置 Page 的预览没有这项限制。模型即使看到上游的自包含说明，仍可能照搬含 CDN 依赖的 HTML。Nocturne 在 [`Artifact` 工具结果](../architecture/tools.md#open-artifact-工具)中提示外部依赖，并要求 `/artifact` 将已有 HTML 的依赖放进作品目录，改用相对路径后再结束。检查在 Nocturne 的工具封装层执行，随包运行时仍由上游提供原版，升级时可直接替换。

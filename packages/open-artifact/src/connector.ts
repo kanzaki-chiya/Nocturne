@@ -4,7 +4,9 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import process from "node:process";
 import {
+  api,
   createHarness,
+  readDaemon,
   type DaemonStart,
   type EnsureDaemonOptions,
   type Harness,
@@ -13,6 +15,8 @@ import {
 } from "@open-artifact/harness-kit";
 import {
   HOST_PROTOCOL,
+  LIBRARY_ROUTES,
+  type ArtifactDetail,
   type AttachParams,
   type EmbedOriginsResult,
   type HostTheme,
@@ -575,9 +579,32 @@ export function createOpenArtifactConnector(
     });
   };
 
+  const findArtifact = async (id: string, signal: AbortSignal) => {
+    const daemon = await readDaemon(options.home ?? options.daemon?.env?.OPEN_ARTIFACT_HOME);
+    if (!daemon || signal.aborted) return undefined;
+    const detail = await api<Partial<ArtifactDetail> | null>(
+      daemon,
+      LIBRARY_ROUTES.artifact,
+      undefined,
+      {
+        query: { id },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+      },
+    );
+    if (
+      detail?.id !== id ||
+      detail.folderMissing ||
+      typeof detail.type !== "string" ||
+      typeof detail.root !== "string"
+    ) {
+      return undefined;
+    }
+    return { type: detail.type, root: detail.root };
+  };
+
   return {
     tools(scope: { mainSession: boolean }): ToolDefinition[] {
-      return createOpenArtifactTools({ callTool, knownArtifacts }, scope);
+      return createOpenArtifactTools({ callTool, findArtifact, knownArtifacts }, scope);
     },
 
     bindRuntime(handlers: RuntimeHandlers): void {

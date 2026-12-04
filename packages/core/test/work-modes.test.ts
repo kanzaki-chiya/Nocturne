@@ -33,7 +33,7 @@ import {
   type GoalState,
   type RuntimeEvent,
 } from "../src/protocol/index.js";
-import { goalContinuation } from "../src/work-modes/index.js";
+import { goalContinuation, workModeBody } from "../src/work-modes/index.js";
 
 const tmpRoots: string[] = [];
 afterEach(() => {
@@ -133,6 +133,13 @@ describe("protocol：斜杠解析与显示", () => {
 });
 
 describe("提交入口 workMode", () => {
+  it("Page 作品随附跨源依赖并改为相对路径后再结束", () => {
+    const body = workModeBody("artifact");
+    expect(body).toContain("scripts, styles, fonts, or images from other origins");
+    expect(body).toContain("download its external dependencies into the artifact folder");
+    expect(body).toContain("relative paths before finishing");
+  });
+
   it("说明块追加在末尾并随 message.user 快照；视图正文只剩任务", async () => {
     const provider = new FakeProvider({ scripts: [textScript("好")] });
     const runtime = await makeRuntime(provider);

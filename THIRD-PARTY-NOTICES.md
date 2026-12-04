@@ -20,6 +20,9 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 | `@open-artifact/cli` | 0.19.2 | Apache-2.0 |
 | `@open-artifact/harness-kit` | 0.19.2 | Apache-2.0 |
 | `@open-artifact/protocol` | 0.19.2 | Apache-2.0 |
+| `@csstools/css-tokenizer` | 4.0.2 | MIT |
+| `es-module-lexer` | 2.3.2 | MIT |
+| `parse5` | 8.0.1 | MIT |
 | `ink` | 7.1.1 | MIT |
 | `marked` | 18.0.7 | MIT |
 | `katex` | 0.19.1 | MIT |
@@ -117,6 +120,51 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 桌面包与 `nctrn` npm 包均随附锁定版本的 `@open-artifact/cli` `0.19.2`、`@open-artifact/harness-kit` `0.19.2` 与 `@open-artifact/protocol` `0.19.2`（均为 Apache-2.0，Copyright 2026 Jim Liu 宝玉，原名 `baoyu-design`），用于本地 Open Artifact daemon、内置作品编辑器与宿主协议通信（ADR-0125）。
 
 桌面发行包与 `nctrn` npm 包将 `@open-artifact/cli` 原样放入 `open-artifact-runtime/` 资源目录，并保留其根目录的 `LICENSE`、`NOTICE`、内置编辑器随附字体的 SIL OFL 许可文本与 `vendor/type-server/pdf-cmaps/LICENSE`，同时在 `open-artifact-runtime/LICENSES/` 下附带 `@open-artifact/harness-kit` 与 `@open-artifact/protocol` 的 `LICENSE` 与 `NOTICE`。`nctrn` 后台与该运行时的关系为按需连接或独立子进程启动，未修改上游源码。
+
+### Page 依赖检查的解析器
+
+`nctrn` 内联下列解析器。`parse5` 通过 BSD-2-Clause 的 `entities` 8.1.0 解码 HTML 字符实体。
+
+```text
+@csstools/css-tokenizer: Copyright 2022 Romain Menke, Antonio Laguna <antonio@laguna.es>
+es-module-lexer: Copyright (C) 2018-2022 Guy Bedford
+parse5: Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+```text
+entities:
+Copyright (c) Felix Böhm
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Code Mode 运行环境（QuickJS）
 

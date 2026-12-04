@@ -1,8 +1,10 @@
 import {
   actionKindOf,
+  artifactIdOf,
   ARTIFACT_ACTIONS,
   TOOL_DESCRIPTIONS,
   TOOL_SCHEMAS,
+  typeIdOf,
   type ToolCallResult,
   type ToolName,
 } from "@open-artifact/protocol";
@@ -14,6 +16,7 @@ import type {
   ToolResult,
   ToolScope,
 } from "@nocturne/core";
+import { pageDependencyNotice } from "./page-dependencies.js";
 import {
   extractCompletedArtifact,
   sanitizeToolOutput,
@@ -26,6 +29,10 @@ export interface OpenArtifactToolBackend {
     args: Record<string, unknown>,
     caller: { sessionId: string; workspace: string },
   ): Promise<ToolCallResult>;
+  findArtifact?(
+    id: string,
+    signal: AbortSignal,
+  ): Promise<{ type: string; root: string } | undefined>;
   knownArtifacts: Map<string, KnownArtifactMeta>;
 }
 
@@ -140,6 +147,38 @@ function toolSchema(name: ToolName): JsonSchema {
   return { ...schema, properties };
 }
 
+async function externalDependencyNotice(
+  args: Record<string, unknown>,
+  result: ToolCallResult,
+  backend: OpenArtifactToolBackend,
+  signal: AbortSignal,
+): Promise<string> {
+  const action = args.action ?? "publish";
+  if (action === "quickstart" || action === "list" || action === "delete" || signal.aborted) {
+    return "";
+  }
+  try {
+    // Only the create, adopt and record-read responses carry a daemon-owned root.
+    const recordResult =
+      (action === "publish" && !args.url) ||
+      action === "adopt" ||
+      (action === "read" && !args.path && !args.paths);
+    if (recordResult) {
+      const type = nonEmptyString(result.type) ?? typeIdOf(result.type_url);
+      const root = nonEmptyString(result.root);
+      if (type) return type === "page" && root ? await pageDependencyNotice(root, signal) : "";
+    }
+
+    const id = artifactIdOf(result.url ?? args.url);
+    if (!id) return "";
+    const record = await backend.findArtifact?.(id, signal);
+    return record?.type === "page" ? await pageDependencyNotice(record.root, signal) : "";
+  } catch {
+    // An unavailable artifact or a failed advisory check must not change the tool's result.
+    return "";
+  }
+}
+
 export function createOpenArtifactTools(
   backend: OpenArtifactToolBackend,
   _scope: { mainSession: boolean },
@@ -207,9 +246,13 @@ export function createOpenArtifactTools(
       }
 
       const artifact = extractCompletedArtifact(name, args, rawResult, backend.knownArtifacts);
+      const notice =
+        name === "Artifact"
+          ? await externalDependencyNotice(args, rawResult, backend, ctx.signal)
+          : "";
       return {
         status: "ok",
-        modelContent: JSON.stringify(sanitized, null, 2),
+        modelContent: JSON.stringify(sanitized, null, 2) + notice,
         output: sanitized,
         ...(artifact !== undefined ? { artifact } : {}),
       };
