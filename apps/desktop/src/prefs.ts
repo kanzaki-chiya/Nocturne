@@ -9,6 +9,8 @@ import { parseCustomTheme, themePresetId, type CustomTheme } from "./theme-prese
 import {
   parseStoredSessionPanels,
   parseStoredTabs,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
   type StoredPanelTab,
   type StoredSessionPanel,
 } from "./side-panel";
@@ -99,6 +101,8 @@ export interface Prefs {
   fileOpenerMigrated?: boolean | undefined;
   /** 右侧面板宽度 px（全局，ADR-0060 第 1 节）；缺省 PANEL_DEFAULT_WIDTH，读取时夹在上下限之间 */
   panelWidth?: number | undefined;
+  /** 左侧栏宽度 px（全局）；缺省跟随窗口宽度 */
+  sidebarWidth?: number | undefined;
   /** 会话概览浮层开关（全局，只在有会话时显示）；缺省关 */
   overviewOpen?: boolean | undefined;
   /**
@@ -254,6 +258,13 @@ function parse(raw: string | null): Prefs {
   if (typeof obj.panelWidth === "number" && Number.isFinite(obj.panelWidth)) {
     prefs.panelWidth = obj.panelWidth;
   }
+  if (
+    typeof obj.sidebarWidth === "number" &&
+    obj.sidebarWidth >= SIDEBAR_MIN_WIDTH &&
+    obj.sidebarWidth <= SIDEBAR_MAX_WIDTH
+  ) {
+    prefs.sidebarWidth = obj.sidebarWidth;
+  }
   if (typeof obj.overviewOpen === "boolean") prefs.overviewOpen = obj.overviewOpen;
   const sessions = parseStoredSessionPanels(obj.panelSessions);
   if (Object.keys(sessions).length > 0) prefs.panelSessions = sessions;
@@ -356,6 +367,7 @@ export function createPrefsStore(storage: Storage | undefined): PrefsStore {
           : {}),
         ...(prefs.panelOpen !== undefined ? { panelOpen: prefs.panelOpen } : {}),
         ...(prefs.panelWidth !== undefined ? { panelWidth: prefs.panelWidth } : {}),
+        ...(prefs.sidebarWidth !== undefined ? { sidebarWidth: prefs.sidebarWidth } : {}),
         ...(prefs.overviewOpen !== undefined ? { overviewOpen: prefs.overviewOpen } : {}),
         ...(prefs.panelSessions !== undefined
           ? {

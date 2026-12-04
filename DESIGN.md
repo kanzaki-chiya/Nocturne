@@ -162,7 +162,7 @@
    - 同样套用 `.spage`（画布 `--a-side`）> `.readable`（保持 `max-width: var(--w-readable)` `880px` 居中，顶部留白与常规页一致），表格、图表与日志框不套卡片，表格统一表头与 `1px solid var(--a-border)` 行线（`.tbl`）；桌面用量页无卡片，页标题、分组标题、总览与下方图表/表格均左对齐到内容左边线；后台日志页的日志框撑满下方剩余高度，长行在框内换行。
    - 用量页头为范围分段加 `refresh_2`「刷新」图标按钮；桌面热力图的「Tokens / 费用」着色分段放在热力图下方图例行（`.usage-legend-row`），模型表点「输入」「预估费用」表头排序（表头按钮，`th` 带 `aria-sort`），分组标题行不放控件；手机版式不变，两个分段仍在分组标题右侧。后台日志页头为后台下拉加「更多」（刷新、复制全部）。
 5. **对话区与侧面板**：
-   - 对话消息流与输入框最大宽度 `--w-thread`（`720px`），消息条目间距 `--space-3`（`12px`）；侧面板默认宽度 `520px`（`PANEL_DEFAULT_WIDTH`，可拖拽调宽）；左侧栏宽度 `--w-sidebar`（设置导航 `--w-settings-nav`）；
+   - 对话消息流与输入框最大宽度 `--w-thread`（`720px`），消息条目间距 `--space-3`（`12px`）；侧面板默认宽度 `520px`（`PANEL_DEFAULT_WIDTH`，可拖拽调宽）；左侧栏 `--w-sidebar` 默认 `272px`，可拖动右缘到 `220–400px`，并记住用户调整的宽度。分隔条与右侧面板共用热区和强调色细线。设置导航使用 `--w-settings-nav`，默认 `224px`；
    - 用户消息气泡（`.u-bubble`）使用 `--a-raised` 底色与 `--radius-3` 圆角；
    - 工具行（`.tool-line`）按语义拆分字体：动作动词、计数、状态等中文/阅读文本用 `--sans`，路径、文件名、命令、参数名值用 `--mono`，通过基线对齐；连续工具行之间、同一调用的多文件行之间都是 6px，工具行与正文、思考块之间 12px；
    - diff 卡片（`.tool-diff`）与本轮文件改动卡片（`.turn-changes-card`）采用 `--radius-3` 圆角、`1px solid var(--a-border)` 描边，表头 `.diff-h` 底色 `--a-code-bg`、路径用 `--mono`、`+N` 用 `--a-success`、`−N` 用 `--a-error`，diff 正文用 `--fs-diff`（`12.5px`）；
@@ -181,7 +181,7 @@
 桌面端通过 CSS 容器查询（`@container`）按可用宽度自适应：
 
 - **`#root`（`settings-layout` 容器）**：
-  - `width <= 1240px`：`--w-sidebar` 收窄为 `232px`，`--page-px` 收窄为 `24px`；
+  - `width <= 1240px`：左侧栏默认收窄到 `248px`，`--page-px` 收窄为 `24px`。已记住的左侧栏宽度随可用空间临时收窄，优先给对话区预留 `480px`，极窄时侧栏退到 `220px`；
   - `width <= 1060px`：非带框主从布局 `.md:not(.framed)`（定时任务）改为上下单列堆叠，左栏 `.md-list` 置顶（`max-height: 220px`）；
   - `width <= 900px`：`--w-settings-nav` 收窄为 `168px`。
 - **`.md-frame`（`md-frame` 容器，仅服务商带框主从卡片）**：

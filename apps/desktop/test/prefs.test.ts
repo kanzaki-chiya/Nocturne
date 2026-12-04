@@ -43,6 +43,23 @@ describe("prefs store", () => {
     expect(store2.persistent).toBe(true);
   });
 
+  it("单独保存左侧栏宽度，读取时逐字段忽略非法值", () => {
+    const storage = memoryStorage();
+    const store = createPrefsStore(storage);
+    store.update({ sidebarWidth: 312, panelWidth: 560, pinned: ["s1"] });
+    expect(createPrefsStore(storage).get()).toMatchObject({
+      sidebarWidth: 312,
+      panelWidth: 560,
+      pinned: ["s1"],
+    });
+    for (const sidebarWidth of ["312", -10, NaN, 401]) {
+      storage.setItem(PREFS_KEY, JSON.stringify({ sidebarWidth, panelWidth: 560, pinned: ["s1"] }));
+      const parsed = createPrefsStore(storage).get();
+      expect(parsed.sidebarWidth).toBeUndefined();
+      expect(parsed).toMatchObject({ panelWidth: 560, pinned: ["s1"] });
+    }
+  });
+
   it("设置 › 浏览器：打开方式与下载只存非缺省值，非法值按未设置处理", () => {
     const storage = memoryStorage();
     const store = createPrefsStore(storage);

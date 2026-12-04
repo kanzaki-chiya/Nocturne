@@ -1626,7 +1626,7 @@ export function SidePanel(props: SidePanelProps) {
         >
           {!maximized && (
             <div
-              className="sp-splitter"
+              className="column-splitter sp-splitter"
               role="separator"
               aria-orientation="vertical"
               aria-label="调整面板宽度"

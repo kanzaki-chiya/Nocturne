@@ -8,8 +8,10 @@ import {
   CHANGE_TREE_MAX_WIDTH,
   CHANGE_TREE_MIN_WIDTH,
   clampPanelWidth,
+  clampSidebarWidth,
   clampTreeWidth,
   collectChanges,
+  CONVERSATION_MIN_WIDTH,
   dirName,
   fileTabLabel,
   groupChanges,
@@ -69,6 +71,31 @@ describe("面板宽度", () => {
   it("对话区不足 480px 时覆盖", () => {
     expect(panelOverlays(1400, 236, 520)).toBe(false);
     expect(panelOverlays(1100, 236, 520)).toBe(true);
+  });
+});
+
+describe("左侧栏宽度", () => {
+  it("随容器选择默认值，忽略非有限宽度", () => {
+    expect(clampSidebarWidth(undefined, 1440)).toBe(272);
+    expect(clampSidebarWidth(undefined, 1240)).toBe(248);
+    expect(clampSidebarWidth(NaN, 1440)).toBe(272);
+    expect(clampSidebarWidth(Infinity, 1240)).toBe(248);
+  });
+
+  it("夹在 220–400px，先给对话区留空间，窄到放不下时回退到 220px", () => {
+    expect(clampSidebarWidth(100, 1440)).toBe(220);
+    expect(clampSidebarWidth(500, 1440)).toBe(400);
+    expect(clampSidebarWidth(400, CONVERSATION_MIN_WIDTH + 300)).toBe(300);
+    expect(clampSidebarWidth(400, CONVERSATION_MIN_WIDTH + 100)).toBe(220);
+  });
+
+  it("侧栏加宽时先压缩面板，放不下两列时切到覆盖", () => {
+    const bodyWidth = 1150;
+    const width = (sidebar: number) => clampPanelWidth(520, bodyWidth - sidebar);
+    expect(width(248)).toBe(422);
+    expect(panelOverlays(bodyWidth, 248, width(248))).toBe(false);
+    expect(width(400)).toBe(320);
+    expect(panelOverlays(bodyWidth, 400, width(400))).toBe(true);
   });
 });
 

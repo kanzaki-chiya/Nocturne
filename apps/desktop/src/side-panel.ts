@@ -238,6 +238,8 @@ export const PANEL_MAX_WIDTH = 960;
 export const PANEL_DEFAULT_WIDTH = 520;
 /** 对话区至少留这么宽；更窄时面板改为盖在对话区上（ADR-0060 第 1 节） */
 export const CONVERSATION_MIN_WIDTH = 480;
+export const SIDEBAR_MIN_WIDTH = 220;
+export const SIDEBAR_MAX_WIDTH = 400;
 /** 子代理标签名里任务摘要的码点上限（与 Core SubagentSummary.taskSummary 同一口径） */
 export const SUBAGENT_SUMMARY_MAX = 120;
 /** 每个会话记住的最近在面板里打开过的文件数（Ctrl+P 空查询排在前面） */
@@ -398,6 +400,20 @@ export function vanishedSessions(
   return [...new Set(candidates)].filter(
     (id) => !present.has(id) && id !== current && (seen.has(id) || !open.has(id)),
   );
+}
+
+export function clampSidebarWidth(width: number | undefined, bodyWidth?: number): number {
+  if (bodyWidth !== undefined && !Number.isFinite(bodyWidth)) bodyWidth = undefined;
+  const max =
+    bodyWidth === undefined
+      ? SIDEBAR_MAX_WIDTH
+      : Math.max(
+          SIDEBAR_MIN_WIDTH,
+          Math.min(SIDEBAR_MAX_WIDTH, Math.floor(bodyWidth - CONVERSATION_MIN_WIDTH)),
+        );
+  const defaultWidth = bodyWidth !== undefined && bodyWidth <= 1240 ? 248 : 272;
+  const preferred = width !== undefined && Number.isFinite(width) ? width : defaultWidth;
+  return Math.min(max, Math.max(SIDEBAR_MIN_WIDTH, Math.round(preferred)));
 }
 
 /** 面板宽度夹在上下限之间；上限给对话区留够 CONVERSATION_MIN_WIDTH，窗口太窄时退到下限 */

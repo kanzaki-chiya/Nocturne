@@ -63,6 +63,7 @@ import {
   SidePanel,
   type PanelChangesSource,
   type PanelFileActions,
+  type SidePanelProps,
   type TerminalShellChoice,
 } from "./SidePanel";
 import {
@@ -111,6 +112,75 @@ let tabSeq = 0;
 function newTabId(): string {
   tabSeq += 1;
   return `t${Date.now().toString(36)}${tabSeq.toString(36)}`;
+}
+
+/** 面板尺寸只更新面板子树，拖动时不重渲染会话列表或对话区。 */
+function MeasuredSidePanel({
+  body,
+  prefs,
+  ...props
+}: Omit<SidePanelProps, "width" | "overlay" | "onResize"> & {
+  body: HTMLDivElement | null;
+  prefs: PrefsStore;
+}) {
+  const [width, setWidth] = useState(() => prefs.get().panelWidth ?? PANEL_DEFAULT_WIDTH);
+  const [bodySize, setBodySize] = useState({ width: 0, sidebar: 0 });
+  useLayoutEffect(() => {
+    if (body === null || props.hidden || props.maximized) return;
+    const sidebar = body.firstElementChild;
+    const measure = () => {
+      const width = body.getBoundingClientRect().width;
+      const sidebarWidth = sidebar?.getBoundingClientRect().width ?? 0;
+      setBodySize((previous) =>
+        previous.width === width && previous.sidebar === sidebarWidth
+          ? previous
+          : { width, sidebar: sidebarWidth },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    if (sidebar !== null) observer.observe(sidebar);
+    return () => {
+      observer.disconnect();
+    };
+  }, [body, props.hidden, props.maximized]);
+
+  const available = bodySize.width > 0 ? bodySize.width - bodySize.sidebar : undefined;
+  const shownWidth = clampPanelWidth(width, available);
+  const overlay =
+    !props.maximized &&
+    bodySize.width > 0 &&
+    panelOverlays(bodySize.width, bodySize.sidebar, shownWidth);
+  const docked = !props.hidden && !overlay && !props.maximized;
+  useLayoutEffect(() => {
+    if (body === null || props.hidden || props.maximized) return;
+    const root = document.documentElement;
+    if (docked) root.style.setProperty("--panel-dock", `${shownWidth}px`);
+    if (overlay && props.motion !== "closing") {
+      body.style.setProperty("--panel-overlay-width", `${shownWidth}px`);
+      body.setAttribute("data-panel-overlay", "");
+    }
+    return () => {
+      root.style.removeProperty("--panel-dock");
+      body.style.removeProperty("--panel-overlay-width");
+      body.removeAttribute("data-panel-overlay");
+    };
+  }, [body, docked, overlay, props.hidden, props.maximized, props.motion, shownWidth]);
+
+  return (
+    <SidePanel
+      {...props}
+      overlay={overlay}
+      width={shownWidth}
+      onResize={(next, commit) => {
+        const clamped = clampPanelWidth(next, available);
+        setWidth(clamped);
+        if (commit) prefs.update({ panelWidth: clamped });
+      }}
+    />
+  );
 }
 
 /** 后台连接的序号：连接换了（后台重启）文件标签重读 */
@@ -294,7 +364,6 @@ export function useSidePanel({
   providersVersion?: number | undefined;
   onAppMessage?: ((sessionId: string, text: string) => void) | undefined;
 }): SidePanelController {
-  const [width, setWidth] = useState(() => prefs.get().panelWidth ?? PANEL_DEFAULT_WIDTH);
   const [overview, setOverview] = useState(() => prefs.get().overviewOpen === true);
   /** 本次运行里动过的会话面板；没动过的按偏好记录恢复（restored 缓存） */
   const [panels, setPanels] = useState<ReadonlyMap<string, SessionPanel>>(new Map());
@@ -303,7 +372,6 @@ export function useSidePanel({
   const [, setRecords] = useState(0);
   const [quickOpen, setQuickOpen] = useState(false);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
-  const [bodySize, setBodySize] = useState({ width: 0, sidebar: 0 });
   /** 子代理标签的只读观察状态（每个 child 一个独立 SessionView）与目录查询 */
   const watcher = useMemo(() => new SubagentWatcher(), []);
   const directory = useMemo(() => new SubagentDirectory(), []);
@@ -664,44 +732,6 @@ export function useSidePanel({
       prefs.update({ overviewOpen: next });
     },
     [prefs],
-  );
-
-  // ── 宽度与覆盖判定 ──
-  useEffect(() => {
-    if (body === null) return;
-    const measure = () => {
-      const sidebar = body.firstElementChild?.getBoundingClientRect().width ?? 0;
-      setBodySize({ width: body.getBoundingClientRect().width, sidebar });
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
-    return () => {
-      observer.disconnect();
-    };
-  }, [body]);
-  const available = bodySize.width > 0 ? bodySize.width - bodySize.sidebar : undefined;
-  const shownWidth = clampPanelWidth(width, available);
-  const overlay =
-    !maximized && bodySize.width > 0 && panelOverlays(bodySize.width, bodySize.sidebar, shownWidth);
-  const docked = panelVisible && !overlay && !maximized;
-  // 标题栏：并排时窗口按钮让到面板上方
-  useEffect(() => {
-    const root = document.documentElement;
-    if (docked) root.style.setProperty("--panel-dock", `${shownWidth}px`);
-    else root.style.removeProperty("--panel-dock");
-    return () => {
-      root.style.removeProperty("--panel-dock");
-    };
-  }, [docked, shownWidth]);
-  const onResize = useCallback(
-    (next: number, commit: boolean) => {
-      const clamped = clampPanelWidth(next, available);
-      setWidth(clamped);
-      if (commit) prefs.update({ panelWidth: clamped });
-    },
-    [prefs, available],
   );
 
   // ── 标签操作（都作用于当前会话） ──
@@ -2186,7 +2216,9 @@ export function useSidePanel({
 
   // 没有面板时整个隐藏（首页、新建会话页、设置页），但各会话的终端仍然挂着
   const panel = (
-    <SidePanel
+    <MeasuredSidePanel
+      body={body}
+      prefs={prefs}
       hidden={!panelVisible}
       motion={
         motion?.sessionId === sessionId
@@ -2204,8 +2236,6 @@ export function useSidePanel({
       tabs={tabs}
       panes={panes}
       activeId={activeId}
-      overlay={overlay}
-      width={shownWidth}
       maximized={maximized}
       onToggleMaximized={() => {
         if (sessionId !== null) setMaximizedSessionId(maximized ? undefined : sessionId);
@@ -2216,7 +2246,6 @@ export function useSidePanel({
         update((p) => ({ ...p, tabs: moveTab(p.tabs, from, to) }));
       }}
       onNewTab={newTab}
-      onResize={onResize}
       onOpenChanges={() => {
         openChanges();
       }}
@@ -2434,7 +2463,6 @@ export function useSidePanel({
           project={project}
           workspace={projectWorkspace}
           totals={sessionChangeTotals(active.turnChanges.values())}
-          rightOffset={shown && overlay ? shownWidth : 0}
           onOpenChanges={() => {
             openChanges();
           }}
@@ -2521,7 +2549,7 @@ export function useSidePanel({
     artifactOriginsVersion: artifactOriginsState.version,
     onToolCompletedUi,
     subagentLinks,
-    bodyClass: maximized ? " panel-maximized" : docked ? " panel-docked" : "",
+    bodyClass: maximized ? " panel-maximized" : "",
     mainClass: overviewVisible && !shown ? " ov-open" : "",
     maximized,
     bodyRef: setBody,

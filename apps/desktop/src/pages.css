@@ -1088,14 +1088,14 @@
   flex-direction: column;
 }
 
-/* 设置布局仅依据容器宽度；会话左栏保持原宽度。 */
+/* 设置导航和会话左栏的默认宽度依据容器宽度。 */
 #root {
   container: settings-layout / inline-size;
 }
 /* 窄窗口（效果图「窄窗口」）：≤1240 主侧栏收窄、页边距变小；≤900 设置导航收窄 */
 @container settings-layout (width <= 1240px) {
   .window-frame {
-    --w-sidebar: 232px;
+    --w-sidebar: 248px;
     --page-px: 24px;
   }
 }

@@ -4,7 +4,7 @@
 .body {
   position: relative;
 }
-.body.panel-docked {
+.body:not(.panel-maximized):has(> .sp-rail:not([hidden], .overlay)) {
   grid-template-columns: var(--w-sidebar) minmax(0, 1fr) auto;
 }
 .body.panel-maximized > .main {
@@ -73,19 +73,26 @@
   color: var(--a-text);
   height: 100%;
 }
-.sp-splitter {
+.column-splitter {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 0;
   z-index: 22;
   width: 8px;
   cursor: col-resize;
   touch-action: none;
+  user-select: none;
 }
-.sp-splitter:hover::after,
-.sp-splitter:active::after,
-.sp-splitter:focus-visible::after {
+.sp-splitter {
+  left: 0;
+}
+.sidebar-splitter {
+  left: calc(var(--w-sidebar) - 4px);
+}
+.column-splitter:hover::after,
+.column-splitter:active::after,
+.column-splitter:focus-visible::after,
+[data-sidebar-resizing] .sidebar-splitter::after {
   content: "";
   position: absolute;
   top: 0;
@@ -94,8 +101,13 @@
   width: 2px;
   background: var(--a-accent);
 }
-.sp-splitter:focus-visible {
+.column-splitter:focus-visible {
   outline: none;
+}
+[data-sidebar-resizing],
+[data-sidebar-resizing] * {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .sp-glyph {
@@ -920,6 +932,9 @@
   border-radius: var(--radius-3);
   background: var(--a-panel);
   box-shadow: var(--shadow-popover);
+}
+.body[data-panel-overlay] .ovpop {
+  right: min(calc(var(--panel-overlay-width) + 12px), calc(100% - var(--ovpop-w) - 12px));
 }
 /* 概览浮层的项目行与「变更」行：无衬线的名字与等宽的路径、计数按基线对齐，图标单独居中 */
 .ovpop-proj {

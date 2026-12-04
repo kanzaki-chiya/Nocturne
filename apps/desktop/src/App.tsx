@@ -143,6 +143,7 @@ import {
   type PrefsStore,
 } from "./prefs";
 import { useDraftControls, useSessionControls } from "./session-controls";
+import { SidebarSplitter } from "./SidebarSplitter";
 import {
   activityMs,
   buildSessionTree,
@@ -2608,6 +2609,7 @@ export function App({ host }: { host: DesktopHost }) {
               setPage(null);
             }}
           />
+          {page === null && <SidebarSplitter prefs={prefs} />}
           <div className={`main${sidePanel.mainClass}`} hidden={sidePanel.maximized}>
             {sidePanel.mainOverlays}
             {(backendExit !== null || startupError !== null) && (

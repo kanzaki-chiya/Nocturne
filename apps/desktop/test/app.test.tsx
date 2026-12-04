@@ -1894,6 +1894,44 @@ it("设置区接管左栏：返回与 Esc 回到原会话且滚动位置不变",
   expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
 });
 
+it("左侧栏分隔条支持方向键及 Shift 步长，设置模式隐藏，返回恢复宽度", async () => {
+  render(<App host={replayHost()} />);
+  const settings = await screen.findByRole("button", { name: "设置" });
+  const splitter = screen.getByRole("separator", { name: "调整左侧栏宽度" });
+  expect(splitter.tabIndex).toBe(0);
+  expect(splitter.getAttribute("aria-orientation")).toBe("vertical");
+  expect(splitter.getAttribute("aria-valuenow")).toBe("272");
+  fireEvent.keyDown(splitter, { key: "ArrowRight" });
+  expect(splitter.getAttribute("aria-valuenow")).toBe("288");
+  fireEvent.keyDown(splitter, { key: "ArrowLeft" });
+  expect(splitter.getAttribute("aria-valuenow")).toBe("272");
+  fireEvent.keyDown(splitter, { key: "ArrowRight", shiftKey: true });
+  expect(splitter.getAttribute("aria-valuenow")).toBe("336");
+  expect(localStorage.getItem("nocturne.desktop.prefs.v1")).toContain('"sidebarWidth":336');
+  fireEvent.click(settings);
+  expect(screen.queryByRole("separator", { name: "调整左侧栏宽度" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(
+    screen.getByRole("separator", { name: "调整左侧栏宽度" }).getAttribute("aria-valuenow"),
+  ).toBe("336");
+});
+
+it("拖动左侧栏时只更新显示宽度，抬起指针才保存", async () => {
+  render(<App host={replayHost()} />);
+  await screen.findByRole("button", { name: /^alpha (?:会话|正文)/ });
+  const splitter = screen.getByRole("separator", { name: "调整左侧栏宽度" });
+  splitter.setPointerCapture = vi.fn();
+  splitter.hasPointerCapture = () => true;
+  splitter.releasePointerCapture = vi.fn();
+  fireEvent.pointerDown(splitter, { button: 0, clientX: 272, pointerId: 1 });
+  fireEvent.pointerMove(splitter, { clientX: 310, pointerId: 1 });
+  await waitFor(() => expect(splitter.getAttribute("aria-valuenow")).toBe("310"));
+  expect(localStorage.getItem("nocturne.desktop.prefs.v1")).not.toContain("sidebarWidth");
+  fireEvent.pointerUp(splitter, { clientX: 430, pointerId: 1 });
+  expect(splitter.getAttribute("aria-valuenow")).toBe("400");
+  expect(localStorage.getItem("nocturne.desktop.prefs.v1")).toContain('"sidebarWidth":400');
+});
+
 it("单后台没有跨后台协调：配置变更不发 reloadConfig，providersChanged 通知刷新列表", async () => {
   const host = replayHost();
   render(<App host={host} />);

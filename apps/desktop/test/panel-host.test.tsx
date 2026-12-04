@@ -214,6 +214,57 @@ function setup(storage = memoryStorage()) {
   return { storage, prefs: createPrefsStore(storage), host, terminals };
 }
 
+it("保持窗口宽度时，侧栏变宽会压缩面板并切到覆盖，缩回后恢复并排", () => {
+  let sidebarWidth = 248;
+  const callbacks = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private readonly onResize: () => void) {}
+      observe(element: Element) {
+        callbacks.set(element, this.onResize);
+      }
+      disconnect() {
+        for (const [element, callback] of callbacks) {
+          if (callback === this.onResize) callbacks.delete(element);
+        }
+      }
+    },
+  );
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const bounds = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("body")) return new DOMRect(0, 0, 1150, 800);
+      if (this.classList.contains("sidebar")) return new DOMRect(0, 0, sidebarWidth, 800);
+      return original.call(this);
+    });
+  try {
+    const { prefs, host } = setup();
+    prefs.update({ panelSessionsMigrated: true, panelSessions: { a: { open: true, tabs: [] } } });
+    const { container } = render(<Harness prefs={prefs} host={host} sessionId="a" sessions={[]} />);
+    const sidebar = container.querySelector<HTMLElement>(".sidebar");
+    const rail = container.querySelector<HTMLElement>(".sp-rail");
+    if (!sidebar || !rail) throw new Error("找不到侧栏或右侧面板");
+    expect(rail.style.width).toBe("422px");
+    expect(rail.classList.contains("overlay")).toBe(false);
+
+    sidebarWidth = 400;
+    act(() => callbacks.get(sidebar)?.());
+    expect(rail.style.width).toBe("320px");
+    expect(rail.classList.contains("overlay")).toBe(true);
+
+    sidebarWidth = 248;
+    act(() => callbacks.get(sidebar)?.());
+    expect(rail.style.width).toBe("422px");
+    expect(rail.classList.contains("overlay")).toBe(false);
+  } finally {
+    cleanup();
+    bounds.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 function agentInfo(over: Partial<AgentTabInfo> = {}): AgentTabInfo {
   return {
     tabId: "tab-1",

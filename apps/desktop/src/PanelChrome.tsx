@@ -443,7 +443,7 @@ export function SessionOverview({
   project,
   workspace,
   totals,
-  rightOffset,
+  rightOffset = 0,
   onOpenChanges,
   artifacts,
   ensemble,
@@ -454,7 +454,7 @@ export function SessionOverview({
   workspace: string;
   totals: { added: number; removed: number; files: number };
   /** 面板盖在对话区上时浮层让到面板左边；对话区放不下时压在面板上，不盖侧边栏 */
-  rightOffset: number;
+  rightOffset?: number;
   onOpenChanges: () => void;
   artifacts?: { items: readonly SessionArtifact[]; onOpen: (item: SessionArtifact) => void };
   /** 进行中的合奏分组；结束或无合奏时隐藏 */
