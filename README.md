@@ -48,15 +48,15 @@ Nocturne 是在本地代码仓库里工作的编程助手。你可以用自然�
 
 ### 对话与代码改动
 
-- **引用文件、对话文字与添加附件**：输入 `@` 可搜索并附带仓库内的文件；桌面端在消息内选中文字后点「回复」可将原文作为引用放入输入框连续追问，发出后点击引用可跳回原文并高亮；点击输入框左下角回形针按钮，或直接粘贴、拖入图片（PNG、JPEG、GIF、WebP）与任意文件（粘贴满 32 KB 的长文本会自动转为文件附件，见[第一个会话](https://nocturne.koxia.cn/docs/first-session/)）。
-- **数学公式**：回复中的 `$…$`、`\(…\)`、`$$…$$` 与 `\[…\]` 会自动排版显示，复制消息仍保留原始 Markdown（见[第一个会话](https://nocturne.koxia.cn/docs/first-session/)）。
+- **引用文件、对话文字与添加附件**：输入 `@` 可搜索并附带仓库内的文件；桌面端在消息内选中文字后点「回复」可引用追问，点击输入框左下角回形针按钮或直接粘贴、拖入图片（PNG、JPEG、GIF、WebP）与任意文件（粘贴满 32 KB 的长文本会自动转为文件附件，见[第一个会话](https://nocturne.koxia.cn/docs/first-session/#提问-引用文件与发图)）。
+- **数学公式**：回复中的 `$…$`、`\(…\)`、`$$…$$` 与 `\[…\]` 会自动排版显示，复制消息仍保留原始 Markdown（见[查看思考、代码定位与改动](https://nocturne.koxia.cn/docs/first-session/#查看思考-代码定位与改动)）。
 - **执行方式**：在消息前加上 `/grill-me`（追问需求）、`/plan`（只读探索并出计划，批准后再实施）、`/goal`（设定交付清单并自动核对推进，可在设置中开启完成时独立「目标核对」）、`/fugue`（拆分子任务交后台子代理并行执行）、`/ensemble`（组建合奏，由指挥派活与验收、常驻成员在留言板协作并通过「概览」跟进进度）或 `/artifact`（创建可独立编辑与导出的 Open Artifact 作品），按对应方式推进任务（见[执行方式](https://nocturne.koxia.cn/docs/work-modes/)）。
 - **运行中插话与排队**：模型执行期间可以继续发送消息，选择立即插话调整方向，或放入待发队列在当前回合结束后自动接续（见[排队和插话](https://nocturne.koxia.cn/docs/queue/)）。
 - **改动卡片与整轮撤销**：每一轮修改过文件后，对话中会生成一张改动卡片，列出增删行数与涉及的文件；点击卡片右上角的「↶ 撤销」即可还原该轮修改的文件（见[撤销本轮文件改动](https://nocturne.koxia.cn/docs/first-session/#撤销本轮文件改动)）。
 - **回退与分叉**（见[回退和分叉](https://nocturne.koxia.cn/docs/rewind/)）：
   - **回退（Rewind）**：回到之前的某条消息重新发送，可选择是否同时还原之后产生的文件修改。
   - **分叉（Fork）**：从任意历史消息切出一条新会话，尝试不同的实现方案而不影响原对话。终端、桌面端和手机远程都支持分叉。
-- **自动压缩上下文与子目录约定**：长对话接近上下文预算时会自动生成摘要并修剪旧工具输出，回复进行中运行 `/compact` 会排到本轮结束后执行，压缩后模型仍可回读本会话原话、报错与工具输出；在仓库子目录放置 `AGENTS.md` 写明目录约定，模型访问该目录时会自动读取并在压缩后保留（见[上下文和用量](https://nocturne.koxia.cn/docs/context/)）。
+- **自动压缩上下文与子目录约定**：长对话接近上下文预算时会自动压缩（运行中 `/compact` 会在本轮结束后执行），压缩后模型仍可回读本会话原话、报错与工具输出。在仓库子目录放置 `AGENTS.md` 写明目录约定，模型访问该目录时会自动读取并在压缩后保留（见[上下文和用量](https://nocturne.koxia.cn/docs/context/#自动与手动压缩)）。
 
 ### 桌面版工作区
 
@@ -67,11 +67,11 @@ Nocturne 是在本地代码仓库里工作的编程助手。你可以用自然�
 - **终端**：按 `` Ctrl+` `` 打开，工作目录自动设为当前项目，切换会话不会中断正在运行的进程。
 - **浏览器**：可打开网址或预览本地 HTML 文件。在「设置 › 浏览器」中开启「模型操作网页」后，Agent 可以在专属标签页中打开网页、截图和点击操作；遇到需要登录的页面，可点击「接管」手动登录，完成后再交还给 Agent。
 - **子代理**：点击工具调用行上的「在面板中查看」，可查看子代理的思考过程、工具调用和输出。
-- **Open Artifact 与 Artifacts**：通过 `/artifact` 或自然语言创建的 Design、Page、Slides 等作品可在右侧面板的隔离编辑器中直接修改、选中画板或元素发评论及导出文件；左栏 `Artifacts` 以带缩略图的卡片网格汇集各项目作品，点开直接在主区查看或点「对话」回到所在会话。若部署了自有 Open Artifact 站点，可在「设置 › 连接 › Open Artifact」连接后，由用户手动在编辑器的「分享」面板发布、调整访问范围或取消发布（见[右侧面板](https://nocturne.koxia.cn/docs/panels/)）。
-- **跨会话搜索**：点击左栏「搜索」或按 `Ctrl+K`（macOS 为 `Cmd+K`），可在「全部」、「会话」、「项目」、「设计」和「定时任务」中搜索会话标题、消息正文、工具输出、项目及定时任务，并直接跳转到命中位置（见[第一个会话](https://nocturne.koxia.cn/docs/first-session/)）。
-- **切换和新建分支**：点击对话标题行右侧（或新会话页输入框下方）的分支名可搜索并切换 Git 分支，输入不存在的分支名可从当前提交新建并切换（见[上下文和用量](https://nocturne.koxia.cn/docs/context/)）。
-- **会话归档**：在侧栏右键点击会话可选择「归档」；在「设置 › 已归档的会话」中可搜索、查看或恢复已归档会话（见[第一个会话](https://nocturne.koxia.cn/docs/first-session/)）。
-- **外观与用量**：在「设置 › 外观」中可切换内置主题或自定义主题，并设置内容宽度、界面字体、代码字体与字号；在「设置 › 用量」可按时间范围查看热力图、费用构成及按模型排序明细（见[配置参考](https://nocturne.koxia.cn/docs/config/)与[上下文和用量](https://nocturne.koxia.cn/docs/context/)）。
+- **Open Artifact 与 Artifacts**：通过 `/artifact` 或自然语言创建的 Design、Page、Slides 等作品可在右侧面板编辑、发评论和导出，左栏 `Artifacts` 以缩略图网格汇集各项目作品，点开即可查看或回到原对话。若部署了自有 Open Artifact 站点，在「设置 › 连接 › Open Artifact」连接后，即可在编辑器的「分享」面板发布、调整访问范围或取消发布（见[图表、Open Artifact 与 Artifacts](https://nocturne.koxia.cn/docs/panels/#图表-open-artifact-与-artifacts)）。
+- **跨会话搜索**：点击左栏「搜索」或按 `Ctrl+K`（macOS 为 `Cmd+K`），可在「全部」、「会话」、「项目」、「设计」和「定时任务」中搜索会话标题、消息正文、工具输出、项目及定时任务，并直接跳转到命中位置（见[第一个会话](https://nocturne.koxia.cn/docs/first-session/#打开项目或开始对话)）。
+- **切换和新建分支**：点击对话标题行右侧（或新会话页输入框下方）的分支名可搜索并切换 Git 分支，输入不存在的分支名可从当前提交新建并切换（见[切换 Git 分支](https://nocturne.koxia.cn/docs/context/#桌面端切换-git-分支)）。
+- **会话归档**：在侧栏右键点击会话可选择「归档」；在「设置 › 已归档的会话」中可搜索、查看或恢复已归档会话（见[归档和恢复会话](https://nocturne.koxia.cn/docs/first-session/#归档和恢复会话)）。
+- **外观与用量**：在「设置 › 外观」中可切换内置主题或自定义主题，并设置内容宽度、界面字体、代码字体与字号；在「设置 › 用量」可按时间范围查看热力图、费用构成及按模型排序明细（见[配置参考](https://nocturne.koxia.cn/docs/config/#文件位置与职责)与[跨会话用量统计](https://nocturne.koxia.cn/docs/context/#跨会话用量统计)）。
 - **通知与定时任务**：当后台会话需要确认、报错停止或长任务完成时，会发送系统通知（可在「设置 › 常规」调整）；支持在「定时任务」中配置按日、按周、间隔或 Cron 自动运行的无人值守任务（见[定时任务](https://nocturne.koxia.cn/docs/schedule/)）。
 
 ### 终端命令行 (`nctrn`)
@@ -143,19 +143,19 @@ nctrn acp                          # 启动 ACP Agent 服务端，接入 Paseo �
 | `guarded` | 自动放行工作区内的文件读写与常规命令，仅拦截高风险操作与工作区外写入 |
 | `bypass` | 放开工作区外写入与内建风险提示（仍保留敏感凭据保护与你显式配置的拒绝规则） |
 
-当某个操作需要审批时，你可以选择**允许一次**、**本会话允许**、**本项目允许**、**始终允许**或**拒绝**；运行中切换权限预设或批准子代理确认也会立即对子代理生效。
+当某个操作需要审批时，你可以选择**允许一次**、**本会话允许**、**本项目允许**或**拒绝**（软件授权确认与子代理运行期间的确认另提供**始终允许**）；运行中切换权限预设或批准子代理确认也会立即对子代理生效。
 
 ### 子代理、会话派活与外部 Agent
 
-- **子代理档位**：主模型可以把独立子任务（如代码检索、模块修改）委派给子代理处理。内置 `default` 档位默认跟随当前会话或使用 `modelRoles.task` 指定的模型；你也可以在「设置 › 子代理」（或配置 `subagents.profiles`）中添加自定义档位，分别指定模型、思考档位、默认超时和工具集上限（见[子代理](https://nocturne.koxia.cn/docs/subagents/)）。
-- **会话之间派活**：顶层会话可直接新建会话并派活，或给已有会话发消息、读取最近几轮、中断它以及代为回答提问与回复确认，无需再接入 Nocturne MCP；对方完成或等待确认时结果自动回到发起会话，且新会话权限预设不高于发起方（见[MCP](https://nocturne.koxia.cn/docs/mcp/)）。
-- **外部 Agent 与 Antigravity**：在桌面端「设置 › 外部 Agent」可一键开关接入本机已安装的 Claude Code、Codex、opencode、Pi、Oh My Pi 与 Antigravity，自动完成连接准备与验证；委派支持沿原 worker ID 续派回同一外部会话并按任务注入 MCP 工具。启用 Antigravity 后，还可在桌面端新会话页直接选 Antigravity 模型开会话，支持运行中「立即发送」插话、回答结构化提问，并在「上下文用量」和设置详情按模型组查看剩余额度与重置时间（见[外部 Agent](https://nocturne.koxia.cn/docs/outside-agents/)）。
-- **接入外部 ACP 宿主 (`nctrn acp`)**：运行 `nctrn acp` 可让 Paseo 等外部宿主直接启动 Nocturne 执行多轮对话、选择模型与思考档位、发送图片与内嵌文本、审批权限、回答提问并在宿主重启后恢复原会话（见[外部 Agent](https://nocturne.koxia.cn/docs/outside-agents/)与[TUI 和命令行](https://nocturne.koxia.cn/docs/tui-cli/)）。
+- **子代理档位**：主模型可以把独立子任务（如代码检索、模块修改）委派给子代理处理。内置 `default` 档位默认跟随当前会话或使用 `modelRoles.task` 指定的模型；你也可以在「设置 › 子代理」（或配置 `subagents.profiles`）中添加自定义档位，分别指定模型、思考档位、默认超时和工具集上限（见[子代理](https://nocturne.koxia.cn/docs/subagents/#配置子代理档位-profiles)）。
+- **会话之间派活**：顶层会话可直接新建会话或给已有会话发消息、读取最近几轮、中断它以及代为回答提问与确认。对方完成或等待确认时结果会自动回到发起会话，且新会话权限预设不高于发起方（见[对外提供 MCP 服务](https://nocturne.koxia.cn/docs/mcp/#对外提供-mcp-服务-nctrn-mcp)）。
+- **外部 Agent 与 Antigravity**：在桌面端「设置 › 外部 Agent」可一键接入本机已安装的 Claude Code、Codex、opencode、Pi、Oh My Pi 与 Antigravity，自动完成连接准备与验证。启用 Antigravity 后，还可在桌面端直接选其模型开会话、运行中插话、回答提问，并在「上下文用量」和设置详情按模型组查看剩余额度与重置时间（见[外部 Agent](https://nocturne.koxia.cn/docs/outside-agents/)）。
+- **接入外部 ACP 宿主 (`nctrn acp`)**：运行 `nctrn acp` 可让 Paseo 等外部宿主启动 Nocturne 进行多轮对话、切换模型与思考档位、发送图片与文本、审批权限并在重启后恢复会话（见[外部 Agent](https://nocturne.koxia.cn/docs/outside-agents/#在外部宿主-如-paseo-中运行-nocturne-nctrn-acp)与[TUI 和命令行](https://nocturne.koxia.cn/docs/tui-cli/#子命令)）。
 
 ### Git 与工作树
 
-- **切换工作树**：主会话可调用 `switch_worktree` 切换到同一 Git 仓库中已存在的其他工作树；切换后相对路径、命令执行、分支读取、文件面板、新开终端以及子代理工作树隔离的基准目录均跟随新工作树，而项目配置、信任与授权仍沿用原项目目录（见[上下文和用量](https://nocturne.koxia.cn/docs/context/)）。
-- **Git 与工作树管理**：在桌面端「设置 › Git」可配置自动分支前缀、推送与 PR 偏好、提交说明与 PR 指引以及 `/review` 呈现方式；在「设置 › 工作树」可按项目查看、置顶、清理工作树（清理前自动保存快照以供恢复），并分别设置新会话与子代理的工作树根目录（见[配置参考](https://nocturne.koxia.cn/docs/config/)）。
+- **切换工作树**：主会话可调用 `switch_worktree` 切换到同一 Git 仓库中已存在的其他工作树；切换后相对路径、命令执行、分支读取、文件面板、新开终端以及子代理工作树隔离的基准目录均跟随新工作树，而项目配置、信任与授权仍沿用原项目目录（见[切换工作树](https://nocturne.koxia.cn/docs/context/#切换工作树)）。
+- **Git 与工作树管理**：在桌面端「设置 › Git」可配置自动分支前缀、推送与 PR 偏好、提交与 PR 指引以及 `/review` 呈现方式。在「设置 › 工作树」可按项目置顶、清理工作树（清理前保存可恢复快照），并分别设置新会话与子代理的工作树根目录（见[配置参考](https://nocturne.koxia.cn/docs/config/#config-json-常用字段)）。
 
 ### 记忆、MCP、Skills 与 Hooks
 
