@@ -97,6 +97,7 @@ export interface ArtifactPaneProps {
   originsVersion?: number | undefined;
   onMetaChange?: ((meta: { title?: string; artifactType?: string }) => void) | undefined;
   onEscape?: (() => void) | undefined;
+  onNewTab?: (() => void) | undefined;
   /** 加载完成后自动截取一次 PNG 供 Artifacts 卡片网格缓存使用（ADR-0134） */
   thumbnail?: { id: string; updatedAt: string } | undefined;
   thumbnailApi?: ArtifactThumbnailApi | undefined;
@@ -115,6 +116,7 @@ export function ArtifactPane({
   originsVersion = 0,
   onMetaChange,
   onEscape,
+  onNewTab,
   thumbnail,
   thumbnailApi,
   hideHeader = false,
@@ -129,6 +131,7 @@ export function ArtifactPane({
   const openExternalRef = useRef(openExternal);
   const onMetaChangeRef = useRef(onMetaChange);
   const onEscapeRef = useRef(onEscape);
+  const onNewTabRef = useRef(onNewTab);
   const closeOnEscape = onEscape !== undefined;
   const thumbnailId = thumbnail?.id;
   const thumbnailUpdatedAt = thumbnail?.updatedAt;
@@ -139,12 +142,14 @@ export function ArtifactPane({
   const [notice, setNotice] = useState<{ text: string; seq: number } | null>(null);
   const [cover, setCover] = useState<string | undefined>(undefined);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [fullscreen, setFullscreen] = useState(false);
 
   visibleRef.current = visible;
   movingRef.current = moving;
   openExternalRef.current = openExternal;
   onMetaChangeRef.current = onMetaChange;
   onEscapeRef.current = onEscape;
+  onNewTabRef.current = onNewTab;
 
   const pushNotice = useCallback((text: string) => {
     setNotice((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }));
@@ -215,6 +220,10 @@ export function ArtifactPane({
         pushNotice(message.message);
       } else if (message.kind === "escape") {
         if (visibleRef.current) onEscapeRef.current?.();
+      } else if (message.kind === "fullscreen") {
+        setFullscreen(message.on);
+      } else if (message.kind === "newTab") {
+        if (visibleRef.current) onNewTabRef.current?.();
       } else {
         if (message.state === "finished") pushNotice(`已导出 ${message.name}`);
         else if (message.state === "failed") pushNotice(`导出失败：${message.name}`);
@@ -342,6 +351,7 @@ export function ArtifactPane({
     if (
       !visible ||
       moving ||
+      fullscreen ||
       host === undefined ||
       node === null ||
       typeof MutationObserver === "undefined"
@@ -447,7 +457,7 @@ export function ArtifactPane({
       if (placeholder !== undefined) URL.revokeObjectURL(placeholder);
       setCover(undefined);
     };
-  }, [visible, moving, host, syncLayout]);
+  }, [visible, moving, fullscreen, host, syncLayout]);
 
   // ── 首次加载稳定后截取缩略图供 Artifacts 卡片网格缓存（ADR-0134） ──
   useEffect(() => {
@@ -457,6 +467,7 @@ export function ArtifactPane({
       error !== null ||
       !visible ||
       moving ||
+      fullscreen ||
       cover !== undefined ||
       host === undefined ||
       thumbnailApi === undefined ||
@@ -488,6 +499,7 @@ export function ArtifactPane({
     error,
     visible,
     moving,
+    fullscreen,
     cover,
     host,
     tab.url,

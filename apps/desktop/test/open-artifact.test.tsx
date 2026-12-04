@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PageLibraryItem } from "@nocturne/core/protocol";
 
+import { ArtifactPane } from "../src/ArtifactPane";
+import type { ArtifactViewHost, ArtifactViewMessage } from "../src/host";
 import { ArtifactEntryRow } from "../src/InlinePage";
 import { PageLibraryPage, type PageLibraryApi } from "../src/PageLibraryPage";
 import { parseStoredTabs, storedTabs, type PanelTab } from "../src/side-panel";
@@ -178,5 +180,80 @@ describe("Open Artifact UI & persistence (ADR-0125)", () => {
     ]);
     expect(parsed).toHaveLength(1);
     expect(parsed[0]).toEqual(saved[0]);
+  });
+
+  it("放映时跳过浮层截图，切换标签仍可隐藏作品视图", async () => {
+    const rect = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(10, 10, 400, 300));
+    try {
+      let receive: (message: ArtifactViewMessage) => void = () => undefined;
+      const host = {
+        create: vi.fn<ArtifactViewHost["create"]>(async (_url, _origins, _bounds, onMessage) => {
+          receive = onMessage;
+          return 7;
+        }),
+        navigate: vi.fn(async () => undefined),
+        setOrigins: vi.fn(async () => undefined),
+        layout: vi.fn(async () => undefined),
+        capture: vi.fn(() => new Promise<Uint8Array>(() => undefined)),
+        destroy: vi.fn(async () => undefined),
+      } satisfies ArtifactViewHost;
+      const url = "open-artifact://artifact/slides";
+      const viewUrl = "http://127.0.0.1:41000/a/slides";
+      const api = {
+        openView: async () => ({
+          url,
+          id: "slides",
+          viewUrl,
+          embedUrl: viewUrl,
+          allowedOrigins: [],
+        }),
+        closeView: async () => undefined,
+        setTheme: async () => undefined,
+        resolveLocalUrl: async () => ({ url: "", viewUrl: "" }),
+      };
+      const onNewTab = vi.fn();
+      const pane = (visible: boolean, overlay: boolean) => (
+        <>
+          <ArtifactPane
+            tab={{
+              id: "slides",
+              kind: "artifact",
+              url,
+              title: "幻灯片",
+              artifactType: "slides",
+            }}
+            visible={visible}
+            host={host}
+            api={api}
+            openExternal={async () => undefined}
+            onNewTab={onNewTab}
+          />
+          {overlay && <div role="menu" />}
+        </>
+      );
+      const { rerender, unmount } = render(pane(true, false));
+      await waitFor(() => expect(host.layout).toHaveBeenCalledWith(7, expect.anything()));
+      host.layout.mockClear();
+
+      act(() => receive({ kind: "fullscreen", on: true }));
+      rerender(pane(true, true));
+      await act(async () => undefined);
+      expect(host.capture).not.toHaveBeenCalled();
+      expect(host.layout).not.toHaveBeenCalledWith(7, null);
+
+      act(() => receive({ kind: "fullscreen", on: false }));
+      expect(host.capture).toHaveBeenCalledWith(7);
+      act(() => receive({ kind: "fullscreen", on: true }));
+      act(() => receive({ kind: "newTab" }));
+      expect(onNewTab).toHaveBeenCalledOnce();
+      rerender(pane(false, false));
+      expect(host.layout).toHaveBeenLastCalledWith(7, null);
+      unmount();
+      expect(host.destroy).toHaveBeenCalledWith(7);
+    } finally {
+      rect.mockRestore();
+    }
   });
 });

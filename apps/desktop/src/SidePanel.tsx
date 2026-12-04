@@ -1861,6 +1861,7 @@ export function SidePanel(props: SidePanelProps) {
                     latestOrigins={props.artifacts?.latestOrigins}
                     originsVersion={props.artifacts?.originsVersion}
                     thumbnailApi={props.artifacts?.thumbnailApi}
+                    onNewTab={props.onNewTab}
                     thumbnail={props.artifacts?.records?.find((record) => record.url === tab.url)}
                     onMetaChange={(meta) => {
                       props.artifacts?.onMetaChange(tab.id, meta);

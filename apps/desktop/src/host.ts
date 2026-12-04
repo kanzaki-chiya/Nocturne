@@ -226,6 +226,8 @@ export type ArtifactViewMessage =
   | { kind: "loading"; loading: boolean; thumbnailAllowed?: boolean }
   | { kind: "title"; title: string }
   | { kind: "escape" }
+  | { kind: "fullscreen"; on: boolean }
+  | { kind: "newTab" }
   | { kind: "newWindow"; url: string }
   | { kind: "blocked"; url: string; reason: string; message: string }
   | { kind: "download"; state: "started" | "finished" | "failed"; name: string };

@@ -10,6 +10,7 @@
 
 use crate::backend::CommandError;
 use crate::browser::{self, Bounds};
+use crate::browser_fullscreen::{Fullscreen, Step};
 use crate::browser_policy;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -36,7 +37,7 @@ const ESCAPE_SCRIPT: &str = r#"
         });
     }
     window.addEventListener('keydown', (event) => {
-        if (!event.isTrusted || event.key !== 'Escape' || event.repeat || event.isComposing) return;
+        if (!event.isTrusted || event.key !== 'Escape' || event.repeat || event.isComposing || document.fullscreenElement) return;
         setTimeout(() => {
             if (event.defaultPrevented || document.fullscreenElement) return;
             if (window === window.top) close();
@@ -58,6 +59,12 @@ pub enum ArtifactViewMessage {
         title: String,
     },
     Escape,
+    #[cfg(windows)]
+    Fullscreen {
+        on: bool,
+    },
+    #[cfg(windows)]
+    NewTab,
     NewWindow {
         url: String,
     },
@@ -77,6 +84,34 @@ struct ArtifactView {
     channel: Channel<ArtifactViewMessage>,
     allowed_origins: Mutex<Vec<String>>,
     document_generation: AtomicU32,
+    #[cfg(windows)]
+    fullscreen_generation: AtomicU32,
+    fullscreen: Mutex<ViewFullscreen<Bounds>>,
+}
+
+struct ViewFullscreen<B> {
+    page: Fullscreen<B>,
+    closing: bool,
+}
+
+impl<B: Copy> ViewFullscreen<B> {
+    fn new(bounds: Option<B>) -> Self {
+        Self {
+            page: Fullscreen::new(bounds),
+            closing: false,
+        }
+    }
+
+    fn close(&mut self) -> Step<B> {
+        self.closing = true;
+        self.page.layout(None)
+    }
+
+    #[cfg(windows)]
+    fn changed(&mut self, on: bool) -> (Step<B>, bool) {
+        let step = self.page.changed(on);
+        (step, self.closing && !on)
+    }
 }
 
 impl ArtifactView {
@@ -163,8 +198,17 @@ impl ArtifactViewState {
     pub fn close_all(&self, app: &AppHandle) {
         let all: Vec<Arc<ArtifactView>> = lock(&self.views).drain().map(|(_, v)| v).collect();
         for view in all {
-            if let Some(webview) = app.get_webview(&view.label) {
-                browser::close_later(webview);
+            close_view(app, &view);
+        }
+    }
+
+    pub fn window_resized(&self, app: &AppHandle) {
+        let views: Vec<_> = lock(&self.views).values().cloned().collect();
+        for view in views {
+            if matches!(lock(&view.fullscreen).page.resized(), Step::FillWindow) {
+                if let Some(webview) = app.get_webview(&view.label) {
+                    let _ = browser::fill_window(app, &webview);
+                }
             }
         }
     }
@@ -173,6 +217,161 @@ impl ArtifactViewState {
 fn webview_of(app: &AppHandle, view: &ArtifactView) -> CmdResult<tauri::Webview> {
     app.get_webview(&view.label)
         .ok_or_else(|| CommandError::new("unknown_artifact_view", "作品视图已关闭"))
+}
+
+fn apply_step(app: &AppHandle, webview: &tauri::Webview, step: Step<Bounds>) -> tauri::Result<()> {
+    match step {
+        Step::None => Ok(()),
+        Step::Apply(Some(bounds)) => {
+            webview.set_bounds(bounds.rect())?;
+            webview.show()
+        }
+        Step::Apply(None) => {
+            webview.hide()?;
+            if let Some(main) = app.get_webview("main") {
+                let _ = main.set_focus();
+            }
+            Ok(())
+        }
+        Step::FillWindow => browser::fill_window(app, webview),
+        Step::ExitPage => {
+            #[cfg(windows)]
+            browser::exit_fullscreen_page(webview)?;
+            Ok(())
+        }
+    }
+}
+
+fn close_view(app: &AppHandle, view: &Arc<ArtifactView>) {
+    let Some(webview) = app.get_webview(&view.label) else {
+        return;
+    };
+    if !matches!(lock(&view.fullscreen).close(), Step::ExitPage) {
+        browser::close_later(webview);
+        return;
+    }
+    let _ = apply_step(app, &webview, Step::ExitPage);
+    // Normally the native exit event closes the view. If the document disappeared before
+    // the exit script ran, still restore the host window and release the child webview.
+    let app = app.clone();
+    let view = Arc::clone(view);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let main = app.clone();
+        let _ = main.run_on_main_thread(move || {
+            let active = lock(&view.fullscreen).page.active();
+            if active {
+                browser::window_fullscreen(&app, false);
+                if let Some(webview) = app.get_webview(&view.label) {
+                    browser::close_later(webview);
+                }
+            }
+        });
+    });
+}
+
+#[cfg(windows)]
+fn attach_fullscreen(webview: &tauri::Webview, view: Arc<ArtifactView>) -> tauri::Result<()> {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_F11, VK_MENU, VK_SHIFT,
+    };
+
+    let app = webview.app_handle().clone();
+    webview.with_webview(move |platform| {
+        let controller = platform.controller();
+        // SAFETY: with_webview runs on the UI thread with a live WebView2 controller.
+        unsafe {
+            let Ok(core) = controller.CoreWebView2() else {
+                return;
+            };
+            let keys = Arc::clone(&view);
+            let key_app = app.clone();
+            let _ = controller.add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    if !lock(&keys.fullscreen).page.active() {
+                        return Ok(());
+                    }
+                    let mut kind = Default::default();
+                    args.KeyEventKind(&mut kind)?;
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                        return Ok(());
+                    }
+                    let mut key = 0;
+                    args.VirtualKey(&mut key)?;
+                    let down = |key| GetKeyState(i32::from(key)) < 0;
+                    let new_tab = browser_policy::app_shortcut(
+                        key,
+                        down(VK_CONTROL),
+                        down(VK_SHIFT),
+                        down(VK_MENU),
+                    ) == Some("t");
+                    if key != u32::from(VK_F11) && !new_tab {
+                        return Ok(());
+                    }
+                    args.SetHandled(true)?;
+                    let mut status = Default::default();
+                    args.PhysicalKeyStatus(&mut status)?;
+                    if !status.WasKeyDown.as_bool() {
+                        if new_tab {
+                            keys.send(ArtifactViewMessage::NewTab);
+                        } else {
+                            let app = key_app.clone();
+                            let label = keys.label.clone();
+                            std::thread::spawn(move || {
+                                let main = app.clone();
+                                let _ = main.run_on_main_thread(move || {
+                                    if let Some(webview) = app.get_webview(&label) {
+                                        let _ = browser::exit_fullscreen_page(&webview);
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut Default::default(),
+            );
+            let _ = browser::watch_fullscreen(&core, move |on| {
+                let app = app.clone();
+                let view = Arc::clone(&view);
+                let generation = view.fullscreen_generation.fetch_add(1, Ordering::Relaxed) + 1;
+                // Like the panel browser, apply changes after wry's queued window transition.
+                std::thread::spawn(move || {
+                    let main = app.clone();
+                    let _ = main.run_on_main_thread(move || {
+                        if view.fullscreen_generation.load(Ordering::Relaxed) == generation {
+                            fullscreen_changed(&app, &view, on);
+                        }
+                    });
+                });
+            });
+        }
+    })
+}
+
+#[cfg(windows)]
+fn fullscreen_changed(app: &AppHandle, view: &ArtifactView, on: bool) {
+    let Some(webview) = app.get_webview(&view.label) else {
+        return;
+    };
+    let (was, step, close) = {
+        let mut state = lock(&view.fullscreen);
+        let was = state.page.active();
+        let (step, close) = state.changed(on);
+        (was, step, close)
+    };
+    if was != on {
+        browser::window_fullscreen(app, on);
+        view.send(ArtifactViewMessage::Fullscreen { on });
+    }
+    if close {
+        browser::close_later(webview);
+    } else {
+        let _ = apply_step(app, &webview, step);
+    }
 }
 
 fn is_site_sign_in(url: &Url) -> bool {
@@ -245,6 +444,9 @@ pub async fn artifact_view_create(
         channel,
         allowed_origins: Mutex::new(origins),
         document_generation: AtomicU32::new(0),
+        #[cfg(windows)]
+        fullscreen_generation: AtomicU32::new(0),
+        fullscreen: Mutex::new(ViewFullscreen::new(bounds)),
     });
 
     let nav_view = Arc::clone(&view);
@@ -282,7 +484,9 @@ pub async fn artifact_view_create(
                 Ok(()) => {
                     // 消费查看器自己的关闭信号，不向子视图开放 IPC，也不发出网络请求。
                     if close_on_escape && url.path() == ESCAPE_PATH {
-                        nav_view.send(ArtifactViewMessage::Escape);
+                        if !lock(&nav_view.fullscreen).page.active() {
+                            nav_view.send(ArtifactViewMessage::Escape);
+                        }
                         return false;
                     }
                     if url.as_str() != "about:blank" {
@@ -392,6 +596,11 @@ pub async fn artifact_view_create(
     let webview = window
         .add_child(builder, position, size)
         .map_err(native_error)?;
+    #[cfg(windows)]
+    if let Err(error) = attach_fullscreen(&webview, Arc::clone(&view)) {
+        browser::close_later(webview);
+        return Err(native_error(error));
+    }
     browser::configure_webview_download_staging(&webview);
     if bounds.is_none() {
         let _ = webview.hide();
@@ -456,19 +665,8 @@ pub fn artifact_view_layout(
 ) -> CmdResult<()> {
     let view = state.get(id)?;
     let webview = webview_of(&app, &view)?;
-    match bounds {
-        Some(b) => {
-            webview.set_bounds(b.rect()).map_err(native_error)?;
-            webview.show().map_err(native_error)
-        }
-        None => {
-            webview.hide().map_err(native_error)?;
-            if let Some(main) = app.get_webview("main") {
-                let _ = main.set_focus();
-            }
-            Ok(())
-        }
-    }
+    let step = lock(&view.fullscreen).page.layout(bounds);
+    apply_step(&app, &webview, step).map_err(native_error)
 }
 
 #[tauri::command]
@@ -592,9 +790,7 @@ pub fn artifact_view_destroy(
     let Some(view) = lock(&state.views).remove(&id) else {
         return Ok(());
     };
-    if let Some(webview) = app.get_webview(&view.label) {
-        browser::close_later(webview);
-    }
+    close_view(&app, &view);
     Ok(())
 }
 
@@ -606,6 +802,37 @@ mod tests {
     };
     use crate::browser_policy;
     use tauri::Url;
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_uses_the_latest_panel_layout_on_exit() {
+        use super::{Step, ViewFullscreen};
+
+        let mut view = ViewFullscreen::new(Some(1));
+        assert_eq!(view.changed(true), (Step::FillWindow, false));
+        assert_eq!(view.page.layout(Some(2)), Step::None);
+        assert_eq!(view.page.layout(Some(3)), Step::None);
+        assert_eq!(view.page.resized(), Step::FillWindow);
+        assert_eq!(view.changed(false), (Step::Apply(Some(3)), false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_switch_and_close_wait_for_the_page_exit() {
+        use super::{Step, ViewFullscreen};
+
+        let mut view = ViewFullscreen::new(Some(1));
+        assert_eq!(view.changed(true), (Step::FillWindow, false));
+        assert_eq!(view.page.layout(None), Step::ExitPage);
+        assert_eq!(view.changed(false), (Step::Apply(None), false));
+
+        assert_eq!(view.page.layout(Some(2)), Step::Apply(Some(2)));
+        assert_eq!(view.changed(true), (Step::FillWindow, false));
+        assert_eq!(view.close(), Step::ExitPage);
+        assert!(view.page.active());
+        assert_eq!(view.changed(false), (Step::Apply(None), true));
+        assert!(!view.page.active());
+    }
 
     #[test]
     fn connected_site_is_the_only_remote_top_level_origin() {

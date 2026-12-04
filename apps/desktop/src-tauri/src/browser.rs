@@ -841,20 +841,7 @@ fn apply_step(
             }
             Ok(())
         }
-        Step::FillWindow => {
-            let Some(window) = app.get_window("main") else {
-                return Ok(());
-            };
-            let size = window.inner_size()?;
-            webview.set_bounds(Rect {
-                position: PhysicalPosition::new(0, 0).into(),
-                size: size.into(),
-            })?;
-            webview.show()?;
-            #[cfg(windows)]
-            native::raise(webview)?;
-            Ok(())
-        }
+        Step::FillWindow => fill_window(app, webview),
         Step::ExitPage => {
             #[cfg(windows)]
             native::exit_page(webview)?;
@@ -862,6 +849,23 @@ fn apply_step(
         }
     }
 }
+
+pub(crate) fn fill_window(app: &AppHandle, webview: &tauri::Webview) -> tauri::Result<()> {
+    let Some(window) = app.get_window("main") else {
+        return Ok(());
+    };
+    webview.set_bounds(Rect {
+        position: PhysicalPosition::new(0, 0).into(),
+        size: window.inner_size()?.into(),
+    })?;
+    webview.show()?;
+    #[cfg(windows)]
+    native::raise(webview)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) use native::{exit_page as exit_fullscreen_page, watch_fullscreen};
 
 /// 网页进出全屏（WebView2 `ContainsFullScreenElementChanged`）。事件回调里不直接改
 /// webview：换个线程把活排回事件循环，和 tauri-runtime-wry 切窗口全屏的消息一样异步。
@@ -893,7 +897,7 @@ fn fullscreen_changed(app: &AppHandle, browser: &Arc<Browser>, on: bool) {
 /// 无边框窗口的客户区仍按工作区算（底下空出任务栏那条），退出时恢复的也是最大化，
 /// 矩形停在整屏。所以最大化时先还原再全屏（tao 记下普通位置），退出后再最大化。
 /// tauri-runtime-wry 自己的全屏消息先于这里到，重复的切换 tao 会忽略。
-fn window_fullscreen(app: &AppHandle, on: bool) {
+pub(crate) fn window_fullscreen(app: &AppHandle, on: bool) {
     let (Some(window), Some(state)) =
         (app.get_window("main"), app.try_state::<Arc<BrowserState>>())
     else {
@@ -1279,16 +1283,9 @@ mod native {
 
             // tauri-runtime-wry 自己也挂了这个事件，只把整个窗口切成全屏；webview 的尺寸归我们
             let full = Arc::clone(browser);
-            core.add_ContainsFullScreenElementChanged(
-                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
-                    let Some(core) = core else { return Ok(()) };
-                    let mut on = windows::core::BOOL::default();
-                    core.ContainsFullScreenElement(&mut on)?;
-                    super::fullscreen_changed(&full_app, &full, on.as_bool());
-                    Ok(())
-                })),
-                &mut token,
-            )?;
+            watch_fullscreen(&core, move |on| {
+                super::fullscreen_changed(&full_app, &full, on)
+            })?;
 
             let source = Arc::clone(browser);
             core.add_SourceChanged(
@@ -1380,6 +1377,22 @@ mod native {
                     })
             };
         })
+    }
+
+    pub fn watch_fullscreen(core: &ICoreWebView2, changed: impl Fn(bool) + 'static) -> WinResult {
+        // SAFETY: 调用方在主线程从有效的 WebView2 控制器取得 core。
+        unsafe {
+            core.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+                    let Some(core) = core else { return Ok(()) };
+                    let mut on = windows::core::BOOL::default();
+                    core.ContainsFullScreenElement(&mut on)?;
+                    changed(on.as_bool());
+                    Ok(())
+                })),
+                &mut Default::default(),
+            )
+        }
     }
 
     /// 放到主窗口子窗口的最上层：wry 调尺寸时不动 Z 序（SWP_NOZORDER）。

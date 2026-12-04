@@ -1,7 +1,6 @@
-//! 面板浏览器的网页全屏（desktop.md 5.10）。tauri-runtime-wry 在网页进出全屏时只把整个
+//! 面板子 webview 的网页全屏（desktop.md 5.10）。tauri-runtime-wry 在网页进出全屏时只把整个
 //! 窗口切成全屏，不动子 webview 的尺寸；全屏元素按 webview 自己的大小显示，所以子
-//! webview 要由我们扩到整个窗口，退出时回到面板。这里只做取舍，全是纯函数；browser.rs
-//! 负责把结果接到 webview 上。
+//! webview 要由我们扩到整个窗口，退出时回到面板。browser.rs 和 artifact_view.rs 负责将结果接到 webview 上。
 
 /// 下一步要对 webview 做的事。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,7 +14,7 @@ pub enum Step<B> {
     ExitPage,
 }
 
-/// 一个浏览器标签的全屏状态与最后一次面板位置。
+/// 一个标签的全屏状态与最后一次面板位置。
 #[derive(Debug, Clone, Copy)]
 pub struct Fullscreen<B> {
     on: bool,
@@ -32,7 +31,7 @@ impl<B: Copy> Fullscreen<B> {
         self.on
     }
 
-    /// 前端发来 `browser_layout`：全屏期间只记下，不生效；要隐藏就先让网页退出全屏。
+    /// 全屏期间只记下位置，要隐藏就先让网页退出全屏。
     pub fn layout(&mut self, panel: Option<B>) -> Step<B> {
         self.panel = panel;
         match (self.on, panel) {
