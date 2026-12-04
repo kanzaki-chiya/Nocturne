@@ -28,7 +28,12 @@ afterEach(async () => {
     await rm(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
 });
 
-async function setup(args: string[] = [], trackHooks = false, interactive = true) {
+async function setup(
+  args: string[] = [],
+  trackHooks = false,
+  interactive = true,
+  options: { agents?: Record<string, unknown>[]; quota?: boolean } = {},
+) {
   const root = await mkdtemp(path.join(os.tmpdir(), "nctrn-agy-"));
   roots.push(root);
   const home = path.join(root, "home");
@@ -73,6 +78,7 @@ async function setup(args: string[] = [], trackHooks = false, interactive = true
           enabled: true,
           managedAdapter: { recipe: "antigravity", adapterVersion: "native" },
         },
+        ...(options.agents ?? []),
       ],
     }),
   );
@@ -95,7 +101,10 @@ async function setup(args: string[] = [], trackHooks = false, interactive = true
     sessionsDir: path.join(home, "sessions"),
     interactive,
     providers: [new FakeProvider({ handler: normal })],
-    externalAgents: { ...acp, openSession, probe, readSessionQuota },
+    externalAgents:
+      options.quota === false
+        ? { run: acp.run.bind(acp), openSession, probe }
+        : { ...acp, openSession, probe, readSessionQuota },
     sessionMcpCommand: { command: process.execPath, args: ["unused-stdio-entry"] },
   });
   const trace = async () =>
@@ -158,6 +167,168 @@ it("额度只读取外部会话，并合并并发查询与六十秒内的重读"
   } finally {
     clock.mockRestore();
   }
+});
+
+const sampleQuota = {
+  groups: [{ name: "Gemini", windows: [{ label: "每周", remainingPercent: 92 }] }],
+};
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it("设置页按名称读额度，只认已启用、已配置且配方声明 quota 的 agent", async () => {
+  const f = await setup([], false, true, {
+    agents: [
+      {
+        name: "opencode",
+        command: process.execPath,
+        args: ["acp"],
+        enabled: true,
+        managedAdapter: { recipe: "opencode" },
+      },
+      { name: "custom", command: process.execPath, args: [], enabled: true },
+    ],
+  });
+  f.readSessionQuota.mockResolvedValueOnce(sampleQuota);
+  await expect(f.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toEqual(
+    sampleQuota,
+  );
+  expect(f.readSessionQuota).toHaveBeenCalledTimes(1);
+  expect(f.readSessionQuota.mock.calls[0]?.[0]).toMatchObject({
+    name: "antigravity",
+    command: process.execPath,
+  });
+  expect(f.readSessionQuota.mock.calls[0]?.[1]).toEqual(
+    externalAgentSessionRecipe("antigravity")?.session.quota,
+  );
+  for (const name of ["opencode", "custom", "claude-code", "missing"]) {
+    await expect(f.runtime.readExternalAgentQuota({ name })).resolves.toBeNull();
+  }
+  await f.runtime.setExternalAgentEnabled({ name: "antigravity", enabled: false });
+  await expect(f.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toBeNull();
+  expect(f.readSessionQuota).toHaveBeenCalledTimes(1);
+});
+
+it("连接器不支持额度或读取命令失败时返回 null", async () => {
+  const unsupported = await setup([], false, true, { quota: false });
+  await expect(
+    unsupported.runtime.readExternalAgentQuota({ name: "antigravity" }),
+  ).resolves.toBeNull();
+  const failing = await setup();
+  failing.readSessionQuota.mockRejectedValueOnce(new Error("exit 1"));
+  await expect(failing.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toBeNull();
+  expect(failing.readSessionQuota).toHaveBeenCalledTimes(1);
+});
+
+it("两个会话与设置页共用缓存：六十秒内只启动一次命令，并发合并，过期后重读", async () => {
+  const f = await setup();
+  const a = await f.create();
+  const b = await f.create();
+  const pending = deferred<typeof sampleQuota | null>();
+  f.readSessionQuota.mockReturnValueOnce(pending.promise);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+  try {
+    const reads = Promise.all([
+      a.readExternalQuota(),
+      b.readExternalQuota(),
+      f.runtime.readExternalAgentQuota({ name: "antigravity" }),
+    ]);
+    pending.resolve(sampleQuota);
+    await expect(reads).resolves.toEqual([sampleQuota, sampleQuota, sampleQuota]);
+    clock.mockReturnValue(69_999);
+    await expect(
+      Promise.all([
+        b.readExternalQuota(),
+        f.runtime.readExternalAgentQuota({ name: "antigravity" }),
+      ]),
+    ).resolves.toEqual([sampleQuota, sampleQuota]);
+    expect(f.readSessionQuota).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(70_000);
+    await expect(f.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toBeNull();
+    await expect(a.readExternalQuota()).resolves.toBeNull();
+    expect(f.readSessionQuota).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("会话关闭后自己不再收到结果，其他读取者不受影响", async () => {
+  const f = await setup();
+  const a = await f.create();
+  const b = await f.create();
+  const pending = deferred<typeof sampleQuota | null>();
+  f.readSessionQuota.mockReturnValueOnce(pending.promise);
+  const fromA = a.readExternalQuota();
+  const fromB = b.readExternalQuota();
+  const fromSettings = f.runtime.readExternalAgentQuota({ name: "antigravity" });
+  sessions.splice(sessions.indexOf(a), 1);
+  await a.close();
+  await expect(fromA).resolves.toBeNull();
+  expect(f.readSessionQuota.mock.calls[0]?.[2].aborted).toBe(false);
+  pending.resolve(sampleQuota);
+  await expect(Promise.all([fromB, fromSettings])).resolves.toEqual([sampleQuota, sampleQuota]);
+  expect(f.readSessionQuota).toHaveBeenCalledTimes(1);
+});
+
+it("停用后再启用、改命令后都不返回旧键的数据", async () => {
+  const f = await setup();
+  f.readSessionQuota.mockResolvedValueOnce(sampleQuota);
+  await expect(f.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toEqual(
+    sampleQuota,
+  );
+  await f.runtime.setExternalAgentEnabled({ name: "antigravity", enabled: false });
+  await f.runtime.setExternalAgentEnabled({ name: "antigravity", enabled: true });
+  await expect(f.runtime.readExternalAgentQuota({ name: "antigravity" })).resolves.toBeNull();
+  expect(f.readSessionQuota).toHaveBeenCalledTimes(2);
+
+  const inflight = deferred<typeof sampleQuota | null>();
+  f.readSessionQuota.mockReturnValueOnce(inflight.promise);
+  const agent = (await f.runtime.describeExternalAgents()).agents.find(
+    (entry) => entry.name === "antigravity",
+  );
+  assert(agent !== undefined);
+  const command = path.join(path.dirname(process.execPath), "agy-other.exe");
+  await f.runtime.saveExternalAgent({
+    mode: "replace",
+    name: "antigravity",
+    config: {
+      command,
+      args: agent.args,
+      enabled: true,
+      managedAdapter: agent.managedAdapter,
+    },
+  });
+  const pendingRead = f.runtime.readExternalAgentQuota({ name: "antigravity" });
+  expect(f.readSessionQuota).toHaveBeenCalledTimes(3);
+  expect(f.readSessionQuota.mock.calls[2]?.[0]).toMatchObject({ command });
+  await f.runtime.setExternalAgentEnabled({ name: "antigravity", enabled: false });
+  inflight.resolve(sampleQuota);
+  await expect(pendingRead).resolves.toBeNull();
+});
+
+it("Runtime 关闭中止进行中的额度读取", async () => {
+  const f = await setup();
+  f.readSessionQuota.mockImplementationOnce(
+    (_config, _spec, signal) =>
+      new Promise((resolve) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            resolve(null);
+          },
+          { once: true },
+        );
+      }),
+  );
+  const read = f.runtime.readExternalAgentQuota({ name: "antigravity" });
+  await f.runtime.close();
+  await expect(read).resolves.toBeNull();
+  expect(f.readSessionQuota.mock.calls[0]?.[2].aborted).toBe(true);
 });
 
 it("外部 Turn 按序发送插话，排队等下一轮，实时和重放分段一致", async () => {

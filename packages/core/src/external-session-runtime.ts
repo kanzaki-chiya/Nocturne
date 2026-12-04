@@ -29,6 +29,7 @@ import {
   type ReasoningEffortLevel,
   type TurnEndReason,
 } from "./protocol/index.js";
+import type { ExternalQuotaReader } from "./external-quota-reader.js";
 import type { ReservedSteer } from "./pending-inputs.js";
 import { externalQuestionForm } from "./external-question.js";
 import {
@@ -81,6 +82,8 @@ export interface ExternalAgentSessionControllerOptions {
   execEnv: ExecutionEnvironment;
   diagnostics?: Diagnostics | undefined;
   closeSignal: AbortSignal;
+  /** Runtime 级额度读取（ADR-0138 §12），与设置页和其他会话共用缓存 */
+  quotaReader: ExternalQuotaReader;
   reserveSteer: () => ReservedSteer | undefined;
   questions: QuestionBroker;
 }
@@ -199,13 +202,6 @@ export function createExternalAgentSessionController(
   let disposed = false;
   let pendingRestartForPreset = false;
   let deliverSteers: (() => void) | undefined;
-  let quotaCache:
-    | {
-        key: string;
-        promise: Promise<ExternalSessionQuota | null>;
-        expiresAt: number;
-      }
-    | undefined;
 
   const trackedMcpCalls = new Map<string, TrackedExternalMcpCall[]>();
 
@@ -775,28 +771,10 @@ export function createExternalAgentSessionController(
     readQuota() {
       const config = options.getAgentConfig(recipe.name);
       const spec = sessionRecipe.quota;
-      const connector = options.connector;
-      if (
-        disposed ||
-        options.closeSignal.aborted ||
-        config === undefined ||
-        spec === undefined ||
-        connector?.readSessionQuota === undefined
-      ) {
+      if (disposed || options.closeSignal.aborted || config === undefined || spec === undefined) {
         return Promise.resolve(null);
       }
-      const key = JSON.stringify([config.command, config.env]);
-      if (quotaCache?.key === key && Date.now() < quotaCache.expiresAt) return quotaCache.promise;
-      const entry = {
-        key,
-        promise: connector.readSessionQuota(config, spec, options.closeSignal).catch(() => null),
-        expiresAt: Infinity,
-      };
-      quotaCache = entry;
-      void entry.promise.then(() => {
-        entry.expiresAt = Date.now() + 60_000;
-      });
-      return entry.promise;
+      return options.quotaReader.read(config, spec, options.closeSignal);
     },
 
     async runTurn(prepared, preparedBlocks, signal): Promise<TurnEndReason> {

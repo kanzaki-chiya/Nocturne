@@ -88,6 +88,7 @@ const STILL_LOCAL = [
   "provider.refreshModelsDev",
   "provider.refreshUpstreamLimits",
   "remote.setLanDirect",
+  "agents.readExternalAgentQuota",
 ] as const;
 
 describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
@@ -202,6 +203,17 @@ describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
     );
     await session.stopPageModel("page-1");
     await aborted;
+  });
+
+  it("外部 agent 额度只给本机：远程调用 agents.readExternalAgentQuota 被拒", async () => {
+    const h = await connectMany({});
+    const remote = await h.add();
+    expect(await h.client.runtime.readExternalAgentQuota({ name: "antigravity" })).toBeNull();
+    await expect(
+      remote.client.runtime.readExternalAgentQuota({ name: "antigravity" }),
+    ).rejects.toMatchObject({ code: "remote_not_allowed", rpcCode: -32004 });
+    await h.client.shutdown();
+    await Promise.all([h.served, remote.served]);
   });
 
   it("新放开的会话方法都能经远程到达 Core", async () => {

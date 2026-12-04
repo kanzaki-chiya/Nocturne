@@ -111,6 +111,7 @@ export const RUNTIME_METHODS: Record<
   probeExternalAgent: "agents.probeExternalAgent",
   prepareExternalAgent: "agents.prepareExternalAgent",
   listExternalAgentSessionGroups: "agents.listSessionModels",
+  readExternalAgentQuota: "agents.readExternalAgentQuota",
   describeSkills: "skills.describeSkills",
   setSkillEnabled: "skills.setSkillEnabled",
   describePlugins: "plugins.describePlugins",

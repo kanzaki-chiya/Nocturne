@@ -370,6 +370,7 @@ export interface RpcRuntime {
   listExternalAgentSessionGroups(input?: {
     refresh?: boolean | undefined;
   }): Promise<ExternalAgentSessionGroup[]>;
+  readExternalAgentQuota(input: { name: string }): Promise<ExternalSessionQuota | null>;
   describeSkills(input?: { workspaceRoot?: string | undefined }): Promise<SkillsDescription>;
   setSkillEnabled(input: { name: string; enabled: boolean }): Promise<{ affectedSessions: number }>;
   /**
@@ -1242,6 +1243,7 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     probeExternalAgent: (input) => call("agents.probeExternalAgent", input),
     prepareExternalAgent: (input) => call("agents.prepareExternalAgent", input),
     listExternalAgentSessionGroups: (input = {}) => call("agents.listSessionModels", input),
+    readExternalAgentQuota: (input) => call("agents.readExternalAgentQuota", input),
     describeMcpServers: (input = {}) => call("mcp.describeMcpServers", input),
     describeHooks: (input = {}) => call("hooks.describeHooks", input),
     describeSkills: (input = {}) => call("skills.describeSkills", input),

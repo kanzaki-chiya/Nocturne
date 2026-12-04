@@ -510,6 +510,10 @@ export interface RpcMethods {
     params: { refresh?: boolean | undefined };
     result: ExternalAgentSessionGroup[];
   };
+  "agents.readExternalAgentQuota": {
+    params: { name: string };
+    result: ExternalSessionQuota | null;
+  };
   "session.describeExternalAgents": { params: SessionParams; result: ExternalAgentsDescription };
   "skills.describeSkills": {
     params: { workspaceRoot?: string | undefined };
@@ -1350,6 +1354,7 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "agents.probeExternalAgent": true,
   "agents.prepareExternalAgent": true,
   "agents.listSessionModels": true,
+  "agents.readExternalAgentQuota": true,
   "session.describeExternalAgents": true,
   "skills.describeSkills": true,
   "skills.setSkillEnabled": true,

@@ -195,6 +195,7 @@ import {
   createExternalSessionModelsService,
   type ExternalSessionModelsService,
 } from "./external-session-models.js";
+import { createExternalQuotaReader } from "./external-quota-reader.js";
 import {
   createExternalAgentSessionController,
   type ExternalAgentSessionController,
@@ -1107,6 +1108,12 @@ export interface Runtime {
     refresh?: boolean | undefined;
   }): Promise<ExternalAgentSessionGroup[]>;
   /**
+   * ADR-0138 §12：按名称读取外部 agent 的订阅额度，不需要打开会话。只认配置存在、
+   * 已启用且配方声明了 `session.quota` 的 agent，其余与失败均返回 null；
+   * 与外部会话共用 Runtime 级缓存。
+   */
+  readExternalAgentQuota(input: { name: string }): Promise<ExternalSessionQuota | null>;
+  /**
    * 受管配方的一次性启用（ADR-0130 §3）：发现本机 CLI、准备受管适配器、
    * 执行真实 ACP 握手，全部成功后保存启用条目；任一步失败不写入配置。
    * 同名已启用条目重复调用是安全的（幂等重存）；并发调用合并为一次准备。
@@ -2013,6 +2020,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   }
   /** 配置整体变化（重载 / updateProviders）：按原有阶段顺序逐会话隔离广播 */
   async function applyConfigToSessions(): Promise<void> {
+    externalQuota.retain(configuredExternalAgents().filter((agent) => agent.enabled));
     await broadcast("providers", (hooks) => {
       hooks.markProvidersDirty();
     });
@@ -2034,6 +2042,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       (agent) => agent.enabled && agent.managedAdapter?.recipe === recipe.name,
     );
   };
+  // ADR-0138 §12：设置页与所有外部会话共用的额度缓存，跟随 Runtime 关闭中止
+  const runtimeCloseController = new AbortController();
+  const externalQuota = createExternalQuotaReader({
+    connector: options.externalAgents,
+    closeSignal: runtimeCloseController.signal,
+  });
   const externalSessionModels: ExternalSessionModelsService = createExternalSessionModelsService({
     platform,
     nocturneHome,
@@ -3690,6 +3704,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         execEnv,
         diagnostics,
         closeSignal: sessionCloseController.signal,
+        quotaReader: externalQuota,
         reserveSteer: () => pendingInputStore.takeSteers(["steer", "session"], true),
         questions,
       });
@@ -8525,6 +8540,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     stopScheduler: () => scheduler.stop(),
     close: async () => {
+      runtimeCloseController.abort();
       await dispatchManager.shutdown();
       const wakeSessions = [...wakeOpenedSessions.values()];
       wakeOpenedSessions.clear();
@@ -8661,6 +8677,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     listExternalAgentSessionGroups(input) {
       return externalSessionModels.listGroups(input);
+    },
+    readExternalAgentQuota(input) {
+      const parsed = externalAgentInput(z.object({ name: z.string().min(1) }).strict(), input);
+      const name = parsed.name.toLowerCase();
+      const agent = configuredExternalAgents().find(
+        (candidate) => candidate.name.toLowerCase() === name,
+      );
+      const recipe =
+        agent?.managedAdapter !== undefined
+          ? externalAgentSessionRecipe(agent.managedAdapter.recipe)
+          : undefined;
+      const spec = recipe?.session.quota;
+      if (agent === undefined || !agent.enabled || spec === undefined) return Promise.resolve(null);
+      return externalQuota.read(agent, spec);
     },
     prepareExternalAgent(input) {
       const parsed = externalAgentInput(z.object({ name: z.string().min(1) }).strict(), input);

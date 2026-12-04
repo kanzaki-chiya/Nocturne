@@ -379,6 +379,10 @@ describe("session.* 方法映射", () => {
     expect(context).toMatchObject({ overBudget: false, mustCompact: false });
     expect(context.report).toBeDefined();
     expect(await session.readExternalQuota()).toBeNull();
+    expect(await h.client.runtime.readExternalAgentQuota({ name: "antigravity" })).toBeNull();
+    await expect(h.client.call("agents.readExternalAgentQuota", {} as never)).rejects.toMatchObject(
+      { rpcCode: -32602 },
+    );
 
     expect(await session.reasoningEffortInfo()).toMatchObject({ current: "off", available: [] });
     expect(await session.visionInfo()).toMatchObject({ imageInput: true });

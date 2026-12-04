@@ -2097,6 +2097,8 @@ class Connection implements HubPeer {
           refresh !== undefined ? { refresh } : undefined,
         );
       },
+      "agents.readExternalAgentQuota": (p) =>
+        this.runtime().readExternalAgentQuota({ name: reqString(p, "name") }),
       "session.describeExternalAgents": (p) => this.session(p).session.describeExternalAgents(),
       "skills.describeSkills": (p) =>
         this.runtime().describeSkills({ workspaceRoot: optString(p, "workspaceRoot") }),
