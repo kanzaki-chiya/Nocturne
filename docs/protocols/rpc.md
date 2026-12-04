@@ -100,7 +100,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `turnChangeDiff` | `{ seq, path }` → `TurnChangeDiff`（`{ diff, approximate? }`）；seq 为正整数、path 非空字符串，形状错误 invalid_params；无可用历史差异 invalid_command |
 | `state` | → `SessionState` 去掉 `history` 与 `unsettledCalls`（历史由持久事件折叠得到；后者是进程内 Map） |
 | `describeContext` | → `BuiltContext` 去掉发给模型的整份 `request`，只留报告与判定 |
-| `readExternalQuota` | → `ExternalSessionQuota` 或 `null`，读取当前外部会话额度。组可带 `models`，窗口可带 ISO 重置时间 `resetsAt`。仅限本地，数据格式与缓存见 [ADR-0138 第 12 节](../decisions/ADR-0138-external-agent-sessions.md#12-订阅额度) |
+| `readExternalQuota` | → `ExternalSessionQuota` 或 `null`，读取当前外部会话额度。组可带 `models`，窗口可带 ISO 重置时间 `resetsAt`。仅限本地，数据格式与缓存见 [ADR-0138 第 12 节](../decisions/ADR-0138-external-agent-sessions.md#12-订阅额度)，与 `agents.readExternalAgentQuota` 共用 Runtime 级缓存 |
 | `reasoningEffortInfo` / `shellInfo` / `listShells` / `visionInfo` / `mcpServers` / `fileIndex` | 只读查询，结果同进程内 |
 | `readAppResource` | `{ pluginId, serverId, uri }` → `{ uri, mimeType: "text/html;profile=mcp-app", html, bytes }`；**仅本机开放**（[ADR-0101](../decisions/ADR-0101-mcp-apps-host.md)），从已启用插件对应服务器按需读取 `ui://` 页面（≤ 8 MiB） |
 | `callAppTool` | `{ pluginId, serverId, tool, arguments? }` → `{ content, structuredContent?, isError? }`；**仅本机开放**（[ADR-0101](../decisions/ADR-0101-mcp-apps-host.md)），由权限层按 `callerSource: "app"` 判定，只放行同服务器 `visibility` 含 `"app"` 的只读工具，不写会话日志、不触发 Hook；越权报 `app_tool_not_allowed` |
@@ -240,6 +240,7 @@ Probe 返回 `ok/durationMs/tools`，可带 `serverInfo`、`error: { code, messa
 | `agents.setExternalAgentEnabled` | `{ name, enabled }` → `null` |
 | `agents.probeExternalAgent` | `{ name }` 或 `{ config: ExternalAgentConfig }` → `ExternalAgentProbeResult` |
 | `agents.prepareExternalAgent` | `{ name }` → `ExternalAgentPrepareResult`；受管配方一次性启用（[ADR-0130](../decisions/ADR-0130-external-agents-settings.md)），仅本机 |
+| `agents.readExternalAgentQuota` | `{ name }` → `ExternalSessionQuota` 或 `null`；不打开会话读取订阅额度，只认配置存在、已启用且配方声明 `session.quota` 的 agent，其余与失败返回 `null`；缺 `name` 报 -32602。仅本机，规则见 [ADR-0138 第 12 节](../decisions/ADR-0138-external-agent-sessions.md#12-订阅额度) |
 | `session.describeExternalAgents` | `{ sessionId }` → `ExternalAgentsDescription`；会话当前的外部 agent 快照 |
 
 描述结果为 `{ agents, warnings: string[] }`；条目含 `name/command/args/env?/mode?/configOptions?/description?/enabled/origin/editable/path?`，另带可选 `managed: { displayName, adapterPackage, adapterVersion, adapterEntry, installUrl, unconfigured? }`（受管配方元数据，ADR-0130）。`origin` 为 `app` 或 `user`；只有 `external-agents.json` 的 app 条目可编辑，`config.json` 条目只读。创建名称跨来源不区分大小写唯一，冲突返回 `-32005`、`data.field: "name"`。项目配置的外部 agent 始终忽略；配置详情见 [config.md](../architecture/config.md#外部-agent-配置)。
