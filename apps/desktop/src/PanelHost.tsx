@@ -17,6 +17,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactPaneApi } from "./ArtifactPane";
+import { deriveSessionArtifacts, sessionViewDurableEvents } from "@nocturne/core/protocol";
 import type {
   ApplicationTarget,
   BackgroundShellTask,
@@ -2018,6 +2019,16 @@ export function useSidePanel({
   }, [runPanelKey]);
 
   const overviewVisible = overview && active !== undefined && !settingsOpen;
+  const overviewView = overviewVisible ? active.view : undefined;
+  const overviewArtifacts = useMemo(
+    () =>
+      overviewView === undefined
+        ? []
+        : deriveSessionArtifacts(sessionViewDurableEvents(overviewView)).sort(
+            (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.seq - a.seq,
+          ),
+    [overviewView, overviewView?.lastSeq],
+  );
   // ── 主界面向外壳报告 UI 状态：外壳据此把正在显示的 agent 标签放到占位区 ──
   const agentVisible = shown && agentInfo !== undefined ? agentInfo.tabId : undefined;
   useEffect(() => {
@@ -2426,6 +2437,12 @@ export function useSidePanel({
           rightOffset={shown && overlay ? shownWidth : 0}
           onOpenChanges={() => {
             openChanges();
+          }}
+          artifacts={{
+            items: overviewArtifacts,
+            onOpen: ({ url, title, type }) => {
+              openArtifact(url, { title, type, sessionId: active.session.id });
+            },
           }}
           ensemble={
             active.view.ensemble?.status === "active"

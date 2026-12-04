@@ -3,9 +3,16 @@
  * 面板与快捷键都不可用、切换会话终端不结束、会话被删除时结束终端并清掉记录、
  * 旧全局标签一次性迁移、重启后按会话恢复。
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  reduceSessionView,
+  replaySessionView,
+  type DurableEvent,
+  type SessionView,
+  type ToolCompletedArtifact,
+} from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
 import type { OpenConversation } from "../src/conversations";
@@ -146,12 +153,14 @@ interface HarnessProps {
   openIds?: ReadonlySet<string>;
   settingsOpen?: boolean;
   currentCwd?: string;
+  view?: SessionView;
   controller?: { current: SidePanelController | null };
 }
 
 function Panel(props: HarnessProps) {
   const active =
     props.sessionId === null ? undefined : conversation(props.sessionId, `Z:\\${props.sessionId}`);
+  if (active && props.view) active.view = props.view;
   if (active && props.currentCwd) active.view.currentCwd = props.currentCwd;
   const panel = useSidePanel({
     prefs: props.prefs,
@@ -543,6 +552,213 @@ it("Esc 开关概览浮层：焦点在空闲输入框里也行；别处已处理
     press({ key: "Escape" });
   });
   expect(overview()).toBeNull();
+});
+
+function artifactCompletion(
+  seq: number,
+  artifact: ToolCompletedArtifact,
+  name = "Artifact",
+): DurableEvent<"tool.completed"> {
+  return {
+    type: "tool.completed",
+    sessionId: "a",
+    seq,
+    time: new Date(Date.UTC(2026, 11, 4, 0, 0, seq)).toISOString(),
+    turnId: "turn-1",
+    payload: { name, callId: `call-${seq}`, status: "ok", modelContent: "", artifact },
+  };
+}
+
+const firstArtifact = {
+  id: "first",
+  url: "open-artifact://artifact/first",
+  title: "初稿",
+  type: "document",
+};
+const secondArtifact = {
+  id: "second",
+  url: "open-artifact://artifact/second",
+  title: "研究图表",
+  type: "page",
+};
+
+function renderArtifactOverview(view: SessionView) {
+  const { prefs, host } = setup();
+  prefs.update({ overviewOpen: true });
+  const harness = () => (
+    <Harness prefs={prefs} host={host} sessionId="a" sessions={[]} view={view} />
+  );
+  const { rerender } = render(harness());
+  return {
+    prefs,
+    overview: screen.getByRole("dialog", { name: "会话概览" }),
+    group: () => screen.getByRole("group", { name: "Artifacts" }),
+    refresh: () => rerender(harness()),
+  };
+}
+
+it("会话概览在变更与合奏之间按更新时间倒序显示作品标题", () => {
+  const { overview, group } = renderArtifactOverview(
+    replaySessionView([
+      artifactCompletion(1, firstArtifact),
+      artifactCompletion(2, secondArtifact),
+      {
+        type: "ensemble.created",
+        sessionId: "a",
+        seq: 3,
+        time: "2026-12-04T00:00:03Z",
+        payload: { title: "研究合奏" },
+      },
+    ]),
+  );
+  expect(group().previousElementSibling).toBe(
+    within(overview).getByRole("button", { name: /变更/ }),
+  );
+  expect(group().nextElementSibling).toBe(within(overview).getByRole("group", { name: "合奏" }));
+  const buttons = within(group()).getAllByRole("button");
+  expect(buttons.map((row) => row.textContent)).toEqual(["研究图表", "初稿"]);
+  const latest = within(group()).getByRole("button", { name: "研究图表" });
+  expect(latest.getAttribute("aria-label")).toBe("研究图表");
+  expect(within(latest).getByText("研究图表").title).toBe("研究图表");
+});
+
+it("会话概览在删除和回退后隐藏作品，全部移除后隐藏分组", () => {
+  const view = replaySessionView([
+    artifactCompletion(1, firstArtifact),
+    {
+      type: "message.user",
+      sessionId: "a",
+      seq: 2,
+      time: "2026-12-04T00:00:02Z",
+      turnId: "turn-1",
+      payload: { messageId: "user-1", content: [{ type: "text", text: "创建图表" }] },
+    },
+    artifactCompletion(3, secondArtifact),
+  ]);
+  const { overview, group, refresh } = renderArtifactOverview(view);
+  expect(within(group()).getAllByRole("button")).toHaveLength(2);
+
+  reduceSessionView(view, artifactCompletion(4, { ...firstArtifact, removed: true }));
+  refresh();
+  expect(
+    within(group())
+      .getAllByRole("button")
+      .map((row) => row.textContent),
+  ).toEqual(["研究图表"]);
+
+  reduceSessionView(view, {
+    type: "session.rewound",
+    sessionId: "a",
+    seq: 5,
+    time: "2026-12-04T00:00:05Z",
+    payload: { targetSeq: 2, mode: "conversation", files: [] },
+  });
+  refresh();
+  expect(
+    within(group())
+      .getAllByRole("button")
+      .map((row) => row.textContent),
+  ).toEqual(["初稿"]);
+
+  reduceSessionView(view, artifactCompletion(6, { ...firstArtifact, removed: true }));
+  refresh();
+  expect(within(overview).queryByRole("group", { name: "Artifacts" })).toBeNull();
+});
+
+it("会话概览对同一作品只显示最新标题，更新后移到组首", () => {
+  const { group } = renderArtifactOverview(
+    replaySessionView([
+      artifactCompletion(1, firstArtifact),
+      artifactCompletion(2, secondArtifact),
+      artifactCompletion(3, { ...firstArtifact, title: "修订稿" }),
+    ]),
+  );
+  expect(
+    within(group())
+      .getAllByRole("button")
+      .map((row) => row.textContent),
+  ).toEqual(["修订稿", "研究图表"]);
+});
+
+it("会话概览将作品打开到当前会话的面板，再点切回原标签且保留浮层", () => {
+  const { prefs, overview, group } = renderArtifactOverview(
+    replaySessionView([artifactCompletion(1, firstArtifact)]),
+  );
+  const changes = within(overview).getByRole("button", { name: /变更/ });
+  fireEvent.click(changes);
+  const overviewOpenAfterChanges = prefs.get().overviewOpen;
+  expect(overviewOpenAfterChanges).toBe(true);
+  const row = within(group()).getByRole("button", { name: "初稿" });
+  expect(row.tabIndex).toBe(0);
+  fireEvent.click(row);
+  const tab = screen.getByRole("tab", { name: /^初稿/, selected: true });
+  expect(prefs.get().panelSessions?.a?.tabs).toContainEqual({
+    id: expect.any(String),
+    kind: "artifact",
+    url: firstArtifact.url,
+    title: firstArtifact.title,
+    artifactType: firstArtifact.type,
+  });
+  fireEvent.click(changes);
+  expect(screen.getByRole("tab", { name: "变更", selected: true })).toBeTruthy();
+  fireEvent.click(row);
+  expect(screen.getAllByRole("tab", { name: /^初稿/ })).toEqual([tab]);
+  expect(tab.getAttribute("aria-selected")).toBe("true");
+  expect(prefs.get().overviewOpen).toBe(overviewOpenAfterChanges);
+  expect(screen.getByRole("dialog", { name: "会话概览" })).toBe(overview);
+});
+
+it("会话概览显示 agy 会话经 Nocturne 工具创建的作品，不列历史面板页", () => {
+  const view = replaySessionView([
+    {
+      type: "session.created",
+      sessionId: "a",
+      seq: 1,
+      time: "2026-12-04T00:00:01Z",
+      payload: {
+        formatVersion: 1,
+        nocturneVersion: "0.0.0",
+        cwd: "Z:\\a",
+        workspaceRoot: "Z:\\a",
+        model: { provider: "external", model: "antigravity" },
+        permissionPreset: "default",
+        agent: { recipe: "antigravity" },
+      },
+    },
+    artifactCompletion(2, secondArtifact, "mcp_nocturne_Artifact"),
+    {
+      type: "tool.completed",
+      sessionId: "a",
+      seq: 3,
+      time: "2026-12-04T00:00:03Z",
+      turnId: "turn-1",
+      payload: {
+        name: "render_html",
+        callId: "legacy-page",
+        status: "ok",
+        modelContent: "",
+        files: [
+          {
+            type: "file",
+            file: "legacy.html",
+            label: "历史面板页",
+            bytes: 100,
+            sha256: "0".repeat(64),
+            source: "upload",
+            mimeType: "text/html",
+            inline: { display: "panel", title: "历史面板页" },
+          },
+        ],
+      },
+    },
+  ]);
+  expect(view.pages).toHaveLength(1);
+  const { group } = renderArtifactOverview(view);
+  expect(
+    within(group())
+      .getAllByRole("button")
+      .map((row) => row.textContent),
+  ).toEqual(["研究图表"]);
 });
 
 it("模态对话框（.scrim）打开时 Esc 只关对话框、不开关概览浮层", () => {

@@ -976,6 +976,12 @@
 .ovpop-none {
   color: var(--a-faint);
 }
+.ovpop-artifact-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 浮层盖在对话区上，对话列不让位；标题栏的路径留在浮层左边 */
 .main.ov-open .head {

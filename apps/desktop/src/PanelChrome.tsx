@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type {
+  SessionArtifact,
   SubagentPendingPermission,
   SubagentSummary,
   EnsembleMemberView,
@@ -435,8 +436,8 @@ function EnsembleOverviewRows({ ensemble: group }: { ensemble: OverviewEnsemble 
 }
 
 /**
- * 会话概览浮层（ADR-0060 第 2 节）：项目行、「变更」行、「合奏」分组（进行中时显示）和「子代理」分组（没有运行项时隐藏）。
- * 开关只经标题栏按钮与 Esc，点「变更」不关浮层。始终盖在对话区上，对话列不让位。
+ * 会话概览浮层（ADR-0060）：项目行、「变更」行、Artifacts、「合奏」、「子代理」和「后台任务」。
+ * 开关只经标题栏按钮与 Esc，点「变更」或作品不关浮层。浮层覆盖在内容上方，对话列不让位。
  */
 export function SessionOverview({
   project,
@@ -444,6 +445,7 @@ export function SessionOverview({
   totals,
   rightOffset,
   onOpenChanges,
+  artifacts,
   ensemble,
   subagents,
   shells,
@@ -454,6 +456,7 @@ export function SessionOverview({
   /** 面板盖在对话区上时浮层让到面板左边；对话区放不下时压在面板上，不盖侧边栏 */
   rightOffset: number;
   onOpenChanges: () => void;
+  artifacts?: { items: readonly SessionArtifact[]; onOpen: (item: SessionArtifact) => void };
   /** 进行中的合奏分组；结束或无合奏时隐藏 */
   ensemble?: OverviewEnsemble | undefined;
   /** 子代理分组；没有运行项（或不传）时整组隐藏 */
@@ -496,6 +499,26 @@ export function SessionOverview({
           )}
         </span>
       </button>
+      {artifacts !== undefined && artifacts.items.length > 0 && (
+        <div className="ovpop-group thin-scroll" role="group" aria-label="Artifacts">
+          <div className="ovpop-head">Artifacts</div>
+          {artifacts.items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-label={item.title}
+              onClick={() => {
+                artifacts.onOpen(item);
+              }}
+            >
+              <Icon name="file" size={ICON_SM} className="sp-glyph" />
+              <span className="ovpop-artifact-title" title={item.title}>
+                {item.title}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {ensemble?.ensemble.status === "active" && <EnsembleOverviewRows ensemble={ensemble} />}
       {subagents !== undefined &&
         subagents.running.length + subagents.external.length + (subagents.retained?.length ?? 0) >

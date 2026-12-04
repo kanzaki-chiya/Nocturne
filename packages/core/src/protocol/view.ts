@@ -576,9 +576,14 @@ export function replaySessionView(events: readonly DurableEvent[]): SessionView 
   return view;
 }
 
+/** Read-only event history already delivered to this view, including rewind markers. */
+export function sessionViewDurableEvents(view: SessionView): readonly DurableEvent[] {
+  return (view as InternalView)[BOOKKEEPING]?.events ?? [];
+}
+
 /** Rebuild from the events already delivered to this view, excluding live overlays and snapshots. */
 export function replayPersistedSessionView(view: SessionView): SessionView {
-  return replaySessionView(book(view).events);
+  return replaySessionView(sessionViewDurableEvents(view));
 }
 
 // ── 持久事件 ────────────────────────────────────────────────

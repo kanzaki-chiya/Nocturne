@@ -393,6 +393,8 @@ function allPendingPermissions(
 
 `replayPersistedSessionView(view)` 用该视图已归约的持久事件构建新视图。客户端可借此丢弃实时覆盖层和运行时快照，同时保留后续回退归约所需的事件记录。
 
+`sessionViewDurableEvents(view)` 提供同一份持久事件的只读列表，包含回退标记，供客户端直接使用基于事件的投影。
+
 ### 测试覆盖（packages/core/test/view.test.ts）
 
 场景矩阵（每个场景跑 live 序列与 durable-only 序列两条路径，断言 V1）：
