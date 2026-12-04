@@ -15,7 +15,7 @@ import {
 import type { ContextSummary, RpcSession } from "@nocturne/rpc/client";
 import { ContextPanel, number, percent } from "./context-panel";
 import type { ConversationPresentation } from "./conversation-presentation";
-import { formatLocalClock } from "./local-time";
+import { isQuotaLow, quotaDisplayPercent, quotaResetLabel, sortQuotaWindows } from "./quota-format";
 import { useSessionRefresh } from "./use-session-refresh";
 import { ContextRing } from "./web/icons";
 import { IconButton } from "./ui";
@@ -47,23 +47,6 @@ function quotaGroups(quota: ExternalSessionQuota, modelName: string | undefined)
   return ordered;
 }
 
-function quotaWindowOrder(label: string): number {
-  if (label === "5 小时") return 0;
-  if (label === "每周") return 1;
-  return 2;
-}
-
-function quotaResetLabel(resetsAt: string | undefined, now: Date): string | undefined {
-  if (resetsAt === undefined) return undefined;
-  const reset = new Date(resetsAt);
-  if (!(reset.getTime() > now.getTime())) return undefined;
-  const clock = `${formatLocalClock(reset)} 重置`;
-  const day = `${reset.getMonth() + 1}月${reset.getDate()}日`;
-  if (reset.getFullYear() !== now.getFullYear()) return `${reset.getFullYear()}年${day} ${clock}`;
-  if (reset.getMonth() === now.getMonth() && reset.getDate() === now.getDate()) return clock;
-  return `${day} ${clock}`;
-}
-
 function QuotaGroups({
   quota,
   modelName,
@@ -79,40 +62,38 @@ function QuotaGroups({
       aria-label={group.name}
     >
       <div className="context-quota-name">{group.name}</div>
-      {group.windows
-        .toSorted((a, b) => quotaWindowOrder(a.label) - quotaWindowOrder(b.label))
-        .map(({ label, remainingPercent, resetsAt }, windowIndex) => {
-          const resetLabel = quotaResetLabel(resetsAt, now);
-          const displayedPercent = Math.round(remainingPercent);
-          return (
-            <div
-              className={displayedPercent < 10 ? "context-quota-low" : undefined}
-              key={windowIndex}
-            >
-              <div className="context-quota-line">
-                <span className="context-quota-window">{label}</span>
-                <div className="context-quota-details">
-                  {resetLabel && (
-                    <time className="context-quota-reset" dateTime={resetsAt}>
-                      {resetLabel}
-                    </time>
-                  )}
-                  <span className="context-quota-remaining">剩余 {displayedPercent}%</span>
-                </div>
-              </div>
-              <div
-                className="context-quota-track"
-                role="progressbar"
-                aria-label={`${group.name} ${label}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={remainingPercent}
-              >
-                <div className="context-quota-fill" style={{ width: `${remainingPercent}%` }} />
+      {sortQuotaWindows(group.windows).map(({ label, remainingPercent, resetsAt }, windowIndex) => {
+        const resetLabel = quotaResetLabel(resetsAt, now);
+        const displayedPercent = quotaDisplayPercent(remainingPercent);
+        return (
+          <div
+            className={isQuotaLow(displayedPercent) ? "context-quota-low" : undefined}
+            key={windowIndex}
+          >
+            <div className="context-quota-line">
+              <span className="context-quota-window">{label}</span>
+              <div className="context-quota-details">
+                {resetLabel && (
+                  <time className="context-quota-reset" dateTime={resetsAt}>
+                    {resetLabel}
+                  </time>
+                )}
+                <span className="context-quota-remaining">剩余 {displayedPercent}%</span>
               </div>
             </div>
-          );
-        })}
+            <div
+              className="context-quota-track"
+              role="progressbar"
+              aria-label={`${group.name} ${label}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={remainingPercent}
+            >
+              <div className="context-quota-fill" style={{ width: `${remainingPercent}%` }} />
+            </div>
+          </div>
+        );
+      })}
     </section>
   ));
 }

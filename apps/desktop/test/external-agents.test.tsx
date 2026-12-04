@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import type { ExternalAgentOverview } from "@nocturne/core/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExternalAgentOverview, ExternalSessionQuota } from "@nocturne/core/protocol";
+import { probeCache, quotaCache } from "../src/external-agent-probe";
 import { EXTERNAL_AGENT_PRESETS, ExternalAgentsPage } from "../src/ExternalAgentsPage";
 import { fakeServer, RpcFail, withInit as initHandlers } from "./fake-server";
 
@@ -1018,6 +1019,346 @@ describe("外部 agent 设置页", () => {
     fireEvent.click(rowName);
     expect(await screen.findByText("启动方式")).toBeTruthy();
     expect(document.body.textContent ?? "").not.toContain("CLI 原生");
+    f.close();
+  });
+});
+
+describe("外部 agent 详情的订阅额度", () => {
+  const agy: ExternalAgentOverview = {
+    name: "antigravity",
+    command: "C:/Tools/agy/bin/agy.exe",
+    args: ["acp"],
+    enabled: true,
+    origin: "app",
+    editable: true,
+    managedAdapter: { recipe: "antigravity" },
+    managed: {
+      recipe: "antigravity",
+      displayName: "Antigravity",
+      cliCommand: "agy acp",
+      installUrl: "https://antigravity.google/docs/getting-started",
+      unconfigured: false,
+    },
+  };
+  const sample: ExternalSessionQuota = {
+    groups: [
+      {
+        name: "Gemini",
+        models: ["Gemini 4 Hydrogen"],
+        windows: [
+          {
+            label: "每周",
+            remainingPercent: 91.7186439037323,
+            resetsAt: "2026-12-08T10:04:50.000Z",
+          },
+          { label: "5 小时", remainingPercent: 100, resetsAt: "2026-12-03T23:45:38.000Z" },
+        ],
+      },
+      {
+        name: "Claude 和 GPT",
+        models: ["Claude Sonnet 5.5"],
+        windows: [
+          { label: "每周", remainingPercent: 100, resetsAt: "1970-01-01T00:00:00.000Z" },
+          { label: "5 小时", remainingPercent: 100 },
+        ],
+      },
+    ],
+  };
+  const single = (name: string, remainingPercent = 50): ExternalSessionQuota => ({
+    groups: [{ name, windows: [{ label: "每周", remainingPercent }] }],
+  });
+
+  beforeEach(() => {
+    quotaCache.clear();
+    probeCache.clear();
+  });
+
+  /** 逐次挂起的额度应答：测试按调用序号放行 */
+  function quotaQueue() {
+    const pending: ((value: unknown) => void)[] = [];
+    return {
+      handler: () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+      resolve(index: number, value: unknown) {
+        pending[index]?.(value);
+      },
+      get count() {
+        return pending.length;
+      },
+    };
+  }
+
+  async function openDetail(name: string) {
+    const rowName = (await screen.findAllByText(name)).find(
+      (node) => node.className === "slist-name",
+    );
+    if (rowName === undefined) throw new Error(name + " 行名元素缺失");
+    fireEvent.click(rowName);
+    await screen.findByRole("heading", { level: 1, name: new RegExp(name) });
+  }
+
+  function back() {
+    fireEvent.click(screen.getByRole("button", { name: "外部 Agent" }));
+  }
+
+  const quotaRegions = () =>
+    screen
+      .queryAllByRole("region")
+      .map((region) => region.getAttribute("aria-label"))
+      .filter((label) => label !== "连接" && !label?.startsWith("模型"));
+
+  const settle = () =>
+    // eslint-disable-next-line no-restricted-syntax -- 反向断言：结果到达后界面没有变化，没有可等待的正向事件
+    new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("连接之后、模型之前按返回顺序每组一张卡片，窗口顺序、重置时间与读屏名称与弹层一致", async () => {
+    vi.stubEnv("TZ", "Asia/Shanghai");
+    vi.setSystemTime(new Date("2026-12-03T22:00:00Z"));
+    try {
+      const f = fakeServer(
+        withInit({
+          "agents.describeExternalAgents": () => ({ agents: [agy], warnings: [] }),
+          "skills.describeSkills": { skills: [], warnings: [] },
+          "agents.readExternalAgentQuota": sample,
+          "agents.probeExternalAgent": prepareProbe,
+        }),
+      );
+      await f.initialize();
+      render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+      await openDetail("Antigravity");
+      fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+      const gemini = await screen.findByRole("region", { name: "Gemini" });
+      await screen.findByRole("region", { name: "模型 · 2" });
+      expect(screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual([
+        "连接",
+        "Gemini",
+        "Claude 和 GPT",
+        "模型 · 2",
+      ]);
+      expect(
+        within(gemini)
+          .getAllByRole("group")
+          .map((row) => row.textContent),
+      ).toEqual(["5 小时07:45 重置剩余 100%", "每周12月8日 18:04 重置剩余 92%"]);
+      expect(
+        within(gemini)
+          .getAllByRole("progressbar")
+          .map((bar) => [bar.getAttribute("aria-label"), bar.getAttribute("aria-valuenow")]),
+      ).toEqual([
+        ["Gemini 5 小时", "100"],
+        ["Gemini 每周", "91.7186439037323"],
+      ]);
+      const claude = screen.getByRole("region", { name: "Claude 和 GPT" });
+      expect(within(claude).queryAllByText(/重置$/)).toEqual([]);
+      expect(
+        within(claude)
+          .getAllByRole("progressbar")
+          .map((bar) => bar.getAttribute("aria-label")),
+      ).toEqual(["Claude 和 GPT 5 小时", "Claude 和 GPT 每周"]);
+      expect(screen.queryByText("额度")).toBeNull();
+      expect(f.calls.filter((call) => call.method === "agents.readExternalAgentQuota")).toEqual([
+        { method: "agents.readExternalAgentQuota", params: { name: "antigravity" } },
+      ]);
+      f.close();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    { remainingPercent: 9.4, text: "剩余 9%", warning: true },
+    { remainingPercent: 9.9, text: "剩余 10%", warning: false },
+  ])(
+    "低额度按显示百分比用警告样式（$remainingPercent%）",
+    async ({ remainingPercent, text, warning }) => {
+      const f = fakeServer(
+        withInit({
+          "agents.describeExternalAgents": () => ({ agents: [agy], warnings: [] }),
+          "skills.describeSkills": { skills: [], warnings: [] },
+          "agents.readExternalAgentQuota": single("Gemini", remainingPercent),
+        }),
+      );
+      await f.initialize();
+      render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+      await openDetail("Antigravity");
+      const bar = await screen.findByRole("progressbar", { name: "Gemini 每周" });
+      const row = bar.closest(".srow");
+      expect(row?.classList.contains("quota-low")).toBe(warning);
+      expect(row?.querySelector(".quota-remaining")?.textContent).toBe(text);
+      expect(bar.firstElementChild?.getAttribute("style")).toBe(
+        "width: " + String(remainingPercent) + "%;",
+      );
+      f.close();
+    },
+  );
+
+  it.each([
+    ["没有数据", () => null],
+    ["读取失败", () => new RpcFail(-32000, "boom")],
+    ["读取中", () => new Promise(() => undefined)],
+  ])("%s时不显示额度分组，也不占位", async (_label, answer) => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [agy], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.readExternalAgentQuota": answer,
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await openDetail("Antigravity");
+    await waitFor(() =>
+      expect(f.calls.some((call) => call.method === "agents.readExternalAgentQuota")).toBe(true),
+    );
+    await settle();
+    expect(quotaRegions()).toEqual([]);
+    expect(screen.queryAllByRole("progressbar")).toEqual([]);
+    expect(screen.queryByText(/读取中|加载/)).toBeNull();
+    f.close();
+  });
+
+  it("停用后立即消失，重新启用后重新读取再出现", async () => {
+    let agents = [agy];
+    const queue = quotaQueue();
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents, warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.readExternalAgentQuota": queue.handler,
+        "agents.setExternalAgentEnabled": () => {
+          agents = [{ ...agy, enabled: false }];
+          return null;
+        },
+        "agents.prepareExternalAgent": () => {
+          agents = [agy];
+          return { ok: true, usedNetwork: false, agent: agy };
+        },
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await openDetail("Antigravity");
+    await waitFor(() => expect(queue.count).toBe(1));
+    queue.resolve(0, single("Gemini"));
+    await screen.findByRole("region", { name: "Gemini" });
+    fireEvent.click(screen.getByRole("switch", { name: "启用 Antigravity" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Gemini" })).toBeNull());
+    expect(queue.count).toBe(1);
+    fireEvent.click(screen.getByRole("switch", { name: "启用 Antigravity" }));
+    await waitFor(() => expect(queue.count).toBe(2));
+    expect(quotaRegions()).toEqual([]);
+    queue.resolve(1, single("Gemini 新"));
+    await screen.findByRole("region", { name: "Gemini 新" });
+    f.close();
+  });
+
+  it("离开详情或切到另一个 agent 后，迟到的结果不显示", async () => {
+    const other: ExternalAgentOverview = {
+      ...agy,
+      name: "agy-two",
+      managed: { ...(agy.managed ?? {}), displayName: "Agy Two" } as NonNullable<
+        ExternalAgentOverview["managed"]
+      >,
+    };
+    const queue = quotaQueue();
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [agy, other], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.readExternalAgentQuota": queue.handler,
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await openDetail("Antigravity");
+    await waitFor(() => expect(queue.count).toBe(1));
+    back();
+    await openDetail("Agy Two");
+    await waitFor(() => expect(queue.count).toBe(2));
+    queue.resolve(0, single("来自 Antigravity"));
+    await settle();
+    expect(quotaRegions()).toEqual([]);
+    back();
+    await screen.findByRole("heading", { level: 1, name: "外部 Agent" });
+    queue.resolve(1, single("来自 Agy Two"));
+    await settle();
+    await openDetail("Agy Two");
+    await waitFor(() => expect(queue.count).toBe(3));
+    expect(quotaRegions()).toEqual([]);
+    queue.resolve(2, single("Agy Two 新"));
+    await screen.findByRole("region", { name: "Agy Two 新" });
+    expect(
+      f.calls
+        .filter((call) => call.method === "agents.readExternalAgentQuota")
+        .map((call) => call.params.name),
+    ).toEqual(["antigravity", "agy-two", "agy-two"]);
+    f.close();
+  });
+
+  it("重新进入先显示上次结果，读到新结果再替换，读取失败或无数据保留上次结果", async () => {
+    const queue = quotaQueue();
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({ agents: [agy], warnings: [] }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.readExternalAgentQuota": queue.handler,
+      }),
+    );
+    await f.initialize();
+    const page = render(
+      <ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />,
+    );
+    await openDetail("Antigravity");
+    await waitFor(() => expect(queue.count).toBe(1));
+    queue.resolve(0, single("第一次"));
+    await screen.findByRole("region", { name: "第一次" });
+    page.unmount();
+
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await openDetail("Antigravity");
+    expect(screen.getByRole("region", { name: "第一次" })).toBeTruthy();
+    await waitFor(() => expect(queue.count).toBe(2));
+    queue.resolve(1, single("第二次"));
+    await screen.findByRole("region", { name: "第二次" });
+    expect(screen.queryByRole("region", { name: "第一次" })).toBeNull();
+
+    back();
+    await openDetail("Antigravity");
+    await waitFor(() => expect(queue.count).toBe(3));
+    queue.resolve(2, new RpcFail(-32000, "boom"));
+    await settle();
+    expect(quotaRegions()).toEqual(["第二次"]);
+    back();
+    await openDetail("Antigravity");
+    await waitFor(() => expect(queue.count).toBe(4));
+    queue.resolve(3, null);
+    await settle();
+    expect(quotaRegions()).toEqual(["第二次"]);
+    f.close();
+  });
+
+  it("不支持额度的配方与已停用的条目不发请求", async () => {
+    const f = fakeServer(
+      withInit({
+        "agents.describeExternalAgents": () => ({
+          agents: [claudeConfigured, { ...agy, enabled: false }],
+          warnings: [],
+        }),
+        "skills.describeSkills": { skills: [], warnings: [] },
+        "agents.readExternalAgentQuota": sample,
+      }),
+    );
+    await f.initialize();
+    render(<ExternalAgentsPage client={f.client} workspaceRoot={undefined} version={0} />);
+    await openDetail("Claude Code");
+    back();
+    await openDetail("Antigravity");
+    await settle();
+    expect(f.calls.some((call) => call.method === "agents.readExternalAgentQuota")).toBe(false);
+    expect(quotaRegions()).toEqual([]);
     f.close();
   });
 });

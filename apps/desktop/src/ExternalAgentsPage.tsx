@@ -6,12 +6,13 @@
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
-import { EXTERNAL_AGENT_PRESETS } from "@nocturne/core/protocol";
+import { EXTERNAL_AGENT_PRESETS, externalAgentSessionRecipe } from "@nocturne/core/protocol";
 import type {
   ExternalAgentConfig,
   ExternalAgentOverview,
   ExternalAgentPrepareResult,
   ExternalAgentProbeResult,
+  ExternalSessionQuota,
   SkillOverview,
 } from "@nocturne/core/protocol";
 import { Dropdown } from "./Dropdown";
@@ -20,7 +21,8 @@ import { externalAgentIcon } from "./brand-icons";
 import { MoreMenu } from "./MoreMenu";
 import { ConfirmDialog } from "./ProvidersPage";
 import { externalAgentSlashConflict } from "./commands";
-import { formatTime, probeCache, type ProbeRecord } from "./external-agent-probe";
+import { formatTime, probeCache, quotaCache, type ProbeRecord } from "./external-agent-probe";
+import { isQuotaLow, quotaDisplayPercent, quotaResetLabel, sortQuotaWindows } from "./quota-format";
 import {
   Badge,
   Button,
@@ -104,6 +106,83 @@ function managedDescription(
   managed: NonNullable<ExternalAgentOverview["managed"]>,
 ): string | undefined {
   return managed.cliCommand;
+}
+
+/**
+ * 受管详情的订阅额度（ADR-0138 §12）：配方声明了 `session.quota` 且条目已启用时，
+ * 进入详情、从停用变为启用后各读一次，不轮询。离开详情或换条目后迟到的结果丢弃；
+ * 本次应用运行内的上次结果先显示，读到新结果再替换，失败或无数据保留上次结果；
+ * 停用时立即不显示并丢掉上次结果。
+ */
+function useExternalAgentQuota(
+  client: RpcClient | undefined,
+  agent: ExternalAgentOverview | undefined,
+): ExternalSessionQuota | undefined {
+  const name = agent?.name;
+  const recipe = agent?.managed?.recipe;
+  const supported =
+    recipe !== undefined && externalAgentSessionRecipe(recipe)?.session.quota !== undefined;
+  const active = supported && agent?.enabled === true && agent.managed?.unconfigured !== true;
+  const [, setReceived] = useState(0);
+  useEffect(() => {
+    if (name === undefined || !supported) return;
+    if (!active) {
+      quotaCache.delete(name);
+      return;
+    }
+    if (!client) return;
+    let current = true;
+    client.runtime.readExternalAgentQuota({ name }).then(
+      (result) => {
+        if (!current || result === null) return;
+        quotaCache.set(name, result);
+        setReceived((count) => count + 1);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, name, supported, active]);
+  return active && name !== undefined ? quotaCache.get(name) : undefined;
+}
+
+/** 一个额度组一张卡片：每个窗口一行，右侧依次是重置时间、定宽进度条与剩余百分比 */
+function QuotaGroup({ group, now }: { group: ExternalSessionQuota["groups"][number]; now: Date }) {
+  return (
+    <SettingsGroup title={group.name}>
+      {sortQuotaWindows(group.windows).map(({ label, remainingPercent, resetsAt }, index) => {
+        const resetLabel = quotaResetLabel(resetsAt, now);
+        const displayedPercent = quotaDisplayPercent(remainingPercent);
+        return (
+          <SettingsRow
+            key={index}
+            label={label}
+            className={isQuotaLow(displayedPercent) ? "quota-row quota-low" : "quota-row"}
+          >
+            {resetLabel !== undefined && (
+              <time className="val quota-reset" dateTime={resetsAt}>
+                {resetLabel}
+              </time>
+            )}
+            <span className="quota-meter">
+              <span
+                className="quota-track"
+                role="progressbar"
+                aria-label={`${group.name} ${label}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={remainingPercent}
+              >
+                <span className="quota-fill" style={{ width: `${remainingPercent}%` }} />
+              </span>
+              <span className="val quota-remaining">剩余 {displayedPercent}%</span>
+            </span>
+          </SettingsRow>
+        );
+      })}
+    </SettingsGroup>
+  );
 }
 
 type AgentView =
@@ -206,6 +285,10 @@ export function ExternalAgentsPage({
   const currentAgent =
     view.kind === "agent" ? agents.find((agent) => agent.name === view.name) : undefined;
   const recentAgentProbe = currentAgent ? results[currentAgent.name] : undefined;
+  const quota = useExternalAgentQuota(
+    client,
+    currentAgent?.managed !== undefined ? currentAgent : undefined,
+  );
 
   const changed = async (text: string) => {
     // RPC 在响应之前发 providersChanged；单后台下 App 只刷新本会话的数据版本。
@@ -602,6 +685,7 @@ export function ExternalAgentsPage({
       : undefined;
     const failure = failures[agent.name];
     const unconfigured = managed.unconfigured || agent.command === "";
+    const now = new Date();
     return (
       <>
         <PageHeader
@@ -674,6 +758,9 @@ export function ExternalAgentsPage({
               </span>
             </SettingsRow>
           </SettingsGroup>
+          {quota?.groups.map((group, index) => (
+            <QuotaGroup key={index} group={group} now={now} />
+          ))}
           {modelOption !== undefined && modelOption.options.length > 0 && (
             <SettingsGroup title="模型" count={modelOption.options.length}>
               {modelOption.options.map((option) => (

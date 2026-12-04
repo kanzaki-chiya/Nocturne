@@ -16,6 +16,46 @@
   align-items: center;
   gap: var(--space-3);
 }
+/* 受管详情的订阅额度行（ADR-0138 §12）：重置时间、定宽进度条、右对齐的剩余百分比；
+   进度条与警告色同上下文弹层。进度条与百分比不拆开，窄宽时重置时间先换行 */
+.external-agents-page .quota-row .ctl {
+  font-variant-numeric: tabular-nums;
+}
+.external-agents-page .quota-reset {
+  text-align: right;
+}
+.external-agents-page .quota-meter {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+.external-agents-page .quota-track {
+  display: block;
+  width: var(--w-field-sm);
+  height: var(--space-1);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--a-raised);
+}
+.external-agents-page .quota-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--a-secondary);
+}
+.external-agents-page .quota-remaining {
+  flex: none;
+  min-width: 5.5em;
+  text-align: right;
+  white-space: nowrap;
+}
+.external-agents-page .quota-low .quota-remaining {
+  color: var(--a-warning);
+}
+.external-agents-page .quota-low .quota-fill {
+  background: var(--a-warning);
+}
 /* 详情标题前的受管图标（mockup 02 标题行的星形）：与标题文字同行垂直居中 */
 .external-agents-page .title-glyph {
   color: var(--a-accent);
