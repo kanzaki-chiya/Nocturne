@@ -486,11 +486,11 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
       },
       { type: "finish", reason: "tool_calls" },
     ]);
-    await f.invoke("session_send", { sessionId: f.target.id, prompt: "先提问再结束" });
     let requestId = "";
     f.target.subscribe((event) => {
       if (event.type === "question.requested") requestId = event.payload.requestId;
     });
+    await f.invoke("session_send", { sessionId: f.target.id, prompt: "先提问再结束" });
     await vi.waitFor(() => expect(requestId).not.toBe(""));
     await vi.waitFor(() =>
       expect(
@@ -518,6 +518,8 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
     expect(questionLines[1]).toBe("选择验收方式");
     expect(questionLines[1]).not.toContain("requestId");
     expect(questionLines.slice(2)).toContain(`requestId: ${requestId}`);
+    // 提问通知会唤醒来源跑一轮，等它结束再提交
+    await vi.waitFor(() => expect(f.source.isIdle()).toBe(true));
     const answered = await f.invoke("session_answer", {
       sessionId: f.target.id,
       requestId,
