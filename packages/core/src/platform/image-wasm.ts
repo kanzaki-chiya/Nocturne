@@ -59,7 +59,7 @@ function candidateBaseDirs(fromUrl: string): string[] {
 }
 
 /** 定位 worker 入口 URL（构建产物优先用 .mjs，源码测试环境回落到 .ts） */
-function resolveWorkerUrl(fromUrl: string, name: string): URL {
+export function resolveWorkerUrl(fromUrl: string, name: string): URL {
   const dirs = candidateBaseDirs(fromUrl);
   for (const dir of dirs) {
     const built = join(dir, `${name}.mjs`);

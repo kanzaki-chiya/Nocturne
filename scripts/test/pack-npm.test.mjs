@@ -51,6 +51,7 @@ describe("pack-npm", () => {
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
     writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
+    writeFileSync(join(dir, "search-worker.mjs"), "console.log('search worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -68,6 +69,7 @@ describe("pack-npm", () => {
       "nctrn.mjs",
       "image-worker.mjs",
       "code-worker.mjs",
+      "search-worker.mjs",
       ...IMAGE_WASM_FILES.map(([f]) => `wasm/${f}`),
       "LICENSE",
       "THIRD-PARTY-NOTICES.md",
@@ -90,6 +92,7 @@ describe("pack-npm", () => {
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
     writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
+    writeFileSync(join(dir, "search-worker.mjs"), "console.log('search worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -135,6 +138,7 @@ describe("pack-npm", () => {
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
     writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
+    writeFileSync(join(dir, "search-worker.mjs"), "console.log('search worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");
@@ -172,6 +176,7 @@ describe("pack-npm", () => {
     writeFileSync(bundle, "#!/usr/bin/env node\nconsole.log('fake');\n");
     writeFileSync(join(dir, "image-worker.mjs"), "console.log('worker');\n");
     writeFileSync(join(dir, "code-worker.mjs"), "console.log('code worker');\n");
+    writeFileSync(join(dir, "search-worker.mjs"), "console.log('search worker');\n");
     mkdirSync(join(dir, "wasm"), { recursive: true });
     for (const [wasmFile] of IMAGE_WASM_FILES) {
       writeFileSync(join(dir, "wasm", wasmFile), "wasm");

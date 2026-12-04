@@ -19,6 +19,7 @@ export default defineConfig({
     "image-worker": "src/tools/image-worker.ts",
     // ADR-0137 §5：Code Mode 的 QuickJS worker（wasm 内嵌于依赖的单文件变体）
     "code-worker": "src/tools/code-worker.ts",
+    "search-worker": "src/session/search-worker.ts",
   },
   format: "esm",
   dts: true,

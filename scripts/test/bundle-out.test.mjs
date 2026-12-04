@@ -49,6 +49,7 @@ describe("bundle-nctrn --out-dir", () => {
     const file = join(out, "nctrn.mjs");
     expect(existsSync(file)).toBe(true);
     expect(existsSync(join(out, "image-worker.mjs"))).toBe(true);
+    expect(existsSync(join(out, "search-worker.mjs"))).toBe(true);
     // ADR-0137 §5：Code Mode worker 自包含（QuickJS wasm 内嵌），离开 node_modules 也能运行代码
     const codeWorker = join(out, "code-worker.mjs");
     expect(existsSync(codeWorker)).toBe(true);

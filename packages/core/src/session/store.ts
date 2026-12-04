@@ -51,15 +51,40 @@ interface UnsettledFix {
  * `sawUser` 标记范围内是否出现过 message.user——list() 用它决定要不要读整份日志
  * （ADR-0051：开头读不到第一条用户消息才回退全文）。
  */
-function firstUserTextInLog(logText: string): {
-  firstText: string | undefined;
-  sawUser: boolean;
-  agent: SessionAgentMeta | undefined;
-} {
-  let firstText: string | undefined;
-  let title: string | undefined;
-  let sawUser = false;
-  let agent: SessionAgentMeta | undefined;
+export interface SessionLogSummary {
+  firstText?: string | undefined;
+  title?: string | undefined;
+  sawUser?: boolean | undefined;
+  agent?: SessionAgentMeta | undefined;
+}
+
+export function summarizeLogEvent(summary: SessionLogSummary, ev: DurableEvent): void {
+  if (ev.type === "session.titled" && ev.payload.source !== "user")
+    summary.title = ev.payload.title;
+  if (
+    ev.type === "external.update" &&
+    ev.payload.update.sessionUpdate === "session_info_update" &&
+    typeof ev.payload.update.title === "string" &&
+    ev.payload.update.title.trim() !== ""
+  ) {
+    summary.title = ev.payload.update.title.trim();
+  }
+  if (ev.type === "session.config_changed" && ev.payload.agent !== undefined) {
+    summary.agent =
+      summary.agent === undefined
+        ? { ...ev.payload.agent }
+        : ev.payload.agent.externalSessionId !== undefined
+          ? { ...summary.agent, externalSessionId: ev.payload.agent.externalSessionId }
+          : summary.agent;
+  }
+  if (ev.type === "message.user" && !summary.sawUser && ev.payload.ensembleQuietReminder !== true) {
+    summary.sawUser = true;
+    summary.firstText = firstUserText(ev.payload);
+  }
+}
+
+function firstUserTextInLog(logText: string): SessionLogSummary {
+  const summary: SessionLogSummary = {};
   for (const line of logText.split("\n")) {
     if (
       !line.includes("message.user") &&
@@ -69,37 +94,16 @@ function firstUserTextInLog(logText: string): {
     )
       continue;
     try {
-      const ev = decodeDurableEvent(line);
-      if (ev.type === "session.titled" && ev.payload.source !== "user") title = ev.payload.title;
-      if (
-        ev.type === "external.update" &&
-        ev.payload.update.sessionUpdate === "session_info_update" &&
-        typeof ev.payload.update.title === "string" &&
-        ev.payload.update.title.trim() !== ""
-      ) {
-        title = ev.payload.update.title.trim();
-      }
-      if (ev.type === "session.config_changed" && ev.payload.agent !== undefined) {
-        agent =
-          agent === undefined
-            ? { ...ev.payload.agent }
-            : ev.payload.agent.externalSessionId !== undefined
-              ? { ...agent, externalSessionId: ev.payload.agent.externalSessionId }
-              : agent;
-      }
-      if (ev.type === "message.user" && !sawUser && ev.payload.ensembleQuietReminder !== true) {
-        sawUser = true;
-        firstText = firstUserText(ev.payload);
-      }
+      summarizeLogEvent(summary, decodeDurableEvent(line));
     } catch {
       continue;
     }
   }
-  return { firstText: title ?? firstText, sawUser, agent };
+  return summary;
 }
 
 /** list() 对每份日志先读的字节数：够装首行与绝大多数会话的首条用户消息 */
-const LIST_HEAD_BYTES = 64 * 1024;
+export const LIST_HEAD_BYTES = 64 * 1024;
 
 /**
  * list() 的文件级并发上限：每个文件只做独立的 stat、读头与旁路读取，
@@ -164,7 +168,12 @@ interface LoadedLog {
   truncatedTail?: string | undefined;
 }
 
-export function createSessionStore(deps: SessionStoreDeps): SessionStore {
+export interface SessionSummarySidecars {
+  readTitle(id: string): Promise<{ title: string; seq: number } | undefined>;
+  readArchivedAt(id: string): Promise<string | undefined>;
+}
+
+export function createSessionStore(deps: SessionStoreDeps): SessionStore & SessionSummarySidecars {
   const { platform, sessionsDir } = deps;
   const { fs, paths } = platform;
 
@@ -337,6 +346,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
     }
   }
   async function readArchivedAt(id: string): Promise<string | undefined> {
+    if (!SESSION_ID_PATTERN.test(id)) return undefined;
     const target = archivePath(id);
     if (!(await fs.exists(target))) return undefined;
     try {
@@ -538,7 +548,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
         text = await fs.readTextFile(entry.path);
         scan = firstUserTextInLog(text);
       }
-      const firstText = (await readTitle(id))?.title ?? scan.firstText;
+      const firstText = (await readTitle(id))?.title ?? scan.title ?? scan.firstText;
       const lastUserMs = SESSION_ID_PATTERN.test(id) ? (await readActivity(id))?.at : undefined;
       const agent = event.payload.agent
         ? scan.agent?.externalSessionId !== undefined
@@ -570,6 +580,8 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore {
   }
 
   return {
+    readTitle,
+    readArchivedAt,
     archivedAt: readArchivedAt,
     async setArchivedAt(id, archivedAt) {
       assertSessionId(id);

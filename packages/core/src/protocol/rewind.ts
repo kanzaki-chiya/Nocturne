@@ -81,16 +81,24 @@ export interface RewindTarget {
   untrackedByKind?: UntrackedCallCount[] | undefined;
 }
 
+/** 对话裁剪的起点，文件回退不裁剪对话。 */
+export function conversationRewindTarget(event: DurableEvent): number | undefined {
+  return event.type === "session.rewound" && event.payload.mode !== "files"
+    ? event.payload.targetSeq
+    : undefined;
+}
+
 /** Raw logs remain intact; only the effective conversation is cut. */
 export function effectiveEvents(events: readonly DurableEvent[]): DurableEvent[] {
   let active: DurableEvent[] = [];
   for (const event of events) {
-    if (event.type === "session.rewound" && event.payload.mode !== "files") {
-      const target = active.find((e) => e.seq === event.payload.targetSeq);
+    const targetSeq = conversationRewindTarget(event);
+    if (event.type === "session.rewound" && targetSeq !== undefined) {
+      const target = active.find((e) => e.seq === targetSeq);
       active = active.filter(
         (e) =>
           (e.type === "page.comment_resolved" && event.payload.fork !== true) ||
-          (e.seq < event.payload.targetSeq &&
+          (e.seq < targetSeq &&
             !(
               e.type === "turn.started" &&
               target?.turnId !== undefined &&

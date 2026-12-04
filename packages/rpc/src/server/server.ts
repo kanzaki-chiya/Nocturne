@@ -1614,30 +1614,54 @@ class Connection implements HubPeer {
         const controller = new AbortController();
         this.sessionSearch = controller;
         let pending: RpcResult<"runtime.searchSessions"> = [];
+        let updates: RpcResult<"runtime.searchSessions"> = [];
+        let firstBatchComplete = false;
+        let trailing: RpcResult<"runtime.searchSessions"> = [];
         let timer: ReturnType<typeof setTimeout> | undefined;
         const flush = () => {
           timer = undefined;
-          if (controller.signal.aborted || pending.length === 0 || searchId === undefined) return;
+          if (controller.signal.aborted || searchId === undefined) return;
+          if (pending.length === 0 && updates.length === 0 && !firstBatchComplete) return;
           this.send({
             jsonrpc: "2.0",
             method: "runtime.sessionSearchProgress",
-            params: { searchId, results: pending },
+            params: {
+              searchId,
+              results: pending,
+              ...(!firstBatchComplete && updates.length > 0 ? { updates } : {}),
+              ...(firstBatchComplete ? { firstBatchComplete: true } : {}),
+            },
           });
+          if (firstBatchComplete && (trailing.length > 0 || updates.length > 0)) {
+            this.send({
+              jsonrpc: "2.0",
+              method: "runtime.sessionSearchProgress",
+              params: { searchId, results: trailing, ...(updates.length > 0 ? { updates } : {}) },
+            });
+          }
           pending = [];
+          updates = [];
+          trailing = [];
+          firstBatchComplete = false;
         };
         const clear = () => {
           if (timer !== undefined) clearTimeout(timer);
           timer = undefined;
           pending = [];
+          updates = [];
+          trailing = [];
+          firstBatchComplete = false;
         };
         controller.signal.addEventListener("abort", clear, { once: true });
         try {
           const results = await this.runtime().searchSessions(query, {
             includeArchived: this.origin === "local" && optBool(p, "includeArchived") === true,
             signal: controller.signal,
-            onProgress: (batch) => {
+            onProgress: (batch, progress) => {
               if (controller.signal.aborted || searchId === undefined) return;
-              pending.push(...batch);
+              (firstBatchComplete ? trailing : pending).push(...batch);
+              if (progress?.updates !== undefined) updates.push(...progress.updates);
+              firstBatchComplete ||= progress?.firstBatchComplete === true;
               timer ??= setTimeout(flush, 100);
             },
           });

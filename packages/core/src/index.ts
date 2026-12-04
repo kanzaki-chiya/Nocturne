@@ -417,11 +417,11 @@ import {
 } from "./work-modes/index.js";
 import {
   createPageLibrary,
+  createSessionSearchWorker,
   createSessionStore,
   createSubagentObservation,
   createSubagentRegistry,
   newSessionId,
-  searchSessions,
   readLocalFile,
   readSessionAttachment,
   resolveFileRef,
@@ -1490,6 +1490,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ? paths.resolve(options.sessionsDir, ".")
       : (config?.sessionsDir ?? paths.join(platform.nocturneHome(), "sessions"));
   await fs.mkdir(sessionsDir);
+  const sessionSearch = createSessionSearchWorker(sessionsDir);
   const nocturneHome = config?.nocturneHome ?? platform.nocturneHome();
   let historyWrite = Promise.resolve();
 
@@ -8547,6 +8548,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await Promise.all([
         scheduler.stop(),
         imageProcessor.close(),
+        sessionSearch.close(),
         ...wakeSessions.map((s) => s.close().catch(() => undefined)),
         Promise.resolve(openArtifactConnector?.close()).catch(() => undefined),
       ]);
@@ -9902,8 +9904,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
     },
     listSessions: (filter) => store.list(filter),
-    searchSessions: (query, options) =>
-      searchSessions(platform, store, sessionsDir, query, options),
+    searchSessions: (query, options) => sessionSearch.search(query, options),
     listPages: (input) => pageLibrary.listPages(input),
     listPageProjects: (input) => pageLibrary.listProjects(input),
     getPage: (input) => pageLibrary.getPage(input),
@@ -10578,6 +10579,7 @@ export type { InstructionSet, EnvironmentInfo, BuiltContext } from "./context/in
 export * from "./config/index.js";
 export type {
   SessionSearchOptions,
+  SessionSearchProgress,
   SessionSearchRange,
   SessionSearchResult,
   SessionState,

@@ -24,7 +24,19 @@ export * from "./hooks.js";
 export * from "./file-refs.js";
 export * from "./compaction.js";
 export * from "./loop-guard.js";
-export * from "./rewind.js";
+export {
+  effectiveEvents,
+  firstUserText,
+  rewindNote,
+  rewindNotification,
+  subjectKindLabel,
+  untrackedCallsText,
+  type RewindFile,
+  type RewindMode,
+  type RewindTarget,
+  type UntrackedCallCount,
+  type UntrackedCallKind,
+} from "./rewind.js";
 export * from "./line-diff.js";
 export * from "./turn-changes.js";
 export * from "./provider-auth.js";

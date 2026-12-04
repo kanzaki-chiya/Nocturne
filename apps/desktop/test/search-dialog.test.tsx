@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeSession } from "@nocturne/core";
+import type { RuntimeSession, SessionSearchProgress } from "@nocturne/core";
 import type { DurableEvent, ScheduleTaskOverview } from "@nocturne/core/protocol";
 import { createRuntimeStub } from "@nocturne/core/testing";
 import type { RpcClient, RpcParams } from "@nocturne/rpc/client";
@@ -111,8 +111,9 @@ describe("SearchDialog 组件", () => {
       input: RpcParams<"runtime.searchSessions">;
       resolve: (matches: SessionMatch[]) => void;
     }[] = [];
-    const listeners = new Set<(value: { searchId: string; results: SessionMatch[] }) => void>();
-    const captured: ((value: { searchId: string; results: SessionMatch[] }) => void)[] = [];
+    type Notification = SessionSearchProgress & { searchId: string; results: SessionMatch[] };
+    const listeners = new Set<(value: Notification) => void>();
+    const captured: ((value: Notification) => void)[] = [];
     const api = {
       searchSessions: vi.fn(
         (input: RpcParams<"runtime.searchSessions">) =>
@@ -121,7 +122,7 @@ describe("SearchDialog 组件", () => {
     };
     const client = {
       onNotification: ((_method, listener) => {
-        const handler = listener as (value: { searchId: string; results: SessionMatch[] }) => void;
+        const handler = listener as (value: Notification) => void;
         listeners.add(handler);
         captured.push(handler);
         return () => listeners.delete(handler);
@@ -160,12 +161,52 @@ describe("SearchDialog 组件", () => {
       );
     }
     const view = render(<Harness />);
-    const notify = (index: number, results: SessionMatch[]) => {
+    const notify = (index: number, results: SessionMatch[], progress?: SessionSearchProgress) => {
       const searchId = calls[index]?.input.searchId ?? "missing";
-      for (const listener of listeners) listener({ searchId, results });
+      for (const listener of listeners) listener({ searchId, results, ...progress });
     };
     return { ...view, calls, notify, captured, onOpen, onSettled };
   }
+
+  it("同一标题行补上工具片段和跳转位置，保留节点与键盘选中", async () => {
+    vi.useFakeTimers();
+    const h = progressive();
+    const input = screen.getByRole("textbox", { name: "搜索" });
+    fireEvent.change(input, { target: { value: "新" } });
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    act(() =>
+      h.notify(
+        0,
+        [
+          { sessionId: "s1", mtimeMs: 2 },
+          { sessionId: "s2", mtimeMs: 1 },
+        ],
+        { firstBatchComplete: true },
+      ),
+    );
+    const findRows = () => screen.getAllByRole("option", { name: /新会话/ });
+    const rowsBefore = findRows();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    act(() =>
+      h.notify(0, [], {
+        updates: [
+          {
+            sessionId: "s2",
+            mtimeMs: 1,
+            seq: 7,
+            snippet: "新工具片段",
+            ranges: [{ start: 0, end: 1 }],
+          },
+        ],
+      }),
+    );
+    const rowsAfter = findRows();
+    expect(rowsAfter).toEqual(rowsBefore);
+    expect(rowsAfter[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(rowsAfter[1]?.querySelector(".search-row-snippet mark")?.textContent).toBe("新");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "s2", seq: 7 }));
+  });
 
   it("本地立即过滤，旧行用旧词高亮，首批替换后续追加，身份选中不随组变长移动，最终响应校准", async () => {
     vi.useFakeTimers();

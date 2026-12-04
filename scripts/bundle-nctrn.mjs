@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 把 apps/cli 打成单个 ESM 文件 nctrn.mjs，并在同目录输出自包含的
- * image-worker.mjs、code-worker.mjs 与 wasm/*.wasm。默认输出到
+ * image-worker.mjs、code-worker.mjs、search-worker.mjs 与 wasm/*.wasm。默认输出到
  * apps/desktop/src-tauri/resources/，供桌面版 release 构建作为后台进程脚本
  * （不打包 Node 本体）；`--out-dir <dir>` 可指定别的输出目录（npm 包组装复用同一份产物）。
  *
@@ -9,7 +9,15 @@
  * import）全部内联；产物自包含，可在没有 node_modules 的目录里直接
  * `node nctrn.mjs` 运行。脚本可重复执行，输出覆盖写。
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,8 +49,11 @@ if (pluginsDirIndex >= 0 && process.argv[pluginsDirIndex + 1] === undefined) {
 const pluginsSrcDir =
   pluginsDirIndex >= 0 ? resolve(process.argv[pluginsDirIndex + 1]) : join(root, "plugins");
 const outFile = join(targetDir, "nctrn.mjs");
-const workerOutFile = join(targetDir, "image-worker.mjs");
-const codeWorkerOutFile = join(targetDir, "code-worker.mjs");
+const workers = {
+  "image-worker": "src/tools/image-worker.ts",
+  "code-worker": "src/tools/code-worker.ts",
+  "search-worker": "src/session/search-worker.ts",
+};
 
 /**
  * 运行时走不到、但静态打包必须能解析的可选依赖：
@@ -91,44 +102,26 @@ try {
     logLevel: "warn",
   });
 
-  await build({
-    cwd: coreDir,
-    config: false,
-    name: "nctrn-image-worker",
-    entry: { "image-worker": "src/tools/image-worker.ts" },
-    format: "esm",
-    platform: "node",
-    target: "node24",
-    outDir,
-    sourcemap: false,
-    dts: false,
-    clean: false,
-    hash: false,
-    deps: { alwaysBundle: () => true },
-    outExtensions: () => ({ js: ".mjs" }),
-    outputOptions: { codeSplitting: false },
-    logLevel: "warn",
-  });
-
-  // ADR-0137 §5：Code Mode 的 QuickJS worker，wasm 内嵌，单独一个文件
-  await build({
-    cwd: coreDir,
-    config: false,
-    name: "nctrn-code-worker",
-    entry: { "code-worker": "src/tools/code-worker.ts" },
-    format: "esm",
-    platform: "node",
-    target: "node24",
-    outDir,
-    sourcemap: false,
-    dts: false,
-    clean: false,
-    hash: false,
-    deps: { alwaysBundle: () => true },
-    outExtensions: () => ({ js: ".mjs" }),
-    outputOptions: { codeSplitting: false },
-    logLevel: "warn",
-  });
+  for (const [name, source] of Object.entries(workers)) {
+    await build({
+      cwd: coreDir,
+      config: false,
+      name: `nctrn-${name}`,
+      entry: { [name]: source },
+      format: "esm",
+      platform: "node",
+      target: "node24",
+      outDir,
+      sourcemap: false,
+      dts: false,
+      clean: false,
+      hash: false,
+      deps: { alwaysBundle: () => true },
+      outExtensions: () => ({ js: ".mjs" }),
+      outputOptions: { codeSplitting: false },
+      logLevel: "warn",
+    });
+  }
 
   const built = join(outDir, "nctrn.mjs");
   // 保留 bin 入口语义：确保首行是 shebang（构建器可能剥离）
@@ -137,8 +130,10 @@ try {
 
   mkdirSync(targetDir, { recursive: true });
   writeFileSync(outFile, withShebang);
-  writeFileSync(workerOutFile, readFileSync(join(outDir, "image-worker.mjs")));
-  writeFileSync(codeWorkerOutFile, readFileSync(join(outDir, "code-worker.mjs")));
+  for (const name of Object.keys(workers)) {
+    const file = `${name}.mjs`;
+    copyFileSync(join(outDir, file), join(targetDir, file));
+  }
   copyImageWasmToDir(join(coreDir, "package.json"), join(targetDir, "wasm"));
   // Tauri bundle.resources 要求 resources/plugins/ 存在，源目录缺失时建空目录
   copyBuiltinPluginsDir(pluginsSrcDir, join(targetDir, "plugins"), { ensureDestDir: true });

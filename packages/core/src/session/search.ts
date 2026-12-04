@@ -1,136 +1,401 @@
-import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 
-import type { Platform } from "../platform/index.js";
-import { decodeDurableEvent } from "../protocol/index.js";
-import { historySearchSnippet, historySearchText } from "../protocol/history-search-text.js";
-import { effectiveEvents } from "../protocol/rewind.js";
+import { fsErrorCode, type DirEntry, type FileStat, type Platform } from "../platform/index.js";
 import type { DurableEvent } from "../protocol/events.js";
-import type {
-  SessionSearchOptions,
-  SessionSearchResult,
-  SessionStore,
-  SessionSummary,
-} from "./types.js";
+import { historySearchSnippet, historySearchText } from "../protocol/history-search-text.js";
+import { conversationRewindTarget } from "../protocol/rewind.js";
+import { decodeDurableEvent } from "../protocol/schema.js";
+import {
+  LIST_HEAD_BYTES,
+  summarizeLogEvent,
+  type SessionLogSummary,
+  type SessionSummarySidecars,
+} from "./store.js";
+import type { SessionSearchOptions, SessionSearchResult, SessionSummary } from "./types.js";
 
 const RESULT_LIMIT = 200;
 const FILE_CONCURRENCY = 4;
+const FILE_SUFFIX = ".jsonl";
+const EVENT_TYPE_PREFIX = /^\s*\{\s*"type"\s*:\s*"([a-z_.]+)"/;
+const BODY_TYPES = new Set([
+  "session.rewound",
+  "session.titled",
+  "message.user",
+  "message.assistant",
+  "external.update",
+  "external.question",
+]);
 
-function abortError(): Error {
-  const error = new Error("会话搜索已取消");
-  error.name = "AbortError";
-  return error;
+interface BodyEntry {
+  seq: number;
+  text: string;
 }
 
-function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw abortError();
+interface SearchLog {
+  stat: FileStat;
+  end: number;
+  sessionId?: string | undefined;
+  head: SessionLogSummary;
+  fallback: SessionLogSummary;
+  body: BodyEntry[];
+  hasTools: boolean;
 }
 
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+interface SearchFile {
+  entry: DirEntry;
+  stat: FileStat;
+  hasTitle: boolean;
+  hasArchive: boolean;
 }
 
-async function searchFile(
-  platform: Platform,
-  sessionsDir: string,
-  summary: SessionSummary,
-  query: string,
-  signal: AbortSignal | undefined,
-): Promise<SessionSearchResult | undefined> {
-  throwIfAborted(signal);
-  const titleMatches = summary.firstText?.toLowerCase().includes(query.toLowerCase()) === true;
-  const lowerQuery = query.toLowerCase();
-  // 回退只裁掉 targetSeq 之后的尾部：最早的命中被裁掉时，当时已有的命中都一起没了，
-  // 所以任何时刻只需留一条，日志再大也不会把事件攒在内存里。
-  let hit: DurableEvent | undefined;
+interface ToolCandidate {
+  file: SearchFile;
+  summary: Pick<SessionSummary, "id" | "mtimeMs">;
+  titleIndex: number | undefined;
+}
+
+function decode(line: string): DurableEvent | undefined {
   try {
-    const file = path.join(sessionsDir, `${summary.id}.jsonl`);
-    for await (const line of platform.fs.readLines(file, signal)) {
-      throwIfAborted(signal);
-      let event: DurableEvent;
-      try {
-        event = decodeDurableEvent(line);
-      } catch {
-        // 搜索不修复日志；单行损坏或较新的事件类型都不影响其它会话。
+    return decodeDurableEvent(line);
+  } catch {
+    // 单行损坏或较新的事件类型不会影响其他命中。
+    return undefined;
+  }
+}
+
+function excerpt(result: SessionSearchResult, hit: BodyEntry, query: string): SessionSearchResult {
+  const { text, ranges } = historySearchSnippet(hit.text, query);
+  return { ...result, snippet: text, ranges, seq: hit.seq };
+}
+
+function sameFile(a: FileStat, b: FileStat): boolean {
+  return a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+}
+
+function yieldAfterSlice(signal: AbortSignal): () => Promise<void> | undefined {
+  let deadline = performance.now() + 8;
+  return () => {
+    signal.throwIfAborted();
+    if (performance.now() < deadline) return undefined;
+    return setImmediate(undefined, { signal }).then(() => {
+      deadline = performance.now() + 8;
+    });
+  };
+}
+
+/** 带缓冲前缀的有界并发遍历。consume 返回 false 时停止领取新文件。 */
+async function visitInOrder<T, R>(
+  items: readonly T[],
+  signal: AbortSignal,
+  visit: (item: T) => Promise<R>,
+  consume: (result: R) => boolean,
+): Promise<void> {
+  let start = 0;
+  let frontier = 0;
+  let stopped = false;
+  const completed = new Map<number, { result: R }>();
+  function deliver(index: number, result: R): void {
+    if (stopped) return;
+    completed.set(index, { result });
+    for (let next = completed.get(frontier); next !== undefined; next = completed.get(frontier)) {
+      completed.delete(frontier++);
+      if (!consume(next.result)) {
+        stopped = true;
+        return;
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(FILE_CONCURRENCY, items.length) }, async () => {
+      while (!stopped && start < items.length) {
+        signal.throwIfAborted();
+        const index = start++;
+        const item = items[index];
+        if (item === undefined) return;
+        const result = await visit(item);
+        signal.throwIfAborted();
+        deliver(index, result);
+      }
+    }),
+  );
+}
+
+export function createSessionSearch(
+  platform: Platform,
+  sidecars: SessionSummarySidecars,
+  sessionsDir: string,
+) {
+  const { fs } = platform;
+  const logs = new Map<string, SearchLog>();
+
+  async function listFiles(signal: AbortSignal): Promise<SearchFile[]> {
+    const entries = await fs.readdir(sessionsDir).catch((error: unknown) => {
+      if (fsErrorCode(error) === "ENOENT") return [];
+      throw error;
+    });
+    const candidates = entries.filter(
+      ({ type, name }) => type === "file" && name.endsWith(FILE_SUFFIX),
+    );
+    const present = new Set(candidates.map(({ path }) => path));
+    const names = new Set(entries.map(({ name }) => name));
+    signal.throwIfAborted();
+    for (const file of logs.keys()) if (!present.has(file)) logs.delete(file);
+    const files: SearchFile[] = [];
+    await visitInOrder(
+      candidates,
+      signal,
+      async (entry) => {
+        const stat = await fs.stat(entry.path).catch(() => undefined);
+        if (stat?.type !== "file") return undefined;
+        const id = entry.name.slice(0, -FILE_SUFFIX.length);
+        return {
+          entry,
+          stat,
+          hasTitle: names.has(`${id}.title.json`),
+          hasArchive: names.has(`${id}.archive.json`),
+        };
+      },
+      (file) => {
+        if (file !== undefined) files.push(file);
+        return true;
+      },
+    );
+    return files.sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+  }
+
+  async function refresh({ entry, stat }: SearchFile, signal: AbortSignal): Promise<SearchLog> {
+    const cached = logs.get(entry.path);
+    const same = cached !== undefined && sameFile(cached.stat, stat);
+    if (same && cached.stat.size === stat.size && cached.stat.mtimeMs === stat.mtimeMs) {
+      return cached;
+    }
+    const previous = same && cached.stat.size < stat.size && cached.end > 0 ? cached : undefined;
+    const log: SearchLog = {
+      stat,
+      end: previous?.end ?? 0,
+      sessionId: previous?.sessionId,
+      head: { ...previous?.head },
+      fallback: { ...previous?.fallback },
+      body: previous?.body.slice() ?? [],
+      hasTools: previous?.hasTools ?? false,
+    };
+    const yieldSlice = yieldAfterSlice(signal);
+    for await (const { text, end } of fs.readLines(entry.path, signal, {
+      start: log.end,
+      end: stat.size,
+    })) {
+      const pause = yieldSlice();
+      if (pause !== undefined) await pause;
+      if (log.end === 0) {
+        const first = decode(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+        log.end = end;
+        if (
+          first?.type === "session.created" &&
+          first.payload.parent === undefined &&
+          first.payload.suite?.role !== "coordinator" &&
+          first.sessionId === entry.name.slice(0, -FILE_SUFFIX.length)
+        ) {
+          log.sessionId = first.sessionId;
+        } else {
+          break;
+        }
         continue;
       }
-      if (hit === undefined) {
-        if (historySearchText(event)?.toLowerCase().includes(lowerQuery) === true) hit = event;
-      } else if (effectiveEvents([hit, event]).at(0) !== hit) {
-        hit = undefined;
+      if (log.sessionId === undefined) break;
+      log.end = end;
+      const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
+      if (type === "tool.completed") log.hasTools = true;
+      if (type !== undefined && !BODY_TYPES.has(type)) continue;
+      const event = decode(text);
+      if (event === undefined) continue;
+      if (event.type === "tool.completed") {
+        log.hasTools = true;
+        continue;
+      }
+      if (end <= LIST_HEAD_BYTES) {
+        summarizeLogEvent(log.head, event);
+      }
+      if (log.head.sawUser !== true) summarizeLogEvent(log.fallback, event);
+      const cutoff = conversationRewindTarget(event);
+      if (cutoff !== undefined) {
+        log.body = log.body.filter(({ seq }) => seq < cutoff);
+      } else {
+        const bodyText = historySearchText(event);
+        if (bodyText) {
+          // V8 may otherwise keep the entire JSON line alive through a sliced string.
+          log.body.push({
+            seq: event.seq,
+            text: Buffer.from(bodyText, "utf16le").toString("utf16le"),
+          });
+        }
       }
     }
-  } catch (error) {
-    if (isAbort(error) || signal?.aborted) throw abortError();
-    // 单个日志无法读取时仍保留可确定的标题命中，不让它拖垮整次搜索。
-    return titleMatches ? { sessionId: summary.id, mtimeMs: summary.mtimeMs } : undefined;
+    signal.throwIfAborted();
+    if (logs.get(entry.path) === cached) logs.set(entry.path, log);
+    return log;
   }
-  const text = hit === undefined ? undefined : historySearchText(hit);
-  if (hit !== undefined && text !== undefined) {
-    const excerpt = historySearchSnippet(text, query);
-    return {
-      sessionId: summary.id,
-      mtimeMs: summary.mtimeMs,
-      snippet: excerpt.text,
-      ranges: excerpt.ranges,
-      seq: hit.seq,
-    };
-  }
-  return titleMatches ? { sessionId: summary.id, mtimeMs: summary.mtimeMs } : undefined;
-}
 
-/** 无索引的本地会话扫描；同时打开的日志数固定，结果按更新时间倒序。 */
-export async function searchSessions(
-  platform: Platform,
-  store: Pick<SessionStore, "list">,
-  sessionsDir: string,
-  query: string,
-  options?: SessionSearchOptions,
-): Promise<SessionSearchResult[]> {
-  if (query === "") return [];
-  const signal = options?.signal;
-  throwIfAborted(signal);
-  const summaries = (await store.list({ includeArchived: options?.includeArchived === true }))
-    .filter((summary) => summary.id.length > 0)
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const results: SessionSearchResult[] = [];
-  let found = 0;
-  const completed = new Map<number, SessionSearchResult | undefined>();
-  let frontier = 0;
-  let flushScheduled = false;
-  const flush = () => {
-    flushScheduled = false;
-    if (signal?.aborted) return;
-    const batch: SessionSearchResult[] = [];
-    while (completed.has(frontier) && results.length < RESULT_LIMIT) {
-      const result = completed.get(frontier);
-      completed.delete(frontier++);
-      if (result !== undefined) {
-        results.push(result);
-        batch.push(result);
+  async function readToolMatch(
+    candidate: ToolCandidate,
+    lowerQuery: string,
+    signal: AbortSignal,
+  ): Promise<BodyEntry | undefined> {
+    const { entry, stat } = candidate.file;
+    const yieldSlice = yieldAfterSlice(signal);
+    let hit: BodyEntry | undefined;
+    for await (const { text } of fs.readLines(entry.path, signal, { start: 0, end: stat.size })) {
+      const pause = yieldSlice();
+      if (pause !== undefined) await pause;
+      const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
+      if (
+        type !== undefined &&
+        type !== "session.rewound" &&
+        (hit !== undefined || type !== "tool.completed")
+      )
+        continue;
+      const event = decode(text);
+      if (event === undefined) continue;
+      if (hit !== undefined) {
+        const cutoff = conversationRewindTarget(event);
+        if (cutoff !== undefined && hit.seq >= cutoff) hit = undefined;
+      } else if (event.type === "tool.completed") {
+        const toolText = historySearchText(event);
+        if (toolText?.toLowerCase().includes(lowerQuery) === true) {
+          hit = { seq: event.seq, text: toolText };
+        }
       }
     }
-    if (batch.length > 0) options?.onProgress?.(batch);
+    return hit;
+  }
+
+  return async (
+    query: string,
+    options: SessionSearchOptions = {},
+  ): Promise<SessionSearchResult[]> => {
+    if (query === "") return [];
+    const signal = options.signal ?? new AbortController().signal;
+    const lowerQuery = query.toLowerCase();
+    const files = await listFiles(signal);
+    const results: SessionSearchResult[] = [];
+    const toolCandidates: ToolCandidate[] = [];
+    let pending: SessionSearchResult[] = [];
+    let updates: SessionSearchResult[] = [];
+    let flushScheduled = false;
+    const flush = (firstBatchComplete = false) => {
+      flushScheduled = false;
+      if (signal.aborted || (pending.length === 0 && updates.length === 0 && !firstBatchComplete))
+        return;
+      options.onProgress?.(pending, {
+        ...(updates.length > 0 ? { updates } : {}),
+        ...(firstBatchComplete ? { firstBatchComplete: true } : {}),
+      });
+      pending = [];
+      updates = [];
+    };
+    const scheduleFlush = () => {
+      if (flushScheduled) return;
+      flushScheduled = true;
+      queueMicrotask(() => {
+        flush();
+      });
+    };
+    let bodyFound = 0;
+    await visitInOrder(
+      files,
+      signal,
+      async (file) => {
+        if (bodyFound >= RESULT_LIMIT) return undefined;
+        const id = file.entry.name.slice(0, -FILE_SUFFIX.length);
+        try {
+          const archivedAt =
+            file.hasArchive && options.includeArchived !== true
+              ? await sidecars.readArchivedAt(id)
+              : undefined;
+          if (archivedAt !== undefined) return undefined;
+          const [log, customTitle] = await Promise.all([
+            refresh(file, signal),
+            file.hasTitle ? sidecars.readTitle(id) : undefined,
+          ]);
+          if (log.sessionId === undefined) return undefined;
+          const logSummary = log.head.sawUser === true ? log.head : log.fallback;
+          const summary: Pick<SessionSummary, "id" | "mtimeMs" | "firstText"> = {
+            id: log.sessionId,
+            mtimeMs: file.stat.mtimeMs,
+            firstText: customTitle?.title ?? logSummary.title ?? logSummary.firstText,
+          };
+          const result = { sessionId: summary.id, mtimeMs: summary.mtimeMs };
+          const hit = log.body.find(({ text }) => text.toLowerCase().includes(lowerQuery));
+          const titleMatches = summary.firstText?.toLowerCase().includes(lowerQuery) === true;
+          if (hit !== undefined || titleMatches) bodyFound += 1;
+          return { file, summary, result, hit, titleMatches, hasTools: log.hasTools };
+        } catch {
+          signal.throwIfAborted();
+          return undefined;
+        }
+      },
+      (row) => {
+        if (row === undefined) return true;
+        const { result, hit, file, summary } = row;
+        if (hit !== undefined) {
+          const match = excerpt(result, hit, query);
+          results.push(match);
+          pending.push(match);
+          scheduleFlush();
+          return results.length < RESULT_LIMIT;
+        }
+        let titleIndex: number | undefined;
+        if (row.titleMatches) {
+          titleIndex = results.length;
+          results.push(result);
+          pending.push(result);
+          scheduleFlush();
+        }
+        if (row.hasTools) toolCandidates.push({ file, summary, titleIndex });
+        return results.length < RESULT_LIMIT;
+      },
+    );
+    signal.throwIfAborted();
+    flush(true);
+    const candidates =
+      results.length === RESULT_LIMIT
+        ? toolCandidates.filter(({ titleIndex }) => titleIndex !== undefined)
+        : toolCandidates;
+    const remaining = RESULT_LIMIT - results.length;
+    let found = 0;
+    await visitInOrder(
+      candidates,
+      signal,
+      async (candidate) => {
+        if (found >= remaining && candidate.titleIndex === undefined) return undefined;
+        try {
+          const hit = await readToolMatch(candidate, lowerQuery, signal);
+          if (hit !== undefined && candidate.titleIndex === undefined) found += 1;
+          return hit === undefined ? undefined : { candidate, hit };
+        } catch {
+          signal.throwIfAborted();
+          return undefined;
+        }
+      },
+      (row) => {
+        if (row === undefined) return true;
+        const {
+          hit,
+          candidate: { titleIndex, summary },
+        } = row;
+        const result = excerpt({ sessionId: summary.id, mtimeMs: summary.mtimeMs }, hit, query);
+        if (titleIndex !== undefined) {
+          results[titleIndex] = result;
+          updates.push(result);
+        } else if (results.length < RESULT_LIMIT) {
+          results.push(result);
+          pending.push(result);
+        }
+        if (pending.length > 0 || updates.length > 0) scheduleFlush();
+        return true;
+      },
+    );
+    signal.throwIfAborted();
+    flush();
+    return results;
   };
-  let next = 0;
-  const workers = Array.from({ length: Math.min(FILE_CONCURRENCY, summaries.length) }, async () => {
-    // 按更新时间倒序取文件：够数后没开始的都更旧，不必再读。
-    while (next < summaries.length && found < RESULT_LIMIT) {
-      throwIfAborted(signal);
-      const index = next++;
-      const summary = summaries[index];
-      if (summary === undefined) return;
-      const result = await searchFile(platform, sessionsDir, summary, query, signal);
-      throwIfAborted(signal);
-      if (result !== undefined) found += 1;
-      completed.set(index, result);
-      if (!flushScheduled) {
-        flushScheduled = true;
-        queueMicrotask(flush);
-      }
-    }
-  });
-  await Promise.all(workers);
-  throwIfAborted(signal);
-  flush();
-  return results;
 }

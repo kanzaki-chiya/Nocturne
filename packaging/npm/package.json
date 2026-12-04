@@ -14,6 +14,7 @@
     "nctrn.mjs",
     "image-worker.mjs",
     "code-worker.mjs",
+    "search-worker.mjs",
     "wasm/",
     "plugins/",
     "open-artifact-runtime/",

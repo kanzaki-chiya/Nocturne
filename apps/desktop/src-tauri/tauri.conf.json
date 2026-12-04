@@ -36,6 +36,7 @@
       "resources/nctrn.mjs": "nctrn.mjs",
       "resources/image-worker.mjs": "image-worker.mjs",
       "resources/code-worker.mjs": "code-worker.mjs",
+      "resources/search-worker.mjs": "search-worker.mjs",
       "resources/wasm/squoosh_png_bg.wasm": "wasm/squoosh_png_bg.wasm",
       "resources/wasm/mozjpeg_dec.wasm": "wasm/mozjpeg_dec.wasm",
       "resources/wasm/mozjpeg_enc.wasm": "wasm/mozjpeg_enc.wasm",

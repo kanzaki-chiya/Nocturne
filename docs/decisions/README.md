@@ -151,6 +151,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0141](ADR-0141-settings-cards-accent.md) | 设置页分组卡片、工作台强调色与控件约束 | 已接受 |
 | [ADR-0142](ADR-0142-desktop-session-switch.md) | 桌面会话切换与历史视图缓存 | 已接受 |
 | [ADR-0143](ADR-0143-desktop-conversation-entry-rendering.md) | 桌面主对话复用条目渲染 | 已接受 |
+| [ADR-0144](ADR-0144-session-search-cache.md) | 会话搜索 worker、正文缓存与两批结果，修订 ADR-0077 | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 

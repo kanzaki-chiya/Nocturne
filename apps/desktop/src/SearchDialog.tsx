@@ -231,7 +231,12 @@ export function SearchDialog({
     let matches: SessionMatch[] = [];
     const unsubscribe = client?.onNotification("runtime.sessionSearchProgress", (progress) => {
       if (request.current !== version || progress.searchId !== searchId) return;
+      if (progress.results.length === 0 && progress.updates === undefined) return;
       matches = [...matches, ...progress.results];
+      if (progress.updates !== undefined) {
+        const updates = new Map(progress.updates.map((match) => [match.sessionId, match]));
+        matches = matches.map((match) => updates.get(match.sessionId) ?? match);
+      }
       onSettledRef.current({ query: filterQuery, matches, complete: false });
     });
     const timer = window.setTimeout(() => {
@@ -246,7 +251,7 @@ export function SearchDialog({
           if (request.current !== version) return;
           unsubscribe?.();
           setCompletedQuery(filterQuery);
-          onSettledRef.current({ query: filterQuery, matches: [] });
+          onSettledRef.current({ query: filterQuery, matches });
         },
       );
     }, 150);

@@ -327,7 +327,7 @@ describe("TUI /search 跨会话搜索", () => {
       vi.useRealTimers();
 
       // 第一批到达（s1、s2）：替换最近列表
-      const batch1: SessionSearchResult[] = [
+      const batch1: [SessionSearchResult, SessionSearchResult] = [
         {
           sessionId: s1.id,
           mtimeMs: 200,
@@ -356,6 +356,15 @@ describe("TUI /search 跨会话搜索", () => {
       screen.stdin.write("\x1b[B");
       await vi.waitFor(() => expect(plainFrame(screen.lastFrame())).toMatch(/› 二号会话支付网关/));
 
+      const update = { ...batch1[1], snippet: "支付网关 gat 更新片段", seq: 7 };
+      searchCalls[0]?.options?.onProgress?.([], { updates: [update] });
+      await vi.waitFor(() => {
+        const frame = plainFrame(screen.lastFrame());
+        expect(frame).toContain("支付网关 gat 更新片段");
+        expect(frame).toMatch(/› 二号会话支付网关/);
+        expect(frame.indexOf("一号会话鉴权模块")).toBeLessThan(frame.indexOf("二号会话支付网关"));
+      });
+
       // 第二批追加（s3）：选中项仍按 sessionId 停留在「二号会话支付网关」，不跳回第一行
       const batch2: SessionSearchResult[] = [
         {
@@ -367,7 +376,7 @@ describe("TUI /search 跨会话搜索", () => {
         },
       ];
       pushBatch(batch2);
-      finishFirst([...batch1, ...batch2]);
+      finishFirst([batch1[0], update, ...batch2]);
       await vi.waitFor(() => {
         const f = plainFrame(screen.lastFrame());
         expect(f).toContain("网关重试 gat 退避时间");

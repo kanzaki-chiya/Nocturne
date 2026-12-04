@@ -37,7 +37,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | 方法 | 参数 → 结果 |
 |---|---|
 | `listSessions` | `{ cwd?, includeSubagents?, includeSuiteCoordinators?, includeArchived? }`（子会话与组曲指挥会话均默认排除；归档默认排除，本机可显式包含并返回 `archivedAt`；非本机强制排除，ADR-0080、ADR-0097） → `(SessionSummary & { openHere?: boolean; status?: HubSessionStatus })[]`（`HubSessionStatus = "running" \| "pending"`）；`SessionSummary.lastUserMs` 为最后一条由用户发出的消息时间戳（旁路缺失或无效、或旧后台均缺省，客户端排序退回 `mtimeMs`）。`openHere` 表示此刻在本后台 Hub 已打开或正在打开，与调用连接是否持有引用无关；关闭后为 false。`status` 表示本后台已打开会话的实时活动状态（`"running"` 为轮次或压缩进行中，`"pending"` 为等待权限确认、子代理转发权限确认或提问回复），由后台从会话事件流推算、不新增 Core 事件，空闲或非本后台打开时省略该字段；只暴露状态、不带任何会话内容。`locked` 仍按锁文件判定，不区分持有者。旧客户端忽略这些字段，旧后台缺省时客户端沿用原来的锁标记与跟踪逻辑 |
-| `searchSessions` | `{ query: string, searchId?: string, includeArchived?: boolean }`（默认不搜归档，本机可显式包含） → 完整 `SessionSearchResult[]`（[ADR-0077](../decisions/ADR-0077-cross-session-search.md)）；`query` 必须为字符串。`searchId` 由客户端为每次查询生成，提供时经 `runtime.sessionSearchProgress` 交付有序增量，省略时不发进度通知。同一连接发起新查询或断线时立即中止上一次扫描、丢弃待发批次（被取代的旧查询返回 `[]`）；最终响应始终为完整结果 |
+| `searchSessions` | `{ query: string, searchId?: string, includeArchived?: boolean }`（默认不搜归档，本机可显式包含） → 完整 `SessionSearchResult[]`（[ADR-0144](../decisions/ADR-0144-session-search-cache.md)）；`query` 必须为字符串。`searchId` 由客户端为每次查询生成，提供时经 `runtime.sessionSearchProgress` 交付有序增量，省略时不发进度通知。同一连接发起新查询或断线时立即中止上一次扫描、丢弃待发批次（被取代的旧查询返回 `[]`）；完整响应按两批顺序返回，含补齐后的条目 |
 | `createSession` | `CreateSessionOptions` → `SessionOpened`；ADR-0051 新增可选 `cwd` 与 `workspaceRoot`，按该目录加载项目层并把两个值写入 `session.created`。`cwd` 缺省沿用 Runtime 的 cwd；工作区根依次取显式 `workspaceRoot`、显式 `cwd` 的真实路径、Runtime 的 workspaceRoot；[ADR-0085](../decisions/ADR-0085-new-session-branch-picker.md) 新增可选 `branch: { name: string, create?: boolean }`（仅本机连接允许，远程连接携带时报 `remote_not_allowed`），在不切换项目目录分支的前提下将新会话定位或建工作树到 `<repo>-wt/<branch>` 并写 `session.config_changed.worktree`；恢复会话沿用日志记录的工作区，不带参数 |
 | `resumeSession` | `{ sessionId, model?, force? }` → `SessionOpened` |
 | `forkSession` | `{ sessionId, targetSeq? }` → `{ sessionId }`（新会话未打开，用 `resumeSession` 打开） |
@@ -264,7 +264,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | 服务端→客户端 | `grants.changed` | `{ workspace?, sessionId? }` | 新增、撤销授权或改信任后重拉；会话 ID 为树根。易失、不写日志，广播给所有已握手连接（含远程） |
 | 服务端→客户端 | `schedule.changed` | `{ taskId? }` | 定时任务列表、启停或运行状态变了，请重拉 `schedule.list`（ADR-0064）。易失，不写日志，不带任务内容；保存、删除、一次运行开始/结束/被跳过之后发。`taskId` 缺省表示整体变化。广播给所有已握手连接（含远程）。每次发出时同时触发一次 `runtime.sessionsChanged`（运行会建出新会话，照常 300 ms 合并） |
 | 服务端→客户端 | `login.completed` | `LoginCompleted` | 登录会话完成或失败（含取消）；绝不先于对应 `login.start`/`startDraft` 的响应到达（3.4） |
-| 服务端→客户端 | `runtime.sessionSearchProgress` | `{ searchId: string, results: SessionSearchResult[] }` | 只发送给发起搜索的连接，绝不广播。`results` 为按更新时间倒序的增量，批次间顺序也保证；首次待发批次起 100 ms 固定窗口合并，结束时冲刷尾批后返回完整结果。取消、取代或断线后不再发送；易失，不写日志。客户端丢弃过期标识及关闭后的通知，以最终响应校准 |
+| 服务端→客户端 | `runtime.sessionSearchProgress` | `{ searchId: string, results: SessionSearchResult[], updates?: SessionSearchResult[], firstBatchComplete?: true }` | 只发送给发起搜索的本机连接。先追加标题及对话正文命中，再追加仅工具输出命中，每批各自按更新时间倒序。可选 `updates` 按 `sessionId` 原位替换已发出的仅标题命中，补上 `snippet`、`ranges`、`seq`。`firstBatchComplete` 随第一批最后的通知发送，`results` 可为空。首次待发增量起 100 ms 固定窗口合并，同一窗口内两批各发一条，结束时冲刷尾批再返回完整结果。取消、取代或断线后停止发送。客户端丢弃过期标识及关闭后的通知，以最终响应校准，旧客户端可忽略可选字段 |
 
 ### 3.9 `shutdown`
 

@@ -14,6 +14,7 @@ const generatedResources = new Map([
   ["resources/nctrn.mjs", "bundle-nctrn.mjs"],
   ["resources/image-worker.mjs", "bundle-nctrn.mjs"],
   ["resources/code-worker.mjs", "bundle-nctrn.mjs"],
+  ["resources/search-worker.mjs", "bundle-nctrn.mjs"],
   ...IMAGE_WASM_FILES.map(([file]) => [`resources/wasm/${file}`, "bundle-nctrn.mjs"]),
   ["resources/plugins/", "bundle-nctrn.mjs"],
   ["resources/open-artifact-runtime/", "bundle-nctrn.mjs"],

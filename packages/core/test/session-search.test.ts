@@ -1,15 +1,18 @@
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createRuntime } from "../src/index.js";
 import { createPlatform } from "../src/platform/index.js";
 import {
   createSessionStore,
-  searchSessions,
+  createSessionSearchWorker,
   type SessionSearchOptions,
   type SessionSearchResult,
 } from "../src/session/index.js";
+import { createSessionSearch } from "../src/session/search.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -18,6 +21,7 @@ afterEach(() => {
 
 function fixture(): {
   dir: string;
+  platform: ReturnType<typeof createPlatform>;
   search: (query: string, options?: SessionSearchOptions) => Promise<SessionSearchResult[]>;
 } {
   const dir = mkdtempSync(path.join(tmpdir(), "nct-session-search-"));
@@ -26,7 +30,8 @@ function fixture(): {
   const store = createSessionStore({ platform, sessionsDir: dir });
   return {
     dir,
-    search: (query, options) => searchSessions(platform, store, dir, query, options),
+    platform,
+    search: createSessionSearch(platform, store, dir),
   };
 }
 
@@ -89,26 +94,82 @@ function writeLog(dir: string, id: string, lines: string[], mtimeMs = 1000): voi
 }
 
 describe("跨会话全文搜索", () => {
+  it("先交付标题和正文，再追加工具命中并原位补齐标题行", async () => {
+    const { dir, search } = fixture();
+    writeLog(dir, "title", [created("title"), tool("title", 2, "工具 needle")], 3000);
+    writeFileSync(path.join(dir, "title.title.json"), JSON.stringify({ title: "needle", seq: 3 }));
+    writeLog(dir, "tool", [created("tool"), tool("tool", 2, "工具 needle")], 4000);
+    writeLog(
+      dir,
+      "body",
+      [created("body"), tool("body", 2, "工具 needle"), user("body", 3, "正文 needle")],
+      2000,
+    );
+    const first: SessionSearchResult[] = [];
+    const second: SessionSearchResult[] = [];
+    const updates: SessionSearchResult[] = [];
+    let firstDone = false;
+    const results = await search("needle", {
+      onProgress: (batch, progress) => {
+        (firstDone ? second : first).push(...batch);
+        firstDone ||= progress?.firstBatchComplete === true;
+        updates.push(...(progress?.updates ?? []));
+      },
+    });
+    expect(first.map(({ sessionId, seq }) => [sessionId, seq])).toEqual([
+      ["title", undefined],
+      ["body", 3],
+    ]);
+    expect(second.map((row) => row.sessionId)).toEqual(["tool"]);
+    expect(updates).toMatchObject([{ sessionId: "title", snippet: "工具 needle", seq: 2 }]);
+    expect(results.map(({ sessionId, seq }) => [sessionId, seq])).toEqual([
+      ["title", 2],
+      ["body", 3],
+      ["tool", 2],
+    ]);
+  });
+
+  it("正文命中复用缓存，追加仅从旧文件末尾读取，回退撤掉正文命中", async () => {
+    const { dir, search, platform } = fixture();
+    const file = path.join(dir, "incremental.jsonl");
+    const lines = [
+      created("incremental"),
+      user("incremental", 2, "常规"),
+      user("incremental", 3, "needle"),
+    ];
+    writeLog(dir, "incremental", lines);
+    const read = vi.spyOn(platform.fs, "readLines");
+    expect((await search("needle"))[0]?.seq).toBe(3);
+    read.mockClear();
+    expect((await search("NEEDLE"))[0]?.seq).toBe(3);
+    expect(read).not.toHaveBeenCalled();
+    appendFileSync(file, `${user("incremental", 4, "another")}\n`);
+    expect((await search("another"))[0]?.seq).toBe(4);
+    expect(read.mock.calls[0]?.slice(2)).toEqual([
+      expect.objectContaining({ start: Buffer.byteLength(`${lines.join("\n")}\n`) }),
+    ]);
+    appendFileSync(
+      file,
+      `${event("incremental", 5, "session.rewound", { targetSeq: 3, mode: "conversation", files: [] })}\n`,
+    );
+    expect(await search("needle")).toEqual([]);
+  });
+
   it("前排文件未完成时，缓冲中的命中达到上限也停止打开更旧日志", async () => {
-    const platform = createPlatform();
+    const { dir, platform, search } = fixture();
     const gate = Promise.withResolvers<undefined>();
-    const summaries = Array.from({ length: 500 }, (_, i) => ({
-      id: `s${i}`,
-      mtimeMs: 500 - i,
-      createdAt: "",
-      cwd: "",
-      workspaceRoot: "",
-      model: { provider: "fake", model: "fake" },
-    }));
+    for (let i = 0; i < 500; i++)
+      writeLog(dir, `s${i}`, [created(`s${i}`), user(`s${i}`, 2, "目标")], 500 - i);
     const opened: string[] = [];
-    platform.fs.readLines = async function* (file) {
+    const readLines = platform.fs.readLines;
+    platform.fs.readLines = async function* (file, signal, range) {
       const id = path.basename(file, ".jsonl");
       opened.push(id);
       if (id === "s0") await gate.promise;
-      yield user(id, 2, "目标");
+      yield* readLines(file, signal, range);
     };
     const batches: SessionSearchResult[][] = [];
-    const pending = searchSessions(platform, { list: async () => summaries }, "unused", "目标", {
+    const pending = search("目标", {
       onProgress: (batch) => batches.push(batch),
     });
     await vi.waitFor(() => expect(opened.length).toBeGreaterThanOrEqual(200));
@@ -123,25 +184,21 @@ describe("跨会话全文搜索", () => {
     expect(opened.length).toBeLessThanOrEqual(203);
   });
   it("乱序完成只交出已确定的前缀，同轮合批，拼接等于最终结果", async () => {
-    const platform = createPlatform();
-    const summaries = Array.from({ length: 5 }, (_, i) => ({
-      id: `s${i}`,
-      mtimeMs: 5 - i,
-      createdAt: "",
-      cwd: "",
-      workspaceRoot: "",
-      model: { provider: "fake", model: "fake" },
-    }));
-    const gates = summaries.map(() => Promise.withResolvers<undefined>());
+    const { dir, platform, search } = fixture();
+    const gates = Array.from({ length: 5 }, (_, i) => {
+      writeLog(dir, `s${i}`, [created(`s${i}`), user(`s${i}`, 2, "目标")], 5 - i);
+      return Promise.withResolvers<undefined>();
+    });
     const started: string[] = [];
-    platform.fs.readLines = async function* (file) {
+    const readLines = platform.fs.readLines;
+    platform.fs.readLines = async function* (file, signal, range) {
       const id = path.basename(file, ".jsonl");
       started.push(id);
       await gates[Number(id.slice(1))]?.promise;
-      yield user(id, 2, "目标");
+      yield* readLines(file, signal, range);
     };
     const batches: SessionSearchResult[][] = [];
-    const pending = searchSessions(platform, { list: async () => summaries }, "unused", "目标", {
+    const pending = search("目标", {
       onProgress: (batch) => batches.push(batch),
     });
     await vi.waitFor(() => expect(started).toHaveLength(4));
@@ -160,43 +217,35 @@ describe("跨会话全文搜索", () => {
     expect(results.map((item) => item.sessionId)).toEqual(["s0", "s1", "s2", "s3", "s4"]);
   });
 
-  it("取消后已排队或迟到的完成不再回调", async () => {
-    const platform = createPlatform();
+  it("工具读取尚未完成时，新查询先交付正文，旧查询不再发进度", async () => {
+    const { dir, platform, search } = fixture();
+    writeLog(dir, "s", [created("s"), user("s", 2, "新目标"), tool("s", 3, "旧目标")]);
+    await search("新目标");
     const gate = Promise.withResolvers<undefined>();
     const started = Promise.withResolvers<undefined>();
-    platform.fs.readLines = async function* () {
+    const readLines = platform.fs.readLines;
+    platform.fs.readLines = async function* (file, signal) {
       started.resolve(undefined);
       await gate.promise;
-      yield user("s", 2, "目标");
+      yield* readLines(file, signal);
     };
     const controller = new AbortController();
     const onProgress = vi.fn();
-    const pending = searchSessions(
-      platform,
-      {
-        list: async () => [
-          {
-            id: "s",
-            mtimeMs: 1,
-            createdAt: "",
-            cwd: "",
-            workspaceRoot: "",
-            model: { provider: "fake", model: "fake" },
-          },
-        ],
-      },
-      "unused",
-      "目标",
-      { signal: controller.signal, onProgress },
-    );
+    const pending = search("旧目标", { signal: controller.signal, onProgress });
     const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await started.promise;
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith([], { firstBatchComplete: true });
+    onProgress.mockClear();
     controller.abort();
-    gate.resolve(undefined);
+    try {
+      expect(await search("新目标")).toMatchObject([{ sessionId: "s", seq: 2 }]);
+    } finally {
+      gate.resolve(undefined);
+    }
     await rejected;
     expect(onProgress).not.toHaveBeenCalled();
   });
-  it("搜索当前标题、用户消息、助手正文和工具展示文本；每会话至多一条并按更新时间排序", async () => {
+  it("搜索当前标题、用户消息、助手正文和工具展示文本；每会话至多一条并按批次、更新时间排序", async () => {
     const { dir, search } = fixture();
     writeLog(
       dir,
@@ -236,10 +285,10 @@ describe("跨会话全文搜索", () => {
 
     const results = await search("发布检查");
     expect(results.map((result) => result.sessionId)).toEqual([
-      "tool",
       "user",
       "assistant",
       "title",
+      "tool",
     ]);
     expect(results.find((result) => result.sessionId === "title")).toEqual({
       sessionId: "title",
@@ -362,5 +411,99 @@ describe("跨会话全文搜索", () => {
     expect(results[0]?.sessionId).toBe("session-204");
     expect(results.at(-1)?.sessionId).toBe("session-5");
     expect(await search("")).toEqual([]);
+  });
+
+  it("两批共用 200 条上限，排在工具列表末尾的标题仍可补片段", async () => {
+    const { dir, search } = fixture();
+    writeLog(dir, "title", [created("title"), tool("title", 2, "needle")], 1000);
+    writeFileSync(path.join(dir, "title.title.json"), JSON.stringify({ title: "needle", seq: 3 }));
+    for (let i = 0; i < 200; i++) {
+      const id = `tool-${i}`;
+      writeLog(dir, id, [created(id), tool(id, 2, "needle")], 2000 + i);
+    }
+    const results = await search("needle");
+    expect(results).toHaveLength(200);
+    expect(results[0]).toMatchObject({ sessionId: "title", seq: 2, snippet: "needle" });
+    expect(results.slice(1).map(({ sessionId }) => sessionId)).toEqual(
+      Array.from({ length: 199 }, (_, i) => `tool-${199 - i}`),
+    );
+  });
+
+  it("缓存只提交完整行，补齐剩余字节之后仍能命中跨边界的中文", async () => {
+    const { dir, search } = fixture();
+    const file = path.join(dir, "partial.jsonl");
+    writeLog(dir, "partial", [created("partial"), user("partial", 2, "普通消息")]);
+    const message = Buffer.from(`${user("partial", 3, "中文目标")}\n`);
+    const offset = message.indexOf("目标") + 1;
+    appendFileSync(file, message.subarray(0, offset));
+    expect(await search("目标")).toEqual([]);
+    appendFileSync(file, message.subarray(offset));
+    expect(await search("目标")).toMatchObject([
+      { sessionId: "partial", seq: 3, snippet: "中文目标" },
+    ]);
+  });
+
+  it("识别缓存后的新增、删除、替换、标题旁路与归档状态变化", async () => {
+    const { dir, platform, search } = fixture();
+    const store = createSessionStore({ platform, sessionsDir: dir });
+    writeLog(dir, "one", [created("one"), user("one", 2, "needle")]);
+    writeLog(dir, "child", [
+      created("child", { parent: { sessionId: "one", callId: "call" } }),
+      user("child", 2, "needle"),
+    ]);
+    expect(await search("needle")).toMatchObject([{ sessionId: "one" }]);
+    await store.setArchivedAt("one", "2026-12-04T00:00:00Z");
+    expect(await search("needle")).toEqual([]);
+    expect(await search("needle", { includeArchived: true })).toMatchObject([{ sessionId: "one" }]);
+    await store.removeArchivedAt("one");
+    writeFileSync(path.join(dir, "one.title.json"), JSON.stringify({ title: "foobar", seq: 3 }));
+    expect(await search("foobar")).toEqual([{ sessionId: "one", mtimeMs: 1000 }]);
+    rmSync(path.join(dir, "one.jsonl"));
+    writeLog(dir, "two", [created("two"), user("two", 2, "needle")], 2000);
+    expect(await search("needle")).toMatchObject([{ sessionId: "two" }]);
+    writeLog(dir, "two", [created("two"), user("two", 2, "foobar")], 3000);
+    expect(await search("needle")).toEqual([]);
+  });
+
+  it("worker 按需启动，崩溃后重建，并拒绝关闭后的搜索", async () => {
+    const start = vi
+      .fn()
+      .mockImplementationOnce(() => new Worker('throw new Error("boom")', { eval: true }))
+      .mockImplementation(
+        () =>
+          new Worker(
+            `
+        const { parentPort } = require("node:worker_threads");
+        parentPort.on("message", ({ id }) => parentPort.postMessage({ type: "done", id, results: [] }));
+      `,
+            { eval: true },
+          ),
+      );
+    const search = createSessionSearchWorker("unused", start);
+    expect(start).not.toHaveBeenCalled();
+    await expect(search.search("needle")).rejects.toThrow("worker 已退出");
+    expect(await search.search("needle")).toEqual([]);
+    expect(await search.search("another")).toEqual([]);
+    expect(start).toHaveBeenCalledTimes(2);
+    const worker = start.mock.results[1]?.value as Worker;
+    await search.close();
+    expect(worker.threadId).toBe(-1);
+    await expect(search.search("needle")).rejects.toThrow("会话搜索已关闭");
+  });
+
+  it("关闭 Runtime 时终止搜索 worker", async () => {
+    const { dir } = fixture();
+    const runtime = await createRuntime({ cwd: dir, sessionsDir: dir });
+    writeLog(dir, "one", [created("one"), user("one", 2, "needle")]);
+    const terminate = vi.spyOn(Worker.prototype, "terminate");
+    try {
+      expect(await runtime.searchSessions("needle")).toMatchObject([{ sessionId: "one", seq: 2 }]);
+      await runtime.close();
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect((terminate.mock.contexts[0] as Worker | undefined)?.threadId).toBe(-1);
+    } finally {
+      terminate.mockRestore();
+      await runtime.close();
+    }
   });
 });

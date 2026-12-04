@@ -72,3 +72,37 @@ it("搜索增量仅发起连接可见，100ms合并，结束冲刷；替代与�
   remote.client.close();
   await Promise.all([h.served, remote.served]);
 });
+
+it("同一合并窗口中的首批和工具结果分别交付，补片段通过 updates 发送", async () => {
+  const h = await connectMany();
+  const runtime = h.runtimes[0];
+  if (!runtime) throw new Error("缺少 Runtime");
+  const received = vi.fn();
+  h.client.onNotification("runtime.sessionSearchProgress", received);
+  const title = { sessionId: "title", mtimeMs: 1 };
+  const update = { ...title, seq: 7, snippet: "test", ranges: [{ start: 0, end: 4 }] };
+  const tool = { ...update, sessionId: "tool", mtimeMs: 2 };
+  const pending = Promise.withResolvers<SessionSearchResult[]>();
+  vi.spyOn(runtime, "searchSessions").mockImplementation((_query, options) => {
+    options?.onProgress?.([title], { firstBatchComplete: true });
+    options?.onProgress?.([tool], { updates: [update] });
+    return pending.promise;
+  });
+  vi.useFakeTimers();
+  try {
+    const response = h.client.runtime.searchSessions({ query: "test", searchId: "one" });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(received).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received.mock.calls).toEqual([
+      [{ searchId: "one", results: [title], firstBatchComplete: true }],
+      [{ searchId: "one", results: [tool], updates: [update] }],
+    ]);
+    pending.resolve([update, tool]);
+    expect(await response).toEqual([update, tool]);
+  } finally {
+    pending.resolve([]);
+    h.client.close();
+    await h.served;
+  }
+});

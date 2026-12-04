@@ -185,7 +185,7 @@ export interface SessionSearchRange {
 
 export interface SessionSearchResult {
   sessionId: string;
-  /** 会话日志最后修改时间，结果按它倒序 */
+  /** 会话日志最后修改时间，每批结果按它倒序 */
   mtimeMs: number;
   /** 正文命中时的单行片段；只命中标题时不出现 */
   snippet?: string | undefined;
@@ -197,10 +197,16 @@ export interface SessionSearchResult {
 
 export interface SessionSearchOptions {
   signal?: AbortSignal | undefined;
-  /** 已确定的有序增量；拼接所有批次等于最终结果。 */
-  onProgress?: ((batch: SessionSearchResult[]) => void) | undefined;
+  /** 已确定的有序增量，以及给已交付标题行原位补齐的工具命中。 */
+  onProgress?:
+    ((batch: SessionSearchResult[], progress?: SessionSearchProgress) => void) | undefined;
   /** 默认 false：不搜索已归档会话（ADR-0080） */
   includeArchived?: boolean | undefined;
+}
+
+export interface SessionSearchProgress {
+  updates?: SessionSearchResult[] | undefined;
+  firstBatchComplete?: true | undefined;
 }
 
 export interface SessionSummary {

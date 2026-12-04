@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 组装 npm 包 nctrn：<tmp>/staging 里放 nctrn.mjs、image-worker.mjs、wasm/、
+ * 组装 npm 包 nctrn：<tmp>/staging 里放 nctrn.mjs、worker 脚本、wasm/、
  * plugins/、open-artifact-runtime/、packaging/npm 模板、LICENSE、
  * THIRD-PARTY-NOTICES.md，然后 npm pack 出 nctrn-<version>.tgz。
  *
@@ -40,11 +40,19 @@ export function packNpm({ bundleFile, out }) {
 
   mkdirSync(out, { recursive: true });
   const staging = mkdtempSync(join(tmpdir(), "nctrn-npm-"));
+  const bundleDir = dirname(bundleFile);
   try {
     copyFileSync(bundleFile, join(staging, "nctrn.mjs"));
-    copyImageAssetsFromDir(dirname(bundleFile), staging);
-    copyBundledPluginsFromDir(dirname(bundleFile), staging);
-    copyBundledOpenArtifactRuntimeFromDir(dirname(bundleFile), staging);
+    for (const worker of ["image-worker.mjs", "code-worker.mjs", "search-worker.mjs"]) {
+      const source = join(bundleDir, worker);
+      if (!existsSync(source)) {
+        throw new Error(`找不到 worker ${source}；先运行 node scripts/bundle-nctrn.mjs`);
+      }
+      copyFileSync(source, join(staging, worker));
+    }
+    copyImageAssetsFromDir(bundleDir, staging);
+    copyBundledPluginsFromDir(bundleDir, staging);
+    copyBundledOpenArtifactRuntimeFromDir(bundleDir, staging);
     copyFileSync(join(templateDir, "package.json"), join(staging, "package.json"));
     copyFileSync(join(templateDir, "README.md"), join(staging, "README.md"));
     copyFileSync(join(root, "LICENSE"), join(staging, "LICENSE"));

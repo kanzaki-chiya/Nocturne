@@ -101,15 +101,20 @@ export function SessionSearch({
         .searchSessions(q, {
           signal: controller.signal,
           includeArchived: true,
-          onProgress: (batch) => {
-            if (reqIdRef.current !== reqId || controller.signal.aborted || batch.length === 0) {
+          onProgress: (batch, progress) => {
+            if (reqIdRef.current !== reqId || controller.signal.aborted) {
               return;
             }
+            if (batch.length === 0 && progress?.updates === undefined) return;
             if (firstBatch) {
               firstBatch = false;
               accumulated = [...batch];
             } else {
               accumulated = [...accumulated, ...batch];
+            }
+            if (progress?.updates !== undefined) {
+              const updates = new Map(progress.updates.map((match) => [match.sessionId, match]));
+              accumulated = accumulated.map((match) => updates.get(match.sessionId) ?? match);
             }
             setSource({ kind: "matches", matches: accumulated, settled: false });
           },
@@ -121,7 +126,7 @@ export function SessionSearch({
           },
           () => {
             if (reqIdRef.current !== reqId || controller.signal.aborted) return;
-            setSource({ kind: "matches", matches: [], settled: true });
+            setSource({ kind: "matches", matches: accumulated, settled: true });
           },
         );
     },
