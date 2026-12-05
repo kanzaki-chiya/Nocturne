@@ -212,6 +212,17 @@ describe("plugins.* RPC 往返与校验", () => {
         code: "remote_not_allowed",
         rpcCode: -32004,
       });
+      for (const invoke of [
+        () => remoteClient.runtime.listMarketplaces(),
+        () => remoteClient.runtime.addMarketplace({ source: ws }),
+        () => remoteClient.runtime.refreshMarketplace({ name: "demo" }),
+        () => remoteClient.runtime.removeMarketplace({ name: "demo" }),
+        () => remoteClient.runtime.listMarketplacePlugins({ name: "demo" }),
+        () => remoteClient.runtime.installMarketplacePlugin({ marketplace: "demo", name: "p" }),
+        () => remoteClient.runtime.updatePlugin({ id: "p" }),
+        () => remoteClient.runtime.setPluginConfig({ id: "p", values: {} }),
+      ])
+        await expect(invoke()).rejects.toMatchObject({ code: "remote_not_allowed" });
       await expect(
         remoteClient.runtime.setPluginEnabled({ id: "codex:ok@mkt", enabled: true }),
       ).rejects.toMatchObject({

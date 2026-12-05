@@ -379,6 +379,14 @@ export interface RpcRuntime {
    */
   importSkills(input: SkillImportInput): Promise<SkillImportOutput>;
   describePlugins(): Promise<PluginsDescription>;
+  listMarketplaces: Runtime["listMarketplaces"];
+  addMarketplace: Runtime["addMarketplace"];
+  refreshMarketplace: Runtime["refreshMarketplace"];
+  removeMarketplace: Runtime["removeMarketplace"];
+  listMarketplacePlugins: Runtime["listMarketplacePlugins"];
+  installMarketplacePlugin: Runtime["installMarketplacePlugin"];
+  updatePlugin: Runtime["updatePlugin"];
+  setPluginConfig: Runtime["setPluginConfig"];
   setPluginEnabled(input: { id: string; enabled: boolean }): Promise<{ affectedSessions: number }>;
   installLocalPlugin(input: { path: string }): Promise<PluginOverview>;
   uninstallPlugin(input: { id: string }): Promise<{ affectedSessions: number }>;
@@ -1252,6 +1260,18 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     describePlugins: () => call("plugins.describePlugins", {}),
     setPluginEnabled: (input) => call("plugins.setPluginEnabled", input),
     installLocalPlugin: (input) => call("plugins.installLocalPlugin", input),
+    listMarketplaces: () => call("plugins.listMarketplaces", {}),
+    addMarketplace: (input) => call("plugins.addMarketplace", input),
+    refreshMarketplace: (input) => call("plugins.refreshMarketplace", input),
+    removeMarketplace: async (input) => {
+      await call("plugins.removeMarketplace", input);
+    },
+    listMarketplacePlugins: (input) => call("plugins.listMarketplacePlugins", input),
+    installMarketplacePlugin: (input) => call("plugins.installMarketplacePlugin", input),
+    updatePlugin: (input) => call("plugins.updatePlugin", input),
+    setPluginConfig: async (input) => {
+      await call("plugins.setPluginConfig", input);
+    },
     uninstallPlugin: (input) => call("plugins.uninstallPlugin", input),
     describeMemory: (input = {}) => call("memory.describeMemory", input),
     readMemory: (input) => call("memory.readMemory", input),

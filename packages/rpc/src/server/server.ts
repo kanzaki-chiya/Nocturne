@@ -2165,6 +2165,45 @@ class Connection implements HubPeer {
         throw new InvalidParamsError("mode 必须是 preview 或 commit");
       },
       "plugins.describePlugins": () => this.runtime().describePlugins(),
+      "plugins.listMarketplaces": () => this.runtime().listMarketplaces(),
+      "plugins.addMarketplace": (p) =>
+        this.enqueueConfig(() => this.runtime().addMarketplace({ source: reqString(p, "source") })),
+      "plugins.refreshMarketplace": (p) =>
+        this.enqueueConfig(() => this.runtime().refreshMarketplace({ name: reqString(p, "name") })),
+      "plugins.removeMarketplace": (p) =>
+        this.enqueueConfig(async () => {
+          await this.runtime().removeMarketplace({ name: reqString(p, "name") });
+          this.hub.notifyProvidersChanged();
+          return null;
+        }),
+      "plugins.listMarketplacePlugins": (p) =>
+        this.runtime().listMarketplacePlugins({ name: reqString(p, "name") }),
+      "plugins.installMarketplacePlugin": (p) =>
+        this.enqueueConfig(async () => {
+          const result = await this.runtime().installMarketplacePlugin({
+            marketplace: reqString(p, "marketplace"),
+            name: reqString(p, "name"),
+          });
+          this.hub.notifyProvidersChanged();
+          return result;
+        }),
+      "plugins.updatePlugin": (p) =>
+        this.enqueueConfig(async () => {
+          const result = await this.runtime().updatePlugin({ id: reqString(p, "id") });
+          this.hub.notifyProvidersChanged();
+          return result;
+        }),
+      "plugins.setPluginConfig": (p) =>
+        this.enqueueConfig(async () => {
+          if (!p.values || typeof p.values !== "object" || Array.isArray(p.values))
+            throw new InvalidParamsError("values 必须是对象");
+          await this.runtime().setPluginConfig({
+            id: reqString(p, "id"),
+            values: p.values as Record<string, unknown>,
+          });
+          this.hub.notifyProvidersChanged();
+          return null;
+        }),
       "plugins.setPluginEnabled": (p) => {
         const enabled = optBool(p, "enabled");
         if (enabled === undefined) throw new InvalidParamsError("enabled 必须是布尔值");

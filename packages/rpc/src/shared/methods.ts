@@ -536,6 +536,32 @@ export interface RpcMethods {
     params: Record<string, never>;
     result: PluginsDescription;
   };
+  "plugins.listMarketplaces": {
+    params: Record<string, never>;
+    result: Awaited<ReturnType<Runtime["listMarketplaces"]>>;
+  };
+  "plugins.addMarketplace": {
+    params: { source: string };
+    result: Awaited<ReturnType<Runtime["addMarketplace"]>>;
+  };
+  "plugins.refreshMarketplace": {
+    params: { name: string };
+    result: Awaited<ReturnType<Runtime["refreshMarketplace"]>>;
+  };
+  "plugins.removeMarketplace": { params: { name: string }; result: null };
+  "plugins.listMarketplacePlugins": {
+    params: { name: string };
+    result: Awaited<ReturnType<Runtime["listMarketplacePlugins"]>>;
+  };
+  "plugins.installMarketplacePlugin": {
+    params: { marketplace: string; name: string };
+    result: PluginOverview;
+  };
+  "plugins.updatePlugin": { params: { id: string }; result: PluginOverview };
+  "plugins.setPluginConfig": {
+    params: { id: string; values: Record<string, unknown> };
+    result: null;
+  };
   "plugins.setPluginEnabled": {
     params: { id: string; enabled: boolean };
     result: { affectedSessions: number };
@@ -1366,6 +1392,14 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "plugins.describePlugins": true,
   "plugins.setPluginEnabled": true,
   "plugins.installLocalPlugin": true,
+  "plugins.listMarketplaces": true,
+  "plugins.addMarketplace": true,
+  "plugins.refreshMarketplace": true,
+  "plugins.removeMarketplace": true,
+  "plugins.listMarketplacePlugins": true,
+  "plugins.installMarketplacePlugin": true,
+  "plugins.updatePlugin": true,
+  "plugins.setPluginConfig": true,
   "plugins.uninstallPlugin": true,
   "memory.describeMemory": true,
   "memory.readMemory": true,
