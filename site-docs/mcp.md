@@ -4,6 +4,8 @@ Nocturne 既可以作为 MCP（Model Context Protocol）客户端接入外部工
 
 ## 接入外部 MCP 服务器
 
+[本地及市场插件](plugins.md)也可以提供流式 HTTP 服务器。需要认证而连接失败时，插件详情显示不可用。
+
 ### 添加服务器
 
 - **桌面端**：打开「设置」→「MCP」，点击右上角「添加服务器」进入新建子页面，或在旁边的「更多」菜单中选「从 JSON 导入」粘贴现有配置。程序内添加的服务器保存在 `~/.nocturne/mcp.json`；也可以手写在 `config.json` 或 `.nocturne/config.json` 的 `mcp.servers` 字段中（归入列表的「只读」分组）。

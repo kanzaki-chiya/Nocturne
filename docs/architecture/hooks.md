@@ -150,6 +150,8 @@ Hook 调用的耗时计入诊断（`hook.run` 记录），不占 `tool.exec` 的
 
 ## 8. 插件 Hook（ADR-0096 第二期）
 
+通过 Nocturne 安装的插件（含自有清单）可用 [插件配置](config.md#市场与插件配置)：子进程环境按 `CLAUDE_PLUGIN_OPTION_<KEY 大写>` 导出。exec 形式的 `args` 单次展开 `${user_config.KEY}`（包括敏感值），可执行文件名不展开；shell 命令引用该占位符时整项记为 `unsupported`。以下只读宿主来源的范围不变。
+
 Core 内部将已启用且通过整目录指纹校验（`<NOCTURNE_HOME>/plugins.json`）的 Codex / Claude Code 插件 Hook 翻译为扩展条目 `HookEntry & { plugin: PluginHookSpec }`（不写入手写 `config.json` schema），仅接 `SessionStart`、`UserPromptSubmit`、`SubagentStart`、`SessionEnd`（其余点位、非 `command`、`async: true` 与含 `${user_config.` 的条目均记为 `unsupported` 且不运行）：
 
 - **只在父会话运行**：两种宿主来源的 `SessionStart` 与 `SessionEnd` 都只在父会话触发；子会话只跑 `SubagentStart`。

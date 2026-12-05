@@ -230,6 +230,8 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 ## 11. 插件来源的 MCP 服务器
 
+通过 Nocturne 安装的插件及自有插件还可以声明 `type: "http"`，走相同的 Streamable HTTP 客户端：URL 与请求头中的插件路径及 `${user_config.KEY}` 单次替换。`sse`、`ws` 不连接。HTTP 401 保留 `auth_required` 分类，插件页显示不可用；修改配置后按上述 Turn 边界规则重连。配置存储见 [config.md](config.md#市场与插件配置)。
+
 已启用插件可通过清单 `mcpServers`（内联对象或 `./` 相对路径 JSON）或根目录 `.mcp.json` 声明 stdio MCP 服务器（`origin: "plugin"`），`command` / `args` / `env` 单次展开 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}`，不允许 `{ stored: true }`，与配置文件同名时配置文件优先并跳过发出 `plugin_mcp_conflict` 警告；插件启停时在空闲会话及运行中会话的 Turn 边界随 `reconcile` 增减，详见 [ADR-0100](../decisions/ADR-0100-native-plugins.md)。
 
 **按需启动与工具缓存**（[ADR-0100 修订](../decisions/ADR-0100-native-plugins.md#4-插件-mcp-服务器按需启动补充第-2-节)）：仅作用于插件来源的服务器，配置文件中的服务器行为不变。

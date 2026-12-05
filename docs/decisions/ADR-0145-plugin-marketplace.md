@@ -39,14 +39,14 @@ ADR-0100 第 3 节写明「git 地址、市场清单安装：后续另立 ADR，
 ### 2. 条目来源与下载
 
 - 支持的 `source`：
-  - 字符串相对路径（Claude Code）或 `{ "source": "local", "path" }`（Codex）：从市场副本内复制；路径必须以 `./` 开头，不得含 `..`、不得越出市场根目录。
+  - 字符串相对路径（Claude Code）或 `{ "source": "local", "path" }`（Codex）：从市场副本内复制。Claude Code 的 `.` 表示市场根目录；声明 `metadata.pluginRoot` 时，单段裸名从该目录解析，`./` 路径仍从市场根解析。其余来源路径必须以 `./` 开头。所有路径均不得含 `..` 路径段、不得为绝对路径，解析符号链接后仍须位于市场根内。
   - `{ "source": "github", "repo", "ref"?, "sha"? }`。
   - `{ "source": "url", "url", "ref"?, "sha"? }`：任意 git 地址。
   - `{ "source": "git-subdir", "url", "path", "ref"?, "sha"? }`：`url` 可为 `owner/repo`。
 - 不支持：`archive`、`npm`、`command`（安装时在本机执行命令，越过权限层）。列表里仍显示，详情页安装按钮置灰并以 `title` 给原因。
 - **下载**：本机有 `git` 时浅克隆（有 `sha` 时检出到该提交）；没有 `git` 时只支持 GitHub 来源，改为下载 GitHub 归档解压。`url` / `git-subdir` 指向非 GitHub 地址且无 `git` 时，安装按钮置灰。下载走入口 `configureEnvProxy()` 的全局代理。
 - **安装**：下载到临时目录 → 定位插件根 → 用 `checkLocalPluginDirectory`（ADR-0100 修订）同一套规则校验 → 复制到 `<NOCTURNE_HOME>/plugins/installed/<市场名>/<name>/`（跳过 `.git` 与符号链接）→ 记入 `plugins.json`，状态 `off`。插件标识 `nocturne:<name>@<市场名>`。
-- **条目字段**：Claude Code 市场条目里的 `commands`、`agents`、`skills`、`hooks`、`mcpServers` 等组件字段与 `strict` 按官方规则合并进清单（无 `plugin.json` 时条目即清单；`strict` 为 `false` 且两边都声明组件时按官方规则报冲突、不安装）。
+- **条目字段**：无 `plugin.json` 时条目即清单，其中的 `mcpServers`、`lspServers`、`userConfig`、`channels` 生效（能否运行另受本期支持范围限制）。有 `plugin.json` 时以它为清单，忽略条目的这四项。`strict` 只管 `commands`、`agents`、`skills`、`hooks`、`outputStyles`、`themes`：默认 `true` 时追加，唯独 `hooks` 按事件替换 matcher；`false` 时只要有 `plugin.json` 且条目声明六项之一，即冲突、不安装。
 
 ### 3. 更新
 
@@ -77,7 +77,7 @@ ADR-0100 第 3 节写明「git 地址、市场清单安装：后续另立 ADR，
 - **`userConfig`**：按 Claude Code 规范读取（`type` 为 `string`/`number`/`boolean`/`directory`/`file`，`title`、`description`、`required`、`default`、`options`、`multiple`、`sensitive`、`min`/`max`）。
   - 启用插件时若有 `required` 且无值的项，先弹填写对话框，填完才启用；之后可在插件详情里修改。
   - `sensitive` 值存系统凭据后端，键 `plugin/<插件标识>/<KEY>`；其余存 `plugins.json`。凭据后端不可用时 `sensitive` 项无法保存，插件不能启用。
-  - 替换位置：MCP `command`、`args`、`env`、`url`、`headers` 中的 `${user_config.KEY}`；Hook 子进程环境变量 `CLAUDE_PLUGIN_OPTION_<KEY 大写>`；技能、命令、子代理正文中只替换非 `sensitive` 值，`sensitive` 值替换为占位符。
+  - `userConfig` 声明按 §2 选择，不从条目覆盖已有清单。MCP `command`、`args`、`env`、`url`、`headers` 以及 exec 形式 Hook 的 `args` 可替换 `${user_config.KEY}`（包括 `sensitive`），exec 的可执行文件名不替换。shell 形式 Hook 命令或 MCP `headersHelper` 引用 `${user_config.*}` 时该组件记为 `unsupported`，不执行。Hook 子进程导出 `CLAUDE_PLUGIN_OPTION_<KEY 大写>`。技能与子代理正文只替换非 `sensitive` 值，`sensitive` 值替换为占位符；本期不新增兼容子代理。
   - 修改 `userConfig` 不改变插件指纹，不需要重新启用；已打开会话在下一个 Turn 边界按 MCP 热更新规则重连。
 - 自有清单同样可以声明 `userConfig`，规则相同。
 
@@ -148,3 +148,9 @@ ADR-0100 第 3 节写明「git 地址、市场清单安装：后续另立 ADR，
 - **安装后默认启用**（Claude Code `defaultEnabled` 默认 `true`）：跳过显式启用与指纹记录，与 ADR-0096、ADR-0100 的信任模型冲突。
 - **兼容插件的 `PreToolUse` `allow` 也接**：与 hooks.md 第 3 节「PreToolUse 没有 allow」冲突，理由同 ADR-0096 备选方案。
 - **支持 `command` 来源**：安装时在本机执行任意命令，且不经权限层。
+
+## 修订：第一期市场安装与兼容规则
+
+- §2 的目标目录保留 ADR-0100 的版本层：`installed/<市场名>/<name>/<version>/`，没有版本时用来源提交的前 12 位。
+- §2 依照 [Marketplace reference](https://code.claude.com/docs/en/plugins/marketplace-reference#entry-and-plugin-json) 区分清单缺失与存在时的六字段合并规则，并支持 `.` 与 `metadata.pluginRoot` 下的裸名，不放宽真实路径包含检查。
+- §5.1 依照 [Manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference#user-configuration) 区分 exec 参数与传给 shell 的命令；市场安装不扩大只读宿主插件的兼容范围。

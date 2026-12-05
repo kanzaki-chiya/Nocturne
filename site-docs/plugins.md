@@ -1,6 +1,13 @@
 # 插件
 
-Nocturne 支持自有插件（随发行包提供的内置插件与本地目录安装的插件），同时可只读读取本机已安装的 Codex 与 Claude Code 插件，统一接入其技能、Hook 与 stdio MCP 服务器。Nocturne 不会修改 `~/.codex` 或 `~/.claude` 下的任何文件。
+Nocturne 支持内置、本地和市场插件，也可以只读接入本机已安装的 Codex 与 Claude Code 插件。Nocturne 不会修改 `~/.codex` 或 `~/.claude` 下的任何文件。
+
+## 从市场安装
+
+1. 打开「设置 → 插件 → 市场」，从市场下拉菜单选择「添加市场…」，输入 `owner/repo`、Git 地址或本地目录。
+2. 搜索插件，点「安装」。新安装的插件不会自动运行。在详情打开开关、核对权限；如有必填配置，填好后启用。之后可通过详情「⋯ → 配置」修改。敏感值只存入系统凭据后端。
+3. 点「刷新」检查版本；打开超过一天未刷新的市场也会检查。看到「可更新」后，在详情「⋯ → 更新到 …」手动更新，内容更改后需重新确认。
+4. 卸载单个插件用详情「⋯ → 卸载」；移除整个市场用市场下拉里的「移除当前市场…」，确认框会列出一起卸载的插件。
 
 桌面端和手机网页可在 `/` 补全的「插件」组或「＋ › 插件」选择已启用、允许手动调用的插件技能。输入框和消息用插件图标与名字显示调用。同名技能用插件的显示名，其余显示技能名。
 
@@ -76,7 +83,7 @@ Nocturne 内置了「插件创建器」（`plugin-creator`，默认开启），�
 
 插件可在清单的 `mcpServers` 字段声明 MCP 服务器（内联对象或指向 `{ "mcpServers": { ... } }` 的 `./` 相对路径），省略时读取插件根目录的 `.mcp.json`（若存在）：
 
-- 仅接入 **stdio** 传输；`type: "http"` 的条目会被跳过并记入不运行项与插件详情。
+- 本地和市场安装的插件支持 **stdio** 与 **流式 HTTP**；服务器返回 401 时显示不可用。
 - `command`、`args`、`env` 中的 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}` 按字符串单次替换，其中 `${NOCTURNE_NODE}` 指向当前运行 Nocturne 的 Node 可执行文件。
 - 插件不能声明 `{ stored: true }` 凭据引用。
 - 服务器 id 与用户、项目或 `mcp.json` 中的服务器同名时，配置文件优先，插件条目跳过并发出告警。
@@ -104,7 +111,7 @@ Nocturne 内置了「插件创建器」（`plugin-creator`，默认开启），�
 以下内容在 Nocturne 中不会运行（确认框与插件详情会列出跳过原因）：
 
 - **兼容清单的工具与权限点位**：如 `PreToolUse`、`PermissionRequest`、`PostToolUse` 等（标为「不支持的点位」）。
-- **非命令型 Hook 与 HTTP MCP**：`prompt`、`agent`、`mcp_tool` 等非 `command` 类型 Hook，以及 `type: "http"` MCP 服务器。
+- **非命令型 Hook 与其他 MCP 传输**：`prompt`、`agent`、`mcp_tool` 等非 `command` 类型 Hook，以及 `sse` / `ws` MCP 服务器。
 - **异步 Hook**：`async: true` 的条目（标为「异步」）。
-- **用户配置占位符与凭据库引用**：Hook 含 `${user_config.*}`，或插件 MCP 声明 `{ stored: true }`。
+- **不安全的配置替换**：shell 形式的 Hook 命令和 MCP `headersHelper` 不接受 `${user_config.*}`；插件 MCP 不能声明 `{ stored: true }`。
 - **自定义命令与兼容插件子代理**：不支持 `commands/`、`modules`、band、statusline 等宿主界面扩展，也不读取 Codex / Claude Code 兼容插件中的子代理定义。

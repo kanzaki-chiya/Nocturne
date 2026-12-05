@@ -275,6 +275,14 @@ CLI 注入无状态的 `createAcpConnector(platform)`。Core 从当前合并配�
 
 ### 插件启用与信任状态（`plugins.json`）
 
+#### 市场与插件配置
+
+市场不预置。`plugins/marketplaces.json` 保存每个市场的名称、来源、刷新时间、提交和已安装远程来源的最新版本信息；`plugins/marketplaces/<市场名>/` 是校验后的副本。添加或刷新先在临时目录解析清单，再替换副本和索引。手动刷新或打开超过 24 小时未刷新的市场时才获取新目录，不自动更新插件。清单取舍与字段合并见 [ADR-0145 §1–2](../decisions/ADR-0145-plugin-marketplace.md)。
+
+本地相对路径解析真实路径后不能越界；远程来源支持 GitHub、Git URL 及仓库子目录。Git 浅获取指定提交或引用、禁用可执行传输与递归子模块；无 Git 时仅 GitHub 能下载归档。新装经本地插件校验后复制到 `plugins/installed/<市场名>/<name>/<version>/`，跳过 `.git` 和符号链接，无版本用提交前 12 位。刷新先比较插件清单版本，再比较条目版本，都没有时比提交；更新原子替换插件目录，不改 `plugins/data/`。卸载市场会卸载其全部插件。
+
+`plugins.json` 条目的 `installation` 保存安装时的提交、目录提交与可选版本；`values` 保存普通选项，`sensitiveKeys` 只保存待清理的键名。敏感值仅写入系统凭据后端 `plugin/<插件标识>/<KEY>`；卸载同时删除。配置保存于安装目录之外，不参与插件信任指纹。未填必填项或不能安全读取敏感选项时不得启用。
+
 已发现的 Codex / Claude Code 插件默认不启用，启用与整目录指纹信任记录保存在 `<NOCTURNE_HOME>/plugins.json`，形状为：
 
 ```json
@@ -289,7 +297,7 @@ CLI 注入无状态的 `createAcpConnector(platform)`。Core 从当前合并配�
 }
 ```
 
-- 与 `mcp.json`、`external-agents.json` 共用配置写入队列（`enqueueConfigWrite`），先写同目录临时文件再原子 `rename`；非内置插件停用删除对应条目，内置插件（`nocturne:<name>@builtin`）默认开启且不做指纹确认，停用时写 `{ "enabled": false }`，再开启时删除条目。
+- 与 `mcp.json`、`external-agents.json` 共用配置写入队列（`enqueueConfigWrite`），先写同目录临时文件再原子 `rename`。非内置插件停用时保留安装与选项记录；没有这两类数据才删除条目。内置插件（`nocturne:<name>@builtin`）默认开启且不做指纹确认，停用时写 `{ "enabled": false }`，再开启时删除条目。
 - 本地目录安装的插件复制到 `<NOCTURNE_HOME>/plugins/installed/local/<name>/<version>/`（`version` 缺省或不合法时为 `local`）。同名重装时整体替换 `local/<name>/` 并保留 `plugins.json` 记录（内容变化后按指纹进入 `changed`）；卸载时删除 `local/<name>/`、`plugins.json` 记录以及 `<NOCTURNE_HOME>/plugins/cache/mcp-tools/` 下该插件的缓存文件，不动 `plugins/data/`（`PLUGIN_DATA`），删除目录失败时回滚以保证磁盘与 `plugins.json` 一致。
 - 文件损坏或 `version !== 1` 时整份忽略并告警；单个条目无效时仅忽略该条目并告警，不阻塞会话启动。Codex 系统市场（`openai-bundled`、`openai-primary-runtime`）及受支持 Hook、技能、受支持 MCP 服务器三者均为空的插件在发现阶段跳过，其已有记录保持原样不删改。详见 [ADR-0096](../decisions/ADR-0096-hook-context-and-plugins.md)、[ADR-0100](../decisions/ADR-0100-native-plugins.md)。
 
