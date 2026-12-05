@@ -9,14 +9,16 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 
 import { BrandIcon } from "./BrandIcon";
 
 interface SubmenuCoord {
   activeId: string | null;
-  setActiveId: (id: string | null) => void;
+  setActiveId: Dispatch<SetStateAction<string | null>>;
 }
 
 const SubmenuCoordContext = createContext<SubmenuCoord | null>(null);
@@ -510,7 +512,7 @@ export function MenuSubmenu({
   const setOpenState = (next: boolean) => {
     if (coord !== null) {
       if (next) coord.setActiveId(id);
-      else if (coord.activeId === id) coord.setActiveId(null);
+      else coord.setActiveId((current) => (current === id ? null : current));
     } else {
       setLocalOpen(next);
     }

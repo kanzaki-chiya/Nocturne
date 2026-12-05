@@ -2,18 +2,19 @@
  * 弹出菜单焦点：打开后焦点进菜单（有选中项时进选中项），且聚焦时菜单已可见；
  * Esc 关闭后焦点回触发元素，不冒泡到外层。
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ChoiceMenu, Menu, MenuItem } from "../src/Menu";
+import { ChoiceMenu, Menu, MenuItem, MenuSubmenu } from "../src/Menu";
 import { modelGroups } from "../src/session-controls";
 import { PhoneComposer } from "../src/web/PhoneComposer";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -103,6 +104,35 @@ describe("Menu", () => {
     const third = screen.getByRole("menuitem", { name: "在文件夹中显示" });
     fireEvent.pointerMove(third);
     expect(document.activeElement).toBe(third);
+  });
+
+  it("移出 A 的延迟收起不会关闭随后悬停打开的 B 子菜单", () => {
+    vi.useFakeTimers();
+    render(
+      <Menu anchor={null} label="操作" onClose={vi.fn()}>
+        <MenuSubmenu label="A">
+          <MenuItem label="A 的选项" onSelect={vi.fn()} />
+        </MenuSubmenu>
+        <MenuSubmenu label="B">
+          <MenuItem label="B 的选项" onSelect={vi.fn()} />
+        </MenuSubmenu>
+      </Menu>,
+    );
+
+    const a = screen.getByRole("menuitem", { name: "A" });
+    const b = screen.getByRole("menuitem", { name: "B" });
+    fireEvent.pointerMove(a);
+    expect(screen.getByRole("menu", { name: "A" })).toBeTruthy();
+
+    fireEvent.pointerLeave(a, { relatedTarget: b });
+    fireEvent.pointerMove(b);
+    expect(screen.getByRole("menu", { name: "B" })).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(221);
+    });
+    expect(screen.getByRole("menu", { name: "B" })).toBeTruthy();
+    expect(screen.queryByRole("menu", { name: "A" })).toBeNull();
   });
 
   it("焦点与选中各一种样式，菜单和下拉一致：焦点 --a-sel 底色，选中只打 ✓", () => {
