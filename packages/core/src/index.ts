@@ -2049,6 +2049,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     connector: options.externalAgents,
     closeSignal: runtimeCloseController.signal,
   });
+  const recordRecent = (ref: ModelRef): void => {
+    void config?.recordRecentModel(ref).catch((e: unknown) => {
+      diagnostics.record("config.recent_models_write_failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    });
+  };
   const externalSessionModels: ExternalSessionModelsService = createExternalSessionModelsService({
     platform,
     nocturneHome,
@@ -7283,6 +7290,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await session.emit("session.config_changed", { model: ref });
           const nextEfforts = await refreshExternalEfforts(recipeName, ref.model);
           model = makeExternalResolvedModel(ref, nextEfforts);
+          recordRecent(ref);
           return;
         }
         await rebuildProviders();
@@ -7323,11 +7331,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         warnIfCapabilitiesDefaulted(resolved.model);
         warnIfEffortClamped(resolved.model);
         // recent-models.json（provider-setup.md 第 6 节）：写入失败不阻塞切换
-        void config?.recordRecentModel(ref).catch((e: unknown) => {
-          diagnostics.record("config.recent_models_write_failed", {
-            error: e instanceof Error ? e.message : String(e),
-          });
-        });
+        recordRecent(ref);
       },
       async setAgent(input) {
         assertUsable();
@@ -7422,6 +7426,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         attachExternalAgentController(recipe.name);
         const nextEfforts = await refreshExternalEfforts(recipe.name, targetModelId);
         model = makeExternalResolvedModel(ref, nextEfforts);
+        recordRecent(ref);
       },
       async setPermissionPreset(name) {
         name = normalizePermissionPreset(name);
@@ -9808,14 +9813,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (preparedWorktree?.createdWorktreeRoot !== undefined) {
           await maybePruneManagedWorktrees();
         }
-        // recent-models.json：新建普通会话记录初始模型（外部 agent 会话不写入普通模型列表）
-        if (externalAgentMeta === undefined) {
-          void config?.recordRecentModel(session.state().config.model).catch((e: unknown) => {
-            diagnostics.record("config.recent_models_write_failed", {
-              error: e instanceof Error ? e.message : String(e),
-            });
-          });
-        }
+        // recent-models.json：新建会话记录初始模型（含外部 agent 会话）
+        recordRecent(session.state().config.model);
         return wrapped;
       } catch (e) {
         await session.close().catch(() => undefined);

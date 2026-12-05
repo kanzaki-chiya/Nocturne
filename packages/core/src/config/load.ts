@@ -57,6 +57,7 @@ import {
   describeProviderLayers,
   findProviderConflict as findLayerConflict,
   loadProviderSetup,
+  RECENT_LIMIT,
   readRecentModels,
   recordRecentModel,
   refreshUpstreamLimits,
@@ -822,8 +823,9 @@ export async function loadConfig(
   }
 
   // 最近模型列表：load 时预读，recentModels() 同步返回；recordRecentModel
-  // 更新缓存并原子写（setModel/新建会话时调用）
+  // 更新缓存并原子写（setModel/setAgent/新建会话时调用）
   let recent = await readRecentModels(platform, home);
+  let recentWriteSeq = 0;
 
   async function setWorkspaceTrusted(workspaceRoot: string, trusted: boolean): Promise<void> {
     const realRoot = await platform.resolveReal(workspaceRoot);
@@ -1275,8 +1277,19 @@ export async function loadConfig(
     setPreference: (key, value) => settings.store.setPreference(key, value),
     recentModels: () => [...recent],
     recordRecentModel: async (ref: ModelRef) => {
-      await recordRecentModel(platform, home, ref);
-      recent = await readRecentModels(platform, home);
+      const seq = ++recentWriteSeq;
+      const id = `${ref.provider}/${ref.model}`;
+      recent = [ref, ...recent.filter((r) => `${r.provider}/${r.model}` !== id)].slice(
+        0,
+        RECENT_LIMIT,
+      );
+      try {
+        await recordRecentModel(platform, home, ref);
+        if (seq === recentWriteSeq) recent = await readRecentModels(platform, home);
+      } catch (error) {
+        if (seq === recentWriteSeq) recent = await readRecentModels(platform, home);
+        throw error;
+      }
     },
   };
 }

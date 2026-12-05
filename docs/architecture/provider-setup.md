@@ -99,7 +99,7 @@ interface ProviderSetupFile {
 
 为什么不直接改 `config.json`：程序改写用户手写的 JSON 会丢失用户的排版与字段顺序（JSON 没有注释，但顺序和分组对人有意义），并且会模糊"哪些是我写的、哪些是程序生成的"。ADR-0007/0008 已经确立"程序写自己的文件"的模式，本设计沿用它。
 
-同类的机器维护文件还有 `<NOCTURNE_HOME>/recent-models.json`：模型选择页"最近使用"范围的数据源。`{ version: 1, models: string[] }`（"provider/model" 形式，新→旧，最多 10 条），由 Runtime 在 `setModel` 与新建会话时经 `recordRecentModel` 更新，整文件原子写；损坏时忽略（最坏后果是最近列表为空）。
+同类的机器维护文件还有 `<NOCTURNE_HOME>/recent-models.json`：模型选择页"最近使用"范围的数据源。`{ version: 1, models: string[] }`（"provider/model" 形式，新→旧，最多 10 条），由 Runtime 在 `setModel`、`setAgent` 与新建会话时经 `recordRecentModel` 更新，整文件原子写；损坏时忽略（最坏后果是最近列表为空）。外部 agent 会话的模型也会写入同一文件，`provider` 位记录配方名（如 `antigravity/<model>`），文件格式与 10 条上限不变。
 
 ## 3. 凭据存储：交给操作系统
 
@@ -328,7 +328,7 @@ updateSetupProvider(config, providerId, patch): Promise<{ providerId, modelCount
   //   保存走 saveSetupProvider(mode "replace")：凭据与逐模型用户编辑自动保留。
 setDefaultModel(model: string, effort: ReasoningEffort | null): Promise<SettingItem[]> // 成对写入 settings.json；Runtime 同名公开接口
 recentModels(): ModelRef[]                               // recent-models.json 当前内容（新→旧）
-recordRecentModel(ref: ModelRef): Promise<void>          // Runtime 在 setModel/新建会话时调用
+recordRecentModel(ref: ModelRef): Promise<void>          // Runtime 在 setModel/setAgent/新建会话时调用（含外部 agent 会话）
 
 // Runtime 新增
 runtime.updateProviders(config: RuntimeConfig): Promise<void>

@@ -20,7 +20,7 @@ import type {
 } from "./types.js";
 
 const SETUP_FILE_VERSION = 1;
-const RECENT_LIMIT = 10;
+export const RECENT_LIMIT = 10;
 
 const setupFileSchema = z.object({
   version: z.literal(SETUP_FILE_VERSION),
@@ -455,17 +455,19 @@ export async function recordRecentModel(
   nocturneHome: string,
   ref: ModelRef,
 ): Promise<void> {
-  const current = await readRecentModels(platform, nocturneHome);
-  const id = `${ref.provider}/${ref.model}`;
-  const models = [
-    id,
-    ...current.map((r) => `${r.provider}/${r.model}`).filter((s) => s !== id),
-  ].slice(0, RECENT_LIMIT);
-  await writeJsonAtomic(
-    platform.fs,
-    platform.paths,
-    platform.paths.join(nocturneHome, "recent-models.json"),
-    { version: 1, models },
-    { dirMode: 0o700 },
-  );
+  await enqueueConfigWrite(platform.fs, async () => {
+    const current = await readRecentModels(platform, nocturneHome);
+    const id = `${ref.provider}/${ref.model}`;
+    const models = [
+      id,
+      ...current.map((r) => `${r.provider}/${r.model}`).filter((s) => s !== id),
+    ].slice(0, RECENT_LIMIT);
+    await writeJsonAtomic(
+      platform.fs,
+      platform.paths,
+      platform.paths.join(nocturneHome, "recent-models.json"),
+      { version: 1, models },
+      { dirMode: 0o700 },
+    );
+  });
 }
