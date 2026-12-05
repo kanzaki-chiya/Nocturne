@@ -15,7 +15,7 @@ import {
   readLocalPluginManifest,
 } from "./discovery.js";
 import { createPluginStore } from "./store.js";
-import type { PluginDiscoveryOptions } from "./types.js";
+import type { MarketplaceCommit, PluginDiscoveryOptions } from "./types.js";
 
 const LOCAL_PLUGIN_ID_RE = /^nocturne:([^@]+)@([a-z0-9-]+)$/;
 
@@ -89,6 +89,7 @@ export async function installLocalPluginFiles(
   options: PluginDiscoveryOptions & {
     path: string;
     market?: { name: string; pluginName: string; commit: string; record: () => Promise<void> };
+    commit?: MarketplaceCommit;
   },
   describeAfterInstall: () => Promise<{ plugins: PluginOverview[] }>,
 ): Promise<PluginOverview> {
@@ -158,33 +159,36 @@ export async function installLocalPluginFiles(
       throw new Error("清单无效：插件不包含可用的技能、Hook、MCP 服务器或子代理");
     }
 
-    if (await fs.exists(targetNameDir)) {
-      const backupDir = paths.join(localRoot, `.${name}.bak-${suffix}`);
-      await fs.rename(targetNameDir, backupDir);
-      try {
-        await fs.rename(stagingNameDir, targetNameDir);
-        let result: PluginOverview;
+    const replace = async () => {
+      if (await fs.exists(targetNameDir)) {
+        const backupDir = paths.join(localRoot, `.${name}.bak-${suffix}`);
+        await fs.rename(targetNameDir, backupDir);
         try {
-          result = await finalize();
+          await fs.rename(stagingNameDir, targetNameDir);
+          let result: PluginOverview;
+          try {
+            result = await finalize();
+          } catch (e) {
+            await fs.rename(targetNameDir, stagingNameDir);
+            throw e;
+          }
+          await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+          return result;
+        } catch (e) {
+          await fs.rename(backupDir, targetNameDir).catch(() => undefined);
+          throw e;
+        }
+      } else {
+        await fs.rename(stagingNameDir, targetNameDir);
+        try {
+          return await finalize();
         } catch (e) {
           await fs.rename(targetNameDir, stagingNameDir);
           throw e;
         }
-        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
-        return result;
-      } catch (e) {
-        await fs.rename(backupDir, targetNameDir).catch(() => undefined);
-        throw e;
       }
-    } else {
-      await fs.rename(stagingNameDir, targetNameDir);
-      try {
-        return await finalize();
-      } catch (e) {
-        await fs.rename(targetNameDir, stagingNameDir);
-        throw e;
-      }
-    }
+    };
+    return await (options.commit ? options.commit(replace) : replace());
   } catch (e) {
     await fs.rm(stagingNameDir, { recursive: true, force: true }).catch(() => undefined);
     throw e;

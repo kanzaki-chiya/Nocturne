@@ -36,7 +36,7 @@ import {
   type MarketEntry,
 } from "./marketplace-manifest.js";
 import { createPluginStore } from "./store.js";
-import type { PluginDiscoveryOptions } from "./types.js";
+import type { MarketplaceCommit, PluginDiscoveryOptions } from "./types.js";
 
 type Catalog = Awaited<ReturnType<typeof readMarketManifest>>;
 export function createMarketplaceService(
@@ -58,12 +58,21 @@ export function createMarketplaceService(
         typeof entry.url === "string" &&
         entry.url.startsWith("file://")),
   });
-  let pending: Promise<unknown> = Promise.resolve();
-  function queue<T>(fn: () => Promise<T>) {
-    const run = pending.then(fn);
-    pending = run.catch(() => undefined);
-    return run;
+  const pending = new Map<string, Promise<unknown>>();
+  async function queue<T>(key: string, fn: () => Promise<T>) {
+    const run = (pending.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
+    pending.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (pending.get(key) === run) pending.delete(key);
+    }
   }
+  // Direct Core callers also share a commit queue; RPC supplies its configuration queue.
+  const commitWith =
+    (host?: MarketplaceCommit): MarketplaceCommit =>
+    (write) =>
+      queue("commit", () => (host ? host(write) : write()));
   async function listMarketplaces(): Promise<MarketplaceOverview[]> {
     if (!(await platform.fs.exists(index))) return [];
     const raw: unknown = JSON.parse(await readFile(index, "utf8"));
@@ -96,8 +105,11 @@ export function createMarketplaceService(
     if (!m) throw new Error("未找到市场");
     return m;
   }
-  async function sync(source: string, expected?: string) {
-    const all = await listMarketplaces();
+  async function sync(
+    source: string,
+    expected: string | undefined,
+    commitWrite: MarketplaceCommit,
+  ) {
     await mkdir(parent, { recursive: true });
     const staging = await mkdtemp(path.join(parent, ".market-"));
     const tree = path.join(staging, "tree");
@@ -123,7 +135,7 @@ export function createMarketplaceService(
         await copyPluginTree(platform, fetched.root, tree);
       }
       const cat = await readMarketManifest(tree);
-      if (expected !== undefined ? expected !== cat.name : all.some((m) => m.name === cat.name))
+      if (expected !== undefined && expected !== cat.name)
         throw new Error("市场名称已存在或已更改");
       const revisions: Record<string, { commit: string; version?: string | undefined }> = {};
       if (expected) {
@@ -148,28 +160,33 @@ export function createMarketplaceService(
         }
       }
       const record = { name: cat.name, source, commit, refreshedAt: clock(), revisions };
-      const dest = path.join(dir, cat.name);
-      await mkdir(dir, { recursive: true });
-      if (expected) await rename(dest, backup);
-      try {
-        await rename(tree, dest);
+      return await commitWrite(async () => {
+        const all = await listMarketplaces();
+        if (!expected && all.some((m) => m.name === cat.name))
+          throw new Error("市场名称已存在或已更改");
+        const dest = path.join(dir, cat.name);
+        await mkdir(dir, { recursive: true });
+        if (expected) await rename(dest, backup);
         try {
-          await save([...all.filter((m) => m.name !== cat.name), record]);
+          await rename(tree, dest);
+          try {
+            await save([...all.filter((m) => m.name !== cat.name), record]);
+          } catch (e) {
+            await rename(dest, tree);
+            throw e;
+          }
         } catch (e) {
-          await rename(dest, tree);
+          if (expected) await rename(backup, dest);
           throw e;
         }
-      } catch (e) {
-        if (expected) await rename(backup, dest);
-        throw e;
-      }
-      return record;
+        return record;
+      });
     } finally {
       await rm(staging, { recursive: true, force: true });
     }
   }
-  async function refresh(name: string) {
-    return sync((await get(name)).source, name);
+  async function refresh(name: string, commitWrite: MarketplaceCommit) {
+    return sync((await get(name)).source, name, commitWrite);
   }
   function sourceOf(entry: MarketEntry, cat: Catalog) {
     if (cat.format === "claude" && typeof entry.source === "string")
@@ -317,6 +334,7 @@ export function createMarketplaceService(
     marketplace: string,
     name: string,
     update: boolean,
+    commitWrite: MarketplaceCommit,
   ): Promise<PluginOverview> {
     const m = await get(marketplace);
     const cat = await readMarketManifest(path.join(dir, m.name));
@@ -353,13 +371,19 @@ export function createMarketplaceService(
         {
           ...options,
           path: staged,
+          commit: (write) =>
+            commitWrite(async () => {
+              if (!!(await store.readState()).entries.get(id)?.installation !== update)
+                throw new Error(update ? "插件未安装" : "插件已安装");
+              return write();
+            }),
           market: {
             name: m.name,
             pluginName: name,
             commit: fetched.commit,
-            record: () =>
+            record: async () =>
               store.restoreEntry(id, {
-                ...(old ?? { enabled: false }),
+                ...((await store.readState()).entries.get(id) ?? { enabled: false }),
                 installation: {
                   commit: fetched.commit,
                   catalogCommit: m.commit,
@@ -377,6 +401,14 @@ export function createMarketplaceService(
   }
   return {
     listMarketplaces,
+    withPluginMutation<T>(id: string, host: MarketplaceCommit | undefined, fn: () => Promise<T>) {
+      const market = /^nocturne:[^@]+@([^@]+)$/.exec(id)?.[1];
+      return market && market !== "local" && market !== "builtin"
+        ? queue(`market:${market}`, () => commitWith(host)(fn))
+        : host
+          ? host(fn)
+          : fn();
+    },
     async installedUpdates() {
       const updates = new Map<string, string>();
       for (const m of await listMarketplaces()) {
@@ -386,44 +418,52 @@ export function createMarketplaceService(
       }
       return updates;
     },
-    addMarketplace: ({ source }: { source: string }) => queue(() => sync(source.trim())),
-    refreshMarketplace: ({ name }: { name: string }) => queue(() => refresh(name)),
-    listMarketplacePlugins: ({ name }: { name: string }) =>
-      queue(async () => {
+    addMarketplace: ({ source }: { source: string }, host?: MarketplaceCommit) =>
+      queue(`source:${source.trim()}`, () => sync(source.trim(), undefined, commitWith(host))),
+    refreshMarketplace: ({ name }: { name: string }, host?: MarketplaceCommit) =>
+      queue(`market:${name}`, () => refresh(name, commitWith(host))),
+    listMarketplacePlugins: ({ name }: { name: string }, host?: MarketplaceCommit) =>
+      queue(`market:${name}`, async () => {
         let m = await get(name);
-        if (clock() - m.refreshedAt > 86400000) m = await refresh(name);
+        if (clock() - m.refreshedAt > 86400000) m = await refresh(name, commitWith(host));
         return rows(m);
       }),
-    installMarketplacePlugin: ({ marketplace, name }: { marketplace: string; name: string }) =>
-      queue(() => install(marketplace, name, false)),
-    updatePlugin: ({ id }: { id: string }) =>
-      queue(() => {
-        const match = /^nocturne:([^@]+)@([^@]+)$/.exec(id);
-        if (!match?.[1] || !match[2]) throw new Error("无效插件标识");
-        return install(match[2], match[1], true);
-      }),
-    removeMarketplace: ({ name }: { name: string }) =>
-      queue(async () => {
-        const m = await get(name);
-        const store = createPluginStore(platform, options.nocturneHome);
-        for (const [id, entry] of (await store.readState()).entries) {
-          if (entry.installation && id.endsWith("@" + m.name))
-            await uninstallPlugin(platform, {
-              ...options,
-              id,
-              ...(onDeactivate ? { onDeactivate } : {}),
-            });
-        }
-        const dst = path.join(dir, m.name);
-        const trash = path.join(parent, ".removed-" + randomUUID());
-        await rename(dst, trash);
-        try {
-          await save((await listMarketplaces()).filter((v) => v.name !== name));
-        } catch (e) {
-          await rename(trash, dst);
-          throw e;
-        }
-        await rm(trash, { recursive: true, force: true });
-      }),
+    installMarketplacePlugin: (
+      { marketplace, name }: { marketplace: string; name: string },
+      host?: MarketplaceCommit,
+    ) => queue(`market:${marketplace}`, () => install(marketplace, name, false, commitWith(host))),
+    updatePlugin: async ({ id }: { id: string }, host?: MarketplaceCommit) => {
+      const match = /^nocturne:([^@]+)@([^@]+)$/.exec(id);
+      if (!match?.[1] || !match[2]) throw new Error("无效插件标识");
+      const [, name, marketplace] = match;
+      return queue(`market:${marketplace}`, () =>
+        install(marketplace, name, true, commitWith(host)),
+      );
+    },
+    removeMarketplace: ({ name }: { name: string }, host?: MarketplaceCommit) =>
+      queue(`market:${name}`, () =>
+        commitWith(host)(async () => {
+          const m = await get(name);
+          const store = createPluginStore(platform, options.nocturneHome);
+          for (const [id, entry] of (await store.readState()).entries) {
+            if (entry.installation && id.endsWith("@" + m.name))
+              await uninstallPlugin(platform, {
+                ...options,
+                id,
+                ...(onDeactivate ? { onDeactivate } : {}),
+              });
+          }
+          const dst = path.join(dir, m.name);
+          const trash = path.join(parent, ".removed-" + randomUUID());
+          await rename(dst, trash);
+          try {
+            await save((await listMarketplaces()).filter((v) => v.name !== name));
+          } catch (e) {
+            await rename(trash, dst);
+            throw e;
+          }
+          await rm(trash, { recursive: true, force: true });
+        }),
+      ),
   };
 }

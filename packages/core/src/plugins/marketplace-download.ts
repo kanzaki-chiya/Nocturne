@@ -107,10 +107,31 @@ export function checkGitSource(
   };
 }
 
-/** 仅解包 GitHub 的单顶层目录 tar.gz。只创建普通文件/目录；不解释链接或扩展头。 */
+// PAX record lengths include the length field itself and count bytes, not characters.
+function paxPath(content: Buffer): string | undefined {
+  let path: string | undefined;
+  for (let pos = 0; pos < content.length;) {
+    const space = content.indexOf(32, pos);
+    const length = space < 0 ? "" : content.toString("utf8", pos, space);
+    if (!/^[1-9]\d{0,8}$/.test(length)) throw new Error("无效的 pax 记录");
+    const end = pos + Number(length);
+    if (end > content.length || end <= space + 2 || content[end - 1] !== 10)
+      throw new Error("无效的 pax 记录");
+    const record = content.subarray(space + 1, end - 1);
+    const eq = record.indexOf(61);
+    if (eq <= 0) throw new Error("无效的 pax 记录");
+    if (record.toString("utf8", 0, eq) === "path")
+      path = new TextDecoder("utf-8", { fatal: true }).decode(record.subarray(eq + 1));
+    pos = end;
+  }
+  return path;
+}
+
+/** 仅解包 GitHub 的单顶层目录 tar.gz。只创建普通文件/目录，不创建链接。 */
 export async function extractGithubArchive(compressed: Buffer, target: string) {
   const bytes = gunzipSync(compressed, { maxOutputLength: MAX_BYTES });
   let prefix: string | undefined;
+  let nextPath: string | undefined;
   await mkdir(target, { recursive: false });
   for (let pos = 0; pos + 512 <= bytes.length;) {
     const h = bytes.subarray(pos, pos + 512);
@@ -129,9 +150,17 @@ export async function extractGithubArchive(compressed: Buffer, target: string) {
     pos += Math.ceil(size / 512) * 512;
     if (pos > bytes.length) throw new Error("归档截断");
     const type = text(156, 157);
-    if (type === "g" || type === "x") continue;
+    if (type === "g" || type === "x") {
+      const override = paxPath(content);
+      if (override !== undefined) {
+        if (type === "g") throw new Error("不支持全局 pax 路径");
+        nextPath = override;
+      }
+      continue;
+    }
     const pre = text(345, 500);
-    const name = (pre ? pre + "/" : "") + text(0, 100);
+    const name = nextPath ?? (pre ? pre + "/" : "") + text(0, 100);
+    nextPath = undefined;
     const parts = name.replace(/\/$/, "").split("/");
     if (parts.some((s) => !safeComponent(s))) throw new Error("归档路径越界");
     const top = parts.shift();
@@ -153,6 +182,7 @@ export async function extractGithubArchive(compressed: Buffer, target: string) {
     await mkdir(path.dirname(dest), { recursive: true });
     await writeFile(dest, content, { flag: "wx" });
   }
+  if (nextPath !== undefined) throw new Error("归档截断");
   if (!prefix) throw new Error("归档为空");
   return prefix;
 }

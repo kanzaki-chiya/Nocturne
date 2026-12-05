@@ -1007,6 +1007,8 @@ class Connection implements HubPeer {
     return this.hub.enqueueConfig(task);
   }
 
+  private readonly commitMarketplace = <T>(write: () => Promise<T>) => this.enqueueConfig(write);
+
   private reloadProviders(notify = true): Promise<void> {
     return this.hub.reloadProviders(notify);
   }
@@ -2167,54 +2169,66 @@ class Connection implements HubPeer {
       "plugins.describePlugins": () => this.runtime().describePlugins(),
       "plugins.listMarketplaces": () => this.runtime().listMarketplaces(),
       "plugins.addMarketplace": (p) =>
-        this.enqueueConfig(() => this.runtime().addMarketplace({ source: reqString(p, "source") })),
+        this.runtime().addMarketplace({ source: reqString(p, "source") }, this.commitMarketplace),
       "plugins.refreshMarketplace": (p) =>
-        this.enqueueConfig(() => this.runtime().refreshMarketplace({ name: reqString(p, "name") })),
-      "plugins.removeMarketplace": (p) =>
-        this.enqueueConfig(async () => {
-          await this.runtime().removeMarketplace({ name: reqString(p, "name") });
-          this.hub.notifyProvidersChanged();
-          return null;
-        }),
+        this.runtime().refreshMarketplace({ name: reqString(p, "name") }, this.commitMarketplace),
+      "plugins.removeMarketplace": async (p) => {
+        await this.runtime().removeMarketplace(
+          { name: reqString(p, "name") },
+          this.commitMarketplace,
+        );
+        this.hub.notifyProvidersChanged();
+        return null;
+      },
       "plugins.listMarketplacePlugins": (p) =>
-        this.runtime().listMarketplacePlugins({ name: reqString(p, "name") }),
-      "plugins.installMarketplacePlugin": (p) =>
-        this.enqueueConfig(async () => {
-          const result = await this.runtime().installMarketplacePlugin({
+        this.runtime().listMarketplacePlugins(
+          { name: reqString(p, "name") },
+          this.commitMarketplace,
+        ),
+      "plugins.installMarketplacePlugin": async (p) => {
+        const result = await this.runtime().installMarketplacePlugin(
+          {
             marketplace: reqString(p, "marketplace"),
             name: reqString(p, "name"),
-          });
-          this.hub.notifyProvidersChanged();
-          return result;
-        }),
-      "plugins.updatePlugin": (p) =>
-        this.enqueueConfig(async () => {
-          const result = await this.runtime().updatePlugin({ id: reqString(p, "id") });
-          this.hub.notifyProvidersChanged();
-          return result;
-        }),
-      "plugins.setPluginConfig": (p) =>
-        this.enqueueConfig(async () => {
-          if (!p.values || typeof p.values !== "object" || Array.isArray(p.values))
-            throw new InvalidParamsError("values 必须是对象");
-          await this.runtime().setPluginConfig({
+          },
+          this.commitMarketplace,
+        );
+        this.hub.notifyProvidersChanged();
+        return result;
+      },
+      "plugins.updatePlugin": async (p) => {
+        const result = await this.runtime().updatePlugin(
+          { id: reqString(p, "id") },
+          this.commitMarketplace,
+        );
+        this.hub.notifyProvidersChanged();
+        return result;
+      },
+      "plugins.setPluginConfig": async (p) => {
+        if (!p.values || typeof p.values !== "object" || Array.isArray(p.values))
+          throw new InvalidParamsError("values 必须是对象");
+        await this.runtime().setPluginConfig(
+          {
             id: reqString(p, "id"),
             values: p.values as Record<string, unknown>,
-          });
-          this.hub.notifyProvidersChanged();
-          return null;
-        }),
-      "plugins.setPluginEnabled": (p) => {
+          },
+          this.commitMarketplace,
+        );
+        this.hub.notifyProvidersChanged();
+        return null;
+      },
+      "plugins.setPluginEnabled": async (p) => {
         const enabled = optBool(p, "enabled");
         if (enabled === undefined) throw new InvalidParamsError("enabled 必须是布尔值");
-        return this.enqueueConfig(async () => {
-          const result = await this.runtime().setPluginEnabled({
+        const result = await this.runtime().setPluginEnabled(
+          {
             id: reqString(p, "id"),
             enabled,
-          });
-          this.hub.notifyProvidersChanged();
-          return result;
-        });
+          },
+          this.commitMarketplace,
+        );
+        this.hub.notifyProvidersChanged();
+        return result;
       },
       "plugins.installLocalPlugin": (p) => {
         const path = reqString(p, "path");
@@ -2225,14 +2239,12 @@ class Connection implements HubPeer {
           return result;
         });
       },
-      "plugins.uninstallPlugin": (p) => {
+      "plugins.uninstallPlugin": async (p) => {
         const id = reqString(p, "id");
         if (id.trim() === "") throw new InvalidParamsError("id 不能为空");
-        return this.enqueueConfig(async () => {
-          const result = await this.runtime().uninstallPlugin({ id });
-          this.hub.notifyProvidersChanged();
-          return result;
-        });
+        const result = await this.runtime().uninstallPlugin({ id }, this.commitMarketplace);
+        this.hub.notifyProvidersChanged();
+        return result;
       },
       // 长期记忆管理（ADR-0098 §7）：只在本机连接开放（返回绝对路径，不在 REMOTE_METHODS）
       "memory.describeMemory": async (p) => {

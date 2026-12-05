@@ -86,6 +86,7 @@ import {
 } from "./config/index.js";
 import { MODEL_ROLES } from "./config/index.js";
 import { createMarketplaceService } from "./plugins/marketplace.js";
+import type { MarketplaceCommit } from "./plugins/types.js";
 import {
   truncateSubagentTableDescription,
   GOAL_CHECK_DISCLOSURE_PREF,
@@ -1014,13 +1015,28 @@ export interface ResumeSessionOptions {
 
 export interface Runtime {
   listMarketplaces(): Promise<MarketplaceOverview[]>;
-  addMarketplace(input: { source: string }): Promise<MarketplaceOverview>;
-  refreshMarketplace(input: { name: string }): Promise<MarketplaceOverview>;
-  removeMarketplace(input: { name: string }): Promise<void>;
-  listMarketplacePlugins(input: { name: string }): Promise<MarketplacePluginOverview[]>;
-  installMarketplacePlugin(input: { marketplace: string; name: string }): Promise<PluginOverview>;
-  updatePlugin(input: { id: string }): Promise<PluginOverview>;
-  setPluginConfig(input: { id: string; values: Record<string, unknown> }): Promise<void>;
+  addMarketplace(
+    input: { source: string },
+    commit?: MarketplaceCommit,
+  ): Promise<MarketplaceOverview>;
+  refreshMarketplace(
+    input: { name: string },
+    commit?: MarketplaceCommit,
+  ): Promise<MarketplaceOverview>;
+  removeMarketplace(input: { name: string }, commit?: MarketplaceCommit): Promise<void>;
+  listMarketplacePlugins(
+    input: { name: string },
+    commit?: MarketplaceCommit,
+  ): Promise<MarketplacePluginOverview[]>;
+  installMarketplacePlugin(
+    input: { marketplace: string; name: string },
+    commit?: MarketplaceCommit,
+  ): Promise<PluginOverview>;
+  updatePlugin(input: { id: string }, commit?: MarketplaceCommit): Promise<PluginOverview>;
+  setPluginConfig(
+    input: { id: string; values: Record<string, unknown> },
+    commit?: MarketplaceCommit,
+  ): Promise<void>;
   workspaceBranches(input: { workspace: string }): Promise<WorkspaceBranches>;
   switchBranch(input: { workspace: string; branch: string; create?: boolean }): Promise<void>;
   listSessionGrants(input: { sessionId: string }): Grant[];
@@ -1067,9 +1083,15 @@ export interface Runtime {
     workspaceRoot?: string | undefined;
   }): Promise<ProjectSubagentsDescription>;
   describePlugins(): Promise<PluginsDescription>;
-  setPluginEnabled(input: { id: string; enabled: boolean }): Promise<{ affectedSessions: number }>;
+  setPluginEnabled(
+    input: { id: string; enabled: boolean },
+    commit?: MarketplaceCommit,
+  ): Promise<{ affectedSessions: number }>;
   installLocalPlugin(input: { path: string }): Promise<PluginOverview>;
-  uninstallPlugin(input: { id: string }): Promise<{ affectedSessions: number }>;
+  uninstallPlugin(
+    input: { id: string },
+    commit?: MarketplaceCommit,
+  ): Promise<{ affectedSessions: number }>;
   /** 长期记忆管理（ADR-0098 §7） */
   describeMemory(input?: {
     workspaceRoot?: string | undefined;
@@ -8796,13 +8818,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     removeMarketplace: markets.removeMarketplace,
     listMarketplacePlugins: markets.listMarketplacePlugins,
     installMarketplacePlugin: markets.installMarketplacePlugin,
-    async updatePlugin(input) {
-      const result = await markets.updatePlugin(input);
+    async updatePlugin(input, commit) {
+      const result = await markets.updatePlugin(input, commit);
       await refreshPluginSessions();
       return result;
     },
-    async setPluginConfig(input) {
-      await savePluginConfig(platform, pluginDiscoveryOptions, input.id, input.values);
+    async setPluginConfig(input, commit) {
+      await markets.withPluginMutation(input.id, commit, () =>
+        savePluginConfig(platform, pluginDiscoveryOptions, input.id, input.values),
+      );
       await refreshPluginSessions();
     },
     async describePlugins() {
@@ -9144,17 +9168,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       return await runtime.resumeSession(existing.coordinatorSessionId, resumeOpts);
     },
-    async setPluginEnabled(input) {
+    async setPluginEnabled(input, commit) {
       const parsed = z
         .object({ id: z.string().min(1), enabled: z.boolean() })
         .strict()
         .parse(input);
       try {
-        await setPluginEnabledInStore(platform, {
-          ...pluginDiscoveryOptions,
-          id: parsed.id,
-          enabled: parsed.enabled,
-        });
+        await markets.withPluginMutation(parsed.id, commit, () =>
+          setPluginEnabledInStore(platform, {
+            ...pluginDiscoveryOptions,
+            id: parsed.id,
+            enabled: parsed.enabled,
+          }),
+        );
       } catch (e) {
         throw new RuntimeCommandError(
           "invalid_command",
@@ -9187,7 +9213,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await broadcast("mcp", (hooks) => hooks.reconcileMcp());
       return overview;
     },
-    async uninstallPlugin(input) {
+    async uninstallPlugin(input, commit) {
       const parsed = z
         .object({ id: z.string().min(1) })
         .strict()
@@ -9198,11 +9224,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return affectedSessions;
       };
       try {
-        return await uninstallPluginInStore(platform, {
-          ...pluginDiscoveryOptions,
-          id: parsed.id,
-          onDeactivate: deactivate,
-        });
+        return await markets.withPluginMutation(parsed.id, commit, () =>
+          uninstallPluginInStore(platform, {
+            ...pluginDiscoveryOptions,
+            id: parsed.id,
+            onDeactivate: deactivate,
+          }),
+        );
       } catch (e) {
         throw new RuntimeCommandError(
           "invalid_command",

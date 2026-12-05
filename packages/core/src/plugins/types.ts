@@ -18,6 +18,9 @@ export const SUPPORTED_PLUGIN_HOOK_POINTS = new Set<string>([
 
 export type PluginManifestKind = "nocturne" | "codex" | "claude";
 
+/** Run only the prepared filesystem transaction on the host's configuration queue. */
+export type MarketplaceCommit = <T>(write: () => Promise<T>) => Promise<T>;
+
 /** 插件 Hook 的运行时元数据（仅 Core 内部使用，不写入用户 config.json schema） */
 export interface PluginHookSpec {
   redact?: readonly string[];

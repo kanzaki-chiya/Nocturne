@@ -67,6 +67,66 @@ afterEach(async () => {
 });
 
 describe("marketplaces", () => {
+  it("downloads outside the commit queue and serializes same-market mutations", async () => {
+    let release!: () => void, downloading!: () => void;
+    const entered = new Promise<void>((r) => {
+      downloading = r;
+    });
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    await catalog("team", [{ name: "demo", source: { source: "github", repo: "example/plugin" } }]);
+    const service = createMarketplaceService(platform, options(), {
+      gitAvailable: false,
+      downloadArchive: async () => {
+        downloading();
+        await gate;
+        return archive([
+          [
+            "p-123456789abc/.nocturne-plugin/plugin.json",
+            "0",
+            JSON.stringify({
+              name: "demo",
+              version: "1.0.0",
+              mcpServers: { demo: { command: "fixture" } },
+            }),
+          ],
+        ]);
+      },
+    });
+    await service.addMarketplace({ source: repo });
+    const order: string[] = [];
+    const install = service.installMarketplacePlugin(
+      { marketplace: "team", name: "demo" },
+      async (write) => {
+        order.push("install");
+        return write();
+      },
+    );
+    await entered;
+    const remove = service.removeMarketplace({ name: "team" }, async (write) => {
+      order.push("remove");
+      return write();
+    });
+    try {
+      const other = path.join(root, "other");
+      await json(path.join(other, ".claude-plugin", "marketplace.json"), {
+        name: "other",
+        owner: { name: "Owner" },
+        plugins: [],
+      });
+      await service.addMarketplace({ source: other }, async (write) => {
+        order.push("other");
+        return write();
+      });
+      expect(order).toEqual(["other"]);
+    } finally {
+      release();
+      await Promise.all([install, remove]);
+    }
+    expect(order).toEqual(["other", "install", "remove"]);
+    expect((await service.listMarketplaces()).map((m) => m.name)).toEqual(["other"]);
+  });
   it("keeps secrets out of disk, previews and skills; rotates live configuration independently of trust and clears credentials on removal", async () => {
     const { store: credentials } = await createCredentialStore(platform, home, {
       backend: "memory",
@@ -389,7 +449,7 @@ function archive(entries: [string, string, string][]) {
     const h = Buffer.alloc(512);
     h.write(name);
     h.write("0000644", 100);
-    h.write(text.length.toString(8).padStart(11, "0"), 124);
+    h.write(Buffer.byteLength(text).toString(8).padStart(11, "0"), 124);
     h.fill(32, 148, 156);
     h.write(type, 156);
     h.write("ustar", 257);
@@ -400,7 +460,7 @@ function archive(entries: [string, string, string][]) {
         .padStart(6, "0") + "\0 ",
       148,
     );
-    chunks.push(h, Buffer.from(text), Buffer.alloc((512 - (text.length % 512)) % 512));
+    chunks.push(h, Buffer.from(text), Buffer.alloc((512 - (Buffer.byteLength(text) % 512)) % 512));
   }
   return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]));
 }
@@ -427,4 +487,40 @@ it("unpacks a stub GitHub archive without git, skips both kinds of links and rej
   await expect(
     extractGithubArchive(archive([["r/../outside", "0", "bad"]]), path.join(root, "bad")),
   ).rejects.toThrow();
+});
+
+function paxPath(value: string) {
+  const rest = ` path=${value}\n`;
+  let length = Buffer.byteLength(rest);
+  while (Buffer.byteLength(`${length}${rest}`) !== length)
+    length = Buffer.byteLength(`${length}${rest}`);
+  return `${length}${rest}`;
+}
+
+it("uses the byte-counted pax path only for the next entry, including links", async () => {
+  const name = "长".repeat(40);
+  const dest = path.join(root, "pax");
+  await extractGithubArchive(
+    archive([
+      ["meta", "x", paxPath(`repo/${name}`)],
+      ["repo/truncated", "0", "ok"],
+      ["meta", "x", paxPath("repo/not-a-file")],
+      ["repo/link", "2", ""],
+      ["repo/next", "0", "another"],
+    ]),
+    dest,
+  );
+  expect((await readdir(dest)).sort()).toEqual(["next", name].sort());
+  expect(await readFile(path.join(dest, name), "utf8")).toBe("ok");
+});
+it("rejects pax paths escaping the destination even with a safe fallback name", async () => {
+  await expect(
+    extractGithubArchive(
+      archive([
+        ["meta", "x", paxPath("repo/../outside")],
+        ["repo/truncated", "0", "ok"],
+      ]),
+      path.join(root, "pax"),
+    ),
+  ).rejects.toThrow("归档路径越界");
 });

@@ -1,14 +1,51 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPlatform, createRuntime, loadConfig, type Runtime } from "@nocturne/core";
 import { createMemoryTransportPair, createRpcClient } from "@nocturne/rpc/client";
 import { createRpcServer } from "@nocturne/rpc/server";
-import { cleanupTmp, tmpDir } from "./harness.js";
+import { cleanupTmp, connectWithConfig, tmpDir } from "./harness.js";
 
 afterEach(cleanupTmp);
 
 describe("plugins.* RPC 往返与校验", () => {
+  it("allows a settings write to complete while a marketplace download is suspended", async () => {
+    const h = await connectWithConfig();
+    let entered!: () => void, release!: () => void;
+    const downloading = new Promise<void>((r) => {
+      entered = r;
+    });
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const [runtime] = h.runtimes;
+    if (!runtime) throw new Error("runtime not initialized");
+    const stub = vi.spyOn(runtime, "addMarketplace").mockImplementation(async () => {
+      entered();
+      await gate;
+      throw new Error("offline download stopped");
+    });
+    const result = h.client.runtime
+      .addMarketplace({ source: "fixture/catalog" })
+      .catch(() => undefined);
+    let write: Promise<void> | undefined;
+    try {
+      await downloading;
+      let saved = false;
+      write = h.client.provider.setProviderEnabled("fake", false).then(() => {
+        saved = true;
+      });
+      await vi.waitFor(() => expect(saved).toBe(true));
+      await write;
+    } finally {
+      release();
+      await result;
+      await write;
+      stub.mockRestore();
+      h.client.close();
+      await h.served;
+    }
+  });
   it("describePlugins / setPluginEnabled 经 RPC 往返、发 providersChanged、拒绝非法参数与符号链接插件", async () => {
     const root = tmpDir("nct-rpc-plugins-");
     const home = path.join(root, "home");
