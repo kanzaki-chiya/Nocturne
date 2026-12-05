@@ -1,3 +1,21 @@
+.plugin-market-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-4);
+}
+.plugin-market-bar input {
+  min-width: 0;
+  flex: 1;
+}
+.plugin-field {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+.plugins-page .phead .seg {
+  margin-inline-start: var(--space-3);
+}
 .plugin-icon {
   display: inline-flex;
   align-items: center;

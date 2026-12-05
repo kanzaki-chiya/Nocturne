@@ -12,6 +12,29 @@ import { fakeServer, RpcFail, withInit } from "./fake-server";
 
 afterEach(cleanup);
 
+it("市场列表区分已安装、可更新和不可安装的来源", async () => {
+  const item = { marketplace: "team", name: "one", installable: true, installed: false };
+  const f = fakeServer(
+    withInit({
+      "plugins.describePlugins": { plugins: [], warnings: [] },
+      "plugins.listMarketplaces": [{ name: "team" }],
+      "plugins.listMarketplacePlugins": [
+        item,
+        { ...item, name: "two", installed: true },
+        { ...item, name: "three", installed: true, updateAvailable: "2" },
+        { ...item, name: "four", installable: false, reason: "不支持此插件来源" },
+      ],
+    }),
+  );
+  await f.initialize();
+  render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "市场" }));
+  await screen.findByText("three");
+  expect(screen.getByText("可更新")).toBeTruthy();
+  expect(screen.getByTitle("不支持此插件来源").hasAttribute("disabled")).toBe(true);
+  f.close();
+});
+
 const plugin = (overrides: Partial<PluginOverview> = {}): PluginOverview => ({
   id: "codex:helper@openai-curated",
   host: "codex",
@@ -39,6 +62,56 @@ const plugin = (overrides: Partial<PluginOverview> = {}): PluginOverview => ({
 const desc = (plugins: PluginOverview[], warnings: string[] = []): PluginsDescription => ({
   plugins,
   warnings,
+});
+
+it("市场插件可在更多菜单更新或卸载；启用前先提交缺少的配置", async () => {
+  const target = plugin({
+    host: "nocturne",
+    source: "marketplace",
+    id: "nocturne:helper@team",
+    marketplace: "team",
+    updateAvailable: "2.0.0",
+    userConfig: {
+      private: {
+        type: "string",
+        title: "Private",
+        description: "For fixture",
+        required: true,
+        sensitive: true,
+        filled: false,
+      },
+    },
+  });
+  const f = fakeServer(
+    withInit({
+      "plugins.describePlugins": desc([target]),
+      "plugins.setPluginConfig": { affectedSessions: 0 },
+      "plugins.setPluginEnabled": { affectedSessions: 0 },
+    }),
+  );
+  await f.initialize();
+  render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} />);
+  fireEvent.click(await screen.findByText("Helper Plugin"));
+  fireEvent.click(screen.getByRole("button", { name: "更多" }));
+  expect(screen.getByRole("menuitem", { name: "更新到 2.0.0" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "卸载" })).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByRole("switch", { name: "启用 Helper Plugin" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "启用" }));
+  const field = screen.getByLabelText("Private");
+  expect(field.getAttribute("type")).toBe("password");
+  fireEvent.change(field, { target: { value: "fixture-only" } });
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "启用" }));
+  await waitFor(() =>
+    expect(
+      f.calls
+        .filter(
+          (c) => c.method === "plugins.setPluginConfig" || c.method === "plugins.setPluginEnabled",
+        )
+        .map((c) => c.method),
+    ).toEqual(["plugins.setPluginConfig", "plugins.setPluginEnabled"]),
+  );
+  f.close();
 });
 
 it("按宿主分组渲染，空组不显示，changed 行显示「已更改」，只留开关", async () => {

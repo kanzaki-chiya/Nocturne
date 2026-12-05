@@ -2812,6 +2812,8 @@ export function App({ host }: { host: DesktopHost }) {
                         workspaceRoot={effectiveWorkspace ?? undefined}
                         version={settingsVersion}
                         openPlugin={pluginJump}
+                        loadLive={loadLiveMcp}
+                        liveRevision={liveMcpRevision}
                         pickFolder={
                           typeof host.pickFolder === "function"
                             ? () => host.pickFolder()

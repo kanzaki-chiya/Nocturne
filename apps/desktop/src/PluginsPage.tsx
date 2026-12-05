@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
 import type {
+  MarketplacePluginOverview,
   PluginAgentOverview,
   PluginHookOverview,
   PluginHost,
@@ -15,6 +16,8 @@ import type {
 import { useDataUriBlobUrl } from "./data-uri";
 import { Menu, MenuItem } from "./Menu";
 import { MoreMenu } from "./MoreMenu";
+import { PluginConfigDialog, PluginMarketList } from "./PluginMarketplace";
+import type { McpLiveStatus } from "./McpPage";
 import { isMacOS } from "./platform";
 import { Scrim } from "./ProvidersPage";
 import {
@@ -25,6 +28,7 @@ import {
   ICON_SM,
   Icon,
   PageHeader,
+  SegmentedControl,
   SettingsGroup,
   SettingsListRow,
   SettingsRow,
@@ -66,7 +70,8 @@ const PLUGIN_GROUPS: readonly {
   {
     key: "nocturne",
     title: "Nocturne",
-    match: (p) => p.host === "nocturne" && p.marketplace !== "builtin",
+    match: (p) =>
+      p.host === "nocturne" && p.marketplace !== "builtin" && p.source !== "marketplace",
   },
   { key: "codex", title: "Codex", match: (p) => p.host === "codex" },
   { key: "claude", title: "Claude Code", match: (p) => p.host === "claude" },
@@ -121,6 +126,8 @@ export function PluginsPage({
   pickFolder,
   onTrySkill,
   openPlugin,
+  loadLive,
+  liveRevision,
 }: {
   client: RpcClient | undefined;
   workspaceRoot?: string | undefined;
@@ -129,8 +136,29 @@ export function PluginsPage({
   pickFolder?: (() => Promise<string | null>) | undefined;
   onTrySkill?: ((skillName: string) => void) | undefined;
   openPlugin?: { id: string; seq: number } | undefined;
+  loadLive?: (() => Promise<readonly McpLiveStatus[]>) | undefined;
+  liveRevision?: string | undefined;
 }) {
   const [data, setData] = useState<PluginsDescription>();
+  const [tab, setTab] = useState<"installed" | "market">("installed");
+  const [preview, setPreview] = useState<MarketplacePluginOverview>();
+  const [configure, setConfigure] = useState<{ plugin: PluginOverview; enable: boolean }>();
+  const [live, setLive] = useState<readonly McpLiveStatus[]>([]);
+  useEffect(() => {
+    let ignore = false;
+    if (loadLive)
+      void loadLive().then(
+        (result) => {
+          if (!ignore) setLive(result);
+        },
+        () => {
+          if (!ignore) setLive([]);
+        },
+      );
+    return () => {
+      ignore = true;
+    };
+  }, [loadLive, liveRevision, version]);
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [selected, setSelected] = useState<string>();
   const [confirming, setConfirming] = useState<PluginOverview>();
@@ -149,6 +177,7 @@ export function PluginsPage({
       setError("");
       setTryMenuOpen(false);
       setSelected(openPlugin.id);
+      setPreview(undefined);
     }
   }, [openPlugin]);
 
@@ -314,6 +343,10 @@ export function PluginsPage({
       return;
     }
     if (isBuiltinPlugin(target)) {
+      if (Object.values(target.userConfig ?? {}).some((f) => f.required && !f.filled)) {
+        setConfigure({ plugin: target, enable: true });
+        return;
+      }
       void enablePlugin(target);
       return;
     }
@@ -328,6 +361,26 @@ export function PluginsPage({
 
   const empty = data?.plugins.length === 0;
   const pageWarnings = data?.warnings ?? [];
+  const groups = [
+    ...PLUGIN_GROUPS,
+    ...[
+      ...new Set(data?.plugins.filter((p) => p.source === "marketplace").map((p) => p.marketplace)),
+    ].map((name) => ({
+      key: "market:" + name,
+      title: name,
+      match: (p: PluginOverview) => p.source === "marketplace" && p.marketplace === name,
+    })),
+  ];
+  const installMarket = async (item: MarketplacePluginOverview) => {
+    if (!client) return;
+    const p = await client.runtime.installMarketplacePlugin({
+      marketplace: item.marketplace,
+      name: item.name,
+    });
+    await refresh();
+    setPreview(undefined);
+    setSelected(p.id);
+  };
 
   return (
     <div className="page3 plugins-page">
@@ -356,6 +409,22 @@ export function PluginsPage({
                     />
                     <MoreMenu
                       items={[
+                        !!plugin.updateAvailable && {
+                          label: `更新到 ${plugin.updateAvailable}`,
+                          disabled: busy,
+                          onSelect: () =>
+                            void attempt(async () => {
+                              if (!client) return;
+                              await client.runtime.updatePlugin({ id: plugin.id });
+                              await refresh();
+                            }),
+                        },
+                        !!Object.keys(plugin.userConfig ?? {}).length && {
+                          label: "配置",
+                          onSelect: () => {
+                            setConfigure({ plugin, enable: false });
+                          },
+                        },
                         plugin.state === "changed" && {
                           label: "重新确认",
                           disabled: busy || !client,
@@ -368,7 +437,7 @@ export function PluginsPage({
                           title: isMacOS() ? "在访达中显示" : "在资源管理器中打开",
                           onSelect: () => void attempt(() => openDirectory(plugin.root)),
                         },
-                        isLocalNocturnePlugin(plugin) && {
+                        (isLocalNocturnePlugin(plugin) || plugin.source === "marketplace") && {
                           label: "卸载",
                           danger: true,
                           disabled: busy || !client,
@@ -490,10 +559,13 @@ export function PluginsPage({
                 )}
                 {plugin.mcpServers.length > 0 && (
                   <SettingsGroup title="MCP 服务器" plain count={plugin.mcpServers.length}>
-                    <PluginMcpServerList servers={plugin.mcpServers} />
+                    <PluginMcpServerList
+                      servers={plugin.mcpServers}
+                      live={plugin.state === "on" ? live : undefined}
+                    />
                   </SettingsGroup>
                 )}
-                {plugin.unsupported.length > 0 && (
+                {plugin.source !== "marketplace" && plugin.unsupported.length > 0 && (
                   <SettingsGroup title="不运行" count={plugin.unsupported.length}>
                     {plugin.unsupported.map((item, i) => (
                       <SettingsRow
@@ -508,12 +580,74 @@ export function PluginsPage({
                 <PluginWarnings warnings={plugin.warnings} />
               </div>
             </>
+          ) : preview ? (
+            <>
+              <PageHeader
+                title={preview.displayName ?? preview.name}
+                crumb={{
+                  parent: "插件",
+                  onBack: () => {
+                    setPreview(undefined);
+                  },
+                }}
+                actions={
+                  <Button
+                    variant="primary"
+                    disabled={!preview.installable || busy}
+                    title={preview.reason}
+                    onClick={() => void attempt(() => installMarket(preview))}
+                  >
+                    安装
+                  </Button>
+                }
+              />
+              <div className="sbody">
+                <div className="plugin-detail-hero">
+                  <PluginIcon icon={preview.icon} size="lg" />
+                  <p className="plugin-detail-desc">{preview.description}</p>
+                </div>
+                <SettingsGroup title="概况">
+                  <SettingsRow label="来源">
+                    {preview.marketplace}
+                    {preview.sourcePath && ` · ${preview.sourcePath}`}
+                  </SettingsRow>
+                  <SettingsRow label="版本">{preview.version ?? "—"}</SettingsRow>
+                </SettingsGroup>
+                {preview.mcpServers?.some((s) => !s.skipped) && (
+                  <SettingsGroup
+                    title="MCP 服务器"
+                    count={preview.mcpServers.filter((s) => !s.skipped).length}
+                    plain
+                  >
+                    <PluginMcpServerList servers={preview.mcpServers.filter((s) => !s.skipped)} />
+                  </SettingsGroup>
+                )}
+                {error && (
+                  <div role="alert" className="errt">
+                    {error}
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
             <>
               <PageHeader
                 title="插件"
+                extra={
+                  <SegmentedControl
+                    role="tablist"
+                    aria-label="插件"
+                    size="sm"
+                    options={[
+                      { value: "installed", label: "已安装" },
+                      { value: "market", label: "市场" },
+                    ]}
+                    value={tab}
+                    onChange={setTab}
+                  />
+                }
                 actions={
-                  pickFolder !== undefined || onTrySkill !== undefined ? (
+                  tab === "installed" && (pickFolder !== undefined || onTrySkill !== undefined) ? (
                     <>
                       {onTrySkill !== undefined ? (
                         <>
@@ -559,14 +693,28 @@ export function PluginsPage({
                   {error}
                 </div>
               )}
-              {empty ? (
+              {tab === "market" ? (
+                <PluginMarketList
+                  onChange={refresh}
+                  client={client}
+                  plugins={data?.plugins ?? []}
+                  revision={version}
+                  icon={(value) => <PluginIcon icon={value} />}
+                  onInstall={installMarket}
+                  onSelect={(item) => {
+                    setError("");
+                    if (item.installed) setSelected(`nocturne:${item.name}@${item.marketplace}`);
+                    else setPreview(item);
+                  }}
+                />
+              ) : empty ? (
                 <div>
                   <EmptyState>没有插件</EmptyState>
                   <PluginWarnings warnings={pageWarnings} />
                 </div>
               ) : (
                 <div className="sbody">
-                  {PLUGIN_GROUPS.map((group) => {
+                  {groups.map((group) => {
                     const groupPlugins = data?.plugins.filter(group.match) ?? [];
                     if (groupPlugins.length === 0) return null;
                     return (
@@ -589,7 +737,9 @@ export function PluginsPage({
                               }
                               description={p.description}
                               status={
-                                p.state === "changed" ? (
+                                p.updateAvailable ? (
+                                  "可更新"
+                                ) : p.state === "changed" ? (
                                   <span className="st warn">
                                     <span className="dot" aria-hidden="true" />
                                     已更改
@@ -629,6 +779,23 @@ export function PluginsPage({
           ✓ {toast}
         </div>
       )}
+      {configure && (
+        <PluginConfigDialog
+          plugin={configure.plugin}
+          enable={configure.enable}
+          onClose={() => {
+            setConfigure(undefined);
+          }}
+          onSave={async (values) => {
+            if (!client) return;
+            await client.runtime.setPluginConfig({ id: configure.plugin.id, values });
+            if (configure.enable)
+              await client.runtime.setPluginEnabled({ id: configure.plugin.id, enabled: true });
+            setConfigure(undefined);
+            await refresh();
+          }}
+        />
+      )}
       {confirming !== undefined && (
         <PluginEnableDialog
           plugin={confirming}
@@ -637,6 +804,11 @@ export function PluginsPage({
             if (!busy) setConfirming(undefined);
           }}
           onConfirm={() => {
+            if (Object.values(confirming.userConfig ?? {}).some((f) => f.required && !f.filled)) {
+              setConfigure({ plugin: confirming, enable: true });
+              setConfirming(undefined);
+              return;
+            }
             void enablePlugin(confirming);
           }}
         />
@@ -693,13 +865,23 @@ function PluginAgentList({ agents }: { agents: readonly PluginAgentOverview[] })
   );
 }
 
-function PluginMcpServerList({ servers }: { servers: readonly PluginMcpServerOverview[] }) {
+function PluginMcpServerList({
+  servers,
+  live,
+}: {
+  servers: readonly PluginMcpServerOverview[];
+  live?: readonly McpLiveStatus[] | undefined;
+}) {
   return (
     <div className="plugin-hooks">
       {servers.map((server) => (
         <div key={server.id} className="plugin-hook-item">
           <div className="plugin-hook-head">
             <span className="plugin-hook-point">{server.id}</span>
+            {!server.skipped &&
+              live?.some(
+                (s) => s.name === server.id && (s.state === "failed" || s.state === "crashed"),
+              ) && <span className="plugin-warn">不可用</span>}
             {server.skipped === true && (
               <span className="plugin-warn">
                 {server.skipReason !== undefined
