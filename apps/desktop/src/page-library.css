@@ -63,50 +63,6 @@
   color: var(--a-text);
 }
 
-.plib-page .plib-search {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: var(--ctl-h-md);
-  flex: 1;
-  min-width: 0;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--a-border-strong);
-  border-radius: var(--radius-2);
-  background: var(--a-bg);
-  color: var(--a-secondary);
-  cursor: text;
-}
-
-.plib-page .plib-search:focus-within {
-  border-color: var(--a-accent-border);
-  box-shadow: var(--shadow-focus);
-}
-
-.plib-page .plib-search-icon {
-  flex: none;
-  color: var(--a-muted);
-}
-
-.plib-page .plib-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--a-text);
-  font: var(--fs-1) / 1 var(--sans);
-}
-
-.plib-page .plib-search input::placeholder {
-  color: var(--a-faint);
-}
-
-.plib-page .plib-search input::-webkit-search-cancel-button {
-  -webkit-appearance: none;
-}
-
 .plib-page .plib-body {
   display: flex;
   flex-direction: column;

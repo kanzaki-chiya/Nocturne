@@ -455,8 +455,8 @@ export function PageLibraryPage({
             <header className="plib-head">
               <h1>Artifacts</h1>
               <div className="plib-controls">
-                <label className="plib-search">
-                  <Icon name="search" size={ICON_SM} className="plib-search-icon" />
+                <label className="toolbar-search">
+                  <Icon name="search" size={ICON_SM} />
                   <input
                     type="search"
                     aria-label="搜索"

@@ -7,7 +7,16 @@ import type {
 } from "@nocturne/core/protocol";
 import { Menu, MenuItem, MenuSeparator } from "./Menu";
 import { Scrim } from "./ProvidersPage";
-import { Button, Icon, ICON_MD, IconButton, SettingsGroup, SettingsListRow } from "./ui";
+import {
+  Button,
+  Field,
+  Icon,
+  ICON_MD,
+  ICON_SM,
+  IconButton,
+  SettingsGroup,
+  SettingsListRow,
+} from "./ui";
 
 export function PluginMarketList({
   client,
@@ -104,17 +113,20 @@ export function PluginMarketList({
           aria-haspopup="menu"
           aria-expanded={menu}
         >
-          {name || "选择市场"} ▾
+          {name || "选择市场"} <Icon name="down_small" size={ICON_SM} />
         </Button>
-        <input
-          type="search"
-          aria-label="搜索插件"
-          placeholder="搜索插件"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-          }}
-        />
+        <label className="toolbar-search">
+          <Icon name="search" size={ICON_SM} />
+          <input
+            type="search"
+            aria-label="搜索插件"
+            placeholder="搜索插件"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+            }}
+          />
+        </label>
         <IconButton
           title="刷新"
           aria-label="刷新"
@@ -238,9 +250,10 @@ export function PluginMarketList({
             </div>
             <div className="db">
               {dialog === "add" ? (
-                <label className="plugin-field">
-                  地址
+                <Field label="地址" htmlFor="plugin-market-source">
                   <input
+                    id="plugin-market-source"
+                    className="input lg mono"
                     autoFocus
                     required
                     value={source}
@@ -248,7 +261,7 @@ export function PluginMarketList({
                       setSource(e.target.value);
                     }}
                   />
-                </label>
+                </Field>
               ) : (
                 plugins
                   .filter((p) => p.source === "marketplace" && p.marketplace === name)
@@ -350,6 +363,9 @@ export function PluginConfigDialog({
             const value =
               patch[k] ?? (Array.isArray(f.value) ? f.value.join("\n") : String(f.value ?? ""));
             const props = {
+              id: `plugin-option-${k}`,
+              title: f.description,
+              className: "input lg",
               required: !!f.required && !(f.sensitive && f.filled),
               value,
               onChange: (
@@ -359,13 +375,17 @@ export function PluginConfigDialog({
               },
             };
             return (
-              <label className="plugin-field" key={k} title={f.description}>
-                {f.title}
+              <Field
+                key={k}
+                htmlFor={props.id}
+                label={<span title={f.description}>{f.title}</span>}
+              >
                 {f.sensitive ? (
                   <input
                     {...props}
                     type="password"
-                    autoComplete="new-password"
+                    className="input lg mono key-input"
+                    autoComplete="off"
                     placeholder={f.filled ? "••••••••" : ""}
                   />
                 ) : f.options || f.type === "boolean" ? (
@@ -385,7 +405,7 @@ export function PluginConfigDialog({
                     max={f.max}
                   />
                 )}
-              </label>
+              </Field>
             );
           })}
           {error && (

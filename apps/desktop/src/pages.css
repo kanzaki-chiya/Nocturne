@@ -181,8 +181,49 @@
   max-width: none;
   padding: 0;
 }
-.page3 .provider-form .key-input::placeholder {
+.input.key-input::-ms-reveal {
+  display: none;
+}
+.input.key-input::placeholder {
   letter-spacing: 2px;
+}
+.toolbar-search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--ctl-h-md);
+  flex: 1;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--a-border-strong);
+  border-radius: var(--radius-2);
+  background: var(--a-bg);
+  color: var(--a-secondary);
+  cursor: text;
+}
+.toolbar-search:focus-within {
+  border-color: var(--a-accent-border);
+  box-shadow: var(--shadow-focus);
+}
+.toolbar-search svg {
+  flex: none;
+  color: var(--a-muted);
+}
+.toolbar-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--a-text);
+  font: var(--fs-1) / 1 var(--sans);
+}
+.toolbar-search input::placeholder {
+  color: var(--a-faint);
+}
+.toolbar-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
 }
 .page3 .provider-form .kvline {
   align-items: center;
