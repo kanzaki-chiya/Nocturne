@@ -1773,10 +1773,12 @@ describe("ADR-0100 自有插件发现与启停", () => {
 });
 
 describe("ADR-0100 自有插件 Hook（9 点位）与 MCP 策略", () => {
-  it("自有插件 PreToolUse(deny) 与 PermissionRequest(allow) 在真实会话生效，PreToolUse(allow) 不被接受", async () => {
-    const f = makeFixtureEnv();
-    const builtinDir = path.join(f.root, "builtin-hooks");
-    const hookScript = `
+  it.each(["builtin", "marketplace"] as const)(
+    "%s 自有插件 PreToolUse(deny) 与 PermissionRequest(allow) 在真实会话生效，PreToolUse(allow) 不被接受",
+    async (source) => {
+      const f = makeFixtureEnv();
+      const builtinDir = path.join(f.root, "builtin-hooks");
+      const hookScript = `
 const fs = require("node:fs");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 if (input.point === "PreToolUse") {
@@ -1794,128 +1796,148 @@ if (input.point === "PreToolUse") {
   }
 }
 `;
-    writeNativePlugin(builtinDir, {
-      dirName: "guard-plugin",
-      manifest: {
-        name: "guard-plugin",
-        version: "1.0.0",
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: "write",
-              command: process.execPath,
-              args: ["${PLUGIN_ROOT}/hook.cjs"],
-              timeoutMs: 10000,
-            },
-          ],
-          PermissionRequest: [
-            {
-              matcher: "write",
-              command: process.execPath,
-              args: ["${PLUGIN_ROOT}/hook.cjs"],
-              timeoutMs: 10000,
-            },
-          ],
+      writeNativePlugin(builtinDir, {
+        dirName: "guard-plugin",
+        manifest: {
+          name: "guard-plugin",
+          version: "1.0.0",
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: "write",
+                command: process.execPath,
+                args: ["${PLUGIN_ROOT}/hook.cjs"],
+                timeoutMs: 10000,
+              },
+            ],
+            PermissionRequest: [
+              {
+                matcher: "write",
+                command: process.execPath,
+                args: ["${PLUGIN_ROOT}/hook.cjs"],
+                timeoutMs: 10000,
+              },
+            ],
+          },
         },
-      },
-      files: { "hook.cjs": hookScript },
-    });
+        files: { "hook.cjs": hookScript },
+      });
 
-    const config = await loadConfig(f.plat, { nocturneHome: f.nocturneHome });
-    const provider = new FakeProvider({
-      scripts: [
-        // Turn 1: blocked.txt → PreToolUse deny
-        [
-          {
-            type: "tool_call",
-            toolCallId: "c1",
-            name: "write",
-            input: { path: "blocked.txt", content: "x" },
-          },
-          { type: "finish", reason: "tool_calls" },
+      const config = await loadConfig(f.plat, { nocturneHome: f.nocturneHome });
+      const provider = new FakeProvider({
+        scripts: [
+          // Turn 1: blocked.txt → PreToolUse deny
+          [
+            {
+              type: "tool_call",
+              toolCallId: "c1",
+              name: "write",
+              input: { path: "blocked.txt", content: "x" },
+            },
+            { type: "finish", reason: "tool_calls" },
+          ],
+          [
+            { type: "text_delta", text: "t1" },
+            { type: "finish", reason: "stop" },
+          ],
+          // Turn 2: try-allow.txt → PreToolUse 返回 allow 不被接受；非交互模式 ask → deny
+          [
+            {
+              type: "tool_call",
+              toolCallId: "c2",
+              name: "write",
+              input: { path: "try-allow.txt", content: "y" },
+            },
+            { type: "finish", reason: "tool_calls" },
+          ],
+          [
+            { type: "text_delta", text: "t2" },
+            { type: "finish", reason: "stop" },
+          ],
+          // Turn 3: approved.txt → PermissionRequest 返回 allow 放行写入
+          [
+            {
+              type: "tool_call",
+              toolCallId: "c3",
+              name: "write",
+              input: { path: "approved.txt", content: "ok" },
+            },
+            { type: "finish", reason: "tool_calls" },
+          ],
+          [
+            { type: "text_delta", text: "t3" },
+            { type: "finish", reason: "stop" },
+          ],
         ],
-        [
-          { type: "text_delta", text: "t1" },
-          { type: "finish", reason: "stop" },
-        ],
-        // Turn 2: try-allow.txt → PreToolUse 返回 allow 不被接受；非交互模式 ask → deny
-        [
-          {
-            type: "tool_call",
-            toolCallId: "c2",
-            name: "write",
-            input: { path: "try-allow.txt", content: "y" },
-          },
-          { type: "finish", reason: "tool_calls" },
-        ],
-        [
-          { type: "text_delta", text: "t2" },
-          { type: "finish", reason: "stop" },
-        ],
-        // Turn 3: approved.txt → PermissionRequest 返回 allow 放行写入
-        [
-          {
-            type: "tool_call",
-            toolCallId: "c3",
-            name: "write",
-            input: { path: "approved.txt", content: "ok" },
-          },
-          { type: "finish", reason: "tool_calls" },
-        ],
-        [
-          { type: "text_delta", text: "t3" },
-          { type: "finish", reason: "stop" },
-        ],
-      ],
-    });
-    const rt = await createRuntime({
-      cwd: f.ws,
-      sessionsDir: f.sessionsDir,
-      config,
-      interactive: false,
-      providers: [provider],
-      builtinPluginsDir: builtinDir,
-      plugins: { codexHome: f.codexHome, claudeHome: f.claudeHome },
-    });
-    openRuntimes.push(rt);
-    const s = await rt.createSession({ model: "fake/fake-model" });
-    openSessions.push(s);
+      });
+      const rt = await createRuntime({
+        cwd: f.ws,
+        sessionsDir: f.sessionsDir,
+        config,
+        interactive: false,
+        providers: [provider],
+        builtinPluginsDir: source === "builtin" ? builtinDir : path.join(f.root, "empty-builtins"),
+        plugins: { codexHome: f.codexHome, claudeHome: f.claudeHome },
+      });
+      openRuntimes.push(rt);
+      if (source === "marketplace") {
+        const manifestDir = path.join(builtinDir, ".claude-plugin");
+        mkdirSync(manifestDir);
+        writeFileSync(
+          path.join(manifestDir, "marketplace.json"),
+          JSON.stringify({
+            name: "team",
+            owner: { name: "fixture" },
+            plugins: [{ name: "guard-plugin", source: "./guard-plugin" }],
+          }),
+        );
+        await rt.addMarketplace({ source: builtinDir });
+        const installed = await rt.installMarketplacePlugin({
+          marketplace: "team",
+          name: "guard-plugin",
+        });
+        await rt.setPluginEnabled({ id: installed.id, enabled: true });
+      }
+      const s = await rt.createSession({ model: "fake/fake-model" });
+      openSessions.push(s);
 
-    const events: { type: string; payload: Record<string, unknown> }[] = [];
-    s.subscribe((e) => {
-      events.push({ type: e.type, payload: e.payload as Record<string, unknown> });
-    });
+      const events: { type: string; payload: Record<string, unknown> }[] = [];
+      s.subscribe((e) => {
+        events.push({ type: e.type, payload: e.payload as Record<string, unknown> });
+      });
 
-    await s.submit({ text: "write blocked" });
-    await s.submit({ text: "write try-allow" });
-    await s.submit({ text: "write approved" });
+      await s.submit({ text: "write blocked" });
+      await s.submit({ text: "write try-allow" });
+      await s.submit({ text: "write approved" });
 
-    const completed = events.filter((e) => e.type === "tool.completed");
-    expect(completed[0]?.payload.status).toBe("denied");
-    expect(
-      String((completed[0]?.payload.error as { message?: string } | undefined)?.message),
-    ).toContain("blocked by native plugin");
-    // PreToolUse 返回 allow 未被接受，仍由非交互权限层拒绝且未落盘
-    expect(completed[1]?.payload.status).toBe("denied");
-    expect(existsSync(path.join(f.ws, "try-allow.txt"))).toBe(false);
-    const c2Resolved = events.find(
-      (e) => e.type === "permission.resolved" && e.payload.callId === completed[1]?.payload.callId,
-    );
-    expect(c2Resolved?.payload.source).toBe("non_interactive");
-    // PermissionRequest 返回 allow 放行写入
-    expect(completed[2]?.payload.status).toBe("ok");
-    expect(readFileSync(path.join(f.ws, "approved.txt"), "utf8")).toBe("ok");
-    const c3Resolved = events.find(
-      (e) => e.type === "permission.resolved" && e.payload.callId === completed[2]?.payload.callId,
-    );
-    expect(c3Resolved?.payload.action).toBe("allow");
-    expect(c3Resolved?.payload.source).toBe("hook");
-  });
+      const completed = events.filter((e) => e.type === "tool.completed");
+      expect(completed[0]?.payload.status).toBe("denied");
+      expect(
+        String((completed[0]?.payload.error as { message?: string } | undefined)?.message),
+      ).toContain("blocked by native plugin");
+      // PreToolUse 返回 allow 未被接受，仍由非交互权限层拒绝且未落盘
+      expect(completed[1]?.payload.status).toBe("denied");
+      expect(existsSync(path.join(f.ws, "try-allow.txt"))).toBe(false);
+      const c2Resolved = events.find(
+        (e) =>
+          e.type === "permission.resolved" && e.payload.callId === completed[1]?.payload.callId,
+      );
+      expect(c2Resolved?.payload.source).toBe("non_interactive");
+      // PermissionRequest 返回 allow 放行写入
+      expect(completed[2]?.payload.status).toBe("ok");
+      expect(readFileSync(path.join(f.ws, "approved.txt"), "utf8")).toBe("ok");
+      const c3Resolved = events.find(
+        (e) =>
+          e.type === "permission.resolved" && e.payload.callId === completed[2]?.payload.callId,
+      );
+      expect(c3Resolved?.payload.action).toBe("allow");
+      expect(c3Resolved?.payload.source).toBe("hook");
+    },
+  );
 
-  it("MCP 策略：只带 MCP 的插件会列出；{stored:true} 被拒；type:http 记入 unsupported；同名冲突跳过并告警；启停触发空闲会话 reconcile", async () => {
+  it("MCP 策略：stdio 与 http 都进入连接列表；stored 被拒；同名冲突跳过；启停触发空闲会话 reconcile", async () => {
     const f = makeFixtureEnv();
     const builtinDir = path.join(f.root, "builtin-mcp");
-    // 仅含受支持 stdio MCP 的插件 + 同名冲突 + stored 被拒 + http 记 unsupported
     writeNativePlugin(builtinDir, {
       dirName: "mcp-mix",
       manifest: {
@@ -1943,7 +1965,6 @@ if (input.point === "PreToolUse") {
         },
       },
     });
-    // 只有不支持的 http MCP、无 Hook 无技能的插件：不应列出
     writeNativePlugin(builtinDir, {
       dirName: "http-only",
       manifest: {
@@ -2001,9 +2022,12 @@ if (input.point === "PreToolUse") {
     openRuntimes.push(rt);
 
     const desc = await rt.describePlugins();
-    expect(desc.plugins.map((p) => p.id)).toEqual(["nocturne:mcp-mix@builtin"]);
-    const mix = must(desc.plugins[0]);
-    expect(mix.unsupported).toContainEqual({ point: "mcp:remoteHttp", reason: "type" });
+    expect(desc.plugins.map((p) => p.id)).toEqual([
+      "nocturne:http-only@builtin",
+      "nocturne:mcp-mix@builtin",
+    ]);
+    const mix = must(desc.plugins[1]);
+    expect(mix.unsupported).not.toContainEqual({ point: "mcp:remoteHttp", reason: "type" });
     expect(mix.mcpServers).toEqual([
       { id: "alpha", command: "${NOCTURNE_NODE} ${PLUGIN_ROOT}/srv.mjs ${PLUGIN_DATA}" },
       {
@@ -2021,8 +2045,6 @@ if (input.point === "PreToolUse") {
       {
         id: "remoteHttp",
         command: "https://example.com/mcp",
-        skipped: true,
-        skipReason: "http",
       },
     ]);
 
@@ -2030,7 +2052,7 @@ if (input.point === "PreToolUse") {
     openSessions.push(s);
     const conflictWarnings: string[] = [];
     // 打开会话时冲突警告写入 s.warnings，且只把 conflictSrv（配置优先）和 alpha 交给 MCP connector
-    expect(openCalls).toEqual([["conflictSrv", "alpha"]]);
+    expect(openCalls).toEqual([["conflictSrv", "onlyHttp", "alpha", "remoteHttp"]]);
     expect(s.warnings.some((w) => w.includes("conflictSrv"))).toBe(true);
 
     s.subscribe((e) => {
@@ -2041,11 +2063,11 @@ if (input.point === "PreToolUse") {
 
     // 关闭插件 → 空闲会话立即 reconcile，移除 alpha
     await rt.setPluginEnabled({ id: "nocturne:mcp-mix@builtin", enabled: false });
-    expect(reconcileCalls.at(-1)).toEqual(["conflictSrv"]);
+    expect(reconcileCalls.at(-1)).toEqual(["conflictSrv", "onlyHttp"]);
 
     // 再开启插件 → 空闲会话立即 reconcile，恢复 alpha 并发冲突告警
     await rt.setPluginEnabled({ id: "nocturne:mcp-mix@builtin", enabled: true });
-    expect(reconcileCalls.at(-1)).toEqual(["conflictSrv", "alpha"]);
+    expect(reconcileCalls.at(-1)).toEqual(["conflictSrv", "onlyHttp", "alpha", "remoteHttp"]);
     expect(conflictWarnings.some((w) => w.includes("conflictSrv"))).toBe(true);
   });
 
@@ -2925,7 +2947,7 @@ describe("插件清单 ui.surfaces（ADR-0101 第 4 节）", () => {
     expect(okRes.hooks[0]?.point).toBe("SessionStart");
     expect(okRes.mcpServers).toEqual([
       { id: "localSrv", command: "${NOCTURNE_NODE} ${PLUGIN_ROOT}/server.mjs" },
-      { id: "remoteSrv", command: "https://example.com/mcp", skipped: true, skipReason: "http" },
+      { id: "remoteSrv", command: "https://example.com/mcp" },
       { id: "secretSrv", command: "node s.mjs", skipped: true, skipReason: "stored" },
     ]);
     expect(okRes.surfaces).toHaveLength(1);
@@ -2942,12 +2964,12 @@ describe("插件清单 ui.surfaces（ADR-0101 第 4 节）", () => {
 
     // 3. 仅有被跳过条目时无可用能力 → installable: false，同时列出被跳过条目与原因
     const onlySkipped = writeNativePlugin(sourcesRoot, {
-      dirName: "only-http",
+      dirName: "only-sse",
       manifest: {
-        name: "only-http",
+        name: "only-sse",
         version: "0.1.0",
         mcpServers: {
-          remote: { type: "http", url: "https://example.com/mcp" },
+          remote: { type: "sse", url: "https://example.com/mcp" },
         },
       },
     });
@@ -2957,9 +2979,7 @@ describe("插件清单 ui.surfaces（ADR-0101 第 4 节）", () => {
     });
     expect(skippedRes.installable).toBe(false);
     expect(skippedRes.errors).toEqual(["清单无效：插件不包含可用的技能、Hook、MCP 服务器或子代理"]);
-    expect(skippedRes.mcpServers).toEqual([
-      { id: "remote", command: "https://example.com/mcp", skipped: true, skipReason: "http" },
-    ]);
+    expect(skippedRes.mcpServers).toEqual([{ id: "remote", skipped: true, skipReason: "invalid" }]);
   });
 
   it("同一目录：checkLocalPluginDirectory 与 installLocalPlugin 给出的结论一致", async () => {

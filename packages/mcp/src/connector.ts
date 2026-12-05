@@ -234,17 +234,19 @@ async function expandEnv(
       out[key] = secret;
       continue;
     }
-    const expanded = value.replaceAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
-      const v = scope.platform.env(name);
-      if (v === undefined) {
-        scope.warn(
-          "mcp_env_missing",
-          `MCP 服务器 ${st.cfg.name}: ${key} 引用的环境变量 ${name} 未定义，已展开为空串`,
-        );
-        return "";
-      }
-      return v;
-    });
+    const expanded = st.cfg.pluginResolvedKeys?.includes(key)
+      ? value
+      : value.replaceAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, name: string) => {
+          const v = scope.platform.env(name);
+          if (v === undefined) {
+            scope.warn(
+              "mcp_env_missing",
+              `MCP 服务器 ${st.cfg.name}: ${key} 引用的环境变量 ${name} 未定义，已展开为空串`,
+            );
+            return "";
+          }
+          return v;
+        });
     out[key] = expanded;
     if (expanded !== value) st.secrets.push(expanded);
   }
@@ -252,6 +254,7 @@ async function expandEnv(
 }
 
 function safeText(st: Server, text: string): string {
+  for (const value of st.cfg.pluginRedact ?? []) if (value) text = text.replaceAll(value, "***");
   for (const secret of st.secrets) if (secret) text = text.replaceAll(secret, "***");
   return text.replace(/(authorization|token|password|secret|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=***");
 }

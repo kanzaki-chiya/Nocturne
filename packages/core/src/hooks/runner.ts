@@ -27,8 +27,16 @@ const MAX_FEEDBACK_CHARS = 4_000;
 
 const EXACT_MATCHER_RE = /^[A-Za-z0-9_\- ,|]+$/;
 const PLACEHOLDER_RE =
-  /\$\{(PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|PLUGIN_DATA|CLAUDE_PLUGIN_DATA|CLAUDE_PROJECT_DIR)\}/g;
-const NATIVE_PLACEHOLDER_RE = /\$\{(PLUGIN_ROOT|PLUGIN_DATA|NOCTURNE_NODE)\}/g;
+  /\$\{(PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|PLUGIN_DATA|CLAUDE_PLUGIN_DATA|CLAUDE_PROJECT_DIR|user_config\.\w+)\}/g;
+const NATIVE_PLACEHOLDER_RE = /\$\{(PLUGIN_ROOT|PLUGIN_DATA|NOCTURNE_NODE|user_config\.\w+)\}/g;
+function optionEnv(plugin: PluginHookSpec) {
+  return Object.fromEntries(
+    Object.entries(plugin.optionValues ?? {}).map(([k, v]) => [
+      `CLAUDE_PLUGIN_OPTION_${k.toUpperCase()}`,
+      v,
+    ]),
+  );
+}
 
 function nonEmpty(value: string | undefined): string | undefined {
   return value !== undefined && value.trim() !== "" ? value : undefined;
@@ -76,6 +84,7 @@ function matchPluginMatcher(matcher: string | undefined, target: string | undefi
 function expandNativePlaceholders(
   raw: string,
   vars: { pluginRoot: string; pluginDataDir: string; nodePath: string },
+  options?: Record<string, string>,
 ): string {
   return raw.replace(NATIVE_PLACEHOLDER_RE, (match, key: string) => {
     switch (key) {
@@ -86,7 +95,7 @@ function expandNativePlaceholders(
       case "NOCTURNE_NODE":
         return vars.nodePath;
       default:
-        return match;
+        return options && key.startsWith("user_config.") ? (options[key.slice(12)] ?? "") : match;
     }
   });
 }
@@ -94,6 +103,7 @@ function expandNativePlaceholders(
 function expandPlaceholders(
   raw: string,
   vars: { pluginRoot: string; pluginDataDir: string; workspaceRoot: string },
+  options?: Record<string, string>,
 ): string {
   return raw.replace(PLACEHOLDER_RE, (match, key: string) => {
     switch (key) {
@@ -106,7 +116,7 @@ function expandPlaceholders(
       case "CLAUDE_PROJECT_DIR":
         return vars.workspaceRoot;
       default:
-        return match;
+        return options && key.startsWith("user_config.") ? (options[key.slice(12)] ?? "") : match;
     }
   });
 }
@@ -185,7 +195,9 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
       workspaceRoot: opts.workspaceRoot,
     };
     const expandedCmd = expandPlaceholders(plugin.rawCommand, vars);
-    const expandedArgs = plugin.rawArgs?.map((arg) => expandPlaceholders(arg, vars));
+    const expandedArgs = plugin.rawArgs?.map((arg) =>
+      expandPlaceholders(arg, vars, plugin.optionValues),
+    );
     const compatHost = plugin.compatHost ?? (plugin.host === "codex" ? "codex" : "claude");
 
     if (compatHost === "codex") {
@@ -302,6 +314,11 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
     const startedAt = Date.now();
     const timeoutMs = Math.min(entry.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
     const plugin = entry.plugin;
+    const redact = (raw: string) =>
+      (plugin?.redact ?? []).reduce(
+        (text, value) => (value ? text.replaceAll(value, "***") : text),
+        raw,
+      );
     const fail = (reason: string, extra?: Record<string, unknown>): EntryResult => {
       opts.diagnostics?.record("hook.done", {
         point,
@@ -327,12 +344,13 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
         };
         const expandedCmd = expandNativePlaceholders(plugin.rawCommand, vars);
         const expandedArgs = (plugin.rawArgs ?? []).map((arg) =>
-          expandNativePlaceholders(arg, vars),
+          expandNativePlaceholders(arg, vars, plugin.optionValues),
         );
         proc = platform.process.spawnPipe(expandedCmd, expandedArgs, {
           cwd: opts.workspaceRoot,
           envMode: "minimal",
           env: {
+            ...optionEnv(plugin),
             PLUGIN_ROOT: plugin.pluginRoot,
             PLUGIN_DATA: plugin.pluginDataDir,
             NOCTURNE_HOOK_EVENT: point,
@@ -351,6 +369,7 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
           envMode: "minimal",
           verbatimArgs: inv.verbatimArgs,
           env: {
+            ...optionEnv(plugin),
             PLUGIN_ROOT: plugin.pluginRoot,
             CLAUDE_PLUGIN_ROOT: plugin.pluginRoot,
             PLUGIN_DATA: plugin.pluginDataDir,
@@ -378,11 +397,11 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
         });
       }
     } catch (e) {
-      return fail(`进程启动失败：${e instanceof Error ? e.message : String(e)}`);
+      return fail(`进程启动失败：${redact(e instanceof Error ? e.message : String(e))}`);
     }
 
     const sink = { bytes: 0, overflowed: false };
-    const [exit, stdoutBuf, stderrText] = await Promise.all([
+    const [exit, rawStdout, rawStderr] = await Promise.all([
       (async () => {
         proc.stdin.write(JSON.stringify(payload));
         proc.stdin.end();
@@ -391,6 +410,10 @@ export function createHookRunner(opts: HookRunnerOptions): HookRunner {
       collectStdout(proc, sink),
       collectStderr(proc),
     ]);
+    const stdoutBuf = plugin?.redact?.length
+      ? Buffer.from(redact(rawStdout.toString("utf8")))
+      : rawStdout;
+    const stderrText = redact(rawStderr);
 
     if (exit.timedOut) {
       return fail(`超过 ${timeoutMs}ms 超时`, { stderrTail: stderrText });

@@ -7,7 +7,11 @@
 import { enqueueConfigWrite, writeJsonAtomic } from "../config/files.js";
 import type { Platform } from "../platform/index.js";
 
-export type StoredPluginEntry = { enabled: true; hash: string } | { enabled: false };
+export type StoredPluginEntry = ({ enabled: true; hash: string } | { enabled: false }) & {
+  installation?: { commit: string; catalogCommit: string; version?: string | undefined };
+  values?: Record<string, string | number | boolean | string[]>;
+  sensitiveKeys?: string[];
+};
 
 export interface PluginStoreReadResult {
   entries: Map<string, StoredPluginEntry>;
@@ -45,12 +49,48 @@ export function createPluginStore(platform: Platform, nocturneHome: string) {
         warnings.push(`plugins_config_invalid：${filePath} 中条目 ${id} 无效，已忽略`);
         continue;
       }
+      const installation = item.installation;
+      const extra = {
+        ...(isPlainObject(installation) &&
+        typeof installation.commit === "string" &&
+        typeof installation.catalogCommit === "string"
+          ? {
+              installation: {
+                commit: installation.commit,
+                catalogCommit: installation.catalogCommit,
+                version:
+                  typeof installation.version === "string" ? installation.version : undefined,
+              },
+            }
+          : {}),
+        ...(isPlainObject(item.values)
+          ? {
+              values: Object.fromEntries(
+                Object.entries(item.values).filter(
+                  (kv): kv is [string, string | number | boolean | string[]] => {
+                    const v = kv[1];
+                    return (
+                      typeof v === "string" ||
+                      typeof v === "number" ||
+                      typeof v === "boolean" ||
+                      (Array.isArray(v) && v.every((s) => typeof s === "string"))
+                    );
+                  },
+                ),
+              ),
+            }
+          : {}),
+        ...(Array.isArray(item.sensitiveKeys) &&
+        item.sensitiveKeys.every((k) => typeof k === "string")
+          ? { sensitiveKeys: item.sensitiveKeys }
+          : {}),
+      };
       if (item.enabled === false) {
-        entries.set(id, { enabled: false });
+        entries.set(id, { ...extra, enabled: false });
         continue;
       }
       if (item.enabled === true && typeof item.hash === "string" && HASH_RE.test(item.hash)) {
-        entries.set(id, { enabled: true, hash: item.hash });
+        entries.set(id, { ...extra, enabled: true, hash: item.hash });
         continue;
       }
       warnings.push(`plugins_config_invalid：${filePath} 中条目 ${id} 无效，已忽略`);
@@ -82,9 +122,13 @@ export function createPluginStore(platform: Platform, nocturneHome: string) {
       } else if (enabled) {
         if (!computeHash) throw new Error("启用插件需要计算哈希");
         const hash = await computeHash();
-        entries.set(id, { enabled: true, hash });
+        entries.set(id, { ...entries.get(id), enabled: true, hash });
       } else {
-        entries.delete(id);
+        const old = entries.get(id);
+        if (old?.installation || old?.values || old?.sensitiveKeys) {
+          const { enabled: _enabled, ...rest } = old;
+          entries.set(id, { ...rest, enabled: false });
+        } else entries.delete(id);
       }
       await writeEntries(entries);
     });
@@ -98,5 +142,11 @@ export function createPluginStore(platform: Platform, nocturneHome: string) {
     });
   }
 
-  return { filePath, readState, setEnabled, restoreEntry };
+  async function removeEntry(id: string) {
+    await enqueueConfigWrite(fs, async () => {
+      const { entries } = await readState();
+      if (entries.delete(id)) await writeEntries(entries);
+    });
+  }
+  return { filePath, readState, setEnabled, restoreEntry, removeEntry };
 }

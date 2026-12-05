@@ -85,12 +85,15 @@ import {
   type ExternalAgentsDescription,
 } from "./config/index.js";
 import { MODEL_ROLES } from "./config/index.js";
+import { createMarketplaceService } from "./plugins/marketplace.js";
 import {
   truncateSubagentTableDescription,
   GOAL_CHECK_DISCLOSURE_PREF,
   parseGoalCheckAccepted,
   type HooksDescription,
   type PluginOverview,
+  type MarketplaceOverview,
+  type MarketplacePluginOverview,
   type PluginsDescription,
   type ProjectSubagentsDescription,
   type SessionAppSurface,
@@ -106,6 +109,7 @@ import {
   resolveActivePluginSkillDirs,
   resolvePlugins,
   setPluginEnabled as setPluginEnabledInStore,
+  setPluginConfig as savePluginConfig,
   uninstallPlugin as uninstallPluginInStore,
   type ActivePluginsResolution,
 } from "./plugins/index.js";
@@ -1009,6 +1013,14 @@ export interface ResumeSessionOptions {
 }
 
 export interface Runtime {
+  listMarketplaces(): Promise<MarketplaceOverview[]>;
+  addMarketplace(input: { source: string }): Promise<MarketplaceOverview>;
+  refreshMarketplace(input: { name: string }): Promise<MarketplaceOverview>;
+  removeMarketplace(input: { name: string }): Promise<void>;
+  listMarketplacePlugins(input: { name: string }): Promise<MarketplacePluginOverview[]>;
+  installMarketplacePlugin(input: { marketplace: string; name: string }): Promise<PluginOverview>;
+  updatePlugin(input: { id: string }): Promise<PluginOverview>;
+  setPluginConfig(input: { id: string; values: Record<string, unknown> }): Promise<void>;
   workspaceBranches(input: { workspace: string }): Promise<WorkspaceBranches>;
   switchBranch(input: { workspace: string; branch: string; create?: boolean }): Promise<void>;
   listSessionGrants(input: { sessionId: string }): Grant[];
@@ -2111,6 +2123,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const skillCache = createSkillDiscoveryCache(platform);
   const pluginDiscoveryOptions = {
     nocturneHome,
+    get credentials() {
+      return config?.credentials;
+    },
     ...(options.builtinPluginsDir !== undefined
       ? { builtinPluginsDir: options.builtinPluginsDir }
       : {}),
@@ -2119,6 +2134,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ? { claudeHome: options.plugins.claudeHome }
       : {}),
   };
+  const refreshPluginSessions = async () => {
+    const affected = await broadcast("skills", (hooks) => hooks.refreshSkills(true));
+    await broadcast("mcp", (hooks) => hooks.reconcileMcp());
+    return affected;
+  };
+  const markets = createMarketplaceService(
+    platform,
+    pluginDiscoveryOptions,
+    {},
+    refreshPluginSessions,
+  );
   const collectReservedMcpIds = (
     configServers: readonly { name: string }[] | undefined,
   ): Set<string> => {
@@ -3201,6 +3227,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         name: s.id,
         origin: "plugin" as const,
         pluginId: s.pluginId,
+        pluginRedact: s.redact,
+        pluginResolvedKeys: s.resolvedKeys,
         ...(s.cache !== undefined ? { pluginCache: s.cache } : {}),
       })),
     ].filter((s) => s.enabled !== false);
@@ -3465,6 +3493,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   name: s.id,
                   origin: "plugin" as const,
                   pluginId: s.pluginId,
+                  pluginRedact: s.redact,
+                  pluginResolvedKeys: s.resolvedKeys,
                   ...(s.cache !== undefined ? { pluginCache: s.cache } : {}),
                 })),
               ];
@@ -8760,6 +8790,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         warnings: discovery.warnings,
       };
     },
+    listMarketplaces: markets.listMarketplaces,
+    addMarketplace: markets.addMarketplace,
+    refreshMarketplace: markets.refreshMarketplace,
+    removeMarketplace: markets.removeMarketplace,
+    listMarketplacePlugins: markets.listMarketplacePlugins,
+    installMarketplacePlugin: markets.installMarketplacePlugin,
+    async updatePlugin(input) {
+      const result = await markets.updatePlugin(input);
+      await refreshPluginSessions();
+      return result;
+    },
+    async setPluginConfig(input) {
+      await savePluginConfig(platform, pluginDiscoveryOptions, input.id, input.values);
+      await refreshPluginSessions();
+    },
     async describePlugins() {
       const res = await resolvePlugins(platform, {
         ...pluginDiscoveryOptions,
@@ -8806,7 +8851,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           return { ...plugin, surfaces: nextSurfaces, warnings: nextWarnings };
         }),
       );
-      return { plugins, warnings: res.warnings };
+      const updates = await markets.installedUpdates();
+      return {
+        plugins: plugins.map((p) =>
+          updates.has(p.id) ? { ...p, updateAvailable: updates.get(p.id) } : p,
+        ),
+        warnings: res.warnings,
+      };
     },
     async describeMemory(input) {
       const parsed = z

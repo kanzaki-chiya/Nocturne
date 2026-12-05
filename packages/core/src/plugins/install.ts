@@ -17,14 +17,14 @@ import {
 import { createPluginStore } from "./store.js";
 import type { PluginDiscoveryOptions } from "./types.js";
 
-const LOCAL_PLUGIN_ID_RE = /^nocturne:([^@]+)@local$/;
+const LOCAL_PLUGIN_ID_RE = /^nocturne:([^@]+)@([a-z0-9-]+)$/;
 
 function cacheSlug(value: string): string {
   return value.replaceAll(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 40) || "item";
 }
 
 /** 递归复制插件目录：跳过 `.git` 与符号链接（不跟随、不复制）。 */
-async function copyPluginTree(platform: Platform, from: string, to: string): Promise<void> {
+export async function copyPluginTree(platform: Platform, from: string, to: string): Promise<void> {
   const { fs, paths } = platform;
   await fs.mkdir(to);
   const stack: { from: string; to: string }[] = [{ from, to }];
@@ -32,7 +32,7 @@ async function copyPluginTree(platform: Platform, from: string, to: string): Pro
     const current = stack.pop();
     if (current === undefined) break;
     for (const entry of await fs.readdir(current.from)) {
-      if (entry.name === ".git") continue;
+      if (entry.name.toLowerCase() === ".git") continue;
       const srcFull = entry.path;
       const dstFull = paths.join(current.to, entry.name);
       const stat = await fs.lstat(srcFull);
@@ -86,7 +86,10 @@ async function removePluginMcpCaches(
 
 export async function installLocalPluginFiles(
   platform: Platform,
-  options: PluginDiscoveryOptions & { path: string },
+  options: PluginDiscoveryOptions & {
+    path: string;
+    market?: { name: string; pluginName: string; commit: string; record: () => Promise<void> };
+  },
   describeAfterInstall: () => Promise<{ plugins: PluginOverview[] }>,
 ): Promise<PluginOverview> {
   const { fs, paths } = platform;
@@ -105,10 +108,14 @@ export async function installLocalPluginFiles(
   }
 
   const sourceReal = check.sourceRoot;
-  const name = check.name;
-  const versionDir = check.version;
+  const name = options.market?.pluginName ?? check.name;
+  const versionDir =
+    check.version === "local" && options.market
+      ? options.market.commit.slice(0, 12)
+      : check.version;
+  const marketplace = options.market?.name ?? "local";
 
-  const localRoot = paths.join(options.nocturneHome, "plugins", "installed", "local");
+  const localRoot = paths.join(options.nocturneHome, "plugins", "installed", marketplace);
   await fs.mkdir(localRoot, { mode: 0o700 });
 
   const suffix = `${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -117,13 +124,20 @@ export async function installLocalPluginFiles(
   const stagingVersionDir = paths.join(stagingNameDir, versionDir);
   const nodePath = nonEmptyString(options.nodePath) ?? process.execPath;
 
+  const finalize = async () => {
+    const pluginId = `nocturne:${name}@${marketplace}`;
+    const overview = (await describeAfterInstall()).plugins.find((p) => p.id === pluginId);
+    if (!overview) throw new Error(`插件已复制但未能发现：${pluginId}`);
+    await options.market?.record();
+    return overview;
+  };
   try {
     await copyPluginTree(platform, sourceReal, stagingVersionDir);
 
     const stagedLookup = await readLocalPluginManifest(
       platform,
       stagingVersionDir,
-      `${name}@local`,
+      `${name}@${marketplace}`,
     );
     if (stagedLookup?.manifest === undefined) {
       throw new Error("清单无效：插件清单未被复制到安装副本（可能为符号链接）");
@@ -132,7 +146,7 @@ export async function installLocalPluginFiles(
       host: "nocturne",
       manifestKind: stagedLookup.manifestKind,
       name,
-      marketplace: "local",
+      marketplace,
       version: versionDir,
       rawRoot: stagingVersionDir,
       nocturneHome: options.nocturneHome,
@@ -149,26 +163,32 @@ export async function installLocalPluginFiles(
       await fs.rename(targetNameDir, backupDir);
       try {
         await fs.rename(stagingNameDir, targetNameDir);
+        let result: PluginOverview;
+        try {
+          result = await finalize();
+        } catch (e) {
+          await fs.rename(targetNameDir, stagingNameDir);
+          throw e;
+        }
+        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+        return result;
       } catch (e) {
         await fs.rename(backupDir, targetNameDir).catch(() => undefined);
         throw e;
       }
-      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
     } else {
       await fs.rename(stagingNameDir, targetNameDir);
+      try {
+        return await finalize();
+      } catch (e) {
+        await fs.rename(targetNameDir, stagingNameDir);
+        throw e;
+      }
     }
   } catch (e) {
     await fs.rm(stagingNameDir, { recursive: true, force: true }).catch(() => undefined);
     throw e;
   }
-
-  const pluginId = `nocturne:${name}@local`;
-  const described = await describeAfterInstall();
-  const overview = described.plugins.find((p) => p.id === pluginId);
-  if (overview === undefined) {
-    throw new Error(`插件已复制但未能发现：${pluginId}`);
-  }
-  return overview;
 }
 
 export async function uninstallLocalPluginFiles(
@@ -181,11 +201,12 @@ export async function uninstallLocalPluginFiles(
   const { fs, paths } = platform;
   const match = LOCAL_PLUGIN_ID_RE.exec(options.id);
   const name = match?.[1];
-  if (name === undefined || !isSafeSegment(name)) {
+  const market = match?.[2];
+  if (name === undefined || !market || market === "builtin" || !isSafeSegment(name)) {
     throw new Error(`只能卸载本地安装的 Nocturne 插件：${options.id}`);
   }
 
-  const localRoot = paths.join(options.nocturneHome, "plugins", "installed", "local");
+  const localRoot = paths.join(options.nocturneHome, "plugins", "installed", market);
   const targetNameDir = paths.join(localRoot, name);
   if (!(await fs.exists(targetNameDir))) {
     throw new Error(`未找到本地安装的插件：${options.id}`);
@@ -193,6 +214,11 @@ export async function uninstallLocalPluginFiles(
 
   const store = createPluginStore(platform, options.nocturneHome);
   const prevEntry = (await store.readState()).entries.get(options.id);
+  if (
+    prevEntry?.sensitiveKeys?.length &&
+    (!options.credentials || ["none", "plaintext"].includes(options.credentials.backend()))
+  )
+    throw new Error("无法移除插件凭据：系统凭据后端不可用");
 
   // 1. 若原为启用/已更改，先走停用路径让已打开会话在边界生效（释放 MCP 子进程句柄）
   let affectedSessions = 0;
@@ -234,6 +260,9 @@ export async function uninstallLocalPluginFiles(
   }
 
   // 3. 删除该插件的 MCP 工具缓存（不动 PLUGIN_DATA）
+  for (const k of prevEntry?.sensitiveKeys ?? [])
+    await options.credentials?.delete(`plugin/${options.id}/${k}`);
+  await store.removeEntry(options.id);
   await removePluginMcpCaches(platform, options.nocturneHome, options.id);
 
   return { affectedSessions };

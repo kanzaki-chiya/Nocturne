@@ -34,7 +34,9 @@ import {
 const EXACT_MATCHER_RE = /^[A-Za-z0-9_\- ,|]+$/;
 export const NATIVE_PLUGIN_NAME_RE = /^[a-z0-9-]+$/;
 const MCP_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MCP_PLACEHOLDER_RE = /\$\{(PLUGIN_ROOT|PLUGIN_DATA|NOCTURNE_NODE)\}/g;
+import { parsePluginOptions } from "./user-config.js";
+const MCP_PLACEHOLDER_RE =
+  /\$\{(PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT|PLUGIN_DATA|CLAUDE_PLUGIN_DATA|NOCTURNE_NODE|user_config\.\w+)\}/g;
 const ALL_HOOK_POINTS: ReadonlySet<string> = new Set<string>(HOOK_POINTS);
 const NATIVE_DEFAULT_HOOK_TIMEOUT_MS = 5_000;
 const DEFAULT_HOOK_TIMEOUT_MS = 60_000;
@@ -205,18 +207,27 @@ function normalizeNativeTimeoutMs(rawTimeoutMs: unknown, rawTimeoutSec: unknown)
 
 function expandMcpPlaceholders(
   raw: string,
-  vars: { pluginRoot: string; pluginDataDir: string; nodePath: string },
+  vars: {
+    pluginRoot: string;
+    pluginDataDir: string;
+    nodePath: string;
+    options?: Record<string, string> | undefined;
+  },
 ): string {
   return raw.replace(MCP_PLACEHOLDER_RE, (match, key: string) => {
     switch (key) {
       case "PLUGIN_ROOT":
+      case "CLAUDE_PLUGIN_ROOT":
         return vars.pluginRoot;
       case "PLUGIN_DATA":
+      case "CLAUDE_PLUGIN_DATA":
         return vars.pluginDataDir;
       case "NOCTURNE_NODE":
         return vars.nodePath;
       default:
-        return match;
+        return key.startsWith("user_config.") && vars.options
+          ? (vars.options[key.slice(12)] ?? "")
+          : match;
     }
   });
 }
@@ -378,8 +389,9 @@ function collectHookMap(
         }
 
         if (
-          rawCommand.includes("${user_config.") ||
-          (rawArgs?.some((a) => a.includes("${user_config.")) ?? false)
+          (rawCommand.includes("${user_config.") &&
+            (ctx.host !== "nocturne" || (!isNative && rawArgs === undefined))) ||
+          (ctx.host !== "nocturne" && (rawArgs?.some((a) => a.includes("${user_config.")) ?? false))
         ) {
           ctx.out.unsupported.push({ point, reason: "user_config" });
           continue;
@@ -490,15 +502,20 @@ function collectMcpMap(
     pluginRootReal: string;
     pluginDataDir: string;
     nodePath: string;
+    installed: boolean;
+    maps?: Record<string, unknown>[] | undefined;
+    options?: Record<string, string> | undefined;
     warnings: string[];
     unsupported: PluginUnsupportedHook[];
     out: ParsedPluginMcp;
   },
 ): void {
+  ctx.maps?.push(serversMap);
   const vars = {
     pluginRoot: ctx.pluginRootReal,
     pluginDataDir: ctx.pluginDataDir,
     nodePath: ctx.nodePath,
+    options: ctx.options,
   };
   for (const [serverId, rawEntry] of Object.entries(serversMap)) {
     if (ctx.out.seenIds.has(serverId)) continue;
@@ -515,7 +532,15 @@ function collectMcpMap(
       continue;
     }
 
-    if (rawEntry.type === "http") {
+    if (
+      typeof rawEntry.headersHelper === "string" &&
+      rawEntry.headersHelper.includes("${user_config.")
+    ) {
+      ctx.unsupported.push({ point: `mcp:${serverId}`, reason: "user_config" });
+      ctx.out.overviewServers.push({ id: serverId, skipped: true, skipReason: "invalid" });
+      continue;
+    }
+    if (rawEntry.type === "http" && !ctx.installed) {
       ctx.unsupported.push({ point: `mcp:${serverId}`, reason: "type" });
       const urlSummary = nonEmptyString(rawEntry.url);
       ctx.out.overviewServers.push({
@@ -526,7 +551,7 @@ function collectMcpMap(
       });
       continue;
     }
-    if (rawEntry.type !== undefined && rawEntry.type !== "stdio") {
+    if (rawEntry.type !== undefined && rawEntry.type !== "stdio" && rawEntry.type !== "http") {
       ctx.unsupported.push({ point: `mcp:${serverId}`, reason: "type" });
       ctx.out.overviewServers.push({ id: serverId, skipped: true, skipReason: "invalid" });
       continue;
@@ -545,8 +570,11 @@ function collectMcpMap(
         : undefined;
 
     if (
-      isPlainObject(rawEntry.env) &&
-      Object.values(rawEntry.env).some((v) => isPlainObject(v) && Object.hasOwn(v, "stored"))
+      [rawEntry.env, rawEntry.headers].some(
+        (map) =>
+          isPlainObject(map) &&
+          Object.values(map).some((v) => isPlainObject(v) && Object.hasOwn(v, "stored")),
+      )
     ) {
       ctx.warnings.push(
         `plugin ${ctx.pluginLabel} MCP ${serverId}：插件不能声明 { stored: true } 凭据，已跳过`,
@@ -560,8 +588,13 @@ function collectMcpMap(
       continue;
     }
 
-    const parsed = mcpEntrySchema(false).safeParse(rawEntry);
-    if (!parsed.success || parsed.data.type === "http") {
+    const http = rawEntry.type === "http";
+    const parsed = mcpEntrySchema(false).safeParse(
+      http && typeof rawEntry.url === "string"
+        ? { ...rawEntry, url: expandMcpPlaceholders(rawEntry.url, vars) }
+        : rawEntry,
+    );
+    if (!parsed.success) {
       ctx.warnings.push(`plugin ${ctx.pluginLabel} MCP ${serverId}：服务器配置无效，已跳过`);
       ctx.out.overviewServers.push({
         id: serverId,
@@ -572,6 +605,27 @@ function collectMcpMap(
       continue;
     }
 
+    if (parsed.data.type === "http") {
+      const headers = Object.fromEntries(
+        Object.entries(parsed.data.headers ?? {}).map(([k, v]) => [
+          k,
+          typeof v === "string" ? expandMcpPlaceholders(v, vars) : v,
+        ]),
+      );
+      ctx.out.servers.push({
+        id: serverId,
+        pluginId: ctx.pluginId,
+        pluginLabel: ctx.pluginLabel,
+        pluginRoot: ctx.pluginRootReal,
+        pluginDataDir: ctx.pluginDataDir,
+        entry: { ...parsed.data, headers },
+        resolvedKeys: Object.entries(parsed.data.headers ?? {})
+          .filter(([, v]) => typeof v === "string" && v.includes("${user_config."))
+          .map(([k]) => k),
+      });
+      ctx.out.overviewServers.push({ id: serverId, command: String(rawEntry.url) });
+      continue;
+    }
     const envEntries = parsed.data.env;
     if (envEntries !== undefined) {
       const badEnvKey = Object.keys(envEntries).find((k) => !MCP_ENV_NAME_RE.test(k));
@@ -618,6 +672,9 @@ function collectMcpMap(
       pluginRoot: ctx.pluginRootReal,
       pluginDataDir: ctx.pluginDataDir,
       entry,
+      resolvedKeys: Object.entries(envEntries ?? {})
+        .filter(([, v]) => typeof v === "string" && v.includes("${user_config."))
+        .map(([k]) => k),
     });
     ctx.out.overviewServers.push({
       id: serverId,
@@ -736,6 +793,7 @@ export async function buildDiscoveredPlugin(
     nodePath: string;
     manifest?: Record<string, unknown> | undefined;
     manifestWarnings?: string[] | undefined;
+    optionValues?: Record<string, string> | undefined;
   },
 ): Promise<DiscoveredPlugin> {
   const { fs, paths } = platform;
@@ -750,6 +808,7 @@ export async function buildDiscoveredPlugin(
   );
   const warnings: string[] = [...(input.manifestWarnings ?? [])];
   const manifest = input.manifest ?? {};
+  const configFields = input.host === "nocturne" ? parsePluginOptions(manifest.userConfig) : {};
 
   const iface = isPlainObject(manifest.interface) ? manifest.interface : undefined;
   const displayName = nonEmptyString(iface?.displayName) ?? nonEmptyString(manifest.displayName);
@@ -821,6 +880,11 @@ export async function buildDiscoveredPlugin(
     pluginRootReal,
     pluginDataDir,
     nodePath: input.nodePath,
+    installed: input.host === "nocturne",
+    maps: [] as Record<string, unknown>[],
+    options:
+      input.optionValues ??
+      Object.fromEntries(Object.keys(configFields).map((k) => [k, "https://placeholder.invalid"])),
     warnings,
     unsupported: parsedHooks.unsupported,
     out: parsedMcp,
@@ -1044,6 +1108,17 @@ export async function buildDiscoveredPlugin(
 
   return {
     rawRoot: input.rawRoot,
+    configFields,
+    ...(Object.keys(configFields).length
+      ? {
+          resolveMcp: (values: Record<string, string>) => {
+            const out: ParsedPluginMcp = { servers: [], overviewServers: [], seenIds: new Set() };
+            for (const map of mcpCtx.maps)
+              collectMcpMap(map, { ...mcpCtx, maps: undefined, options: values, out });
+            return out.servers;
+          },
+        }
+      : {}),
     hooks: parsedHooks.hooks,
     skillDirs,
     mcpServers: parsedMcp.servers,
@@ -1051,6 +1126,12 @@ export async function buildDiscoveredPlugin(
     overview: {
       id,
       host: input.host,
+      source:
+        input.host !== "nocturne"
+          ? input.host
+          : input.marketplace === "builtin" || input.marketplace === "local"
+            ? input.marketplace
+            : "marketplace",
       name: input.name,
       marketplace: input.marketplace,
       version,
@@ -1188,9 +1269,10 @@ async function discoverLocalNocturnePlugins(
   nocturneHome: string,
   nodePath: string,
   warnings: string[],
+  marketplace: string,
 ): Promise<DiscoveredPlugin[]> {
   const { fs, paths } = platform;
-  const localRoot = paths.join(nocturneHome, "plugins", "installed", "local");
+  const localRoot = paths.join(nocturneHome, "plugins", "installed", marketplace);
   if (!(await fs.exists(localRoot))) return [];
 
   let nameEntries;
@@ -1202,6 +1284,7 @@ async function discoverLocalNocturnePlugins(
 
   const results: DiscoveredPlugin[] = [];
   for (const entry of nameEntries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith(".")) continue;
     if (entry.type !== "directory" && entry.type !== "symlink") continue;
     if (!isSafeSegment(entry.name)) {
       warnings.push(`nocturne_plugin_invalid：本地插件目录名 "${entry.name}" 非法，已跳过`);
@@ -1218,7 +1301,7 @@ async function discoverLocalNocturnePlugins(
     if (version === undefined) continue;
 
     const rawRoot = paths.join(entry.path, version);
-    const label = `${entry.name}@local`;
+    const label = `${entry.name}@${marketplace}`;
     const lookup = await readLocalPluginManifest(platform, rawRoot, label);
     if (lookup === undefined) continue;
     const { manifestKind, manifest, warnings: manifestWarnings } = lookup;
@@ -1239,20 +1322,24 @@ async function discoverLocalNocturnePlugins(
       }
     }
 
-    results.push(
-      await buildDiscoveredPlugin(platform, {
-        host: "nocturne",
-        manifestKind,
-        name: entry.name,
-        marketplace: "local",
-        version,
-        rawRoot,
-        nocturneHome,
-        nodePath,
-        manifest,
-        manifestWarnings,
-      }),
-    );
+    try {
+      results.push(
+        await buildDiscoveredPlugin(platform, {
+          host: "nocturne",
+          manifestKind,
+          name: entry.name,
+          marketplace,
+          version,
+          rawRoot,
+          nocturneHome,
+          nodePath,
+          manifest,
+          manifestWarnings,
+        }),
+      );
+    } catch {
+      warnings.push(`nocturne_plugin_invalid：${label} 的清单无效，已跳过`);
+    }
   }
   return results;
 }
@@ -1462,6 +1549,12 @@ export async function discoverInstalledPlugins(
     paths.join(platform.homeDir(), ".claude");
 
   const warnings: string[] = [];
+  const installedRoot = platform.paths.join(options.nocturneHome, "plugins", "installed");
+  const markets = (await platform.fs.exists(installedRoot))
+    ? (await platform.fs.readdir(installedRoot)).filter(
+        (e) => e.type === "directory" && e.name !== "builtin" && /^[a-z0-9-]+$/.test(e.name),
+      )
+    : [];
   const [builtin, local, codex, claude] = await Promise.all([
     discoverBuiltinPlugins(
       platform,
@@ -1470,7 +1563,11 @@ export async function discoverInstalledPlugins(
       nodePath,
       warnings,
     ),
-    discoverLocalNocturnePlugins(platform, options.nocturneHome, nodePath, warnings),
+    Promise.all(
+      markets.map((e) =>
+        discoverLocalNocturnePlugins(platform, options.nocturneHome, nodePath, warnings, e.name),
+      ),
+    ).then((groups) => groups.flat()),
     discoverCodexPlugins(platform, codexHome, options.nocturneHome, nodePath, warnings),
     discoverClaudePlugins(platform, claudeHome, options.nocturneHome, nodePath, warnings),
   ]);

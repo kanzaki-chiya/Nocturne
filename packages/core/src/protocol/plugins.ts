@@ -63,7 +63,26 @@ export interface PluginAgentOverview {
   tools?: string[] | undefined;
 }
 
+export type PluginOptionValue = string | number | boolean | string[];
+export interface PluginOption {
+  type: "string" | "number" | "boolean" | "file" | "directory";
+  title: string;
+  description: string;
+  required?: boolean | undefined;
+  sensitive?: boolean | undefined;
+  multiple?: boolean | undefined;
+  options?: string[] | undefined;
+  min?: number | undefined;
+  max?: number | undefined;
+  default?: PluginOptionValue | undefined;
+}
 export interface PluginOverview {
+  userConfig?: Record<
+    string,
+    PluginOption & { filled: boolean; value?: PluginOptionValue | undefined }
+  >;
+  source?: "builtin" | "local" | "marketplace" | "codex" | "claude";
+  updateAvailable?: string | undefined;
   id: string;
   host: PluginHost;
   name: string;
@@ -86,4 +105,28 @@ export interface PluginOverview {
 export interface PluginsDescription {
   plugins: PluginOverview[];
   warnings: string[];
+}
+
+export interface MarketplaceOverview {
+  revisions?: Record<string, { commit: string; version?: string | undefined }>;
+  name: string;
+  source: string;
+  refreshedAt: number;
+  commit: string;
+}
+
+export interface MarketplacePluginOverview {
+  mcpServers?: PluginMcpServerOverview[] | undefined;
+  sourcePath?: string | undefined;
+  icon?: string | undefined;
+  name: string;
+  marketplace: string;
+  description?: string | undefined;
+  displayName?: string | undefined;
+  category?: string | undefined;
+  version?: string | undefined;
+  installed: boolean;
+  updateAvailable?: string | undefined;
+  installable: boolean;
+  reason?: string | undefined;
 }

@@ -11,6 +11,7 @@ import { discoverInstalledPlugins } from "./discovery.js";
 import { computePluginFingerprint } from "./fingerprint.js";
 import { installLocalPluginFiles, uninstallLocalPluginFiles } from "./install.js";
 import { createPluginStore } from "./store.js";
+import { optionOverview, resolveOptionValues, savePluginOptions } from "./user-config.js";
 import type {
   DiscoveredPlugin,
   PluginDiscoveryOptions,
@@ -177,6 +178,37 @@ export async function resolvePlugins(
     }
 
     const pluginLabel = `${item.overview.name}@${item.overview.marketplace}`;
+    const fields = item.configFields ?? {};
+    const userConfig = optionOverview(item.overview.id, fields, stored, options);
+    if (state === "on" && Object.keys(fields).length) {
+      try {
+        const { values, text } = await resolveOptionValues(
+          item.overview.id,
+          fields,
+          stored,
+          options,
+        );
+        const redact = Object.entries(fields).flatMap(([key, f]) =>
+          f.sensitive && values[key] ? [values[key]] : [],
+        );
+        if (item.resolveMcp)
+          item.mcpServers = item.resolveMcp(values).map((s) => ({ ...s, redact }));
+        for (const entries of Object.values(item.hooks))
+          for (const hook of entries) {
+            hook.plugin.optionValues = values;
+            hook.plugin.redact = redact;
+          }
+        for (const dir of item.skillDirs) dir.textOptions = text;
+        for (const agent of item.agents)
+          agent.prompt = agent.prompt.replace(
+            /\$\{user_config\.(\w+)\}/g,
+            (_m, k: string) => text[k] ?? "",
+          );
+      } catch {
+        state = "off";
+        pluginWarnings.push("插件配置不完整或凭据后端不可用");
+      }
+    }
     const conflictedIds = new Set<string>();
     const overviewMcpServers: PluginMcpServerOverview[] = item.overview.mcpServers.map((m) => {
       if (m.skipped === true) return m;
@@ -201,6 +233,7 @@ export async function resolvePlugins(
 
     overviews.push({
       ...item.overview,
+      userConfig,
       state,
       mcpServers: overviewMcpServers,
       warnings: pluginWarnings,
@@ -222,7 +255,11 @@ export async function resolvePlugins(
           continue;
         }
         activePluginMcpLower.add(server.id.toLowerCase());
-        mcpServers.push(cacheKey !== undefined ? { ...server, cache: cacheKey } : server);
+        mcpServers.push(
+          cacheKey !== undefined && !Object.keys(fields).length && server.entry.type !== "http"
+            ? { ...server, cache: cacheKey }
+            : server,
+        );
       }
     }
   }
@@ -295,6 +332,18 @@ export async function setPluginEnabled(
   options: PluginDiscoveryOptions & { id: string; enabled: boolean },
 ): Promise<void> {
   const store = createPluginStore(platform, options.nocturneHome);
+  if (options.enabled) {
+    const target = (await discoverInstalledPlugins(platform, options)).plugins.find(
+      (p) => p.overview.id === options.id,
+    );
+    if (target?.configFields)
+      await resolveOptionValues(
+        options.id,
+        target.configFields,
+        (await store.readState()).entries.get(options.id),
+        options,
+      );
+  }
   if (isBuiltinPluginId(options.id)) {
     if (!options.enabled) {
       await store.setEnabled(options.id, false, undefined, { builtin: true });
@@ -329,6 +378,19 @@ export async function installLocalPlugin(
   options: PluginDiscoveryOptions & { path: string },
 ): Promise<PluginOverview> {
   return installLocalPluginFiles(platform, options, () => describePlugins(platform, options));
+}
+
+export async function setPluginConfig(
+  platform: Platform,
+  options: PluginDiscoveryOptions,
+  id: string,
+  values: Record<string, unknown>,
+) {
+  const target = (await discoverInstalledPlugins(platform, options)).plugins.find(
+    (p) => p.overview.id === id,
+  );
+  if (!target?.configFields) throw new Error("未找到可配置的插件");
+  await savePluginOptions(platform, options, id, target.configFields, values);
 }
 
 export async function uninstallPlugin(

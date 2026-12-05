@@ -92,7 +92,7 @@ export async function discoverSkills(
     cwd: string;
     config?: SkillsConfig | undefined;
     pluginSkillDirs?:
-      | readonly ({ path: string; plugin: string } & Pick<
+      | readonly ({ path: string; plugin: string; textOptions?: Record<string, string> } & Pick<
           SkillOverview,
           "pluginDisplayName" | "pluginIcon"
         >)[]
@@ -107,6 +107,7 @@ export async function discoverSkills(
   const { fs, paths } = platform;
   const roots: ({
     path: string;
+    textOptions?: Record<string, string>;
     layer: SkillOverview["layer"];
     source: SkillOverview["source"];
     layout: "directory" | "file";
@@ -307,9 +308,15 @@ export async function discoverSkills(
           .replace(/^\uFEFF/, "")
           .replace(/\r\n/g, "\n")
           .startsWith("---\n");
-        const { fields, body } = parseSkill(raw, entry.name, {
+        const { fields, body: template } = parseSkill(raw, entry.name, {
           allowMissingFrontmatter: root.layout === "file",
         });
+        const body = root.textOptions
+          ? template.replace(
+              /\$\{user_config\.(\w+)\}/g,
+              (_m, k: string) => root.textOptions?.[k] ?? "",
+            )
+          : template;
         const name = String(fields.name);
         if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64)
           warnings.push({

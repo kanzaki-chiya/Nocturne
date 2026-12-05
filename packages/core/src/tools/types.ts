@@ -556,6 +556,9 @@ export interface PluginMcpCacheKey {
 
 /** 合并配置层后交给装配点的单服务器配置 */
 export interface McpServerConfig extends McpServerEntry {
+  /** Runtime-only: plugin option values for redaction, and fields already interpolated. */
+  pluginRedact?: readonly string[] | undefined;
+  pluginResolvedKeys?: readonly string[] | undefined;
   name: string;
   origin: "app" | "user" | "project" | "plugin" | "host";
   /** 定义该条目的配置文件所在目录；相对 cwd 按 workspaceRoot 解析 */

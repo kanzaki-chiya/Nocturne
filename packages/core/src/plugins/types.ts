@@ -1,8 +1,10 @@
+import type { CredentialStore } from "../config/types.js";
 import type {
   HookEntry,
   HookPoint,
   McpServerEntry,
   PluginHost,
+  PluginOption,
   PluginOverview,
   ReasoningEffort,
 } from "../protocol/index.js";
@@ -18,6 +20,8 @@ export type PluginManifestKind = "nocturne" | "codex" | "claude";
 
 /** 插件 Hook 的运行时元数据（仅 Core 内部使用，不写入用户 config.json schema） */
 export interface PluginHookSpec {
+  redact?: readonly string[];
+  optionValues?: Record<string, string>;
   /** "<name>@<marketplace>" */
   pluginLabel: string;
   host: PluginHost;
@@ -38,6 +42,7 @@ export interface PluginHookSpec {
 export type PluginHookEntry = HookEntry & { plugin: PluginHookSpec };
 
 export interface PluginSkillDir {
+  textOptions?: Record<string, string>;
   path: string;
   /** "<name>@<marketplace>" */
   plugin: string;
@@ -46,6 +51,8 @@ export interface PluginSkillDir {
 }
 
 export interface PluginMcpServerSpec {
+  redact?: readonly string[];
+  resolvedKeys?: readonly string[];
   id: string;
   pluginId: string;
   pluginLabel: string;
@@ -83,6 +90,8 @@ export interface PluginSubagentSpec {
 }
 
 export interface DiscoveredPlugin {
+  resolveMcp?: (values: Record<string, string>) => PluginMcpServerSpec[];
+  configFields?: Record<string, PluginOption>;
   overview: Omit<PluginOverview, "state">;
   hooks: Partial<Record<HookPoint, PluginHookEntry[]>>;
   skillDirs: PluginSkillDir[];
@@ -93,6 +102,7 @@ export interface DiscoveredPlugin {
 }
 
 export interface PluginDiscoveryOptions {
+  credentials?: CredentialStore | undefined;
   nocturneHome: string;
   builtinPluginsDir?: string | undefined;
   codexHome?: string | undefined;
