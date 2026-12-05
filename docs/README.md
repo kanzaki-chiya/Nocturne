@@ -153,6 +153,8 @@ Code Mode 实验开关（`experimental.codeMode`、`execute` 工具与 QuickJS w
 
 跨会话搜索的正文缓存与两批结果见 [ADR-0144](decisions/ADR-0144-session-search-cache.md)。
 
+插件市场与 Claude Code 插件兼容扩展见 [ADR-0145](decisions/ADR-0145-plugin-marketplace.md)。
+
 ## Roadmap
 子代理档位（按任务选择执行者）见 [ADR-0058](decisions/ADR-0058-subagent-profiles.md)，插件定义子代理见 [ADR-0105](decisions/ADR-0105-plugin-subagents.md)，项目级子代理定义（`.nocturne/agents`、`.claude/agents`）见 [ADR-0108](decisions/ADR-0108-project-subagents.md)，主文档是 [subagent.md](architecture/subagent.md)。
 

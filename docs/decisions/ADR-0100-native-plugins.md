@@ -307,3 +307,7 @@ ADR-0096 第二部分让 Nocturne 只读取 Codex、Claude Code 已安装的插�
 - **修订第 2 节「可用能力」**：有效子代理一并计入可用能力——技能、受支持 Hook、受支持 MCP 服务器与子代理四者均为空时才跳过不列出；`validateManifestPaths` 与 `checkLocalPluginDirectory` 同步校验 `agents` 目录及 `*.md` 子代理定义。
 - **第一批内置插件子代理**：`docx`、`xlsx`、`pptx`、`pdf` 四个文档插件新增 `agents/visual-judge.md`（仅声明 `read` 与各自 `render` MCP 工具），四份 `SKILL.md` 同步改为交付前优先委派本插件 `visual-judge` 做视觉验收。
 
+
+## 修订（2026-12-06）：市场安装
+
+第 3 节「git 地址、市场清单安装：后续另立 ADR」由 [ADR-0145](ADR-0145-plugin-marketplace.md) 落实：市场来源复用本 ADR 的安装校验、同名重装、启用与指纹规则。
