@@ -32,6 +32,7 @@ import {
   type ToolDefinition,
 } from "../src/tools/index.js";
 import { createMcpOnDemandTools } from "../src/tools/mcp-on-demand.js";
+import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 
 const roots: string[] = [];
 const runtimes: Runtime[] = [];
@@ -1206,9 +1207,7 @@ describe("中断（ADR-0137 §4、§5）", { timeout: 30_000 }, () => {
       // 永不应答
     });
     servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const port = await listenFetchSafe(server);
     const env = await setup({
       handler: (req) =>
         hasToolResult(req)

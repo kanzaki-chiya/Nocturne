@@ -29,6 +29,8 @@ describe("stylelint config", () => {
     ["a{color:white}", "color-named"],
     ["a{background:rgb(0 0 0 / 0.5)}", "function-disallowed-list"],
     ["a{font-size:13px}", "declaration-property-value-allowed-list"],
+    ["a{font-weight:700}", "declaration-property-value-allowed-list"],
+    ["a{font-weight:bold}", "declaration-property-value-allowed-list"],
     ["a{border-radius:6px}", "declaration-property-value-allowed-list"],
     ["a{box-shadow:0 1px 2px red}", "declaration-property-value-allowed-list"],
   ])("报错拦截 %s (%s)", async (code, expectedRule) => {

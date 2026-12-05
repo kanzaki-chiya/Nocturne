@@ -4,13 +4,13 @@
  */
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPlatform, createRuntime, loadConfig } from "../src/index.js";
 import type { ProviderEntryConfig } from "../src/config/index.js";
+import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -408,8 +408,8 @@ async function mockGateway(seen: Seen[]): Promise<string> {
     })();
   });
   servers.push(server);
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const port = await listenFetchSafe(server);
+  return `http://127.0.0.1:${port}/v1`;
 }
 
 async function gatewaySession(model: string) {

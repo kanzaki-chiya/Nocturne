@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import { once } from "node:events";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import { decodeDurableEvent, goalReasonText, type DurableEvent } from "../src/pr
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
 import { assembleGoalCheckInput, redactGoalText } from "../src/work-modes/goal-check-input.js";
 import { checkGoalWithDecision, parseSmolGoalCheck } from "../src/work-modes/goal-check.js";
+import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 
 const checklist = [{ item: "Tests pass", evidence: "Run pnpm test" }];
 const roots: string[] = [];
@@ -213,11 +213,9 @@ describe("independent check backends", () => {
           ),
         );
       });
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
+      const port = await listenFetchSafe(server);
       try {
-        const address = server.address();
-        if (!address || typeof address === "string") throw new Error("expected a loopback port");
+        const address = { port };
         const input = {
           objective: "Save and test",
           checklist: [...checklist, { item: "Save", evidence: "edit succeeded" }],

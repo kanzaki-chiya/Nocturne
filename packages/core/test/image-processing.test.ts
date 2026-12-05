@@ -18,6 +18,7 @@ import { FakeProvider } from "../src/provider/index.js";
 import { createSessionStore } from "../src/session/index.js";
 import { buildContext, attachmentsToLoad, projectedTokens } from "../src/context/index.js";
 import { IMAGE_TARGET_MAX_BYTES, parseImageSize } from "../src/tools/image.js";
+import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 
 // 可选：真实 1849×16348 长截图；未设置时用同尺寸的生成图
 const FIXTURE_PATH = process.env.NOCTURNE_TEST_LONG_SCREENSHOT ?? "";
@@ -188,8 +189,7 @@ describe("image auto-downscale & tiling integration (ADR-0090)", () => {
       res.writeHead(200, { "Content-Type": "image/png" });
       res.end(Buffer.from(tallPng));
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
+    const port = await listenFetchSafe(server);
     const url = `http://127.0.0.1:${port}/tall.png`;
 
     try {

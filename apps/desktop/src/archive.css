@@ -64,5 +64,6 @@
   flex: none;
   color: var(--a-muted);
   font-size: var(--fs-2);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

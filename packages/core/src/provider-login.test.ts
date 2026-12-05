@@ -7,6 +7,7 @@ import { createOpenRouterLogin } from "./provider-login/openrouter.js";
 import { isBlockedWebPort, openLoginLoopback } from "./provider-login/loopback.js";
 import { createLoginLifecycle, createLoginSecrets } from "./provider-login/session.js";
 import type { LoginSession } from "./protocol/index.js";
+import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 
 const entry: ProviderEntryConfig = {
   id: "my-router",
@@ -116,20 +117,7 @@ beforeEach(async () => {
       else respond();
     });
   });
-  // 本机动态端口范围可能从 1024 起，listen(0) 会取到浏览器与 fetch 拒绝连接的
-  // 禁用端口；取到就换一个，否则用到它的用例会以 "bad port" 偶发失败。
-  let port: number | undefined;
-  for (let attempt = 0; attempt < 20 && port === undefined; attempt += 1) {
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("test server did not listen");
-    if (isBlockedWebPort(address.port)) {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    } else {
-      port = address.port;
-    }
-  }
-  if (port === undefined) throw new Error("test server did not listen");
+  const port = await listenFetchSafe(server);
   origin = `http://127.0.0.1:${port}`;
 });
 

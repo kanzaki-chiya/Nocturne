@@ -8,6 +8,15 @@
     "function-disallowed-list": ["rgb", "rgba", "hsl", "hsla", "color-mix"],
     "declaration-property-value-allowed-list": {
       "font-size": ["/var\\(--/", "0", "none", "inherit", "50%"],
+      "font-weight": [
+        "/var\\(--fw-/",
+        "400",
+        "500",
+        "600",
+        "normal",
+        "inherit",
+        "/^100\\s+[89]00$/"
+      ],
       "/^border(-(top|bottom|start|end))?(-(left|right|start|end))?-radius$/": [
         "/var\\(--/",
         "0",

@@ -90,6 +90,38 @@ module.exports = {
 
     // ── 模块边界 ────────────────────────────────────────────
     {
+      name: "core-no-outside",
+      severity: "error",
+      comment: "Core（packages/core）不得依赖任何 UI、客户端或其他 workspace 包",
+      from: { path: "^packages/core/src/" },
+      to: { path: "^(apps/|packages/(?!core/))" },
+    },
+    {
+      name: "usage-deps",
+      severity: "error",
+      comment: "usage 只读统计模块只能依赖 protocol、platform 与 skill 工具名常量",
+      from: { path: "^packages/core/src/usage/" },
+      to: {
+        path: "^packages/core/src/(?!usage/|protocol/|platform/|tools/builtin/skill\\.ts$)",
+      },
+    },
+    {
+      name: "pending-inputs-deps",
+      severity: "error",
+      comment: "pending-inputs 只能依赖 protocol 类型",
+      from: { path: "^packages/core/src/pending-inputs\\.ts$" },
+      to: { path: "^packages/core/src/(?!protocol/)" },
+    },
+    {
+      name: "builtin-tools-no-permission-decision",
+      severity: "error",
+      comment: "内置工具不得直接导入权限判定/审批实现（gate/policy/presets/reviewer）",
+      from: { path: "^packages/core/src/tools/builtin/" },
+      to: {
+        path: "^packages/core/src/permission/(?:gate|policy|presets|reviewer|decision-reviewer|gemini-decision-reviewer|jev-reviewer)\\.ts$",
+      },
+    },
+    {
       name: "protocol-depends-on-nothing",
       severity: "error",
       comment: "protocol 不依赖任何项目内模块",

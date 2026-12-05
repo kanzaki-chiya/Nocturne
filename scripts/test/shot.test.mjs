@@ -10,6 +10,7 @@ import {
   parseShotArgs,
   parseSize,
 } from "../shot.mjs";
+import { listenFetchSafe } from "./ports.mjs";
 
 function makeFakePngHeader(width, height) {
   const buf = Buffer.alloc(24);
@@ -92,8 +93,7 @@ describe("shot helpers", () => {
 
   it("isLocalPortFree 能检出已占用端口并在释放后返回空闲", async () => {
     const server = createServer();
-    await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    const { port } = server.address();
+    const port = await listenFetchSafe(server);
     try {
       expect(await isLocalPortFree(port)).toBe(false);
     } finally {
