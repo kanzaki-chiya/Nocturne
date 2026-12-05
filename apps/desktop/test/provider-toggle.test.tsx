@@ -363,4 +363,33 @@ describe("ModelRecoveryCard 停用文案", () => {
     await screen.findByText("这个会话用的模型已不可用");
     expect(screen.getByRole("button", { name: "去配置服务商" })).toBeTruthy();
   });
+
+  it("recents 混有外部 agent 条目时正常忽略，不报错也不显示成未知模型", async () => {
+    const server = fakeServer(
+      withInit({
+        "runtime.listModels": [{ ref: { provider: "ocx", model: "keep" }, capabilities: {} }],
+        "runtime.listRecentModels": [
+          { provider: "antigravity", model: "gemini-4-hydrogen" },
+          { provider: "ocx", model: "keep" },
+        ],
+        "runtime.defaultModel": null,
+      }),
+    );
+    await server.initialize();
+    render(
+      <ModelRecoveryCard
+        runtime={server.client.runtime}
+        workspace="ws"
+        error="未配置的 Provider: command"
+        providersVersion={0}
+        onContinue={noop}
+        onOpenProviders={noop}
+      />,
+    );
+    const trigger = await screen.findByRole("button", { name: "选择模型" });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    expect(screen.queryByText(/antigravity|gemini-4-hydrogen/i)).toBeNull();
+    expect(screen.getByRole("menuitemradio", { name: /keep/ })).toBeTruthy();
+  });
 });

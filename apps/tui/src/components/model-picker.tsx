@@ -72,7 +72,7 @@ function priceText(m: ModelInfo): string {
 const CLEAR_ID = "__clear__";
 
 /** 范围内的模型：最近使用按 recents 新→旧排在前，其余按模型列表顺序 */
-function scopeRows(
+export function scopeRows(
   scope: PickerScope,
   models: readonly ModelInfo[],
   recents: readonly ModelRef[],

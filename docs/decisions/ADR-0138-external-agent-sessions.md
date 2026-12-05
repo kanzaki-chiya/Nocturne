@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -197,3 +197,10 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 - 回退、分叉、编辑重发。
 - TUI、CLI、手机端新建会话。
 - 其他配方。
+
+## 修订（2026-12-05）：外部 agent 模型进「最近使用」
+
+- Core 在新建外部 agent 会话、空会话经 `setAgent` 转为外部 agent 会话、外部 agent 会话内 `setModel` 切换模型时，均沿用 `provider/model`（`provider` 位写配方名）写入 `recent-models.json`，不改文件格式与 10 条上限，写入失败仍只记诊断、不阻塞操作。
+- 桌面端模型菜单的「最近使用」按 recents 顺序同时匹配普通模型与当前已加载的外部 agent 模型（外部条目显示分组名作副文字、进入最近使用后不再在原外部分组重复、同 key 冲突按普通模型处理）；外部会话内仍只列出本 agent 分组。
+- 桌面端新会话空状态的默认模型按 recents 顺序在普通模型与外部 agent 模型里一起挑第一个可用项；档位与权限预设沿用选中外部模型时的现有规则，发送后按等价参数建出外部会话。外部分组尚未加载完且排在前面的 recent 可能是外部模型时，模型 chip 保持加载中状态等待外部分组落定，避免先显示普通模型再跳变；用户手动选过模型后外部分组晚到不覆盖。
+- `ModelRecoveryCard` 与 TUI `/model`（`scopeRows`）只匹配普通模型清单，自动忽略 recents 中的外部条目；TUI 新会话的默认模型规则不变。

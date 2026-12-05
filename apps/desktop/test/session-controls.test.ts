@@ -1,10 +1,17 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSessionView, type ModelRef, type SessionView } from "@nocturne/core/protocol";
+import {
+  createSessionView,
+  type ExternalAgentSessionGroup,
+  type ModelRef,
+  type SessionView,
+} from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
 import { createConversationPresentation } from "../src/conversation-presentation";
+import { Conversations, type ConversationBackendPool } from "../src/conversations";
+import type { PrefsStore } from "../src/prefs";
 import {
   clearModelCatalogCache,
   modelGroups,
@@ -591,5 +598,534 @@ describe("useSessionControls 模型清单缓存", () => {
       "思考档位（Gemini 4 Hydrogen · Devin）",
     );
     expect(hook.result.current.controls.model.groups[0]?.label).toBe("最近使用");
+  });
+});
+
+function makePrefs(lastEffort?: string): PrefsStore {
+  const state = { lastEffort };
+  return {
+    get: () => state as ReturnType<PrefsStore["get"]>,
+    update: vi.fn((patch: { lastEffort?: string }) => {
+      if (patch.lastEffort !== undefined) state.lastEffort = patch.lastEffort;
+      return state as ReturnType<PrefsStore["get"]>;
+    }),
+  } as unknown as PrefsStore;
+}
+
+const antigravitySampleGroup: ExternalAgentSessionGroup = {
+  recipe: "antigravity",
+  displayName: "Antigravity",
+  allowedPresets: ["read-only", "default", "auto-edit", "bypass"],
+  models: [
+    {
+      id: "gemini-4-hydrogen",
+      name: "Gemini 4 Hydrogen",
+      reasoningEffort: ["medium", "high"],
+      defaultReasoningEffort: "medium",
+    },
+    {
+      id: "claude-sonnet-5-5",
+      name: "Claude Sonnet 5.5",
+      reasoningEffort: ["high", "xhigh"],
+      defaultReasoningEffort: "xhigh",
+    },
+  ],
+};
+
+const sampleExternalGroups: ExternalAgentSessionGroup[] = [
+  antigravitySampleGroup,
+  {
+    recipe: "other-agent",
+    displayName: "Other Agent",
+    allowedPresets: ["default"],
+    models: [{ id: "other-model", name: "Other Model" }],
+  },
+];
+
+describe("外部 agent 模型进最近使用（modelGroups）", () => {
+  const models = [
+    model("anthropic", "claude-a", "Claude A"),
+    model("openai", "gpt-a", "GPT A"),
+    model("anthropic", "claude-b", "Claude B"),
+  ];
+
+  it("普通和外部条目混排按 recents 顺序，外部条目带 label/detail/icon 且从原分组去掉", () => {
+    const recents: ModelRef[] = [
+      antigravityRef("gemini-4-hydrogen"),
+      { provider: "openai", model: "gpt-a" },
+      { provider: "other-agent", model: "other-model" },
+    ];
+    const groups = modelGroups(models, recents, sampleExternalGroups);
+
+    expect(groups.map((g) => g.label)).toEqual(["最近使用", "anthropic", "Antigravity"]);
+    expect(groups[0]?.options).toEqual([
+      {
+        value: "antigravity/gemini-4-hydrogen",
+        label: "Gemini 4 Hydrogen",
+        detail: "Antigravity",
+        icon: "gemini-color",
+      },
+      {
+        value: "openai/gpt-a",
+        label: "GPT A",
+        detail: "openai",
+        title: "gpt-a",
+        icon: "openai",
+      },
+      {
+        value: "other-agent/other-model",
+        label: "Other Model",
+        detail: "Other Agent",
+        icon: "box_3",
+      },
+    ]);
+    // 进了最近使用的外部模型不再出现在自己分组；Other Agent 唯一模型进最近后不留空组
+    expect(groups[2]?.options).toEqual([
+      {
+        value: "antigravity/claude-sonnet-5-5",
+        label: "Claude Sonnet 5.5",
+        icon: "claude-color",
+      },
+    ]);
+  });
+
+  it("外部分组未加载、配方已停用或模型不在列表里时不出现，且已有行顺序不乱", () => {
+    const recents: ModelRef[] = [
+      antigravityRef("gemini-4-hydrogen"),
+      { provider: "openai", model: "gpt-a" },
+      antigravityRef("removed-model"),
+      { provider: "disabled-agent", model: "m1" },
+      { provider: "anthropic", model: "claude-b" },
+    ];
+    const beforeLoad = modelGroups(models, recents, []);
+    expect(beforeLoad.map((g) => g.label)).toEqual(["最近使用", "anthropic"]);
+    expect(beforeLoad[0]?.options.map((o) => o.value)).toEqual([
+      "openai/gpt-a",
+      "anthropic/claude-b",
+    ]);
+
+    const afterLoad = modelGroups(models, recents, [antigravitySampleGroup]);
+    expect(afterLoad[0]?.options.map((o) => o.value)).toEqual([
+      "antigravity/gemini-4-hydrogen",
+      "openai/gpt-a",
+      "anthropic/claude-b",
+    ]);
+  });
+
+  it("同一个 key 同时命中普通模型和外部模型时按普通模型处理", () => {
+    const collidingOrdinary = model("antigravity", "gemini-4-hydrogen", "Ordinary Custom");
+    const groups = modelGroups(
+      [collidingOrdinary, model("openai", "gpt-a")],
+      [antigravityRef("gemini-4-hydrogen")],
+      [antigravitySampleGroup],
+    );
+    expect(groups[0]?.label).toBe("最近使用");
+    expect(groups[0]?.options[0]).toEqual({
+      value: "antigravity/gemini-4-hydrogen",
+      label: "Ordinary Custom",
+      detail: "antigravity",
+      title: "gemini-4-hydrogen",
+      icon: "gemini-color",
+    });
+  });
+});
+
+describe("草稿默认跟随最近使用外部模型（useDraftControls）", () => {
+  afterEach(() => {
+    cleanup();
+    clearModelCatalogCache();
+  });
+
+  it("recents 第一条是外部模型时默认选它，档位与预设按外部模型规则，未加载时不先显示普通模型", async () => {
+    const pendingExternal = deferred<ExternalAgentSessionGroup[]>();
+    const runtime = {
+      listModels: vi.fn(async () => [
+        {
+          ...model("local", "ordinary", "Ordinary"),
+          capabilities: { ...caps, reasoningEffort: ["low"] },
+        },
+      ]),
+      listRecentModels: vi.fn(async () => [
+        antigravityRef("gemini-4-hydrogen"),
+        { provider: "local", model: "ordinary" },
+      ]),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => [{ key: "permissions.preset", effective: "smart" }]),
+      listExternalAgentSessionGroups: vi.fn(() => pendingExternal.promise),
+    } as unknown as RpcRuntime;
+
+    const prefs = makePrefs("high");
+    const draft = renderHook(() => useDraftControls(runtime, prefs));
+
+    // 普通清单已返回，但外部分组未到达：不得先显示普通模型，保持加载中状态
+    await waitFor(() => expect(runtime.listModels).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(draft.result.current.loading).toBe(true);
+    expect(draft.result.current.controls.model.label).toBe("模型 —");
+    expect(draft.result.current.controls.model.value).toBeUndefined();
+
+    // 外部分组到达后直接选中外部模型，不经普通模型跳变
+    await act(async () => {
+      pendingExternal.resolve(sampleExternalGroups);
+      await pendingExternal.promise;
+    });
+    await waitFor(() => expect(draft.result.current.loading).toBe(false));
+    expect(draft.result.current.controls.model.value).toBe("antigravity/gemini-4-hydrogen");
+    expect(draft.result.current.controls.model.label).toBe("Gemini 4 Hydrogen");
+    expect(draft.result.current.controls.model.icon).toBe("gemini-color");
+    // lastEffort="high" 在 ["medium","high"] 内，直接采用
+    expect(draft.result.current.controls.effort.value).toBe("high");
+    expect(
+      draft.result.current.controls.effort.groups.flatMap((g) => g.options.map((o) => o.value)),
+    ).toEqual(["medium", "high"]);
+    // smart 不在外部 agent 预设集合内，回落 default
+    expect(draft.result.current.controls.preset.value).toBe("default");
+    expect(
+      draft.result.current.controls.preset.groups.flatMap((g) => g.options.map((o) => o.value)),
+    ).toEqual(["read-only", "default", "auto-edit", "bypass"]);
+    expect(draft.result.current.createOptions()).toEqual({
+      model: antigravityRef("gemini-4-hydrogen"),
+      agent: { recipe: "antigravity" },
+      reasoningEffort: "high",
+    });
+  });
+
+  it("lastEffort 不在外部模型可用集合内时回落 defaultReasoningEffort", async () => {
+    const runtime = {
+      listModels: vi.fn(async () => [model("local", "ordinary")]),
+      listRecentModels: vi.fn(async () => [antigravityRef("claude-sonnet-5-5")]),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => []),
+      listExternalAgentSessionGroups: vi.fn(async () => sampleExternalGroups),
+    } as unknown as RpcRuntime;
+
+    const draft = renderHook(() => useDraftControls(runtime, makePrefs("minimal")));
+    await waitFor(() =>
+      expect(draft.result.current.controls.model.value).toBe("antigravity/claude-sonnet-5-5"),
+    );
+    expect(draft.result.current.controls.effort.value).toBe("xhigh");
+    expect(draft.result.current.createOptions()).toEqual({
+      model: antigravityRef("claude-sonnet-5-5"),
+      agent: { recipe: "antigravity" },
+    });
+  });
+
+  it.each([
+    ["加载失败（reject）", () => Promise.reject(new Error("probe failed"))],
+    ["配方已停用（返回空组）", () => Promise.resolve([] as ExternalAgentSessionGroup[])],
+    [
+      "模型不在报告列表里",
+      () =>
+        Promise.resolve([
+          {
+            recipe: "antigravity",
+            displayName: "Antigravity",
+            allowedPresets: ["read-only", "default", "auto-edit", "bypass"],
+            models: [{ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }],
+          },
+        ] as ExternalAgentSessionGroup[]),
+    ],
+  ])("外部分组 %s 时按 recents 顺序取下一条可用模型", async (_label, loader) => {
+    const runtime = {
+      listModels: vi.fn(async () => [
+        model("local", "ordinary", "Ordinary"),
+        model("openai", "fallback", "Fallback"),
+      ]),
+      listRecentModels: vi.fn(async () => [
+        antigravityRef("gemini-4-hydrogen"),
+        { provider: "openai", model: "fallback" },
+      ]),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => []),
+      listExternalAgentSessionGroups: vi.fn(loader),
+    } as unknown as RpcRuntime;
+
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    await waitFor(() => expect(draft.result.current.loading).toBe(false));
+    expect(draft.result.current.controls.model.value).toBe("openai/fallback");
+    expect(draft.result.current.createOptions()).toEqual({
+      model: { provider: "openai", model: "fallback" },
+    });
+  });
+
+  it("用户在草稿里手动选过模型后，外部分组晚到不覆盖用户选择", async () => {
+    const pendingExternal = deferred<ExternalAgentSessionGroup[]>();
+    const runtime = {
+      listModels: vi.fn(async () => [model("local", "ordinary", "Ordinary")]),
+      listRecentModels: vi.fn(async () => [antigravityRef("gemini-4-hydrogen")]),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => []),
+      listExternalAgentSessionGroups: vi.fn(() => pendingExternal.promise),
+    } as unknown as RpcRuntime;
+
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    await waitFor(() =>
+      expect(draft.result.current.controls.model.groups.map((g) => g.label)).toEqual(["local"]),
+    );
+    act(() => draft.result.current.controls.model.onSelect("local/ordinary"));
+    expect(draft.result.current.loading).toBe(false);
+    expect(draft.result.current.controls.model.value).toBe("local/ordinary");
+
+    await act(async () => {
+      pendingExternal.resolve(sampleExternalGroups);
+      await pendingExternal.promise;
+    });
+    expect(draft.result.current.controls.model.value).toBe("local/ordinary");
+    expect(draft.result.current.createOptions()).toEqual({
+      model: { provider: "local", model: "ordinary" },
+    });
+  });
+
+  it("以默认外部模型发送草稿时经 createSession 建出外部会话", async () => {
+    const createdSession = {
+      id: "ext-sess-1",
+      subscribe: vi.fn(async () => ({ unsubscribe: () => undefined, lastSeq: 0 })),
+      submit: vi.fn(async () => ({ turnId: "t1", status: "done" })),
+      turnChanges: vi.fn(async () => []),
+      recordInputHistory: vi.fn(async () => undefined),
+      pendingInputs: vi.fn(async () => ({ items: [], paused: false })),
+      mcpStatus: vi.fn(async () => []),
+      close: vi.fn(async () => undefined),
+      state: vi.fn(async () => ({
+        id: "ext-sess-1",
+        config: { model: antigravityRef("gemini-4-hydrogen"), permissionPreset: "default" },
+        meta: { cwd: "/ws", workspaceRoot: "/ws", agent: { recipe: "antigravity" } },
+      })),
+    } as unknown as RpcSession;
+    const createSession = vi.fn(async () => ({
+      session: createdSession,
+      opened: { warnings: [] },
+    }));
+    const runtime = {
+      listModels: vi.fn(async () => [model("local", "ordinary")]),
+      listRecentModels: vi.fn(async () => [antigravityRef("gemini-4-hydrogen")]),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => []),
+      listExternalAgentSessionGroups: vi.fn(async () => sampleExternalGroups),
+      createSession,
+    } as unknown as RpcRuntime;
+
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    await waitFor(() => expect(draft.result.current.loading).toBe(false));
+    const createOpts = draft.result.current.createOptions();
+    expect(createOpts).toEqual({
+      model: antigravityRef("gemini-4-hydrogen"),
+      agent: { recipe: "antigravity" },
+    });
+
+    const pool = {
+      ensure: vi.fn(async () => ({ runtime })),
+    } as unknown as ConversationBackendPool;
+    const controller = new Conversations(
+      pool,
+      () => "/ws",
+      () => undefined,
+      () => undefined,
+    );
+    await controller.submitInput({ text: "hello", attachments: [] }, "steer", createOpts);
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cwd: "/ws",
+        workspaceRoot: "/ws",
+        model: { provider: "antigravity", model: "gemini-4-hydrogen" },
+        agent: { recipe: "antigravity" },
+      }),
+    );
+  });
+});
+
+describe("会话内选择最近使用的外部模型与缓存刷新（useSessionControls）", () => {
+  afterEach(() => {
+    cleanup();
+    clearModelCatalogCache();
+  });
+
+  it("空普通会话选中「最近使用」里的外部条目调用 setAgent；外部会话切模型调用 setModel", async () => {
+    const setAgent = vi.fn(async () => undefined);
+    const setModel = vi.fn(async () => undefined);
+    const session = {
+      state: vi.fn(async () => ({ config: { model: ordinaryRef } })),
+      reasoningEffortInfo: vi.fn(async () => ({
+        available: ["low"],
+        current: "low",
+        effective: "low",
+      })),
+      shellInfo: vi.fn(async () => ({})),
+      setAgent,
+      setModel,
+    } as unknown as RpcSession;
+    const runtime = {
+      listModels: vi.fn(async () => [model("local", "ordinary", "Ordinary")]),
+      listRecentModels: vi.fn(async () => [antigravityRef("gemini-4-hydrogen")]),
+      listExternalAgentSessionGroups: vi.fn(async () => sampleExternalGroups),
+    } as unknown as RpcRuntime;
+
+    const emptyView = makeView(ordinaryRef);
+    const hook = renderHook(
+      ({ view }) => useSessionControls(session, runtime, view, undefined, 0, "/ws"),
+      { initialProps: { view: emptyView } },
+    );
+    await waitFor(() =>
+      expect(hook.result.current.controls.model.groups[0]?.label).toBe("最近使用"),
+    );
+    expect(hook.result.current.controls.model.groups[0]?.options[0]).toEqual({
+      value: "antigravity/gemini-4-hydrogen",
+      label: "Gemini 4 Hydrogen",
+      detail: "Antigravity",
+      icon: "gemini-color",
+    });
+    // 已进最近使用，不再在 Antigravity 原分组重复
+    expect(
+      hook.result.current.controls.model.groups
+        .find((g) => g.label === "Antigravity")
+        ?.options.map((o) => o.value),
+    ).toEqual(["antigravity/claude-sonnet-5-5"]);
+
+    await act(async () => {
+      await hook.result.current.controls.model.onSelect("antigravity/gemini-4-hydrogen");
+    });
+    expect(setAgent).toHaveBeenCalledWith({
+      recipe: "antigravity",
+      model: "gemini-4-hydrogen",
+    });
+    expect(setModel).not.toHaveBeenCalled();
+
+    // 外部会话只列本 agent 分组，切模型调用 setModel
+    const extView = makeView(antigravityRef("gemini-4-hydrogen"));
+    extView.meta = {
+      cwd: "/ws",
+      workspaceRoot: "/ws",
+      formatVersion: 1,
+      nocturneVersion: "test",
+      agent: { recipe: "antigravity" },
+    };
+    hook.rerender({ view: extView });
+    await waitFor(() =>
+      expect(hook.result.current.controls.model.groups.map((g) => g.label)).toEqual([
+        "Antigravity",
+      ]),
+    );
+    await act(async () => {
+      await hook.result.current.controls.model.onSelect("antigravity/claude-sonnet-5-5");
+    });
+    expect(setModel).toHaveBeenCalledWith("antigravity/claude-sonnet-5-5");
+  });
+
+  it("选过外部模型后刷新 modelCatalogCache 里的 recents，下次打开菜单即可在最近使用中看到", async () => {
+    let currentRecents: ModelRef[] = [];
+    const setAgent = vi.fn(async () => {
+      currentRecents = [antigravityRef("gemini-4-hydrogen")];
+    });
+    const sessionA = {
+      state: vi.fn(async () => ({ config: { model: ordinaryRef } })),
+      reasoningEffortInfo: vi.fn(async () => ({
+        available: [],
+        current: "off",
+        effective: "off",
+      })),
+      shellInfo: vi.fn(async () => ({})),
+      setAgent,
+      setModel: vi.fn(async () => undefined),
+    } as unknown as RpcSession;
+
+    let holdListModels = false;
+    const runtime = {
+      listModels: vi.fn(() =>
+        holdListModels
+          ? deferred<ModelInfo[]>().promise
+          : Promise.resolve([model("local", "ordinary", "Ordinary")]),
+      ),
+      listRecentModels: vi.fn(async () => currentRecents),
+      listExternalAgentSessionGroups: vi.fn(async () => sampleExternalGroups),
+    } as unknown as RpcRuntime;
+
+    // 先在 /ws-other 缓存一份旧的空 recents
+    const sessionOther = makeSession(ordinaryRef).session;
+    const hookOther = renderHook(() =>
+      useSessionControls(sessionOther, runtime, makeView(ordinaryRef), undefined, 0, "/ws-other"),
+    );
+    await waitFor(() =>
+      expect(hookOther.result.current.controls.model.groups.map((g) => g.label)).toEqual([
+        "local",
+        "Antigravity",
+        "Other Agent",
+      ]),
+    );
+
+    // 在 /ws-main 选外部模型 -> Core 记录 recent -> refresh 刷新缓存（包括 /ws-other）
+    const hookMain = renderHook(() =>
+      useSessionControls(sessionA, runtime, makeView(ordinaryRef), undefined, 0, "/ws-main"),
+    );
+    await waitFor(() =>
+      expect(hookMain.result.current.controls.model.groups.map((g) => g.label)).toEqual([
+        "local",
+        "Antigravity",
+        "Other Agent",
+      ]),
+    );
+    await act(async () => {
+      await hookMain.result.current.controls.model.onSelect("antigravity/gemini-4-hydrogen");
+    });
+
+    // 切回 /ws-other 且 listModels 挂起时，缓存里的 recents 已刷新，打开菜单即可看到外部模型
+    holdListModels = true;
+    const sessionOther2 = makeSession(ordinaryRef).session;
+    const hookOther2 = renderHook(() =>
+      useSessionControls(sessionOther2, runtime, makeView(ordinaryRef), undefined, 0, "/ws-other"),
+    );
+    await waitFor(() =>
+      expect(hookOther2.result.current.controls.model.groups[0]?.label).toBe("最近使用"),
+    );
+    expect(hookOther2.result.current.controls.model.groups[0]?.options[0]?.value).toBe(
+      "antigravity/gemini-4-hydrogen",
+    );
+
+    // 即使在已打开会话里，外部 recents 变动后点击打开菜单（onOpen）也会刷新 recents
+    currentRecents = [antigravityRef("claude-sonnet-5-5"), antigravityRef("gemini-4-hydrogen")];
+    act(() => {
+      hookOther.result.current.controls.model.onOpen?.();
+    });
+    await waitFor(() =>
+      expect(hookOther.result.current.controls.model.groups[0]?.options[0]?.value).toBe(
+        "antigravity/claude-sonnet-5-5",
+      ),
+    );
+  });
+
+  it("key 同时命中普通模型与外部模型时，空会话选中走普通 setModel 而非 setAgent", async () => {
+    const collidingRef = antigravityRef("gemini-4-hydrogen");
+    const setAgent = vi.fn(async () => undefined);
+    const setModel = vi.fn(async () => undefined);
+    const session = {
+      state: vi.fn(async () => ({ config: { model: ordinaryRef } })),
+      reasoningEffortInfo: vi.fn(async () => ({ available: [], current: "off", effective: "off" })),
+      shellInfo: vi.fn(async () => ({})),
+      setAgent,
+      setModel,
+    } as unknown as RpcSession;
+    const runtime = {
+      listModels: vi.fn(async () => [
+        model("local", "ordinary"),
+        model("antigravity", "gemini-4-hydrogen", "Ordinary Custom"),
+      ]),
+      listRecentModels: vi.fn(async () => [collidingRef]),
+      listExternalAgentSessionGroups: vi.fn(async () => sampleExternalGroups),
+    } as unknown as RpcRuntime;
+
+    const hook = renderHook(() =>
+      useSessionControls(session, runtime, makeView(ordinaryRef), undefined, 0, "/ws-collide"),
+    );
+    await waitFor(() =>
+      expect(hook.result.current.controls.model.groups[0]?.label).toBe("最近使用"),
+    );
+    await act(async () => {
+      await hook.result.current.controls.model.onSelect("antigravity/gemini-4-hydrogen");
+    });
+    expect(setModel).toHaveBeenCalledWith(collidingRef);
+    expect(setAgent).not.toHaveBeenCalled();
   });
 });

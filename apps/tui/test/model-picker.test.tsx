@@ -15,7 +15,7 @@ import type {
   ReasoningEffort,
 } from "@nocturne/core";
 
-import { ModelPicker } from "../src/components/model-picker.js";
+import { ModelPicker, scopeRows } from "../src/components/model-picker.js";
 import { TuiEnvContext } from "../src/env.js";
 import { flush } from "./provider-test-utils.js";
 
@@ -511,5 +511,27 @@ describe("模型选择页 PageShell 形态（ADR-0045）", () => {
     await flush();
     expect(lastFrame()).toContain("默认模型");
     unmount();
+  });
+
+  it("scopeRows 遇到外部 agent 条目时结果与去掉这些条目时完全相同", () => {
+    const firstOrdinary: ModelRef = { provider: "openrouter", model: "llama-4" };
+    const secondOrdinary: ModelRef = { provider: "deepseek", model: "deepseek-chat" };
+    const ordinaryRecents: ModelRef[] = [firstOrdinary, secondOrdinary];
+    const mixedRecents: ModelRef[] = [
+      { provider: "antigravity", model: "gemini-4-hydrogen" },
+      firstOrdinary,
+      { provider: "antigravity", model: "claude-sonnet-5-5" },
+      secondOrdinary,
+    ];
+    for (const scope of [
+      { kind: "recent" } as const,
+      { kind: "all" } as const,
+      { kind: "provider", id: "deepseek" } as const,
+      { kind: "provider", id: "openrouter" } as const,
+    ]) {
+      expect(scopeRows(scope, MODELS, mixedRecents)).toEqual(
+        scopeRows(scope, MODELS, ordinaryRecents),
+      );
+    }
   });
 });

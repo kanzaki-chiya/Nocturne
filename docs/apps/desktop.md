@@ -251,7 +251,7 @@ Windows 主窗口保留系统窗口标题「Nocturne」（任务栏与 Alt+Tab�
 
 待发输入是 Runtime 内存状态（[view.md](../protocols/view.md#待发输入预览状态)）：切走不关闭带待发输入的会话（否则这些输入会无声丢失），关闭窗口时如有待发输入先弹确认「还有 N 条没发出 / 关闭后会丢失」，可选「留在这里」或「仍然退出」。窗口关闭请求由外壳拦下（`CloseRequested` → 发 `app-close-requested` 事件给界面），界面确认后经命令 `app_close` 继续退出、`app_close_cancel` 留下；没有待发输入时界面立刻 `app_close`，脚本无响应时外壳 120 秒后照常退出，避免关不掉窗口。设置页的「重启应用」走同一条路：有待发输入时弹同一个确认框（主按钮为「仍然重启」），确认后或没有待发输入时调 `app_restart`，外壳置 `shutting_down` 并复用 `begin_shutdown` 的同一清理路径（关终端、关浏览器与 agent 标签、`close_backends` 关后台）后调 `app.restart()`。
 
-- 模型 chip（空状态与会话共用）：芯片与菜单项名字前均显示品牌图标（无匹配时用 `box_3` 通用图标）；菜单为「最近使用」（`listRecentModels` ∩ `listModels`，按 recents 顺序）+ 其余按服务商分组（U-06，共用 `modelGroups`）；不可用的模型带原因置灰，底部有「管理服务商…」。
+- 模型 chip（空状态与会话共用）：芯片与菜单项名字前均显示品牌图标（无匹配时用 `box_3` 通用图标）；菜单为「最近使用」（`listRecentModels` ∩（`listModels` ∪ 已加载的外部 agent 模型），按 recents 顺序；外部条目显示原分组名作副文字，进了最近使用后不在原外部分组重复，同 key 冲突按普通模型处理）+ 其余按服务商与外部 agent 分组（U-06，共用 `modelGroups`）；外部会话仍只列本 agent 分组；不可用的模型带原因置灰，底部有「管理服务商…」。空状态草稿的默认模型按同一 recents 顺序在普通模型与外部 agent 模型里一起挑选；当排在前面的 recent 可能是外部模型且外部分组尚未加载完时，模型 chip 保持加载中状态待外部分组落定再决定，避免先落到普通模型再跳变，用户手动选过模型后不被晚到的外部分组覆盖。
 - 档位 chip（空状态与会话共用）：当前模型可用档位（会话来自 `reasoningEffortInfo`，草稿来自 `ModelInfo.capabilities.reasoningEffort`）；选项只显示名称与中文名，不显示说明或忙时生效提示，保留「该模型未声明可用思考档位」空状态。选择写入 `prefs.lastEffort`。
 - 预设 chip（输入框左下，draft 与 session 一致）：`PERMISSION_PRESET_NAMES`；草稿里未触碰不计入选项，选项只显示名称与中文名、危险项排在分隔线之后。
 - 运行中模型控件锁定（title「本轮结束后可切换」），思考档位、权限预设仍可切。Shell 为全局设置，在「设置 › 常规」切换；菜单不显示忙时生效提示，切换行为不变。

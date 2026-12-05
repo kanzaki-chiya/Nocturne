@@ -62,6 +62,19 @@ export function clearModelCatalogCache(): void {
   modelCatalogCache.clear();
 }
 
+function saveRecentModels(recents: ModelRef[]): void {
+  for (const entry of modelCatalogCache.values()) {
+    entry.recents = recents;
+  }
+}
+
+function saveModelCatalog(key: string | symbol, models: ModelInfo[], recents: ModelRef[]): void {
+  modelCatalogCache.set(key, { models, recents });
+  saveRecentModels(recents);
+}
+
+type ExternalGroupModel = ExternalAgentSessionGroup["models"][number];
+
 function modelOption(info: ModelInfo) {
   return {
     value: refKey(info.ref),
@@ -73,30 +86,80 @@ function modelOption(info: ModelInfo) {
   };
 }
 
-/** 模型菜单分组：最近使用（在清单内）在前，其余按 listModels 顺序。 */
-export function modelGroups(models: ModelInfo[], recents: ModelRef[]): ChoiceGroup[] {
+function externalModelOption(
+  group: ExternalAgentSessionGroup,
+  model: ExternalGroupModel,
+  includeDetail: boolean,
+) {
+  return {
+    value: refKey({ provider: group.recipe, model: model.id }),
+    label: model.name,
+    ...(includeDetail ? { detail: group.displayName } : {}),
+    icon: modelIconKey({ provider: group.recipe, model: model.id }),
+  };
+}
+
+/** 模型菜单分组：最近使用（普通与已加载外部模型按 recents 顺序）在前，其余按服务商与外部分组顺序。 */
+export function modelGroups(
+  models: ModelInfo[],
+  recents: ModelRef[],
+  externalGroups: readonly ExternalAgentSessionGroup[] = [],
+): ChoiceGroup[] {
   const byKey = new Map(models.map((info) => [refKey(info.ref), info]));
+  const externalByKey = new Map<
+    string,
+    { group: ExternalAgentSessionGroup; model: ExternalGroupModel }
+  >();
+  for (const group of externalGroups) {
+    for (const model of group.models) {
+      const key = refKey({ provider: group.recipe, model: model.id });
+      if (!externalByKey.has(key)) externalByKey.set(key, { group, model });
+    }
+  }
   const seen = new Set<string>();
-  const recent: ModelInfo[] = [];
+  const seenOrdinary = new Set<string>();
+  const seenExternal = new Set<string>();
+  const recent: ChoiceGroup["options"] = [];
   for (const ref of recents) {
-    const info = byKey.get(refKey(ref));
-    if (info !== undefined && !seen.has(refKey(ref))) {
-      seen.add(refKey(ref));
-      recent.push(info);
+    const key = refKey(ref);
+    if (seen.has(key)) continue;
+    const info = byKey.get(key);
+    if (info !== undefined) {
+      seen.add(key);
+      seenOrdinary.add(key);
+      recent.push(modelOption(info));
+      continue;
+    }
+    const ext = externalByKey.get(key);
+    if (ext !== undefined) {
+      seen.add(key);
+      seenExternal.add(key);
+      recent.push(externalModelOption(ext.group, ext.model, true));
     }
   }
   const groups: ChoiceGroup[] = [];
-  if (recent.length > 0) groups.push({ label: "最近使用", options: recent.map(modelOption) });
+  if (recent.length > 0) groups.push({ label: "最近使用", options: recent });
   // 其余模型按服务商分组：listModels 已按注册表顺序平铺，组序即首见顺序（U-06）
   const byProvider = new Map<string, ModelInfo[]>();
   for (const info of models) {
-    if (seen.has(refKey(info.ref))) continue;
+    if (seenOrdinary.has(refKey(info.ref))) continue;
     const bucket = byProvider.get(info.ref.provider) ?? [];
     bucket.push(info);
     byProvider.set(info.ref.provider, bucket);
   }
   for (const [provider, infos] of byProvider) {
     groups.push({ label: provider, options: infos.map(modelOption) });
+  }
+  for (const group of externalGroups) {
+    const remaining = group.models.filter(
+      (model) => !seenExternal.has(refKey({ provider: group.recipe, model: model.id })),
+    );
+    if (remaining.length > 0) {
+      groups.push({
+        label: group.displayName,
+        options: remaining.map((model) => externalModelOption(group, model, false)),
+      });
+    }
   }
   return groups;
 }
@@ -106,11 +169,7 @@ function externalModelGroups(groups: readonly ExternalAgentSessionGroup[]): Choi
     .filter((group) => group.models.length > 0)
     .map((group) => ({
       label: group.displayName,
-      options: group.models.map((model) => ({
-        value: refKey({ provider: group.recipe, model: model.id }),
-        label: model.name,
-        icon: modelIconKey({ provider: group.recipe, model: model.id }),
-      })),
+      options: group.models.map((model) => externalModelOption(group, model, false)),
     }));
 }
 
@@ -122,6 +181,7 @@ function useExternalModelGroups(
   const [catalog, setCatalog] = useState<{
     runtime: RpcRuntime;
     groups: ExternalAgentSessionGroup[];
+    loaded: boolean;
   }>();
   const current = enabled && catalog?.runtime === runtime ? catalog : undefined;
   const [retry, setRetry] = useState(0);
@@ -138,10 +198,14 @@ function useExternalModelGroups(
           failed.current = loaded.some(
             (group) => group.error !== undefined && group.models.length === 0,
           );
-          setCatalog({ runtime, groups: loaded });
+          setCatalog({ runtime, groups: loaded, loaded: true });
         },
         () => {
-          if (active) failed.current = true;
+          if (!active) return;
+          failed.current = true;
+          setCatalog((prev) =>
+            prev?.runtime === runtime ? prev : { runtime, groups: [], loaded: false },
+          );
         },
       );
     return () => {
@@ -150,7 +214,8 @@ function useExternalModelGroups(
   }, [runtime, enabled, providersVersion, retry]);
   return {
     groups: current?.groups ?? [],
-    loaded: current !== undefined,
+    loaded: current?.loaded === true,
+    pending: enabled && runtime !== undefined && current === undefined,
     onOpen: () => {
       if (failed.current) setRetry((value) => value + 1);
     },
@@ -196,6 +261,7 @@ export function useSessionControls(
   presentation?: ConversationPresentation,
 ): SessionControls {
   const [snapshot, setSnapshot] = useState<(SessionControlValues & ModelCatalogCache) | null>(null);
+  const [liveRecents, setLiveRecents] = useState<ModelRef[] | undefined>(undefined);
   const [shells, setShells] = useState<readonly ShellEntry[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const mounted = useRef(true);
@@ -234,7 +300,8 @@ export function useSessionControls(
             runtime.listRecentModels(),
           ]);
           if (!isCurrent()) return;
-          modelCatalogCache.set(targetKey, { models, recents });
+          saveModelCatalog(targetKey, models, recents);
+          setLiveRecents(undefined);
           const modelRef = view.config.model;
           const info =
             modelRef === undefined
@@ -270,7 +337,8 @@ export function useSessionControls(
           runtime.listRecentModels(),
         ]);
         if (!isCurrent()) return;
-        modelCatalogCache.set(targetKey, { models, recents });
+        saveModelCatalog(targetKey, models, recents);
+        setLiveRecents(undefined);
         const values = {
           recipe: externalRecipe,
           model: state.config.model,
@@ -313,6 +381,7 @@ export function useSessionControls(
 
   useEffect(() => {
     setSnapshot(null);
+    setLiveRecents(undefined);
     setShells(undefined);
     setError(undefined);
     mutation.current = Promise.resolve();
@@ -362,7 +431,7 @@ export function useSessionControls(
 
   const cachedCatalog = modelCatalogCache.get(cacheKey);
   const models = snapshot?.models ?? cachedCatalog?.models ?? [];
-  const recents = snapshot?.recents ?? cachedCatalog?.recents ?? [];
+  const recents = liveRecents ?? snapshot?.recents ?? cachedCatalog?.recents ?? [];
   const viewModel = view.config.model;
   const matchesConfig = (values: SessionControlValues | null | undefined) =>
     values !== undefined &&
@@ -421,19 +490,39 @@ export function useSessionControls(
   const modelLabel = externalModelName ?? currentModel?.displayName ?? modelId;
   const effortOptions =
     externalRecipe === undefined ? effort?.available : liveValues?.effort?.available;
+  const handleOpenModelSelector = () => {
+    openModelSelector();
+    if (runtime === undefined) return;
+    const targetSession = session;
+    void Promise.resolve()
+      .then(() => runtime.listRecentModels())
+      .then(
+        (freshRecents) => {
+          saveRecentModels(freshRecents);
+          if (!mounted.current || current.current !== targetSession) return;
+          setLiveRecents(freshRecents);
+        },
+        () => undefined,
+      );
+  };
   const modelControl: ChoiceControl = {
-    onOpen: openModelSelector,
+    onOpen: handleOpenModelSelector,
     value: model === undefined ? undefined : refKey(model),
     label: modelLabel ?? "模型 —",
     icon: model === undefined ? "box_3" : modelIconKey(currentModel?.ref ?? model),
-    groups: [
-      ...(externalRecipe === undefined ? modelGroups(models, recents) : []),
-      ...externalModelGroups(displayedExternalGroups),
-    ],
+    groups:
+      externalRecipe === undefined
+        ? modelGroups(models, recents, displayedExternalGroups)
+        : externalModelGroups(displayedExternalGroups),
     ...(busy ? { disabled: "本轮结束后可切换" } : {}),
     onSelect: (value) =>
       choose(async (session) => {
+        const info = models.find((item) => refKey(item.ref) === value);
         if (externalRecipe === undefined) {
+          if (info !== undefined) {
+            await session.setModel(info.ref);
+            return;
+          }
           for (const group of displayedExternalGroups) {
             const external = group.models.find(
               (item) => refKey({ provider: group.recipe, model: item.id }) === value,
@@ -444,7 +533,6 @@ export function useSessionControls(
             }
           }
         }
-        const info = models.find((item) => refKey(item.ref) === value);
         await session.setModel(info?.ref ?? value);
       }),
   };
@@ -545,21 +633,59 @@ export interface DraftControls {
   error?: string;
 }
 
+type DefaultModelPick =
+  | { kind: "ordinary"; ref: ModelRef }
+  | {
+      kind: "external";
+      ref: ModelRef;
+      group: ExternalAgentSessionGroup;
+      model: ExternalGroupModel;
+    }
+  | { kind: "pending" }
+  | { kind: "none" };
+
 function pickDefaultModel(
   models: ModelInfo[],
   recents: ModelRef[],
   configured: ModelRef | undefined,
-): ModelRef | undefined {
+  externalGroups: readonly ExternalAgentSessionGroup[],
+  externalPending: boolean,
+): DefaultModelPick {
   const byKey = new Map(models.map((info) => [refKey(info.ref), info]));
+  const externalByKey = new Map<
+    string,
+    { group: ExternalAgentSessionGroup; model: ExternalGroupModel }
+  >();
+  for (const group of externalGroups) {
+    for (const model of group.models) {
+      const key = refKey({ provider: group.recipe, model: model.id });
+      if (!externalByKey.has(key)) externalByKey.set(key, { group, model });
+    }
+  }
   for (const ref of recents) {
-    const info = byKey.get(refKey(ref));
-    if (info !== undefined && info.unavailable === undefined) return info.ref;
+    const key = refKey(ref);
+    const info = byKey.get(key);
+    if (info !== undefined) {
+      if (info.unavailable === undefined) return { kind: "ordinary", ref: info.ref };
+      continue;
+    }
+    const ext = externalByKey.get(key);
+    if (ext !== undefined) {
+      return {
+        kind: "external",
+        ref: { provider: ext.group.recipe, model: ext.model.id },
+        group: ext.group,
+        model: ext.model,
+      };
+    }
+    if (externalPending) return { kind: "pending" };
   }
   if (configured !== undefined) {
     const info = byKey.get(refKey(configured));
-    if (info?.unavailable === undefined) return configured;
+    if (info?.unavailable === undefined) return { kind: "ordinary", ref: configured };
   }
-  return models.find((info) => info.unavailable === undefined)?.ref;
+  const first = models.find((info) => info.unavailable === undefined)?.ref;
+  return first === undefined ? { kind: "none" } : { kind: "ordinary", ref: first };
 }
 
 /**
@@ -584,21 +710,29 @@ export function useDraftControls(
     configured: ModelRef | undefined;
     settings: SettingItem[];
   } | null>(null);
-  const { groups: externalGroups, onOpen: openModelSelector } = useExternalModelGroups(
-    runtime,
-    readSettings,
-    providersVersion,
-  );
+  const {
+    groups: externalGroups,
+    pending: externalPending,
+    onOpen: openModelSelector,
+  } = useExternalModelGroups(runtime, readSettings, providersVersion);
   const [picked, setPicked] = useState<{
     model?: string;
     effort?: string;
     preset?: string;
   }>({});
   const [error, setError] = useState<string | undefined>(undefined);
+  const mounted = useRef(true);
   const request = useRef(0);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const settingsLabel = readSettings ? undefined : "默认";
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (runtime === undefined) return;
@@ -613,6 +747,7 @@ export function useDraftControls(
     ]).then(
       ([models, recents, configured, settings]) => {
         if (cancelled || id !== request.current) return;
+        saveRecentModels(recents);
         setData({ models, recents, configured, settings });
         setError(undefined);
         // lastEffort 作为初始（已选）档位；后续按所选模型的可用集合过滤
@@ -630,19 +765,49 @@ export function useDraftControls(
     };
   }, [runtime, providersVersion, workspace, readSettings]);
 
+  const handleOpenModelSelector = () => {
+    openModelSelector();
+    if (runtime === undefined) return;
+    const id = request.current;
+    void Promise.resolve()
+      .then(() => runtime.listRecentModels())
+      .then(
+        (freshRecents) => {
+          saveRecentModels(freshRecents);
+          if (!mounted.current || id !== request.current) return;
+          setData((prev) => (prev === null ? prev : { ...prev, recents: freshRecents }));
+        },
+        () => undefined,
+      );
+  };
+
   const models = data?.models ?? [];
   const byKey = new Map(models.map((info) => [refKey(info.ref), info]));
-  const defaultRef = pickDefaultModel(models, data?.recents ?? [], data?.configured);
+  const defaultPick: DefaultModelPick =
+    data === null
+      ? { kind: "none" }
+      : pickDefaultModel(models, data.recents, data.configured, externalGroups, externalPending);
+  const waitingExternalDefault = picked.model === undefined && defaultPick.kind === "pending";
+  const defaultRef =
+    defaultPick.kind === "ordinary" || defaultPick.kind === "external"
+      ? defaultPick.ref
+      : undefined;
   const modelKey = picked.model ?? (defaultRef === undefined ? undefined : refKey(defaultRef));
   const model = modelKey === undefined ? undefined : byKey.get(modelKey);
-  const externalGroup = externalGroups.find((group) =>
-    group.models.some(
-      (item) => refKey({ provider: group.recipe, model: item.id }) === picked.model,
-    ),
-  );
-  const externalModel = externalGroup?.models.find(
-    (item) => refKey({ provider: externalGroup.recipe, model: item.id }) === picked.model,
-  );
+  const externalGroup =
+    model === undefined && modelKey !== undefined
+      ? externalGroups.find((group) =>
+          group.models.some(
+            (item) => refKey({ provider: group.recipe, model: item.id }) === modelKey,
+          ),
+        )
+      : undefined;
+  const externalModel =
+    externalGroup === undefined || modelKey === undefined
+      ? undefined
+      : externalGroup.models.find(
+          (item) => refKey({ provider: externalGroup.recipe, model: item.id }) === modelKey,
+        );
   const levels =
     externalModel === undefined
       ? ["off", ...(model?.capabilities.reasoningEffort ?? [])]
@@ -674,11 +839,11 @@ export function useDraftControls(
   const draftModelLabel = externalModel?.name ?? model?.displayName ?? model?.ref.model;
   const controls: ComposerControls = {
     model: {
-      onOpen: openModelSelector,
+      onOpen: handleOpenModelSelector,
       value: modelKey,
       label: draftModelLabel ?? "模型 —",
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),
-      groups: [...modelGroups(models, data?.recents ?? []), ...externalModelGroups(externalGroups)],
+      groups: modelGroups(models, data?.recents ?? [], externalGroups),
       onSelect: (value) => {
         setPicked((current) => ({ ...current, model: value }));
       },
@@ -715,7 +880,7 @@ export function useDraftControls(
   return {
     controls,
     createOptions,
-    loading: data === null && error === undefined,
+    loading: (data === null || waitingExternalDefault) && error === undefined,
     ...(error !== undefined ? { error } : {}),
   };
 }
