@@ -76,6 +76,7 @@ export function checkGitSource(
   )
     throw new Error("不支持此 Git 地址");
   const slug = githubSlug(input);
+  if (source.source === "url" && slugPattern.test(input)) throw new Error("Git URL 需要完整地址");
   if (source.source === "github" && (!slug || !slugPattern.test(input)))
     throw new Error("无效的 GitHub 仓库名");
   if (

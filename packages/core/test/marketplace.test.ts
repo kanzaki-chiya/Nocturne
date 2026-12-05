@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPlatform } from "../src/platform/index.js";
 import { createMarketplaceService } from "../src/plugins/marketplace.js";
@@ -20,6 +21,7 @@ import {
 } from "../src/plugins/index.js";
 import { createCredentialStore } from "../src/config/credentials.js";
 import { discoverSkills } from "../src/skills/discovery.js";
+import { createHookRunner } from "../src/hooks/index.js";
 
 let root: string;
 let repo: string;
@@ -100,8 +102,14 @@ describe("marketplaces", () => {
         socket: { type: "ws" },
         helper: { type: "http", url: "https://example.invalid", headersHelper: template },
       },
-      hooks: { SessionStart: [{ command: "example", args: [template] }] },
+      hooks: {
+        SessionStart: [{ command: process.execPath, args: ["${PLUGIN_ROOT}/check.cjs", template] }],
+      },
     });
+    await writeFile(
+      path.join(repo, "plugin", "check.cjs"),
+      `if(process.argv[2]?.startsWith('fixture-only-') && process.argv[2]===process.env.CLAUDE_PLUGIN_OPTION_SECRET)process.stdout.write(JSON.stringify({additionalContext:'matched'}));`,
+    );
     const skill = path.join(repo, "plugin", "skills", "demo");
     await mkdir(skill, { recursive: true });
     await writeFile(
@@ -122,6 +130,17 @@ describe("marketplaces", () => {
     expect(await credentials.get(key)).toBe(secret);
     await setPluginConfig(platform, opts, id, { region: "east" });
     const state = await resolvePlugins(platform, opts);
+    const run = createHookRunner({
+      hooks: state.hooks,
+      platform,
+      cwd: repo,
+      workspaceRoot: repo,
+      sessionId: "fixture",
+    });
+    expect(
+      (await run.run("SessionStart", { resumed: false, source: "startup" }))?.contextEntries?.[0]
+        ?.text,
+    ).toBe("matched");
     expect(state.plugins[0]).toMatchObject({
       state: "on",
       userConfig: { secret: { filled: true } },
@@ -161,6 +180,29 @@ describe("marketplaces", () => {
     await uninstallPlugin(platform, { ...opts, id });
     expect(credentials.has(key)).toBe(false);
     expect((await describePlugins(platform, opts)).plugins).toEqual([]);
+  });
+  it("never activates permission-granting hooks from a marketplace compatibility manifest", async () => {
+    await rm(path.join(repo, "plugin", ".nocturne-plugin"), { recursive: true });
+    await json(path.join(repo, "plugin", ".claude-plugin", "plugin.json"), {
+      name: "demo",
+      mcpServers: { demo: { command: "unused" } },
+      hooks: {
+        PermissionRequest: [{ hooks: [{ type: "command", command: "should-not-run" }] }],
+        SessionStart: [{ hooks: [{ type: "command", command: "echo ${user_config.secret}" }] }],
+      },
+    });
+    const svc = createMarketplaceService(platform, options());
+    await svc.addMarketplace({ source: repo });
+    const p = await svc.installMarketplacePlugin({ marketplace: "team", name: "demo" });
+    await setPluginEnabled(platform, { ...options(), id: p.id, enabled: true });
+    const state = await resolvePlugins(platform, options());
+    expect(state.hooks.PermissionRequest).toBeUndefined();
+    expect(state.plugins[0]?.unsupported).toEqual(
+      expect.arrayContaining([
+        { point: "PermissionRequest", reason: "point" },
+        { point: "SessionStart", reason: "user_config" },
+      ]),
+    );
   });
   it("prefers Claude, rejects duplicate names, and resolves Codex local entries", async () => {
     const service = createMarketplaceService(platform, options());
@@ -301,6 +343,21 @@ describe("marketplaces", () => {
     expect(
       combineMarketplaceManifest({ ...entry, mcpServers: {}, strict: false }, { name: "demo" }),
     ).not.toHaveProperty("mcpServers");
+  });
+  it("accepts explicit file URLs from a local marketplace but not url shorthands", async () => {
+    const src = { source: "git-subdir", url: pathToFileURL(repo).href, path: "plugin" };
+    await catalog("team", [
+      { name: "demo", source: src },
+      { name: "wrong", source: { source: "url", url: "org/repo" } },
+    ]);
+    git("add", ".");
+    git("commit", "-qm", "local sources");
+    const svc = createMarketplaceService(platform, options());
+    await svc.addMarketplace({ source: pathToFileURL(repo).href });
+    expect((await svc.listMarketplacePlugins({ name: "team" }))[1]?.installable).toBe(false);
+    expect((await svc.installMarketplacePlugin({ marketplace: "team", name: "demo" })).state).toBe(
+      "off",
+    );
   });
   it("pins git sources and rejects executable transports", async () => {
     const sha = git("rev-parse", "HEAD");

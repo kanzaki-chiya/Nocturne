@@ -232,15 +232,25 @@ export async function uninstallLocalPluginFiles(
   // 2. 先重命名再删除，保证 Windows 占用时整目录原子失败且不留半删状态
   const trashDir = paths.join(localRoot, `.${name}.del-${process.pid}-${randomUUID().slice(0, 8)}`);
   let renamed = false;
+  const removed = new Map<string, string>();
   try {
     await fs.rename(targetNameDir, trashDir);
     renamed = true;
+    const creds = options.credentials;
+    for (const k of prevEntry?.sensitiveKeys ?? []) {
+      if (!creds) throw new Error("系统凭据后端不可用");
+      const key = `plugin/${options.id}/${k}`;
+      const before = await creds.get(key);
+      await creds.delete(key);
+      if (before !== undefined) removed.set(key, before);
+    }
     await fs.rm(trashDir, { recursive: true, force: false });
   } catch (e) {
     if (renamed) {
       await fs.rename(trashDir, targetNameDir).catch(() => undefined);
     }
     if (prevEntry !== undefined) {
+      for (const [key, value] of removed) await options.credentials?.set(key, value);
       await store.restoreEntry(options.id, prevEntry).catch(() => undefined);
       if (options.onDeactivate) {
         await options.onDeactivate().catch(() => undefined);
@@ -260,8 +270,6 @@ export async function uninstallLocalPluginFiles(
   }
 
   // 3. 删除该插件的 MCP 工具缓存（不动 PLUGIN_DATA）
-  for (const k of prevEntry?.sensitiveKeys ?? [])
-    await options.credentials?.delete(`plugin/${options.id}/${k}`);
   await store.removeEntry(options.id);
   await removePluginMcpCaches(platform, options.nocturneHome, options.id);
 

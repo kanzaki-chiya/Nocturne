@@ -9,9 +9,14 @@ import type {
   MarketplacePluginOverview,
   PluginOverview,
 } from "../protocol/index.js";
-import { isPlainObject, nonEmptyString, readLocalPluginManifest } from "./discovery.js";
+import {
+  buildDiscoveredPlugin,
+  hasUsablePluginCapabilities,
+  isPlainObject,
+  nonEmptyString,
+  readLocalPluginManifest,
+} from "./discovery.js";
 import { computePluginFingerprint } from "./fingerprint.js";
-import { buildDiscoveredPlugin, hasUsablePluginCapabilities } from "./discovery.js";
 import { describePlugins, uninstallPlugin } from "./index.js";
 import { copyPluginTree, installLocalPluginFiles } from "./install.js";
 import {
@@ -44,6 +49,15 @@ export function createMarketplaceService(
   const dir = path.join(parent, "marketplaces");
   const index = path.join(parent, "marketplaces.json");
   const clock = download.now ?? Date.now;
+  // file:// 只从用户直接指定的本地目录/仓库使用；远端市场条目不能读取本机仓库。
+  const transport = (catalogSource: string, entry: Manifest) => ({
+    ...download,
+    localGit:
+      download.localGit === true ||
+      ((path.isAbsolute(catalogSource) || catalogSource.startsWith("file://")) &&
+        typeof entry.url === "string" &&
+        entry.url.startsWith("file://")),
+  });
   let pending: Promise<unknown> = Promise.resolve();
   function queue<T>(fn: () => Promise<T>) {
     const run = pending.then(fn);
@@ -103,7 +117,7 @@ export function createMarketplaceService(
         const fetched = await fetchPluginTree(
           slug ? { source: "github", repo: slug } : { source: "url", url: source },
           path.join(staging, "fetch"),
-          download,
+          transport(source, { url: source }),
         );
         commit = fetched.commit;
         await copyPluginTree(platform, fetched.root, tree);
@@ -122,7 +136,7 @@ export function createMarketplaceService(
           const fetched = await fetchPluginTree(
             src.git,
             path.join(staging, "check-" + randomUUID()),
-            download,
+            transport(source, src.git),
           );
           const clean = path.join(staging, "manifest-" + randomUUID());
           await copyPluginTree(platform, fetched.root, clean);
@@ -215,7 +229,7 @@ export function createMarketplaceService(
   ) {
     const src = sourceOf(entry, cat);
     if (src.git) {
-      checkGitSource(src.git, gitAvailable, download);
+      checkGitSource(src.git, gitAvailable, transport(m.source, src.git));
       return { commit: nonEmptyString(src.git.sha), version: nonEmptyString(entry.version) };
     }
     const root = await resolveMarketPath(path.join(dir, m.name), src.relative, cat.pluginRoot);
@@ -316,7 +330,7 @@ export function createMarketplaceService(
     try {
       const src = sourceOf(entry, cat);
       const fetched = src.git
-        ? await fetchPluginTree(src.git, path.join(tmp, "git"), download)
+        ? await fetchPluginTree(src.git, path.join(tmp, "git"), transport(m.source, src.git))
         : {
             root: await resolveMarketPath(path.join(dir, m.name), src.relative, cat.pluginRoot),
             commit: m.commit,
