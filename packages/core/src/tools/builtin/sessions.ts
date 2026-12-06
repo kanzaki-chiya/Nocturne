@@ -17,9 +17,10 @@ const sessionMutation = {
   topLevelOnly: true,
 } as const;
 type Obj = Record<string, unknown>;
+// 字符串输出（session_read 的已格式化文本）原样给模型，不再编码第二次
 const result = (output: unknown): ToolResult => ({
   status: "ok",
-  modelContent: JSON.stringify(output),
+  modelContent: typeof output === "string" ? output : JSON.stringify(output),
   output,
 });
 const failure = (code: string, message: string): ToolResult => ({

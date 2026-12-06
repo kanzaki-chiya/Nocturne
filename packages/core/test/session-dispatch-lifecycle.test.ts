@@ -10,6 +10,8 @@ import { createPlatform } from "../src/platform/index.js";
 import * as platformModule from "../src/platform/index.js";
 import {
   effectiveEvents,
+  formatReadSessionOutput,
+  MAX_MCP_OUTPUT_BYTES,
   replaySessionView,
   type DurableEvent,
   type PreparedInput,
@@ -788,5 +790,41 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
     expect(await f.invoke("session_read", { sessionId: f.source.id }, other)).toMatchObject({
       payload: { status: "ok" },
     });
+  });
+
+  it("session_read 的 modelContent 与桥的 nocturne_read_session 逐字一致，其余会话工具照旧编码一次", async () => {
+    const f = await setup(done);
+    const other = await f.runtime.createSession({
+      model: "fake/fake-1",
+      permissionPreset: "bypass",
+    });
+    sessions.push(other);
+    await other.submit({ text: '另一会话第一轮\n第二行 "引号"' });
+    const read = await f.invoke("session_read", { sessionId: other.id });
+    if (read?.type !== "tool.completed") throw new Error("缺少读取结果");
+    // 桥对空闲目标的调用参数（bridge.ts handleReadSession：turns 缺省 3、无待发、未暂停、64 KB）
+    const bridge = formatReadSessionOutput(replaySessionView(other.durableEvents()), {
+      sessionId: other.id,
+      turns: 3,
+      pendingCount: 0,
+      paused: false,
+      maxBytes: MAX_MCP_OUTPUT_BYTES,
+    });
+    expect(read.payload.modelContent).toBe(bridge);
+    expect(read.payload.modelContent.startsWith('{\n  "sessionId": ')).toBe(true);
+    expect(JSON.parse(read.payload.modelContent)).toMatchObject({
+      sessionId: other.id,
+      turns: [expect.anything()],
+    });
+
+    const list = await f.invoke("session_list", {});
+    const models = await f.invoke("model_list", {});
+    const send = await f.invoke("session_send", { sessionId: f.target.id, prompt: "编码核对" });
+    for (const event of [list, models, send]) {
+      if (event?.type !== "tool.completed") throw new Error("缺少工具结果");
+      expect(event.payload.status).toBe("ok");
+      expect(typeof event.payload.output).toBe("object");
+      expect(event.payload.modelContent).toBe(JSON.stringify(event.payload.output));
+    }
   });
 });
