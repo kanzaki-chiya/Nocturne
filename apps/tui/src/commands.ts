@@ -17,7 +17,7 @@ import { replaySessionView, type SessionView } from "@nocturne/core/protocol";
 import { costLines } from "./text-format.js";
 
 import { helpLines as catalogHelpLines, externalAgentListLines } from "./slash-catalog.js";
-import { safeLoginError } from "./provider-login.js";
+import { openLoginBrowser, safeLoginError } from "./provider-login.js";
 
 export type OverlayName =
   | "context"
@@ -319,6 +319,23 @@ export async function runSlash(
     case "/context":
       return { kind: "overlay", name: "context" };
     case "/mcp": {
+      if (rest.length) {
+        const [verb, id] = rest;
+        if (!costContext || !id || rest.length !== 2 || (verb !== "login" && verb !== "logout"))
+          return { kind: "message", text: "用法：/mcp login <名称> 或 /mcp logout <名称>" };
+        try {
+          const target = { id, workspaceRoot: provider?.workspaceRoot };
+          if (verb === "logout") {
+            await costContext.runtime.logoutMcpServer(target);
+            return { kind: "message", text: "已退出登录" };
+          }
+          const login = await costContext.runtime.startMcpLogin(target);
+          void openLoginBrowser(login.authorizeUrl);
+          return { kind: "message", text: login.authorizeUrl };
+        } catch (e) {
+          return { kind: "message", text: errText(e) };
+        }
+      }
       const servers = session.mcpServers();
       if (servers.length === 0) {
         return { kind: "message", text: "本会话没有配置 MCP 服务器" };
@@ -327,7 +344,9 @@ export async function runSlash(
         const tools = s.state === "ready" || s.state === "standby" ? `，${s.toolCount} 个工具` : "";
         const err = s.error !== undefined ? `，${s.error}` : "";
         const restarts = s.restarts > 0 ? `，重连 ${s.restarts} 次` : "";
-        return `  ${s.name}  ${s.state}${tools}${restarts}${err}`;
+        return s.state === "auth_required"
+          ? `  ${s.name}  需要登录`
+          : `  ${s.name}  ${s.state}${tools}${restarts}${err}`;
       });
       return { kind: "message", text: ["MCP 服务器：", ...lines].join("\n") };
     }

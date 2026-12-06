@@ -22,6 +22,39 @@ import { createRuntimeStub } from "@nocturne/core/testing";
 
 import { contextLines, modelErrorText, runSlash, type ProviderBridge } from "../src/commands.js";
 import { SLASH_COMMANDS, cliHelpText, completeSlash, helpLines } from "../src/slash-catalog.js";
+import * as browser from "../src/provider-login.js";
+
+it("/mcp 登录总是展示地址；系统浏览器不可用不影响命令", async () => {
+  const session = fakeSession({
+    mcpServers: () => [{ name: "one", state: "auth_required", toolCount: 0, restarts: 0 }],
+  });
+  const url = "http://localhost/authorize";
+  const open = vi.spyOn(browser, "openLoginBrowser").mockResolvedValue(false);
+  try {
+    const runtime = createRuntimeStub({
+      startMcpLogin: async () => ({
+        authorizeUrl: url,
+        manualInput: "none",
+        expiresAt: 0,
+        submitManual: async () => undefined,
+        cancel: () => undefined,
+        completion: Promise.resolve({ providerId: "one" }),
+      }),
+      logoutMcpServer: vi.fn(),
+    });
+    expect(await runSlash("/mcp", session)).toMatchObject({
+      text: expect.stringContaining("需要登录"),
+    });
+    expect(await runSlash("/mcp login one", session, undefined, { runtime })).toMatchObject({
+      text: url,
+    });
+    expect(open).toHaveBeenCalledWith(url);
+    await runSlash("/mcp logout one", session, undefined, { runtime });
+    expect(runtime.logoutMcpServer).toHaveBeenCalledWith({ id: "one", workspaceRoot: undefined });
+  } finally {
+    open.mockRestore();
+  }
+});
 
 it("TUI /agents 为只读列表，保留来源、停用和重名警告", async () => {
   const result = await runSlash(

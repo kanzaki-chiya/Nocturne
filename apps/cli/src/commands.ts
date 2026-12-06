@@ -590,6 +590,28 @@ export async function runSlashCommand(
       return "handled";
     }
     case "/mcp": {
+      if (rest.length) {
+        const [verb, id] = rest;
+        if (!id || rest.length !== 2 || (verb !== "login" && verb !== "logout")) {
+          io.print("用法：/mcp login <名称> 或 /mcp logout <名称>");
+          return "handled";
+        }
+        try {
+          const target = { id, workspaceRoot: deps.provider?.workspaceRoot };
+          if (verb === "logout") {
+            await runtime.logoutMcpServer(target);
+            io.print("已退出登录");
+          } else {
+            const login = await runtime.startMcpLogin(target);
+            io.print(login.authorizeUrl);
+            const { openLoginBrowser } = await import("@nocturne/tui/provider-login");
+            await openLoginBrowser(login.authorizeUrl);
+          }
+        } catch (e) {
+          io.print(`! ${errorText(e)}`);
+        }
+        return "handled";
+      }
       const servers = session.mcpServers();
       if (servers.length === 0) {
         io.print("本会话没有配置 MCP 服务器");
@@ -599,7 +621,9 @@ export async function runSlashCommand(
         const tools = s.state === "ready" || s.state === "standby" ? `，${s.toolCount} 个工具` : "";
         const err = s.error !== undefined ? `，${s.error}` : "";
         const restarts = s.restarts > 0 ? `，重连 ${s.restarts} 次` : "";
-        return `  ${s.name.padEnd(16)} ${s.state}${tools}${restarts}${err}`;
+        return s.state === "auth_required"
+          ? `  ${s.name.padEnd(16)} 需要登录`
+          : `  ${s.name.padEnd(16)} ${s.state}${tools}${restarts}${err}`;
       });
       io.print(["MCP 服务器：", ...lines].join("\n"));
       return "handled";

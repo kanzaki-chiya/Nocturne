@@ -15,6 +15,39 @@ import { createRuntimeStub } from "@nocturne/core/testing";
 import { SLASH_COMMANDS } from "@nocturne/tui/slash-catalog";
 
 import { runSlashCommand } from "../src/commands.js";
+import * as browser from "@nocturne/tui/provider-login";
+
+it("/mcp 输出待登录状态；打开浏览器失败只打印地址", async () => {
+  const session = fakeSession({
+    mcpServers: () => [{ name: "one", state: "auth_required", toolCount: 0, restarts: 0 }],
+  });
+  const url = "http://localhost/authorize";
+  const { io, lines } = capture();
+  const open = vi.spyOn(browser, "openLoginBrowser").mockResolvedValue(false);
+  try {
+    const runtime = createRuntimeStub({
+      startMcpLogin: async () => ({
+        authorizeUrl: url,
+        manualInput: "none",
+        expiresAt: 0,
+        submitManual: async () => undefined,
+        cancel: () => undefined,
+        completion: Promise.resolve({ providerId: "one" }),
+      }),
+      logoutMcpServer: vi.fn(),
+    });
+    await runSlashCommand("/mcp", session, runtime, io);
+    expect(lines.join("\n")).toContain("需要登录");
+    lines.length = 0;
+    await runSlashCommand("/mcp login one", session, runtime, io);
+    expect(lines).toEqual([url]);
+    expect(open).toHaveBeenCalledWith(url);
+    await runSlashCommand("/mcp logout one", session, runtime, io);
+    expect(runtime.logoutMcpServer).toHaveBeenCalledWith({ id: "one", workspaceRoot: undefined });
+  } finally {
+    open.mockRestore();
+  }
+});
 
 it("/agents 只读列表显示来源、启停、警告，不运行探测或写配置", async () => {
   const { lines, io } = capture();

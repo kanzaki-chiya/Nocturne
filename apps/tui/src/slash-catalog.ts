@@ -38,7 +38,11 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/context", summary: "查看上下文", cli: "显示上下文组成" },
   { name: "/cost", summary: "查看用量与预估费用" },
   { name: "/grants", summary: "管理授权与项目信任", cli: "列出会话和项目授权；revoke <编号> 撤销" },
-  { name: "/mcp", summary: "MCP 状态", cli: "显示本会话 MCP 服务器状态" },
+  {
+    name: "/mcp",
+    summary: "MCP 状态；login/logout <名称>",
+    cli: "显示本会话 MCP 服务器状态；login/logout <名称>",
+  },
   { name: "/skills", summary: "查看技能目录", cli: "列出当前会话的技能、来源和模型目录状态" },
   { name: "/subagents", summary: "管理后台子代理", tuiOnly: true },
   { name: "/tasks", summary: "后台任务", tuiOnly: true },
