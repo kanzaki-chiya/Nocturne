@@ -1178,7 +1178,7 @@ class Connection implements HubPeer {
   /**
    * 先挂监听并缓冲，再推 seq > afterSeq 的持久事件（分批，批间让出事件循环），
    * 之后按 seq 去重冲刷缓冲，再转实时（events.md 第 1 节、ADR-0044 第 5 节）。
-   * 临时事件不回放，只有订阅之后发生的才会推。
+   * 临时事件不回放，只推订阅时由 Core 补发的快照（eseq: 0）及订阅之后发生的事件。
    */
   private async subscribe(entry: OpenSession, afterSeq: number): Promise<number> {
     entry.unsubscribe?.();

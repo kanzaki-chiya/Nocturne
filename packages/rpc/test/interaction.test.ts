@@ -4,7 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FakeProvider, type FakeScript } from "@nocturne/core";
-import type { RuntimeEvent } from "@nocturne/core/protocol";
+import { createSessionView, reduceSessionView, type RuntimeEvent } from "@nocturne/core/protocol";
+import { trackSessionView } from "../src/client/index.js";
 
 import {
   cleanupTmp,
@@ -137,6 +138,133 @@ describe("提问往返（ask_user）", () => {
     await expect(
       session.respondQuestion(requestId, { answers: [{ selected: ["SQLite"] }] }),
     ).rejects.toMatchObject({ code: "unknown_request" });
+    h.client.close();
+    await h.served;
+  });
+
+  it("提问等待中取消订阅并重新订阅（从头与从 afterSeq 续订）均补发 question.requested，结算后不再补发", async () => {
+    const h = await connect({ scripts: askThenDone() });
+    const { session } = await h.client.runtime.createSession({ model: MODEL });
+    const initialEvents: RuntimeEvent[] = [];
+    const sub0 = await session.subscribe((e) => initialEvents.push(e));
+    const turn = session.submit({ text: "选库" });
+    await until(() => initialEvents.some((e) => e.type === "question.requested"), "初始提问请求");
+    const requested = initialEvents.find((e) => e.type === "question.requested");
+    if (requested?.type !== "question.requested") throw new Error("缺少初始提问请求");
+
+    // 1. 取消订阅后从头订阅（afterSeq = 0）：补发 eseq: 0 的 question.requested 且位于回放持久事件之后
+    await sub0.unsubscribe();
+    const fromStartEvents: RuntimeEvent[] = [];
+    const trackerFromStart = await trackSessionView(session, (_view, event) => {
+      fromStartEvents.push(event);
+    });
+    const lastDurableIdx = fromStartEvents.findLastIndex((e) => "seq" in e);
+    const snapshotIdx = fromStartEvents.findIndex(
+      (e) => e.type === "question.requested" && e.eseq === 0,
+    );
+    expect(snapshotIdx).toBeGreaterThan(-1);
+    expect(snapshotIdx).toBeGreaterThan(lastDurableIdx);
+    expect(trackerFromStart.view.pendingQuestion).toEqual({
+      requestId: requested.payload.requestId,
+      callId: requested.payload.callId,
+      questions: requested.payload.questions,
+    });
+    const afterSeq = trackerFromStart.lastSeq;
+    expect(afterSeq).toBeGreaterThan(0);
+
+    // 2. 取消订阅后从 afterSeq 续订：仅归约过持久事件的视图应补回 pendingQuestion
+    await trackerFromStart.stop();
+    const durableOnlyView = createSessionView();
+    for (const ev of fromStartEvents) {
+      if ("seq" in ev) reduceSessionView(durableOnlyView, ev);
+    }
+    expect(durableOnlyView.pendingQuestion).toBeUndefined();
+    const resumedEvents: RuntimeEvent[] = [];
+    const trackerResumed = await trackSessionView(
+      session,
+      (_view, event) => {
+        resumedEvents.push(event);
+      },
+      { view: durableOnlyView, afterSeq },
+    );
+    expect(resumedEvents.some((e) => e.type === "question.requested" && e.eseq === 0)).toBe(true);
+    expect(trackerResumed.view.pendingQuestion).toEqual({
+      requestId: requested.payload.requestId,
+      callId: requested.payload.callId,
+      questions: requested.payload.questions,
+    });
+
+    // 3. 重复订阅（未先取消直接重订）幂等覆盖，pendingQuestion 保持唯一一致
+    const trackerRepeat = await trackSessionView(session);
+    expect(trackerRepeat.view.pendingQuestion).toEqual({
+      requestId: requested.payload.requestId,
+      callId: requested.payload.callId,
+      questions: requested.payload.questions,
+    });
+
+    // 4. 回答并结束 Turn 后再重新订阅，不应补发已结算的提问
+    await session.respondQuestion(requested.payload.requestId, {
+      answers: [{ selected: ["PostgreSQL"] }],
+    });
+    expect(await turn).toBe("done");
+    await trackerRepeat.stop();
+
+    const afterDoneEvents: RuntimeEvent[] = [];
+    const trackerAfterDone = await trackSessionView(session, (_view, event) => {
+      afterDoneEvents.push(event);
+    });
+    expect(afterDoneEvents.some((e) => e.type === "question.requested")).toBe(false);
+    expect(trackerAfterDone.view.pendingQuestion).toBeUndefined();
+    await trackerAfterDone.stop();
+    h.client.close();
+    await h.served;
+  });
+
+  it("分批回放期间提问被回答，缓冲顺序保证 tool.completed 晚于补发快照并清除 pendingQuestion", async () => {
+    let releaseYield: (() => void) | undefined;
+    let yieldHit = false;
+    const h = await connect({
+      scripts: askThenDone(),
+      replayChunkSize: 1,
+      replayYield: () => {
+        if (yieldHit) return Promise.resolve();
+        yieldHit = true;
+        return new Promise<void>((resolve) => {
+          releaseYield = resolve;
+        });
+      },
+    });
+    const { session } = await h.client.runtime.createSession({ model: MODEL });
+    const initialEvents: RuntimeEvent[] = [];
+    const sub0 = await session.subscribe((e) => initialEvents.push(e));
+    const turn = session.submit({ text: "选库" });
+    await until(() => initialEvents.some((e) => e.type === "question.requested"), "初始提问请求");
+    const requested = initialEvents.find((e) => e.type === "question.requested");
+    if (requested?.type !== "question.requested") throw new Error("缺少初始提问请求");
+    await sub0.unsubscribe();
+
+    // 重新订阅并在首批回放让出点暂停，此时回答问题让 tool.completed 在回放期间产生
+    const seen: RuntimeEvent[] = [];
+    yieldHit = false;
+    const resubscribing = trackSessionView(session, (_view, event) => {
+      seen.push(event);
+    });
+    await until(() => releaseYield !== undefined, "回放让出");
+    await session.respondQuestion(requested.payload.requestId, {
+      answers: [{ selected: ["PostgreSQL"] }],
+    });
+    expect(await turn).toBe("done");
+    releaseYield?.();
+    const tracker = await resubscribing;
+
+    const snapIdx = seen.findIndex((e) => e.type === "question.requested" && e.eseq === 0);
+    const doneIdx = seen.findIndex(
+      (e) => e.type === "tool.completed" && e.payload.callId === requested.payload.callId,
+    );
+    expect(snapIdx).toBeGreaterThan(-1);
+    expect(doneIdx).toBeGreaterThan(snapIdx);
+    expect(tracker.view.pendingQuestion).toBeUndefined();
+    await tracker.stop();
     h.client.close();
     await h.served;
   });

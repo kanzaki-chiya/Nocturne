@@ -408,6 +408,84 @@ describe("MCP 外部 agent 回答提问（nocturne_answer）", () => {
     expect(parseToolJson(okRes).status).toBe("idle");
     expect(parseToolJson(okRes).reply).toBe("方案 A 已完成");
   });
+
+  it("会话已停在 ask_user 后由新接入的 MCP agent 首次读取或等待，仍能读到 waiting_for_answer 与 pendingQuestion", async () => {
+    const harness = await createRespondHarness({
+      scripts: [
+        [
+          {
+            type: "tool_call",
+            toolCallId: "tc-ask-late",
+            name: "ask_user",
+            input: {
+              questions: [
+                {
+                  question: "目标分支是什么？",
+                  options: [{ label: "main" }, { label: "release" }],
+                },
+              ],
+            },
+          },
+          { type: "finish", reason: "tool_calls" },
+        ],
+        [
+          { type: "text_delta", text: "已确认 main" },
+          { type: "finish", reason: "stop" },
+        ],
+      ],
+      wrapRuntime: (real) =>
+        createRuntimeStub({
+          createSession: real.createSession.bind(real),
+          resumeSession: real.resumeSession.bind(real),
+          listSessions: real.listSessions.bind(real),
+          listModels: real.listModels.bind(real),
+          defaultModel: real.defaultModel.bind(real),
+          describeSettings: real.describeSettings.bind(real),
+          close: real.close.bind(real),
+        }),
+    });
+    cleanups.push(() => harness.close());
+
+    // 先由桌面端发起会话并停在 ask_user 等待回答
+    const { opened, session: desktopSession } = await harness.desktopClient.runtime.createSession({
+      cwd: harness.workspace,
+      model: "fake/fake-model",
+    });
+    cleanups.push(() => desktopSession.close().catch(() => undefined));
+    let requestId: string | undefined;
+    await desktopSession.subscribe((ev) => {
+      if (ev.type === "question.requested") requestId = ev.payload.requestId;
+    });
+    const turn = desktopSession.submit({ text: "确认分支" });
+    await vi.waitFor(() => expect(requestId).toBeDefined());
+
+    // 之后才接入 MCP agent（此前从未订阅过该会话）
+    const lateAgent = await harness.connectAgent("agent-late-q", "Late Agent", {
+      scope: "read-only",
+    });
+    const readRes = await lateAgent.mcpClient.callTool({
+      name: "nocturne_read_session",
+      arguments: { sessionId: opened.sessionId },
+    });
+    expect(readRes.isError).toBeFalsy();
+    const readText = getToolText(readRes);
+    expect(readText).toContain("waiting_for_answer");
+    expect(readText).toContain("目标分支是什么？");
+
+    const waitRes = await lateAgent.mcpClient.callTool({
+      name: "nocturne_wait",
+      arguments: { sessionId: opened.sessionId, timeoutSeconds: 5 },
+    });
+    expect(waitRes.isError).toBeFalsy();
+    const waitData = parseToolJson(waitRes);
+    expect(waitData.status).toBe("waiting_for_answer");
+    expect((waitData.pendingQuestion as { requestId: string }).requestId).toBe(requestId);
+
+    // 桌面端回答后结束 Turn
+    if (requestId === undefined) throw new Error("missing requestId");
+    await desktopSession.respondQuestion(requestId, { answers: [{ selected: ["main"] }] });
+    expect(await turn).toBe("done");
+  });
 });
 
 describe("MCP 外部 agent 处理审批（nocturne_respond_permission）", () => {
