@@ -32,6 +32,7 @@ import {
   createToolExecutor,
   createToolRegistry,
   type ExecutionScope,
+  type ToolEventSink,
 } from "../src/tools/index.js";
 import { internalSession } from "./internal-session.js";
 
@@ -555,6 +556,135 @@ describe("ask_user 回答与逐题拒绝（ADR-0032 §2/§3）", () => {
     const toolEntry = view.entries.find((e) => e.kind === "tool" && e.name === "ask_user");
     expect(toolEntry?.kind === "tool" && toolEntry.status).toBe("ok");
     await session.close();
+  });
+
+  it("订阅补发：等待中新订阅立即补发 eseq: 0 快照，回答、中断、超时后不再补发", async () => {
+    // 1. 等待中补发与回答后清空
+    const { runtime } = await makeRuntime(askThenDone(twoQuestions), { interactive: true });
+    const session = await makeSession(runtime);
+    const initial = collect(session);
+    const turn = session.submit({ text: "ask" });
+    const req = await waitEvent(session, initial, (e) => e.type === "question.requested");
+    if (req.type !== "question.requested") throw new Error("missing question.requested");
+
+    const snapEvents: RuntimeEvent[] = [];
+    const view = createSessionView();
+    for (const e of session.durableEvents()) reduceSessionView(view, e);
+    const unsubLate = session.subscribe((e) => {
+      snapEvents.push(e);
+      reduceSessionView(view, e);
+    });
+    const replayed = snapEvents.filter((e) => e.type === "question.requested");
+    expect(replayed).toHaveLength(1);
+    expect(replayed[0]).toMatchObject({
+      type: "question.requested",
+      eseq: 0,
+      turnId: req.turnId,
+      payload: req.payload,
+    });
+    expect(view.pendingQuestion).toEqual({
+      requestId: req.payload.requestId,
+      callId: req.payload.callId,
+      questions: req.payload.questions,
+    });
+
+    // 重复补发到同一视图幂等覆盖，不破坏 pendingQuestion
+    const dupEvent = replayed[0];
+    if (dupEvent !== undefined) reduceSessionView(view, dupEvent);
+    expect(view.pendingQuestion?.requestId).toBe(req.payload.requestId);
+    unsubLate();
+
+    await session.respondQuestion(req.payload.requestId, {
+      answers: [{ selected: ["SQLite"] }, { selected: [], text: "无" }],
+    });
+    await turn;
+
+    const afterAnswer: RuntimeEvent[] = [];
+    session.subscribe((e) => afterAnswer.push(e))();
+    expect(afterAnswer.some((e) => e.type === "question.requested")).toBe(false);
+    await session.close();
+
+    // 2. 中断后不再补发
+    const { runtime: rt2 } = await makeRuntime(askThenDone([{ question: "会中断" }]), {
+      interactive: true,
+    });
+    const s2 = await makeSession(rt2);
+    const ev2 = collect(s2);
+    const t2 = s2.submit({ text: "ask" });
+    await waitEvent(s2, ev2, (e) => e.type === "question.requested");
+    s2.interrupt();
+    await t2;
+    const afterAbort: RuntimeEvent[] = [];
+    s2.subscribe((e) => afterAbort.push(e))();
+    expect(afterAbort.some((e) => e.type === "question.requested")).toBe(false);
+    await s2.close();
+  });
+
+  it("QuestionBroker.snapshots() 保留外部表单 external 标记并在结算、中断、超时后清空", async () => {
+    const broker = createQuestionBroker({ interactive: true });
+    const events: RuntimeEvent[] = [];
+    const sink: ToolEventSink = {
+      emit: () => Promise.resolve(),
+      emitEphemeral: (type, payload, opts) => {
+        events.push({
+          type,
+          sessionId: "s",
+          runId: "r",
+          eseq: events.length + 1,
+          afterSeq: 0,
+          time: new Date().toISOString(),
+          ...(opts?.turnId !== undefined ? { turnId: opts.turnId } : {}),
+          payload,
+        } as RuntimeEvent);
+      },
+    };
+    const ac1 = new AbortController();
+    const wait1 = broker.ask(
+      "ext-call",
+      { questions: [{ question: "确认外部表单？" }], externalRequestId: "ext-req-1" },
+      { turnId: "t-ext", events: sink },
+      ac1.signal,
+    );
+    expect(broker.snapshots()).toEqual([
+      {
+        turnId: "t-ext",
+        payload: {
+          requestId: "ext-req-1",
+          callId: "ext-call",
+          questions: [{ question: "确认外部表单？" }],
+          external: true,
+        },
+      },
+    ]);
+    expect(broker.respond("ext-req-1", { answers: [{ selected: [], text: "好" }] })).toBe("ok");
+    await wait1;
+    expect(broker.snapshots()).toEqual([]);
+
+    // 模拟超时 / signal 中止后 snapshots 清空
+    const ac2 = new AbortController();
+    const wait2 = broker.ask(
+      "timeout-call",
+      { questions: [{ question: "超时测试" }] },
+      { turnId: "t-timeout", events: sink },
+      ac2.signal,
+    );
+    expect(broker.snapshots()).toHaveLength(1);
+    ac2.abort();
+    await expect(wait2).rejects.toThrow();
+    expect(broker.snapshots()).toEqual([]);
+
+    // suspend 后 snapshots 清空
+    const ac3 = new AbortController();
+    const wait3 = broker.ask(
+      "suspend-call",
+      { questions: [{ question: "挂起测试" }] },
+      { turnId: "t-suspend", events: sink },
+      ac3.signal,
+    );
+    const req3 = broker.snapshots()[0]?.payload.requestId ?? "";
+    expect(broker.suspend(req3)).toBe("ok");
+    expect(await wait3).toEqual({ kind: "suspended" });
+    expect(broker.snapshots()).toEqual([]);
   });
 });
 

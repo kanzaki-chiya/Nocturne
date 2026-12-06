@@ -7,7 +7,12 @@
  * 不接触权限层；等待中断的信号语义沿用同一约定（signal 中止 → Promise 拒绝）。
  */
 import type { QuestionAnswer, QuestionItem, AttachmentInput } from "../protocol/index.js";
-import type { AskUserReply, GateTurnContext, QuestionBroker } from "./types.js";
+import type {
+  AskUserReply,
+  GateTurnContext,
+  PendingQuestionSnapshot,
+  QuestionBroker,
+} from "./types.js";
 import { validateAttachmentInputs } from "./file-attachments.js";
 
 /** 「其他」/自由文本回答的上限（ADR-0032 §2）：去首尾空白后至多 2000 字符 */
@@ -17,6 +22,7 @@ interface PendingQuestion {
   requestId: string;
   callId: string;
   questions: QuestionItem[];
+  external?: true;
   turn: GateTurnContext;
   resolve(reply: AskUserReply): void;
   reject(error: unknown): void;
@@ -135,10 +141,12 @@ export function createQuestionBroker(options: QuestionBrokerOptions = {}): Quest
       const onAbort = (): void => {
         settle(requestId)?.reject(new Error("等待用户回答期间被中断"));
       };
+      const external = request.externalRequestId !== undefined ? (true as const) : undefined;
       pending.set(requestId, {
         requestId,
         callId,
         questions: request.questions,
+        ...(external === true ? { external: true } : {}),
         turn,
         resolve: resolveWait,
         reject: rejectWait,
@@ -155,7 +163,7 @@ export function createQuestionBroker(options: QuestionBrokerOptions = {}): Quest
           requestId,
           callId,
           questions: request.questions,
-          ...(request.externalRequestId !== undefined ? { external: true } : {}),
+          ...(external === true ? { external: true } : {}),
         },
         { turnId: turn.turnId },
       );
@@ -189,6 +197,17 @@ export function createQuestionBroker(options: QuestionBrokerOptions = {}): Quest
 
     suspendedTurns: () => suspendedTurns.values(),
     isTurnSuspended: (turnId: string) => suspendedTurns.has(turnId),
+    snapshots(): readonly PendingQuestionSnapshot[] {
+      return [...pending.values()].map((p) => ({
+        turnId: p.turn.turnId,
+        payload: {
+          requestId: p.requestId,
+          callId: p.callId,
+          questions: p.questions,
+          ...(p.external === true ? { external: true } : {}),
+        },
+      }));
+    },
     pendingKeys() {
       return pending.keys();
     },

@@ -6981,6 +6981,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             payload: { pending: subagentPermsSnap },
           });
         }
+        for (const questionSnap of questions.snapshots()) {
+          listener({
+            type: "question.requested",
+            sessionId: session.id,
+            runId: session.runId,
+            eseq: 0,
+            afterSeq: session.state().lastSeq,
+            time: new Date().toISOString(),
+            turnId: questionSnap.turnId,
+            payload: questionSnap.payload,
+          });
+        }
         return unsub;
       },
       async readInputHistory() {

@@ -65,6 +65,7 @@ import type {
   QuestionAnswer,
   QuestionItem,
   QuestionReply,
+  QuestionRequestedPayload,
   ReasoningEffort,
   ScheduleListResult,
   ScheduleSaveInput,
@@ -502,6 +503,12 @@ export type AskUserReply =
   | { kind: "unavailable" }
   | { kind: "suspended" };
 
+/** 当前仍在等待回复的提问只读快照（用于新订阅补发 eseq: 0 快照） */
+export interface PendingQuestionSnapshot {
+  readonly turnId: string;
+  readonly payload: QuestionRequestedPayload;
+}
+
 /**
  * 提问请求的路由（ADR-0032 §3）：等待中的请求与会话命令
  * respondQuestion 按 requestId 配对。经 ExecutionEnvironment
@@ -536,6 +543,8 @@ export interface QuestionBroker {
   suspendedTurns(): IterableIterator<string>;
   /** 指定 turn 是否已有提问被宿主挂起（shouldFinish 判定用） */
   isTurnSuspended(turnId: string): boolean;
+  /** 当前仍在等待回复的提问只读快照（用于新订阅补发 eseq: 0 快照） */
+  snapshots(): readonly PendingQuestionSnapshot[];
   /** 测试用：当前等待中的 requestId 集（不保证顺序） */
   pendingKeys(): IterableIterator<string>;
   /** 会话关闭：取消全部等待中的请求（ask 返回的 Promise 拒绝） */
