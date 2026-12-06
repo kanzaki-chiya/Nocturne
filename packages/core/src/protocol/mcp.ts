@@ -1,5 +1,11 @@
 import type { McpServerEntry } from "./types.js";
 
+export interface McpLoginTarget {
+  id: string;
+  pluginId?: string | undefined;
+  workspaceRoot?: string | undefined;
+}
+
 export interface McpValueOverview {
   name: string;
   kind: "literal" | "env" | "stored";
@@ -8,6 +14,8 @@ export interface McpValueOverview {
 }
 
 export interface McpServerOverview {
+  loggedIn?: boolean | undefined;
+  needsLogin?: boolean | undefined;
   id: string;
   origin: "app" | "user" | "project";
   editable: boolean;
@@ -46,6 +54,7 @@ export type McpProbeInput = {
 );
 
 export interface McpProbeResult {
+  needsLogin?: boolean | undefined;
   ok: boolean;
   durationMs: number;
   serverInfo?: { name: string; version: string } | undefined;

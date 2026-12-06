@@ -270,6 +270,7 @@ export async function createCredentialStore(
     const mem = new Map<string, string>();
     return {
       store: {
+        keysWithPrefix: (prefix) => [...mem.keys()].filter((k) => k.startsWith(prefix)),
         get: (id) => Promise.resolve(mem.get(id)),
         set: (id, key) => {
           mem.set(id, key);
@@ -399,6 +400,7 @@ export async function createCredentialStore(
   }
 
   const store: CredentialStore = {
+    keysWithPrefix: (prefix) => [...entries.keys()].filter((k) => k.startsWith(prefix)),
     async get(providerId, options) {
       if (options?.fresh) {
         return serialize(async () => {

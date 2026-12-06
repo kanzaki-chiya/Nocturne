@@ -21,6 +21,8 @@ export interface PluginUnsupportedHook {
 }
 
 export interface PluginMcpServerOverview {
+  loggedIn?: boolean | undefined;
+  needsLogin?: boolean | undefined;
   id: string;
   /** 命令与参数摘要（未展开占位符）；跳过条目可能省略 */
   command?: string | undefined;

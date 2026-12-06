@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createPlatform,
+  createCredentialStore,
   createRuntime,
   loadConfig,
   type Runtime,
@@ -2517,7 +2518,14 @@ describe("ADR-0100 第三期：本地目录安装与卸载", () => {
     expect(storedAfterFail.plugins[installed.id]).toBeDefined();
 
     // 2. 经 Runtime 卸载：广播已打开会话、删除目录/记录/本插件缓存，保留 PLUGIN_DATA 与其他缓存
-    const cfg = await loadConfig(f.plat, { nocturneHome: f.nocturneHome });
+    const { store: credentials } = await createCredentialStore(f.plat, f.nocturneHome, {
+      backend: "memory",
+    });
+    const k = `mcp-oauth/plugin/${encodeURIComponent(installed.id)}/github/account`,
+      other = "mcp-oauth/app/github/account";
+    await credentials.set(k, "fixture");
+    await credentials.set(other, "other");
+    const cfg = await loadConfig(f.plat, { nocturneHome: f.nocturneHome, credentials });
     const rt = await createRuntime({
       config: cfg,
       cwd: f.ws,
@@ -2533,6 +2541,8 @@ describe("ADR-0100 第三期：本地目录安装与卸载", () => {
     openSessions.push(session);
 
     const res = await rt.uninstallPlugin({ id: installed.id });
+    expect(credentials.has(k)).toBe(false);
+    expect(credentials.has(other)).toBe(true);
     expect(res.affectedSessions).toBe(1);
     expect(
       existsSync(path.join(f.nocturneHome, "plugins", "installed", "local", "removable")),

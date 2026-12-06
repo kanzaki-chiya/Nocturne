@@ -449,6 +449,7 @@ export type CredentialBackend =
  * get 结果按 providerId 缓存，fresh 强制重读索引与后端。
  */
 export interface CredentialStore {
+  keysWithPrefix?(prefix: string): readonly string[];
   /** 取出该服务商的密钥；索引无此 id 或后端取出失败时返回 undefined */
   get(providerId: string, options?: { fresh?: boolean | undefined }): Promise<string | undefined>;
   /** 写入/更新密钥并登记索引；后端不可用时拒绝 */

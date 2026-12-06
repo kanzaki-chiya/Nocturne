@@ -186,7 +186,7 @@ function visibleTitle(view: SessionView): string | undefined {
 }
 
 export interface McpServerViewState {
-  state: "standby" | "starting" | "ready" | "failed" | "crashed";
+  state: "standby" | "starting" | "ready" | "failed" | "auth_required" | "crashed";
   toolCount?: number;
   error?: string;
 }

@@ -3,6 +3,7 @@
  * 复用 discovery.ts 的清单读取与路径校验逻辑，不另写一套规则。
  */
 import { randomUUID } from "node:crypto";
+import { pluginOAuthPrefix } from "../config/mcp-oauth.js";
 import { fsErrorCode, type Platform } from "../platform/index.js";
 import type { PluginOverview } from "../protocol/index.js";
 import { checkLocalPluginDirectory } from "./check.js";
@@ -241,9 +242,11 @@ export async function uninstallLocalPluginFiles(
     await fs.rename(targetNameDir, trashDir);
     renamed = true;
     const creds = options.credentials;
-    for (const k of prevEntry?.sensitiveKeys ?? []) {
+    for (const key of [
+      ...(prevEntry?.sensitiveKeys ?? []).map((k) => `plugin/${options.id}/${k}`),
+      ...(creds?.keysWithPrefix?.(pluginOAuthPrefix(options.id)) ?? []),
+    ]) {
       if (!creds) throw new Error("系统凭据后端不可用");
-      const key = `plugin/${options.id}/${k}`;
       const before = await creds.get(key);
       await creds.delete(key);
       if (before !== undefined) removed.set(key, before);

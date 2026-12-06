@@ -21,6 +21,8 @@ import type {
   ToolCompletedUi,
 } from "../protocol/index.js";
 import type { HistoryAccess } from "../protocol/history-recall.js";
+import type { CredentialStore } from "../config/types.js";
+import type { LoginSession } from "../protocol/index.js";
 import type { SessionClient, PermissionReply, PermissionPresetName } from "../protocol/index.js";
 /**
  * 工具契约（docs/protocols/tool-api.md）。
@@ -605,7 +607,7 @@ export interface McpAppToolCallResult {
 /** 会话内服务器状态（mcp.md 第 5 节；status() 返回值） */
 export interface McpServerStatus {
   name: string;
-  state: "standby" | "starting" | "ready" | "failed" | "crashed" | "stopped";
+  state: McpServerPayload["state"];
   toolCount: number;
   /** failed / crashed 的人读原因 */
   error?: string | undefined;
@@ -622,6 +624,7 @@ export interface McpServerStatus {
 
 /** open() 的运行环境：由 index.ts（Runtime 装配处）构造 */
 export interface McpOpenScope {
+  oauthCredentials?: CredentialStore | undefined;
   servers: readonly McpServerConfig[];
   cwd: string;
   workspaceRoot: string;
@@ -655,6 +658,7 @@ export interface McpToolDiff {
  * 在 Turn 边界由 Runtime 调用并应用到会话注册表。
  */
 export interface McpSession {
+  reconnectOAuth?(key: string): Promise<void>;
   /** 等待初始启动结束；中止只停止等待，不取消后台连接。 */
   startup(signal?: AbortSignal): Promise<void>;
   /** 仅等待 origin === "host" 服务器的初始启动结束（ADR-0120 §3）。 */
@@ -702,6 +706,18 @@ export interface McpSession {
  * packages/mcp 提供实现，CLI/TUI 装配时传入。
  */
 export interface McpConnector {
+  startLogin?(
+    cfg: McpServerConfig,
+    store: CredentialStore,
+    workspace: string,
+  ): Promise<LoginSession>;
+  logout?(cfg: McpServerConfig, store: CredentialStore, workspace: string): Promise<void>;
+  invalidateOAuth?(keyOrPrefix: string): void;
+  oauthStatus?(
+    cfg: McpServerConfig,
+    store: CredentialStore,
+    workspace: string,
+  ): Promise<{ loggedIn: boolean; needsLogin: boolean }>;
   probe(scope: McpOpenScope): Promise<McpProbeResult>;
   open(scope: McpOpenScope): Promise<McpSession>;
   /** 读取插件 MCP 工具缓存中的工具元数据（供 describePlugins 校验 open.tool） */

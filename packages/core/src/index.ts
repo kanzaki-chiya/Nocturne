@@ -25,6 +25,8 @@ import {
   type SubagentPendingPermission,
 } from "./protocol/index.js";
 import { McpSettingsError, validateMcpEntry } from "./config/mcp.js";
+import { mcpOAuthKey, pluginOAuthPrefix } from "./config/mcp-oauth.js";
+import type { LoginSession, McpLoginTarget } from "./protocol/index.js";
 import type {
   McpProbeInput,
   McpProbeResult,
@@ -1115,6 +1117,8 @@ export interface Runtime {
    * 工作区两处（`target: "project"` 时用 `workspaceRoot ??` 当前工作区）。
    */
   importSkills(input: SkillImportInput): Promise<SkillImportOutput>;
+  startMcpLogin(input: McpLoginTarget): Promise<LoginSession>;
+  logoutMcpServer(input: McpLoginTarget): Promise<void>;
   describeMcpServers(input?: {
     workspaceRoot?: string | undefined;
   }): Promise<{ servers: McpServerOverview[]; warnings: string[] }>;
@@ -1793,6 +1797,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     /** 当前会话模型引用（ADR-0054 describeToggleImpact 的影响面计算） */
     currentModel(): ModelRef;
     reconcileMcp(): Promise<void>;
+    reconnectOAuth(key: string): Promise<void>;
     listMcpServerTools?(serverId: string): readonly McpAppToolMeta[] | undefined;
     refreshSkills(rescan: boolean): Promise<void>;
     refreshExternalAgents(): void;
@@ -3402,6 +3407,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             platform,
             pluginMcpCacheDir: paths.join(nocturneHome, "plugins", "cache", "mcp-tools"),
             credentials: config?.credentials,
+            oauthCredentials: config?.credentials,
             ...(sessionMcp?.credentials !== undefined
               ? { hostCredentials: sessionMcp.credentials }
               : {}),
@@ -6608,6 +6614,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       currentModel: () => model.model.ref,
       reconcileMcp: refreshMcp,
+      reconnectOAuth: async (key) => {
+        await mcpSession?.reconnectOAuth?.(key);
+      },
       listMcpServerTools: (serverId) => mcpSession?.listServerTools?.(serverId),
       refreshSkills: refreshSessionSkills,
       refreshExternalAgents: refreshSessionExternalAgents,
@@ -8150,6 +8159,48 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     if (!config) throw new McpSettingsError("config", "未注入 RuntimeConfig");
     return config;
   }
+  async function oauthTarget(input: McpLoginTarget) {
+    const {
+      id,
+      pluginId,
+      workspaceRoot: workspace,
+    } = mcpInput(
+      z
+        .object({
+          id: z.string().min(1),
+          pluginId: z.string().min(1).optional(),
+          workspaceRoot: workspaceField,
+        })
+        .strict(),
+      input,
+    );
+    const root = workspace ?? workspaceRoot,
+      cfg = requireMcpConfig(),
+      { resolved } = await cfg.forWorkspace(root);
+    let target: McpServerConfig | undefined;
+    if (!pluginId) {
+      const s = resolved.mcpServers.find((s) => s.name === id);
+      if (s) target = { ...s.entry, name: id, origin: s.origin };
+    }
+    if (pluginId || !target) {
+      const plugins = await resolvePlugins(platform, {
+        ...pluginDiscoveryOptions,
+        reservedMcpIds: collectReservedMcpIds(resolved.mcpServers),
+      });
+      const s = plugins.mcpServers.find(
+        (s) => s.id === id && (!pluginId || s.pluginId === pluginId),
+      );
+      if (s) target = { ...s.entry, name: id, origin: "plugin", pluginId: s.pluginId };
+    }
+    if (target?.type !== "http") throw new McpSettingsError("id", "找不到 HTTP MCP 服务器");
+    const key = mcpOAuthKey(target.origin, target.name, root, target.pluginId);
+    return {
+      target,
+      store: cfg.credentials,
+      root,
+      reconnect: () => Promise.all([...openSessions.values()].map((s) => s.reconnectOAuth(key))),
+    };
+  }
   async function reloadMcpConfig(): Promise<void> {
     config = await requireMcpConfig().reload();
     registry = buildRegistry(config.base.providers);
@@ -8622,10 +8673,48 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         Promise.resolve(openArtifactConnector?.close()).catch(() => undefined),
       ]);
     },
-    describeMcpServers: (input = {}) =>
-      requireMcpConfig().describeMcpServers(
+    async startMcpLogin(input) {
+      const { target, store, root, reconnect } = await oauthTarget(input);
+      if (!options.mcp?.startLogin || target.enabled === false)
+        throw new McpSettingsError("id", "服务器不可登录");
+      const login = await options.mcp.startLogin(target, store, root);
+      const completion = login.completion.then(async (result) => {
+        await reconnect();
+        return result;
+      });
+      void completion.catch(() => undefined);
+      return { ...login, completion };
+    },
+    async logoutMcpServer(input) {
+      const { target, store, root, reconnect } = await oauthTarget(input);
+      if (!options.mcp?.logout) throw new McpSettingsError("id", "服务器不可登录");
+      await options.mcp.logout(target, store, root);
+      await reconnect();
+    },
+    async describeMcpServers(input = {}) {
+      const cfg = requireMcpConfig(),
+        root = input.workspaceRoot ?? workspaceRoot;
+      const result = await cfg.describeMcpServers(
         mcpInput(z.object({ workspaceRoot: workspaceField }), input),
-      ),
+      );
+      for (const s of result.servers)
+        if (
+          s.transport === "http" &&
+          s.trusted &&
+          !s.headers?.some((h) => h.name.toLowerCase() === "authorization") &&
+          options.mcp?.oauthStatus
+        ) {
+          Object.assign(
+            s,
+            await options.mcp.oauthStatus(
+              { name: s.id, origin: s.origin, type: "http", url: s.url },
+              cfg.credentials,
+              root,
+            ),
+          );
+        }
+      return result;
+    },
     describeHooks: (input = {}) => {
       const parsed = z.object({ workspaceRoot: workspaceField }).parse(input);
       return config !== undefined
@@ -8853,6 +8942,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       const plugins = await Promise.all(
         res.plugins.map(async (plugin) => {
+          for (const row of plugin.mcpServers) {
+            const s = res.mcpServers.find((x) => x.pluginId === plugin.id && x.id === row.id);
+            if (config && options.mcp?.oauthStatus && s?.entry.type === "http")
+              Object.assign(
+                row,
+                await options.mcp.oauthStatus(
+                  { ...s.entry, name: s.id, origin: "plugin", pluginId: plugin.id },
+                  config.credentials,
+                  workspaceRoot,
+                ),
+              );
+          }
           const surfaces = plugin.surfaces ?? [];
           if (!surfaces.some((s) => s.open !== undefined)) return plugin;
           const toolsByServer = new Map<string, readonly McpAppToolMeta[]>();
@@ -9231,6 +9332,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         .strict()
         .parse(input);
       const deactivate = async (): Promise<number> => {
+        options.mcp?.invalidateOAuth?.(pluginOAuthPrefix(parsed.id));
         const affectedSessions = await broadcast("skills", (hooks) => hooks.refreshSkills(true));
         await broadcast("mcp", (hooks) => hooks.reconcileMcp());
         return affectedSessions;
@@ -9321,9 +9423,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         input,
       );
       const operation = settingsPending.then(async () => {
-        const result = await requireMcpConfig().saveMcpServer({
+        const cfg = requireMcpConfig();
+        const entry = validateMcpEntry(parsed.config);
+        if (parsed.mode === "replace") {
+          const old = (
+            await cfg.describeMcpServers({ workspaceRoot: parsed.workspaceRoot })
+          ).servers.find((s) => s.id === parsed.id);
+          if (
+            old?.url !== entry.url ||
+            Object.keys(entry.headers ?? {}).some((h) => h.toLowerCase() === "authorization")
+          )
+            options.mcp?.invalidateOAuth?.(mcpOAuthKey("app", parsed.id, ""));
+        }
+        const result = await cfg.saveMcpServer({
           ...parsed,
-          config: validateMcpEntry(parsed.config),
+          config: entry,
         });
         await reloadMcpConfig();
         return result;
@@ -9337,6 +9451,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     async deleteMcpServer(input) {
       const parsed = mcpInput(idFields, input);
       const operation = settingsPending.then(async () => {
+        options.mcp?.invalidateOAuth?.(mcpOAuthKey("app", parsed.id, ""));
         await requireMcpConfig().deleteMcpServer(parsed);
         await reloadMcpConfig();
       });
@@ -9371,6 +9486,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const root = parsed.workspaceRoot ?? workspaceRoot;
       let entry;
       let id = "draft";
+      let origin: McpServerConfig["origin"] = "app";
       let secrets: Record<string, string | null> = {};
       if ("id" in parsed) {
         id = parsed.id;
@@ -9379,6 +9495,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
         if (!overview?.trusted)
           throw new McpSettingsError("id", "服务器不存在或项目未信任，无法探测");
+        origin = overview.origin;
         entry = (await cfg.forWorkspace(root)).resolved.mcpServers.find(
           (s) => s.name === id,
         )?.entry;
@@ -9405,7 +9522,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         throw new McpSettingsError("secrets", "系统凭据后端不可用，请引用环境变量");
       const probeEntry = entry;
       return options.mcp.probe({
-        servers: [{ ...entry, name: id, origin: "app" }],
+        servers: [{ ...entry, name: id, origin }],
+        oauthCredentials: "id" in parsed ? cfg.credentials : undefined,
         cwd: root,
         workspaceRoot: root,
         sessionId: "probe",
@@ -10655,6 +10773,9 @@ async function loadInstructions(
 export * from "./protocol/index.js";
 export type { PendingInputPatch } from "./pending-inputs.js";
 export { McpSettingsError } from "./config/mcp.js";
+export { mcpOAuthKey } from "./config/mcp-oauth.js";
+export { openLoginLoopback } from "./provider-login/loopback.js";
+export { createLoginLifecycle } from "./provider-login/session.js";
 export { ScheduleError } from "./schedule/index.js";
 export type {
   AnthropicConfig,

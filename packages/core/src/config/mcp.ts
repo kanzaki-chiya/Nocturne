@@ -9,6 +9,7 @@ import type {
 import type { CredentialStore, ResolvedConfig } from "./types.js";
 import { enqueueConfigWrite, writeJsonAtomic } from "./files.js";
 import { MCP_ID, mcpEntrySchema } from "./schema.js";
+import { mcpOAuthKey } from "./mcp-oauth.js";
 
 export class McpSettingsError extends Error {
   constructor(
@@ -173,6 +174,13 @@ export async function loadMcpStore(platform: Platform, home: string, credentials
           changes.set(key, value);
         }
         const old = servers[input.id];
+        const account = mcpOAuthKey("app", input.id, "");
+        if (
+          (old?.url !== entry.url ||
+            Object.keys(entry.headers ?? {}).some((h) => h.toLowerCase() === "authorization")) &&
+          credentials.has(account)
+        )
+          changes.set(account, null);
         if (old)
           for (const [name, value] of Object.entries(mcpValues(old))) {
             const key = mcpCredentialId(input.id, name, old);
@@ -187,6 +195,8 @@ export async function loadMcpStore(platform: Platform, home: string, credentials
         const old = servers[id];
         const next = Object.fromEntries(Object.entries(servers).filter(([name]) => name !== id));
         const changes = new Map<string, string | null>();
+        const account = mcpOAuthKey("app", id, "");
+        if (credentials.has(account)) changes.set(account, null);
         if (old)
           for (const [name, value] of Object.entries(mcpValues(old)))
             if (typeof value !== "string") changes.set(mcpCredentialId(id, name, old), null);

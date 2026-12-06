@@ -33,6 +33,26 @@ async function setup() {
 const stdio = { command: "node", env: { API_TOKEN: { stored: true as const } } };
 
 describe("MCP schema、层与凭据事务", () => {
+  it("保存新地址与删除配置同时清除 OAuth 账号，不动同名插件", async () => {
+    const { credentials, config } = await setup();
+    const id = "github",
+      k = "mcp-oauth/app/github/account",
+      p = "mcp-oauth/plugin/demo/github/account";
+    const entry = { type: "http" as const, url: "https://example.com/mcp" };
+    await config.saveMcpServer({ mode: "create", id, config: entry });
+    await credentials.set(k, "stub-1");
+    await credentials.set(p, "stub-2");
+    await config.saveMcpServer({
+      mode: "replace",
+      id,
+      config: { ...entry, url: "https://example.com/other" },
+    });
+    expect(credentials.has(k)).toBe(false);
+    await credentials.set(k, "stub-3");
+    await config.deleteMcpServer({ id });
+    expect(credentials.has(k)).toBe(false);
+    expect(credentials.has(p)).toBe(true);
+  });
   it("无 credentialServerId 的草稿不读取同名 draft 服务器的凭据", async () => {
     const { config, credentials, home } = await setup();
     await config.saveMcpServer({
