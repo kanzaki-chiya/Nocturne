@@ -358,6 +358,7 @@ describe("MCP 设置页", () => {
   });
 
   it.each([
+    ["auth_required", "需要登录"],
     ["auth_required", "认证失败，请检查请求头"],
     ["spawn_failed", "启动失败，请检查命令是否已安装、路径是否正确"],
     ["startup_timeout", "启动超时，请检查服务器是否正常启动或增加启动超时"],
@@ -387,6 +388,7 @@ describe("MCP 设置页", () => {
         "provider.describeProviderSetup": { credential: { backend: { available: true } } },
         "mcp.probeMcpServer": {
           ok: false,
+          needsLogin: text === "需要登录",
           durationMs: 100,
           tools: [],
           error: { code, message: "连接失败，请检查服务器配置" },

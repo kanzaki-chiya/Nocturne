@@ -659,6 +659,7 @@ describe("公开 API 与 RPC 方法集合一致", () => {
       "session.unsubscribe",
       "subagent.unsubscribe",
       "login.submitManual",
+      "mcp.cancelLogin", // LoginSession.cancel() on the connection that started the MCP login
       "remote.describe",
       "remote.register",
       "remote.unregister",
