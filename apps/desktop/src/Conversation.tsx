@@ -3371,7 +3371,7 @@ const SUBJECT_DETAIL_FOLD_LINES = 10;
 
 /**
  * 多行纯文本：保留换行。超过折叠行数时默认只给前几行，展开后是全文。
- * 桌面确认卡片、手机端同一张卡片、以及工具行展开后的 schedule detail 共用。
+ * 桌面确认卡片、手机端同一张卡片、工具行展开后的 schedule detail、运行代码与会话消息全文共用。
  */
 function FoldedPlainText({ text, mono = false }: { text: string; mono?: boolean }) {
   const normalized = text.replace(/\r\n?/g, "\n");
@@ -3443,6 +3443,13 @@ function ToolDetails({
     effectiveToolName(entry) === "execute" && typeof input?.code === "string"
       ? input.code
       : undefined;
+  // 新建会话与发送：同一块先给消息全文（取自入参 prompt），再给输出；确认卡片的说明不进工具行
+  const message =
+    (effectiveToolName(entry) === "session_start" || effectiveToolName(entry) === "session_send") &&
+    typeof input?.prompt === "string" &&
+    input.prompt !== ""
+      ? input.prompt
+      : undefined;
   const rawInput = rawInputOf(entry);
   const hasDetails =
     (code === undefined && detailRows(rawInput).length > 0) || detailRows(output).length > 0;
@@ -3487,9 +3494,13 @@ function ToolDetails({
               </li>
             ))}
           </ul>
-        ) : code !== undefined ? (
+        ) : code !== undefined || message !== undefined ? (
           <div className="tool-payload tool-code-run">
-            <FoldedPlainText text={code} mono />
+            {code !== undefined ? (
+              <FoldedPlainText text={code} mono />
+            ) : (
+              <FoldedPlainText text={message ?? ""} />
+            )}
             {body === "" ? null : entry.status === "running" ? (
               <LiveOutput text={body} />
             ) : (
@@ -3540,7 +3551,7 @@ function ToolDetails({
           </span>
         )}
         {entry.subjects.map((subject, index) => {
-          // schedule / session 的 detail 是多行说明（session 含消息全文），不塞进这一行；下面单独成块
+          // schedule 的 detail 是多行说明，下面单独成块；session 的 detail 是确认卡片的说明，不进工具行
           if (subject.kind === "schedule" || subject.kind === "session") return null;
           return (subject.resolved && subject.resolved !== subject.target) || subject.detail ? (
             <span key={index}>
@@ -3570,10 +3581,8 @@ function ToolDetails({
         )}
       </div>
       {entry.subjects.map((subject, index) =>
-        (subject.kind === "schedule" || subject.kind === "session") &&
-        subject.detail !== undefined &&
-        subject.detail !== "" ? (
-          <FoldedPlainText key={`${subject.kind}-detail:${index}`} text={subject.detail} />
+        subject.kind === "schedule" && subject.detail !== undefined && subject.detail !== "" ? (
+          <FoldedPlainText key={`schedule-detail:${index}`} text={subject.detail} />
         ) : null,
       )}
       {detailsOpen && hasDetails && (

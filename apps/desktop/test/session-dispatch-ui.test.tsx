@@ -306,25 +306,33 @@ describe("session 主体确认卡片", () => {
     fireEvent.click(within(card).getByRole("button", { name: "允许一次" }));
     expect(respondPermission).toHaveBeenCalledWith("permission-s", { decision: "allow" });
   });
+});
 
-  it("工具行里的 session detail 不拼进元信息一行，单独成块", () => {
-    const view = createSessionView();
-    const entry: ToolEntry = {
+describe("会话工具行展开：只为新建会话与发送显示消息全文，确认说明不进工具行", () => {
+  const cardDetail = "目标会话\n工作区：Z:/repo\n权限预设：auto-edit";
+
+  function sessionTool(
+    name: string,
+    input: Record<string, unknown>,
+    modelContent: string,
+    detail = cardDetail,
+  ): ToolEntry {
+    return {
       kind: "tool",
-      key: "tool-s",
+      key: `tool-${name}`,
       seq: 3,
       turnId: "turn-1",
-      callId: "call-s",
-      name: "session_send",
+      callId: `call-${name}`,
+      name,
       status: "ok",
-      input: { sessionId: "target-1", prompt: "继续" },
-      subjects: [{ kind: "session", target: "send:target-1", detail }],
+      input,
+      subjects: [{ kind: "session", target: `x:target-1`, detail }],
       permission: undefined,
       resolution: undefined,
       liveOutput: "",
       result: {
         status: "ok",
-        modelContent: "已发送",
+        modelContent,
         output: {},
         error: undefined,
         truncated: false,
@@ -332,13 +340,75 @@ describe("session 主体确认卡片", () => {
         durationMs: 5,
       },
     };
+  }
+
+  function expand(entry: ToolEntry) {
+    const view = createSessionView();
     view.entries = [entry];
     const { container } = mount(view);
     fireEvent.click(screen.getByLabelText("工具详细信息"));
-    expect(container.querySelector(".tool-info")?.textContent).not.toContain("工作区：");
-    expect(container.querySelector(".subject-detail pre")?.textContent).toContain(
-      "目标：实现表单校验",
+    const body = container.querySelector(".tool-body");
+    if (body === null) throw new Error("工具行未展开");
+    return body;
+  }
+
+  it("session_send：同一块先给入参 prompt 全文，再给结果；没有标题、工作区、权限预设", () => {
+    const prompt = '继续实现\n\n第二段 "原样"';
+    const body = expand(
+      sessionTool(
+        "session_send",
+        { sessionId: "target-1", prompt },
+        '{"dispatchId":"d-1","status":"queued"}',
+        `${cardDetail}\n\n${prompt}`,
+      ),
     );
+    const block = body.querySelector(".tool-payload.tool-code-run");
+    expect(block?.querySelector(".subject-detail:not(.mono) pre")?.textContent).toBe(prompt);
+    expect(block?.querySelector(".conversation-tool-output")?.textContent).toBe(
+      '{"dispatchId":"d-1","status":"queued"}',
+    );
+    expect(body.querySelectorAll(".subject-detail")).toHaveLength(1);
+    expect(body.textContent).not.toContain("工作区：");
+    expect(body.textContent).not.toContain("权限预设：");
+    expect(body.textContent).not.toContain("目标会话");
+  });
+
+  it("session_start：消息全文取自入参 prompt，不是确认说明", () => {
+    const prompt = "新任务第一行\n第二行";
+    const body = expand(
+      sessionTool(
+        "session_start",
+        { cwd: "Z:/repo", prompt, title: "新任务" },
+        '{"sessionId":"s-2"}',
+        `新任务\n工作区：Z:/repo\n权限预设：default\n\n${prompt}`,
+      ),
+    );
+    expect(body.querySelector(".tool-code-run .subject-detail pre")?.textContent).toBe(prompt);
+    expect(body.querySelectorAll(".subject-detail")).toHaveLength(1);
+    expect(body.textContent).not.toContain("工作区：");
+  });
+
+  it("session_read：结果原文照常显示，下方没有确认说明", () => {
+    const text = '{\n  "sessionId": "target-1",\n  "turns": []\n}';
+    const body = expand(sessionTool("session_read", { sessionId: "target-1" }, text));
+    expect(body.querySelector("pre.conversation-tool-output")?.textContent).toBe(text);
+    expect(body.querySelector(".subject-detail")).toBeNull();
+    expect(body.querySelector(".tool-code-run")).toBeNull();
+    expect(body.textContent).not.toContain("工作区：");
+  });
+
+  it.each([
+    ["session_interrupt", { sessionId: "target-1" }],
+    ["session_answer", { sessionId: "target-1", requestId: "q", answers: [] }],
+    [
+      "session_respond_permission",
+      { sessionId: "target-1", requestId: "p", reply: { decision: "allow" } },
+    ],
+  ])("%s：不显示消息块与确认说明", (name, input) => {
+    const body = expand(sessionTool(name, input, '{"status":"ok"}'));
+    expect(body.querySelector(".subject-detail")).toBeNull();
+    expect(body.querySelector(".tool-code-run")).toBeNull();
+    expect(body.textContent).not.toContain("权限预设：");
   });
 });
 
