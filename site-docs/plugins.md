@@ -85,7 +85,7 @@ Nocturne 内置了「插件创建器」（`plugin-creator`，默认开启），�
 
 插件可在清单的 `mcpServers` 字段声明 MCP 服务器（内联对象或指向 `{ "mcpServers": { ... } }` 的 `./` 相对路径），省略时读取插件根目录的 `.mcp.json`（若存在）：
 
-- 本地和市场安装的插件支持 **stdio** 与 **流式 HTTP**；服务器返回 401 时显示不可用。
+- 本地和市场安装的插件支持 **stdio** 与 **流式 HTTP**。
 - `command`、`args`、`env` 中的 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}` 按字符串单次替换，其中 `${NOCTURNE_NODE}` 指向当前运行 Nocturne 的 Node 可执行文件。
 - 插件不能声明 `{ stored: true }` 凭据引用。
 - 服务器 id 与用户、项目或 `mcp.json` 中的服务器同名时，配置文件优先，插件条目跳过并发出告警。
