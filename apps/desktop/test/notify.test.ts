@@ -105,6 +105,26 @@ describe("decideNotification · 需要确认", () => {
     });
   });
 
+  it("订阅补发的 question.requested 快照（eseq === 0）不重复提醒", () => {
+    const snapshot: RuntimeEvent = {
+      type: "question.requested",
+      sessionId: "s1",
+      runId: "run-1",
+      eseq: 0,
+      afterSeq: 7,
+      time: "2026-10-12T10:00:05.000Z",
+      payload: { requestId: "q-1", callId: "call-2", questions: [{ question: "继续吗？" }] },
+    };
+    expect(decideNotification(input({ event: snapshot, live: true }))).toBeNull();
+    expect(
+      decideNotification(input({ event: question([{ question: "继续吗？" }]), live: true })),
+    ).toEqual({
+      kind: "attention",
+      title: "桌面端提问卡片改版",
+      body: "需要你回答：继续吗？",
+    });
+  });
+
   it.each([
     ["read", "读取文件"],
     ["edit", "修改文件"],

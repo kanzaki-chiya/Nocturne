@@ -225,6 +225,7 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
   if (!prefs.enabled || !input.live || input.watching) return null;
 
   if (event.type === "permission.requested" || event.type === "question.requested") {
+    if (event.type === "question.requested" && event.eseq === 0) return null;
     if (!prefs.attention) return null;
     const body = attentionBody(event);
     return body === undefined

@@ -76,8 +76,9 @@ export function shouldRing(
   if (!settings.enabled || context.focused) return undefined;
   switch (event.type) {
     case "permission.requested":
-    case "question.requested":
       return settings.attention ? "attention" : undefined;
+    case "question.requested":
+      return event.eseq !== 0 && settings.attention ? "attention" : undefined;
     case "turn.completed": {
       if (event.payload.recovered === true) return undefined;
       if (event.payload.reason === "error") return settings.error ? "error" : undefined;

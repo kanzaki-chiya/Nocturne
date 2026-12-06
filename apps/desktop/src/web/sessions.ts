@@ -620,7 +620,8 @@ export class PhoneSessions {
           if (refresh) syncPhoneOutgoing(entry);
           const at = Date.parse(event.time);
           const live =
-            subscribed || !("seq" in event) || (!Number.isNaN(at) && at >= subscribeStart);
+            subscribed ||
+            (!("seq" in event) ? event.eseq !== 0 : !Number.isNaN(at) && at >= subscribeStart);
           if (event.type === "turn.started" && !Number.isNaN(at))
             this.turnStarts.set(session.id, at);
           this.onEvent?.(

@@ -576,7 +576,7 @@ export class Conversations {
     const seenMcpServers = new Set<string>();
     const isLive = (event: RuntimeEvent): boolean => {
       if (subscribed) return true;
-      if (!("seq" in event)) return true;
+      if (!("seq" in event)) return event.eseq !== 0;
       const at = Date.parse(event.time);
       if (Number.isNaN(at)) return false;
       return at >= subscribeStart;
