@@ -40,6 +40,7 @@ import type {
 } from "@nocturne/core";
 
 import { mcpToolName } from "./names.js";
+import { McpOAuth, usesOAuth } from "./oauth.js";
 import {
   cachedToolsEqual,
   cachedToolToAppMeta,
@@ -114,6 +115,8 @@ interface ServerRuntime {
 }
 
 interface Server {
+  oauth?: McpOAuth | undefined;
+  needsLogin?: boolean | undefined;
   cfg: McpServerConfig;
   state: McpServerStatus["state"];
   error?: string | undefined;
@@ -256,7 +259,12 @@ async function expandEnv(
 function safeText(st: Server, text: string): string {
   for (const value of st.cfg.pluginRedact ?? []) if (value) text = text.replaceAll(value, "***");
   for (const secret of st.secrets) if (secret) text = text.replaceAll(secret, "***");
-  return text.replace(/(authorization|token|password|secret|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=***");
+  return text
+    .replace(
+      /\b(?:authorization|access_token|refresh_token|code_verifier|code)\s*["']?\s*[:=]\s*(?:bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s&;,]+)/gi,
+      "***",
+    )
+    .replace(/(token|password|secret|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=***");
 }
 
 function safeOutput(st: Server, value: unknown): unknown {
@@ -567,9 +575,9 @@ export function httpFailureReason(
 function markHttpFailed(scope: McpOpenScope, st: Server, reason: string, raw: unknown): void {
   if (st.closed || st.state === "stopped") return;
   st.error = safeText(st, reason);
-  if (st.state === "failed") return;
-  st.state = "failed";
-  scope.emitServer({ name: st.cfg.name, state: "failed", error: st.error });
+  if (st.state === "failed" || st.state === "auth_required") return;
+  st.state = st.needsLogin ? "auth_required" : "failed";
+  scope.emitServer({ name: st.cfg.name, state: st.state, error: st.error });
   scope.diagnostics?.record("mcp.event", {
     server: st.cfg.name,
     state: "failed",
@@ -708,7 +716,21 @@ async function connectServer(scope: McpOpenScope, st: Server, run: number): Prom
   let transport: StdioPipeTransport | StreamableHTTPClientTransport;
   if (st.cfg.type === "http") {
     st.code = "connect_failed";
+    st.needsLogin = false;
+    const oauth =
+      !st.fromRuntime && usesOAuth(st.cfg)
+        ? st.oauth?.passive(
+            st.cfg,
+            scope.workspaceRoot,
+            scope.oauthCredentials,
+            controller.signal,
+            (value) => {
+              if (!st.secrets.includes(value)) st.secrets.push(value);
+            },
+          )
+        : undefined;
     transport = new StreamableHTTPClientTransport(new URL(st.cfg.url ?? ""), {
+      ...(oauth && { authProvider: oauth.provider }),
       requestInit: { headers: values ?? {} },
       reconnectionOptions: {
         maxRetries: 0,
@@ -719,6 +741,7 @@ async function connectServer(scope: McpOpenScope, st: Server, run: number): Prom
       fetch: async (input, init) => {
         let url = new URL(input);
         const request = { ...init, redirect: "manual" as const };
+        let refreshed = false;
         for (let hop = 0; hop < 20; hop++) {
           let response: Response;
           try {
@@ -751,8 +774,23 @@ async function connectServer(scope: McpOpenScope, st: Server, run: number): Prom
           }
           if (response.status === 401 || response.status === 403) {
             st.code = "auth_required";
+            if (response.status === 401 && oauth) {
+              await response.body?.cancel();
+              try {
+                if (refreshed) throw new Error("需要登录");
+                const token = await oauth.challenge(response);
+                request.headers = new Headers(request.headers);
+                request.headers.set("Authorization", `Bearer ${token}`);
+                refreshed = true;
+                continue;
+              } catch {
+                st.needsLogin = oauth.required();
+                throw new Error(st.needsLogin ? "需要登录" : "无法发现授权服务");
+              }
+            }
             throw new Error("请检查请求头凭据");
           }
+          if (response.ok) oauth?.ready();
           if (!response.ok && !(request.method === "GET" && response.status === 405))
             st.code = "http_status";
           return response;
@@ -888,6 +926,7 @@ async function refreshTools(scope: McpOpenScope, st: Server): Promise<void> {
  * - 成功是静默的：只发 starting → ready，不警告；失败进入 failed 时警告一次。
  */
 async function ensureClient(scope: McpOpenScope, st: Server): Promise<Client> {
+  if (st.state === "auth_required") throw new Error("需要登录");
   if (st.state === "ready" && st.runtime !== undefined) return st.runtime.client;
   if (st.closed || st.state === "stopped") {
     throw new Error(`MCP 服务器 ${st.cfg.name} 已关闭`);
@@ -980,13 +1019,13 @@ async function ensureClient(scope: McpOpenScope, st: Server): Promise<Client> {
       if (st.run !== run || st.closed) return false;
       const reason =
         st.cfg.type === "http" ? httpFailureReason(e, st.httpStatus) : safeText(st, toolError(e));
-      st.state = "failed";
+      st.state = st.needsLogin ? "auth_required" : "failed";
       st.error = safeText(st, reason);
       if (st.cfg.type === "http") {
         st.restarts += 1;
         st.retryAt = Date.now() + HTTP_RETRY_COOLDOWN_MS;
       }
-      scope.emitServer({ name: st.cfg.name, state: "failed", error: st.error });
+      scope.emitServer({ name: st.cfg.name, state: st.state, error: st.error });
       scope.diagnostics?.record("mcp.event", {
         server: st.cfg.name,
         state: "failed",
@@ -1540,7 +1579,9 @@ function statusOf(st: Server): McpServerStatus {
     toolCount: st.staged?.size ?? st.tools.size,
     error: st.error,
     restarts: st.restarts,
-    autoRetry: st.cfg.type === "http" || (st.tools.size > 0 && st.restarts < MAX_RESTARTS),
+    autoRetry:
+      st.state !== "auth_required" &&
+      (st.cfg.type === "http" || (st.tools.size > 0 && st.restarts < MAX_RESTARTS)),
     ...(st.cfg.type === "http" && st.retryAt !== undefined
       ? { retryAfterMs: Math.max(0, st.retryAt - Date.now()) }
       : {}),
@@ -1565,8 +1606,15 @@ export interface RuntimeMcpSource {
 
 export function createMcpConnector(options?: {
   runtimeServers?: readonly RuntimeMcpSource[] | undefined;
-}): McpConnector {
+}): McpConnector & Required<Pick<McpConnector, "startLogin" | "logout" | "oauthStatus">> {
+  const oauth = new McpOAuth();
   return {
+    startLogin: (cfg, store, workspace) => oauth.start(cfg, store, workspace),
+    logout: (cfg, store, workspace) => oauth.logout(cfg, store, workspace),
+    invalidateOAuth(key) {
+      oauth.invalidateMatching(key);
+    },
+    oauthStatus: (cfg, store, workspace) => oauth.status(cfg, store, workspace),
     async readPluginCachedTools(platform, cacheDir, serverId, cacheKey) {
       const cached = await readPluginMcpCache(platform, cacheDir, serverId, cacheKey);
       return cached?.tools.map(cachedToolToAppMeta);
@@ -1576,6 +1624,7 @@ export function createMcpConnector(options?: {
       const cfg = scope.servers[0];
       if (!cfg) throw new Error("缺少服务器");
       const st: Server = {
+        oauth,
         cfg,
         state: "starting",
         restarts: 0,
@@ -1604,12 +1653,14 @@ export function createMcpConnector(options?: {
         await stopServer(st);
         return {
           ok: false,
+          ...(st.needsLogin && { needsLogin: true }),
           durationMs: Date.now() - started,
           tools: [],
           error: {
             code: st.code ?? "initialize_failed",
-            message:
-              st.code === "mcp_secret_missing"
+            message: st.needsLogin
+              ? "需要登录"
+              : st.code === "mcp_secret_missing"
                 ? (st.error ?? `服务器 ${cfg.name} 缺少 stored 凭据`)
                 : "连接失败，请检查服务器配置、连接和凭据",
           },
@@ -1714,6 +1765,7 @@ export function createMcpConnector(options?: {
         .map((cfg) => {
           const rt = runtimeServers.find((s) => s.cfg === cfg);
           return {
+            oauth,
             cfg,
             state: "starting" as const,
             restarts: 0,
@@ -1790,7 +1842,7 @@ export function createMcpConnector(options?: {
           });
         } catch (e) {
           if (st.closed && st.controller?.signal.aborted) return;
-          st.state = "failed";
+          st.state = st.needsLogin ? "auth_required" : "failed";
           st.error =
             st.code === "mcp_secret_missing"
               ? safeText(st, toolError(e))
@@ -1801,7 +1853,7 @@ export function createMcpConnector(options?: {
             st.restarts += 1;
             st.retryAt = Date.now() + HTTP_RETRY_COOLDOWN_MS;
           }
-          effectiveScope.emitServer({ name: st.cfg.name, state: "failed", error: st.error });
+          effectiveScope.emitServer({ name: st.cfg.name, state: st.state, error: st.error });
           effectiveScope.diagnostics?.record("mcp.event", {
             server: st.cfg.name,
             state: "failed",
@@ -1851,6 +1903,14 @@ export function createMcpConnector(options?: {
         async startupHost(signal?: AbortSignal) {
           await waitWithAbort(hostStartup, signal);
         },
+        async reconnectOAuth(key: string) {
+          for (const st of servers)
+            if (usesOAuth(st.cfg) && oauth.key(st.cfg, scope.workspaceRoot) === key && !st.closed) {
+              st.state = "failed";
+              st.retryAt = undefined;
+              await ensureClient(effectiveScope, st).catch(() => undefined);
+            }
+        },
         async reconcile(configs: readonly McpServerConfig[]) {
           await initialStartup;
           const wanted = new Map(
@@ -1877,6 +1937,7 @@ export function createMcpConnector(options?: {
               continue;
             }
             const signature: Server = {
+              oauth,
               cfg,
               state: "starting",
               restarts: 0,
@@ -1946,7 +2007,7 @@ export function createMcpConnector(options?: {
               st.state = "ready";
               st.error = undefined;
             } catch (e) {
-              st.state = "failed";
+              st.state = st.needsLogin ? "auth_required" : "failed";
               st.error =
                 st.code === "mcp_secret_missing"
                   ? (st.error ?? `MCP 服务器 ${cfg.name} 缺少凭据`)
