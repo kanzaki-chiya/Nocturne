@@ -290,7 +290,7 @@ interface SessionNotice {
 
 ```ts
 interface McpServerViewState {
-  state: "standby" | "starting" | "ready" | "failed" | "crashed";
+  state: "standby" | "starting" | "ready" | "auth_required" | "failed" | "crashed";
   toolCount?: number;
   error?: string;
 }

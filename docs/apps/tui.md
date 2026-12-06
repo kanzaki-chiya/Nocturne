@@ -8,6 +8,8 @@
 
 ## 1. 启动入口
 
+`/mcp` 显示「需要登录」的 HTTP 服务器；`/mcp login <名称>` 输出授权地址并尝试打开系统浏览器，`/mcp logout <名称>` 退出。见[HTTP 登录](../architecture/mcp.md#http-登录)。
+
 Code Mode 嵌套调用（`ToolEntry.parentCallId`，[ADR-0137](../decisions/ADR-0137-code-mode.md)）按普通工具行排版，整体缩进两格（按行宽减 2 排版，复制时去掉缩进），位置由共享视图排在所属 `execute` 之后；TUI 不提供 Code Mode 开关。
 
 子代理准入失败的工具行收起仅显示「未启动」，全屏展开可看原始原因，inline 不额外输出技术性错误。子代理标识优先显示启动参数中的 preset，其次非 default 命名档位，无标识时省略；规则见 [subagent.md §20](../architecture/subagent.md#20-后台子代理)。

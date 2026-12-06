@@ -15,7 +15,7 @@ Nocturne 作为 MCP **客户端**接入外部 MCP 服务器：把服务器提供
 | 传输 | 本阶段 | 理由 |
 |---|---|---|
 | **stdio**（子进程 + 换行分隔 JSON-RPC） | **做** | Coding Agent 场景的绝对主流形态（`npx`/`uvx`/本地脚本）；进程生命周期由 platform 统一管理，崩溃清理、进程树终止与 `shell` 工具同一套保证 |
-| Streamable HTTP（远程服务器） | **做** | SDK 1.30.0 的 `StreamableHTTPClientTransport`，支持静态请求头、凭据库引用和失败后自动重连；不做 OAuth 和旧版 SSE（ADR-0047） |
+| Streamable HTTP（远程服务器） | **做** | SDK 1.30.0 的 `StreamableHTTPClientTransport`，支持静态请求头、凭据库引用、OAuth 登录与自动重连；不支持旧版 SSE |
 | SSE（旧版 HTTP+SSE） | 不做 | 已被 Streamable HTTP 取代，不为已废弃传输投入 |
 
 stdio 传输**不**使用 SDK 自带的 `StdioClientTransport`（它内部自行 `spawn`，进程管理绕过 platform）：`packages/mcp` 实现一个符合 SDK `Transport` 接口的自定义传输，底层走 platform 新增的 `spawnPipe` 能力（第 8 节），从而获得与 `shell` 一致的进程树终止（Windows `taskkill /T /F`、POSIX 进程组）与 `windowsHide` 行为。
@@ -62,6 +62,7 @@ stdio 传输**不**使用 SDK 自带的 `StdioClientTransport`（它内部自行
 - **来源**：程序维护的 `<NOCTURNE_HOME>/mcp.json`（`{ version: 1, servers: {...} }`，origin 为 `app`），与 `providers.json` 同级，低于所有手写配置；用户 `config.json` 与项目 `.nocturne/config.json` 分别为 `user` / `project`。环境与 CLI 层不提供 MCP 配置。写入使用共享串行队列与临时文件 + rename，损坏文件忽略并警告，单条无效只忽略该条。
 - **合并**：按服务器 id 浅合并；同 id 的 `type` 不同时，高层整条替换低层，不继承另一种传输的字段。
 - **凭据**：只有 `mcp.json` 的 `env` / `headers` 允许 `{ stored: true }`。启动前从注入的 CredentialStore 取 `mcp/<serverId>/<name>`（请求头名转小写）；缺失时 failed 并警告 `mcp_secret_missing`，不包含值。`none` 后端拒绝保存 stored；删除条目、移除 stored 或切换类型同步删除旧凭据。密钥不进入合并配置、事件、诊断或错误。
+- OAuth 凭据独立于请求头，按来源、服务器身份和 URL 隔离，见[HTTP 登录](#http-登录)。
 - **信任**：项目配置的 `mcp` 段是**可执行内容**——未信任时整段忽略（不是收紧语义；规则可以只收紧，但"启动哪个进程"没有收紧方向），并随 `project_config_untrusted` 警告一并提示。`nctrn trust` 后生效。用户级配置始终可信。
 - 合并产物进入 `ResolvedConfig.mcpServers`（`origin: "app" | "user" | "project"`），由 `forWorkspace` 按工作区与信任状态输出。相对 cwd 按会话工作区解析。
 - **会话级宿主注入（[ADR-0120](../decisions/ADR-0120-acp-agent-stdio.md) §3）**：`nctrn acp` 等进程内宿主入口可通过 `CreateSessionOptions.sessionMcp` 按会话动态注入 `origin: "host"` 的 stdio 或 Streamable HTTP MCP 服务器。其环境值与请求头仅保存在该会话的进程内 `hostCredentials` 中（不回退用户凭据库、不写盘、不授予项目额外信任），在 `reconcile` 期间保留，并与本地工具经过同一权限层；同名冲突或初始启动失败时立即报错并回收已分配连接。
@@ -219,9 +220,16 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 - `PipeProcess.exited()` 可提前检测根进程退出；`detachOutput()` 可结束被后代占用的本地管道，原 `wait()` 仍等待 close 以保留完整协议尾部。Windows `.cmd`/`.bat` 由平台按 PATH/PATHEXT 解析并引用参数，不按具体命令名称分支；不带扩展名的命令只试 PATHEXT 扩展名（空项忽略、不区分大小写），不命中同名无扩展名文件。不带路径的裸命令**只查 PATH，不搜 cwd**：MCP、Hooks、外部 agent 的 cwd 可能是用户打开的工作区，仓库根目录里的同名 `npx.cmd` 不能冒充用户层配置的命令（项目信任挡不住这一条，因为配置来自用户层）。PATH 里找不到时不把裸命令交给 spawn（libuv 在 Windows 上同样会先搜 cwd），而是模拟一次 spawn ENOENT：`pid` 为 -1，`wait()`/`exited()` 以 `code: null` 结算，各调用方沿用原有的启动失败路径与文案。要用工作区里的脚本，请写显式路径（`.\tool.cmd`、`./tool`、`sub\tool.exe` 或绝对路径），显式路径仍按 cwd 解析；此前依赖 cwd 搜索的裸命令配置需要改成显式路径。POSIX 不受影响（`execvp` 本来就不搜 cwd）。
 - **MCP 工具按需加载**（[ADR-0067](../decisions/ADR-0067-mcp-tool-search.md)）：配置 `mcp.toolSearch: "auto" | "always" | "never"`（默认 `"auto"`）。`auto` 在本会话 MCP 工具定义估算超过 10,000 token 时启用按需模式（判定在会话打开与每个 MCP 边界的 `applyMcp`；边界含用户插话，见 [ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)。同一次请求内不切换，无变化时提示缓存前缀逐字节稳定）：请求中的工具列表不放那 N 个 `mcp__<server>__<tool>`，换成 `mcp_search({ query, server? })`（说明按服务器列出全部工具名；按关键词匹配名称、说明和参数名，不区分大小写，CJK 按单字拆分，支持完整工具名精确命中，最多返回 5 条）与 `mcp_call({ tool, arguments })`（通过 `ToolTraits.dispatch` 将调用分派给目标工具，参数校验、Hook、权限主体 `mcp <server>/<tool>`、超时与输出预算均按目标工具执行，`tool.started` 写 `target: { name, input }`）。子会话复用父会话 MCP 工具快照并沿用父会话的按需/全量模式，受限池（如 `explore` 只读池）只搜得到、调得到池内工具。`/context` 的 `tools` 段在按需模式下注明「MCP 按需，N 个工具未列出」。
 
+### HTTP 登录
+
+配置了 `Authorization` 头（按键名、不区分大小写，包括 stored 和环境变量引用）时只用该头。其余配置的 HTTP 服务器，包括插件声明的服务器，401 后只发现元数据；可登录时进入 `auth_required` 并警告一次，不打开浏览器。已登录且访问令牌被拒时静默刷新并重试一次；刷新失败保持需要登录，`invalid_grant` 移除令牌。
+
+用户在本机发起登录后，客户端打开授权地址。授权使用 SDK 动态注册、S256 PKCE、一次性 state 回环回调及令牌交换；无注册端点且无已知客户端时不能登录，不提供手填 id。完成后重连同一服务器。取消、超时沿用服务商登录的生命周期。手机与远程客户端只能看状态。
+
+系统凭据库键为 `mcp-oauth/app/<id>/account`、`mcp-oauth/user/<id>/account`、`mcp-oauth/project/<工作区路径 SHA-256>/<id>/account` 或 `mcp-oauth/plugin/<pluginId>/<id>/account`，两个 id 均按 `encodeURIComponent` 编码。记录包含原始 URL、授权服务器 issuer、客户端信息与令牌；URL 改变、退出、删除服务器、卸载所属插件时移除旧记录。无系统后端或明文后端不能登录。回调码、PKCE verifier 和令牌不经过 RPC。
+
 ## 9. 暂不设计
 
-- **OAuth**：本轮只支持静态请求头，不传 authProvider；需要登录的端点提示本版本暂不支持。
 - **旧版 SSE**：导入时明确提示暂不支持并跳过。
 
 ## 10. 桌面浏览器运行时来源
@@ -230,7 +238,7 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 ## 11. 插件来源的 MCP 服务器
 
-通过 Nocturne 安装的插件及自有插件还可以声明 `type: "http"`，走相同的 Streamable HTTP 客户端：URL 与请求头中的插件路径及 `${user_config.KEY}` 单次替换。`sse`、`ws` 不连接。HTTP 401 保留 `auth_required` 分类，插件页显示不可用；修改配置后按上述 Turn 边界规则重连。配置存储见 [config.md](config.md#市场与插件配置)。
+通过 Nocturne 安装的插件及自有插件还可以声明 `type: "http"`，走相同的 Streamable HTTP 客户端：URL 与请求头中的插件路径及 `${user_config.KEY}` 单次替换。`sse`、`ws` 不连接。可登录的 401 在插件详情显示「需要登录」；修改配置后按上述 Turn 边界规则重连。配置存储见 [config.md](config.md#市场与插件配置)。
 
 已启用插件可通过清单 `mcpServers`（内联对象或 `./` 相对路径 JSON）或根目录 `.mcp.json` 声明 stdio MCP 服务器（`origin: "plugin"`），`command` / `args` / `env` 单次展开 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}`，不允许 `{ stored: true }`，与配置文件同名时配置文件优先并跳过发出 `plugin_mcp_conflict` 警告；插件启停时在空闲会话及运行中会话的 Turn 边界随 `reconcile` 增减，详见 [ADR-0100](../decisions/ADR-0100-native-plugins.md)。
 

@@ -8,6 +8,8 @@
 
 ## 平台差异
 
+HTTP MCP 登录位于「设置 › MCP」与插件详情的服务器行。点击「登录」由外壳打开系统浏览器；等待回调时可取消。退出位于服务器的「更多」菜单。[授权流程与远程限制](../architecture/mcp.md#http-登录)。
+
 [ADR-0110](../decisions/ADR-0110-macos-desktop.md) 规定 macOS 移植范围，[ADR-0135](../decisions/ADR-0135-macos-universal.md) 将 macOS 14+ 的通用桌面包扩展到 Apple Silicon 和 Intel。Windows 保留自绘标题栏、Ctrl 快捷键及 WebView2 目录。macOS 一期两轮已实现：第一轮包含原生红黄绿按钮（`Overlay` + `trafficLightPosition: { x: 16, y: 24 }`，隐藏自绘三钮并在品牌区左侧留 84px，面板占位不扣 138px）、自定义中文应用菜单替换默认菜单（`Cmd+Q` 经 `on_menu_event` 接入 `request_close`）、`src/platform.ts` 统一平台判断与 Cmd 快捷键（不注册 `Ctrl+Alt+Esc`，`<Kbd>` 显示 `⌘` `⇧` `⌥` `⌃`）、启动时后台线程探测登录 shell 的 `PATH`（标记行、10 秒超时、失败兜底并记外壳日志）、`terminal_login_shell` 返回默认登录 shell 且 `terminal_open` 在 Unix 按 `/etc/shells` 白名单校验、终端剪贴板走 `/usr/bin/pbpaste` / `/usr/bin/pbcopy`、下载另存为用 `rfd`、用户浏览 webview 改用 16 字节 `data_store_identifier`，以及不传 agent 浏览器与电脑操控启动凭证并在设置页隐藏「电脑操控」导航与「Agent 浏览器」分组/「Agent 浏览」数据行（保留「我的浏览」清除入口，不显示占用大小）；第二轮补齐系统通知（`UNUserNotificationCenter` + 常驻 delegate，无 bundle 时返回 `unsupported`，点击带窗口回前台并发 `notify-activated`）、文件「打开方式」（`NSWorkspace` 枚举/图标/指定应用打开、按 bundle identifier 识别 VS Code / Cursor 走包内 CLI 带行号打开、macOS 防误运行规则拦截终端脚本、`.jar`、Python 可执行脚本/归档、`.mobileconfig`、应用/安装包/Automator/系统扩展插件包（`.app`/`.pkg`/`.mpkg`/`.workflow`/`.action`/`.prefPane`/`.saver`/`.qlgenerator`）与无扩展名可执行文件（`.scpt`/`.scptd`/`.applescript` 双击在脚本编辑器打开不拦截，详单见 ADR-0110 第 7 节），前端文案改「访达」/「在访达中显示」）与清除浏览数据（隐藏子 webview 挂用户/agent `data_store_identifier`，经 `WKWebsiteDataStore::removeDataOfTypes:modifiedSince:completionHandler:` 等完成回调后再经 `close_later` 关掉）。安装包与实机验收分开，不以 Windows 构建结果代替 macOS 验收。
 
 ## 1. 进程结构与后台策略
@@ -433,7 +435,7 @@ tokens 用万 / 亿并去掉小数末尾的零（880 万、11.5 万），费用�
 
 #### MCP
 
-「MCP」页（`src/McpPage.tsx`）使用列表与独立详情、新建、编辑子页。列表保留原分组，名称等宽，第二行显示传输与命令或地址，右侧为启用时的状态和开关。只读组标题仅写「只读」，可编辑组不写来源；其后经 `plugins.describePlugins` 展示「来自插件」分组（空组隐藏，仅列已启用且未跳过的插件 MCP 服务器，不设开关，右侧沿用会话状态与箭头，点击跳转到对应插件详情页）。列表页头为「添加服务器」与「更多」菜单（「从 JSON 导入」）。详情页头显示面包屑、只读徽标、启用开关与「更多」菜单（「测试连接」，可编辑条目另有「编辑」「删除」；测试中「更多」按钮显示转圈，`title` 为「测试中…」）；只读徽标与置灰开关保留来源 title，未信任项目的「测试连接」菜单项禁用并保留原因 title。详情依次为状态（错误单行省略、title 保留全文）、服务器、连接、环境变量或请求头存放方式、启动与调用超时。空态保留添加和 JSON 导入。状态默认取当前会话的 `session.mcpServers()`，随 `view.mcpServers` 变化重新读取，不额外启动进程；没有打开的会话时为「未测试」，命中工具缓存的插件服务器显示「未启动」及工具数。手动测试结果优先显示，仅保存在本次页面内存，不落盘；有会话时，重新进入此页、配置变化或切换会话后回到会话状态。
+「MCP」页（`src/McpPage.tsx`）使用列表与独立详情、新建、编辑子页。列表保留原分组，名称等宽，第二行显示传输与命令或地址，右侧为启用时的状态和开关。只读组标题仅写「只读」，可编辑组不写来源；其后经 `plugins.describePlugins` 展示「来自插件」分组（空组隐藏，仅列已启用且未跳过的插件 MCP 服务器，不设开关，右侧沿用会话状态与箭头，点击跳转到对应插件详情页）。列表页头仅有「添加服务器」；「从 JSON 导入」位于新建页的「更多」菜单。详情页头显示面包屑、只读徽标、启用开关与「更多」菜单（「测试连接」，可编辑条目另有「编辑」「删除」；测试中「更多」按钮显示转圈，`title` 为「测试中…」）；只读徽标与置灰开关保留来源 title，未信任项目的「测试连接」菜单项禁用并保留原因 title。详情依次为状态（错误单行省略、title 保留全文）、服务器、连接、环境变量或请求头存放方式、启动与调用超时。空态保留添加和 JSON 导入。状态默认取当前会话的 `session.mcpServers()`，随 `view.mcpServers` 变化重新读取，不额外启动进程；没有打开的会话时为「未测试」，命中工具缓存的插件服务器显示「未启动」及工具数。手动测试结果优先显示，仅保存在本次页面内存，不落盘；有会话时，重新进入此页、配置变化或切换会话后回到会话状态。
 
 添加和编辑可切换「本地命令」/「远程地址（HTTP）」，保留名称和超时；编辑名称以灰底淡色文字显示锁定态。环境变量与请求头共用值表，可选明文、环境变量引用或凭据库；密钥形名称默认 stored，已保存值只显示状态并提供替换、清除，后端不可用时禁用 stored 并保留下拉选项的原因。表单采用左标签右控件的行布局，超时组分启动与调用两行并标秒。测试连接使用未保存草稿，失败也可保存，字段错误显示于输入框下方；底部依次为取消、测试连接、保存，保存后进入详情，新建取消回列表、编辑取消回详情。导入在前端解析三种 JSON 形状，推断 HTTP，跳过 SSE 和混写条目，提示 OAuth 不支持，并逐台进入确认表单。
 

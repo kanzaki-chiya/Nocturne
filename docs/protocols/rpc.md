@@ -209,6 +209,11 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `mcp.deleteMcpServer` | `{ id, workspaceRoot? }` → `null` |
 | `mcp.setMcpServerEnabled` | `{ id, enabled, workspaceRoot? }` → `null` |
 | `mcp.probeMcpServer` | `{ id, workspaceRoot? }` 或 `{ config, secrets?, credentialServerId?, workspaceRoot? }` → `McpProbeResult` |
+| `mcp.startLogin` | `{ id, pluginId?, workspaceRoot? }` → `{ loginId, authorizeUrl, expiresAt, manualInput: "none" }`；本机客户端打开浏览器 |
+| `mcp.cancelLogin` | `{ loginId }` → `null`；取消本连接的 MCP 登录 |
+| `mcp.logout` | `{ id, pluginId?, workspaceRoot? }` → `null`；删除凭据并重连 |
+
+这三个方法均不在远程白名单，远程调用报 `remote_not_allowed`。`mcp.loginCompleted` 通知只含 `{ loginId, error?: { code, message } }`，不早于发起响应。HTTP 服务器及插件服务器概览可含布尔值 `loggedIn`、`needsLogin`；探测失败的 `needsLogin: true` 表示可以发起 OAuth，区别于静态请求头被拒。概览与通知不含账号凭据。
 
 Overview 含 `id/origin/editable/trusted/path/transport/enabled/startupTimeoutMs/callTimeoutMs`；stdio 含 `command/args/cwd/env`，HTTP 含 `url/headers`。值列表为 `{ name, kind: "literal" | "env" | "stored", value?, stored?: "set" | "missing" }[]`，不返回凭据。`config` 是对应传输的条目，stored 值只用 `{ stored: true }`；`secrets` 是变量或请求头名到字符串或 null 的映射，HTTP 凭据名转小写。只有 app 条目可修改，create 名称跨来源不区分大小写，冲突为 `-32005`、`data.field: "id"`；其他管理校验错误同样带字段。未信任项目拒绝探测。
 

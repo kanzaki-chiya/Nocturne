@@ -154,3 +154,9 @@ ADR-0100 第 3 节写明「git 地址、市场清单安装：后续另立 ADR，
 - §2 的目标目录保留 ADR-0100 的版本层：`installed/<市场名>/<name>/<version>/`，没有版本时用来源提交的前 12 位。
 - §2 依照 [Marketplace reference](https://code.claude.com/docs/en/plugins/marketplace-reference#entry-and-plugin-json) 区分清单缺失与存在时的六字段合并规则，并支持 `.` 与 `metadata.pluginRoot` 下的裸名，不放宽真实路径包含检查。
 - §5.1 依照 [Manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference#user-configuration) 区分 exec 参数与传给 shell 的命令；市场安装不扩大只读宿主插件的兼容范围。
+
+## 修订：第一期 1b，HTTP MCP 登录
+
+SDK 1.30.0 的 transport 收到 401 后默认调用 `auth()`，可能在通知客户端之前就完成动态注册。§5.1 将两条路径分离：启动、探测和重连只能发现元数据或静默刷新；只有用户主动登录才允许注册、监听回环并发起 PKCE。`invalid_grant` 删除令牌，不转入交互授权。
+
+依照 [2025-11-25 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)，授权前要求服务端元数据明确声明 S256。授权和令牌请求必须带 `resource`：有受保护资源元数据时校验其中的 `resource` 同源且路径涵盖目标服务器，无元数据的兼容回退使用目标服务器 canonical URI，不省略。存储与客户端入口见 [mcp.md](../architecture/mcp.md#http-登录)。
