@@ -33,13 +33,13 @@ argument-hint: "[插件需求或源码目录]"
 
 编写原则：
 
-- **只写真正需要的组件**：纯提示词流程只写技能；需要拦截、改写或注入生命周期上下文再加 Hook；需要自定义工具再加 stdio MCP 服务器；不要生成用不到的空目录或空模板。
-- **满足可用能力门槛**：插件必须至少包含以下三者之一——有效技能、受支持 Hook、受支持 stdio MCP 服务器。
+- **只写真正需要的组件**：纯提示词流程只写技能；需要拦截、改写或注入生命周期上下文再加 Hook；需要自定义工具再加 MCP 服务器；不要生成用不到的空目录或空模板。
+- **满足可用能力门槛**：至少提供一个有效技能、受支持的 Hook、可用的 MCP 服务器或自有子代理定义。
 - **清单与相对路径**：清单写在 `.nocturne-plugin/plugin.json`；清单中的 `skills`、`hooks`、`mcpServers` 相对路径必须以 `./` 开头且解析后不得越出插件根目录；避免在插件目录内依赖符号链接（安装复制会跳过 `.git` 与符号链接）。
 - **Hook（自有清单 9 个事件点）**：可用 `PreToolUse`、`PermissionRequest`、`PostToolUse`、`TurnStart`、`TurnEnd`、`UserPromptSubmit`、`SessionStart`、`SubagentStart`、`SessionEnd`。`PreToolUse` 没有 `allow`，只有 `PermissionRequest` 可以放宽 `ask`。命令与参数支持单次替换 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}`，运行时处于最小白名单环境并注入 `PLUGIN_ROOT`、`PLUGIN_DATA` 与 `NOCTURNE_HOOK_*`。
-- **MCP 服务器（仅 stdio）**：命令、参数、环境变量与 `cwd` 支持单次替换 `${NOCTURNE_NODE}`、`${PLUGIN_ROOT}`、`${PLUGIN_DATA}`。优先使用 `${NOCTURNE_NODE}` 启动 Node 脚本，避免依赖用户系统 PATH 中的 Node。
-- **禁止明文凭据与 `{ stored: true }`**：绝不把 API Key、Token 等凭据写进清单或源码；插件 MCP 也不允许在 `env` 中声明 `{ stored: true }`（会被直接跳过）。
-- **实现必须真实可用**：如果声明了 Hook 或 MCP 服务器，必须写出完整可运行的脚本并处理好输入输出，不能只留空壳或 TODO 占位。
+- **MCP 传输**：启动本地脚本用 stdio，Node 脚本优先用 `${NOCTURNE_NODE}`；连接已有的 Streamable HTTP 服务用 `type: "http"` 和 `url`。变量替换位置见[清单规范](references/manifest-spec.md)。
+- **禁止明文凭据与 `{ stored: true }`**：绝不把 API Key、Token 等凭据写进清单或源码；插件 MCP 的 `env` 和 `headers` 也不允许声明 `{ stored: true }`（服务器条目会被跳过）。
+- **实现必须真实可用**：如果 Hook 或 stdio MCP 引用了插件脚本，必须写出完整可运行的脚本并处理好输入输出，不能只留空壳或 TODO 占位。
 
 ## 4. 检查与自测
 

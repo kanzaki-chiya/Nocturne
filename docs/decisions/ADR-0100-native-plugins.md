@@ -48,7 +48,7 @@ ADR-0096 第二部分让 Nocturne 只读取 Codex、Claude Code 已安装的插�
   - 子进程使用白名单环境，叠加 `PLUGIN_ROOT`、`PLUGIN_DATA`；
   - 命令和参数里的 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}` 按字符串单次替换。
 - **MCP 服务器**：清单 `mcpServers` 可以是内联对象，也可以是指向 JSON 文件（形如 `{ "mcpServers": { … } }`）的 `./` 相对路径；省略时读插件根目录的 `.mcp.json`（若存在）。
-  - 一期只接 stdio；`type: "http"` 的条目跳过，记入 `unsupported`。
+  - 本 ADR 第一期只接 stdio；后续 [ADR-0145 §5.1](ADR-0145-plugin-marketplace.md) 为 Nocturne 宿主增加了 Streamable HTTP。只读发现 Codex / Claude Code 已装插件时，HTTP 条目仍跳过并记入 `unsupported`。
   - `command`、`args`、`env` 里的 `${PLUGIN_ROOT}`、`${PLUGIN_DATA}`、`${NOCTURNE_NODE}` 按字符串单次替换。`${NOCTURNE_NODE}` 为运行当前 Runtime 的 Node 可执行文件路径（`process.execPath`），插件因此可以用 Node 写服务器，不要求用户自装 Node。
   - 服务器 id 用清单里的键。与用户、项目或 `mcp.json` 里的同名服务器冲突时，配置文件优先，插件里的这条跳过并发 `runtime.warning`（code `plugin_mcp_conflict`）。
   - 工具名、权限主体（`mcp <server>/<tool>`）、按需加载、重连、输出预算与普通 MCP 服务器完全相同；`readOnlyHint` 照旧决定是否算写入。

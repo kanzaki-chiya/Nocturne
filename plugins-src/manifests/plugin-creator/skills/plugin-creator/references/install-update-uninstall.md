@@ -57,10 +57,10 @@
 | 类别 | 内部原因码 | 界面文案 | 含义 |
 |---|---|---|---|
 | Hook 不运行 | `point` | 不支持的点位 | 兼容清单使用了 4 个上下文点位之外的事件点，或未知点位名。 |
-| Hook 不运行 | `type` | 不支持的类型 | 非 `command` 类型 Hook（如 `prompt`、`agent`、`mcp_tool`）或非 stdio MCP。 |
+| Hook 不运行 | `type` | 不支持的类型 | 非 `command` 类型的 Hook，如 `prompt`、`agent`、`mcp_tool`。 |
 | Hook 不运行 | `async` | 异步 | 声明了 `async: true` 的 Hook。 |
 | Hook 不运行 | `user_config` | 需要用户配置 | 命令或参数中包含 `${user_config.*}` 占位符。 |
-| MCP 跳过 | `http` | 不支持 HTTP | 插件 MCP 声明了 `type: "http"`。 |
-| MCP 跳过 | `stored` | 不支持凭据库 | 插件 MCP 的 `env` 中声明了 `{ stored: true }`。 |
+| MCP 跳过 | `http` | 不支持 HTTP | 仅当 Nocturne 只读发现 Codex 或 Claude Code 宿主中的插件时，才因 HTTP 传输跳过条目。内置插件及经 Nocturne 本地或市场安装的插件支持 HTTP，包括使用兼容清单的插件。 |
+| MCP 跳过 | `stored` | 不支持凭据库 | 插件 MCP 的 `env` 或 `headers` 中声明了 `{ stored: true }`。 |
 | MCP 跳过 | `conflict` | 与配置同名 | 服务器 ID 与用户/项目配置文件或 `mcp.json` 同名，配置文件优先。 |
-| MCP 跳过 | `invalid` | 配置无效 | 服务器名称、字段格式或环境变量名不合法。 |
+| MCP 跳过 | `invalid` | 配置无效 | 服务器名称、字段格式或环境变量名不合法，或传输类型不受支持（如 `sse`、`ws`）。 |

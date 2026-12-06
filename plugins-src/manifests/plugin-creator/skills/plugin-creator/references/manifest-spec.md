@@ -60,20 +60,20 @@ Nocturne 自有插件的清单位于插件根目录下的 `.nocturne-plugin/plug
 
 1. 至少一个解析成功的技能（含闭合 YAML 前言 `---` 的 `SKILL.md`）；
 2. 至少一个受支持的 Hook 条目；
-3. 至少一个未被跳过的 stdio MCP 服务器；
+3. 至少一个未被跳过的 MCP 服务器（stdio 或 Streamable HTTP）；
 4. 至少一个解析成功的自有插件子代理定义（`agents/*.md`）。
 
 ## 5. MCP 服务器约束与凭据禁止
 
 - 服务器键名（`serverId`）必须满足 `/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/`（1–32 位，字母或数字开头）。
-- **仅支持 stdio 传输**（省略 `type` 或写 `"type": "stdio"`）；`"type": "http"` 的条目会被跳过（`skipReason: "http"`，界面标注「不支持 HTTP」），其他非 `stdio` 类型同样跳过。
-- `command`、`args`、`env`、`cwd` 支持单次字符串替换：
+- 本地进程使用 stdio（省略 `type` 或写 `"type": "stdio"`）；Streamable HTTP 使用 `"type": "http"` 和 `url`，可选 `headers`。`sse`、`ws` 等其他传输会被跳过。
+- stdio 的 `command`、`args`、`env`、`cwd` 以及 HTTP 的 `url`、`headers` 字符串值支持单次变量替换：
   - `${NOCTURNE_NODE}`：当前运行 Nocturne Runtime 的 Node 可执行文件路径；
   - `${PLUGIN_ROOT}`：插件安装副本的真实根目录；
   - `${PLUGIN_DATA}`：Nocturne 为该插件分配的数据目录（`<NOCTURNE_HOME>/plugins/data/<name>-local`）。
 - `env` 键名必须满足 `/^[A-Za-z_][A-Za-z0-9_]*$/`。
 - **禁止明文凭据**：不要把 API Key、Token、密码写进清单或源码。
-- **禁止 `{ stored: true }`**：插件 MCP 的 `env` 不允许声明 `{ "stored": true }`，此类条目会被跳过（`skipReason: "stored"`，界面标注「不支持凭据库」）。
+- **禁止 `{ stored: true }`**：插件 MCP 的 `env` 和 `headers` 不允许声明 `{ "stored": true }`，此类条目会被跳过（`skipReason: "stored"`，界面标注「不支持凭据库」）。
 - **同名冲突**：若服务器键名与用户、项目配置或 `mcp.json` 中的服务器同名（不区分大小写），配置文件优先，插件条目跳过（`skipReason: "conflict"`，界面标注「与配置同名」，并发 `plugin_mcp_conflict` 警告）。
 
 ## 6. `ui.surfaces` 字段（插件面板，ADR-0101）

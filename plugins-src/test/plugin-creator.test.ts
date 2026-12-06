@@ -241,7 +241,7 @@ describe("plugin-creator MCP server: check_plugin", () => {
     ).toBe(true);
   });
 
-  it("列出被跳过的 MCP 条目及其原因，且拒绝相对路径输入", async () => {
+  it("接受 stdio 和 HTTP MCP，仅跳过 stored 条目，且拒绝相对路径输入", async () => {
     const server = createPluginCreatorServer();
     const handler = server.handlers.check_plugin;
     expect(handler).toBeDefined();
@@ -269,13 +269,7 @@ describe("plugin-creator MCP server: check_plugin", () => {
     expect(data.installable).toBe(true);
     expect(data.mcpServers).toEqual([
       { id: "okSrv", command: "${NOCTURNE_NODE} ${PLUGIN_ROOT}/ok.mjs" },
-      {
-        id: "httpSrv",
-        command: "https://example.com/mcp",
-        skipped: true,
-        skipReason: "http",
-        skipReasonLabel: "不支持 HTTP",
-      },
+      { id: "httpSrv", command: "https://example.com/mcp" },
       {
         id: "storedSrv",
         command: "${NOCTURNE_NODE} ${PLUGIN_ROOT}/s.mjs",
@@ -285,7 +279,6 @@ describe("plugin-creator MCP server: check_plugin", () => {
       },
     ]);
     expect(data.skipped).toEqual([
-      { kind: "mcp", target: "mcp:httpSrv", reason: "http", reasonLabel: "不支持 HTTP" },
       { kind: "mcp", target: "mcp:storedSrv", reason: "stored", reasonLabel: "不支持凭据库" },
     ]);
 

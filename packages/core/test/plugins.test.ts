@@ -254,6 +254,43 @@ describe("Codex 版本选择规则", () => {
 });
 
 describe("清单查找、hooks 来源与跳过规则", () => {
+  it.each(["codex", "claude"] as const)(
+    "只读 %s 宿主跳过 HTTP；同一目录按 Nocturne 本地安装校验时接受 HTTP",
+    async (host) => {
+      const f = makeFixtureEnv();
+      const url = "https://example.invalid/mcp";
+      const spec = {
+        name: "mixed-mcp",
+        marketplace: "mkt",
+        version: "1.0.0",
+        manifest: {
+          name: "mixed-mcp",
+          mcpServers: { local: { command: "node" }, remote: { type: "http", url } },
+        },
+      };
+      const dir =
+        host === "codex"
+          ? writeCodexPlugin(f.codexHome, spec)
+          : writeClaudePlugin(f.claudeHome, spec);
+      const { plugins } = await discoverInstalledPlugins(f.plat, f);
+      const plugin = must(plugins.find((p) => p.overview.id === `${host}:mixed-mcp@mkt`));
+      expect(plugin.overview.mcpServers).toContainEqual({
+        id: "remote",
+        command: url,
+        skipped: true,
+        skipReason: "http",
+      });
+      expect(plugin.mcpServers.map((s) => s.id)).toEqual(["local"]);
+
+      const local = await checkLocalPluginDirectory(f.plat, {
+        path: dir,
+        nocturneHome: f.nocturneHome,
+      });
+      expect(local.installable).toBe(true);
+      expect(local.mcpServers).toContainEqual({ id: "remote", command: url });
+    },
+  );
+
   it("忽略根目录无 $schema 的 plugin.json，且按宿主顺序查找清单", async () => {
     const f = makeFixtureEnv();
     // 只有根目录 plugin.json 的插件应被忽略
@@ -2894,7 +2931,7 @@ describe("插件清单 ui.surfaces（ADR-0101 第 4 节）", () => {
     const f = makeFixtureEnv();
     const sourcesRoot = path.join(f.root, "check-sources");
 
-    // 1. 合法插件：含技能、Hook、stdio MCP、被跳过的 HTTP / stored MCP 与 UI surface
+    // 1. 合法插件：含技能、Hook、stdio / HTTP MCP 与 UI surface；仅 stored 条目被跳过
     const fullSrc = writeNativePlugin(sourcesRoot, {
       dirName: "full-demo",
       manifest: {

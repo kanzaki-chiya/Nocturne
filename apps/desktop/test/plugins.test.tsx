@@ -579,16 +579,14 @@ it("按来源将内置插件单独分组，标题只写来源名；内置插件�
   f.close();
 });
 
-it("插件详情在技能、Hook 之后显示「MCP 服务器」一节，列 id、命令与跳过原因", async () => {
+it("只读 Codex 插件详情列出 MCP 服务器 id、命令与跳过原因", async () => {
   const item = plugin({
-    id: "nocturne:kit@builtin",
-    host: "nocturne",
+    id: "codex:kit@openai-curated",
     name: "kit",
-    marketplace: "builtin",
+    root: "C:/codex/plugins/cache/openai-curated/kit/1.0.0",
     version: "1.0.0",
     displayName: "Toolkit",
     state: "on",
-    hooks: [{ point: "PreToolUse", matcher: "shell", command: "${NOCTURNE_NODE} ./guard.mjs" }],
     unsupported: [{ point: "mcp:remote", reason: "type" }],
     skills: ["kit-skill"],
     mcpServers: [

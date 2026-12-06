@@ -869,10 +869,9 @@ describe("MCP 设置页", () => {
               mcpServers: [
                 { id: "sheets", command: "${NOCTURNE_NODE} ${PLUGIN_ROOT}/server.mjs" },
                 {
-                  id: "skipped_http",
-                  command: "https://example.com",
+                  id: "skipped_sse",
                   skipped: true,
-                  skipReason: "unsupported_transport",
+                  skipReason: "invalid",
                 },
               ],
               unsupported: [],
@@ -904,7 +903,7 @@ describe("MCP 设置页", () => {
     const pluginGroup = screen.getByRole("region", { name: /^来自插件/ });
     expect(within(pluginGroup).getByText("Word 文档")).toBeTruthy();
     expect(within(pluginGroup).getByText("电子表格")).toBeTruthy();
-    expect(screen.queryByText("skipped_http")).toBeNull();
+    expect(screen.queryByText("skipped_sse")).toBeNull();
     expect(within(pluginGroup).queryByRole("switch")).toBeNull();
     expect(pluginGroup.querySelector("[title]")).toBeNull();
     await waitFor(() => expect(within(pluginGroup).getByText(/未启动/)).toBeTruthy());
