@@ -1,6 +1,41 @@
-import { afterEach, expect, it } from "vitest";
-import { cleanupTmp, connectWithConfig } from "./harness.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { createLoginLifecycle } from "@nocturne/core";
+import { cleanupTmp, connectWithConfig, until } from "./harness.js";
 afterEach(cleanupTmp);
+
+it.each([false, true])("MCP 登录通知必须跟在响应后，不携带秘密；取消=%s", async (cancel) => {
+  const h = await connectWithConfig();
+  try {
+    const rt = h.runtimes[0];
+    if (!rt) throw new Error("missing runtime");
+    const life = createLoginLifecycle();
+    const secret = "fixture-private-account";
+    vi.spyOn(rt, "startMcpLogin").mockImplementation(async () => {
+      if (!cancel) await life.run(async () => ({ providerId: secret }));
+      return {
+        authorizeUrl: "http://localhost/authorize",
+        expiresAt: life.expiresAt,
+        manualInput: "none",
+        submitManual: async () => undefined,
+        cancel: life.cancel,
+        completion: life.completion,
+      };
+    });
+    const start = await h.client.call("mcp.startLogin", { id: "one" });
+    if (cancel) await h.client.call("mcp.cancelLogin", { loginId: start.loginId });
+    await until(() => h.wire.some((l) => l.includes("mcp.loginCompleted")));
+    const response = h.wire.findIndex((l) => l.includes(start.loginId));
+    const done = h.wire.findIndex((l) => l.includes("mcp.loginCompleted"));
+    expect(done).toBeGreaterThan(response);
+    expect(JSON.parse(h.wire[done] ?? "{}").params).toMatchObject(
+      cancel ? { error: { code: "cancelled" } } : { loginId: start.loginId },
+    );
+    expect(JSON.stringify([h.wire, h.diagnostics]).includes(secret)).toBe(false);
+  } finally {
+    await h.client.shutdown();
+    await h.served;
+  }
+});
 
 it("mcp 五个方法往返、字段错误与凭据不进入响应", async () => {
   const h = await connectWithConfig({

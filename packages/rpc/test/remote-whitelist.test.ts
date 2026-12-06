@@ -97,6 +97,9 @@ const STILL_LOCAL = [
   "provider.refreshUpstreamLimits",
   "remote.setLanDirect",
   "agents.readExternalAgentQuota",
+  "mcp.startLogin",
+  "mcp.cancelLogin",
+  "mcp.logout",
 ] as const;
 
 describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {

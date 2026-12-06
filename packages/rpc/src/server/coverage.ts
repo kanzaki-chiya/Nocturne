@@ -138,6 +138,8 @@ export const RUNTIME_METHODS: Record<
   deleteMcpServer: "mcp.deleteMcpServer",
   setMcpServerEnabled: "mcp.setMcpServerEnabled",
   probeMcpServer: "mcp.probeMcpServer",
+  startMcpLogin: "mcp.startLogin",
+  logoutMcpServer: "mcp.logout",
 };
 
 export const SESSION_NOT_MAPPED = {

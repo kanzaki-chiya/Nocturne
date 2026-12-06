@@ -336,7 +336,7 @@ interface OpenSession {
 /** 进行中的登录会话：saved 是已保存服务商的重新登录，draft 是表单里未保存的草稿登录 */
 interface LoginEntry {
   session: LoginSession;
-  kind: "saved" | "draft";
+  kind: "saved" | "draft" | "mcp";
   /** 创建登录时用的配置对象（草稿登录的暂存凭据按它登记） */
   config: RuntimeConfig;
   /** 对应 start/startDraft 响应写出后 resolve——login.completed 绝不先于它到达 */
@@ -692,7 +692,11 @@ class Connection implements HubPeer {
         completion.resolve();
       }
       // login.completed 绝不先于对应 start 响应到达（rpc.md 3.4）
-      if (method === "login.start" || method === "login.startDraft") {
+      if (
+        method === "login.start" ||
+        method === "login.startDraft" ||
+        method === "mcp.startLogin"
+      ) {
         const loginId = (result as { loginId?: unknown } | null)?.loginId;
         if (typeof loginId === "string") this.logins.get(loginId)?.resolveStarted();
       }
@@ -1075,9 +1079,9 @@ class Connection implements HubPeer {
   private async finishLogin(loginId: string, result?: LoginResult, error?: unknown): Promise<void> {
     const entry = this.logins.get(loginId);
     if (entry === undefined) return;
-    this.logins.delete(loginId);
     if (result === undefined) this.draftLogins.delete(loginId);
     await entry.started;
+    this.logins.delete(loginId);
     let warning: string | undefined;
     if (result !== undefined && entry.kind === "saved") {
       try {
@@ -1105,7 +1109,13 @@ class Connection implements HubPeer {
       entry.unstored.value = undefined;
     }
     if (warning !== undefined) params.warning = warning;
-    this.send({ jsonrpc: "2.0", method: "login.completed", params });
+    if (entry.kind === "mcp")
+      this.send({
+        jsonrpc: "2.0",
+        method: "mcp.loginCompleted",
+        params: { loginId, ...(params.error && { error: params.error }) },
+      });
+    else this.send({ jsonrpc: "2.0", method: "login.completed", params });
   }
 
   /** 请求失败时把敏感参数值从错误文本中抹掉（SENSITIVE_METHODS） */
@@ -2291,6 +2301,32 @@ class Connection implements HubPeer {
         }, false),
       "mcp.probeMcpServer": (p) =>
         this.runtime().probeMcpServer(p as unknown as Parameters<Runtime["probeMcpServer"]>[0]),
+      "mcp.startLogin": async (p) => {
+        const { current } = this.providerConfig();
+        const session = await this.runtime().startMcpLogin({
+          id: reqString(p, "id"),
+          pluginId: optString(p, "pluginId"),
+          workspaceRoot: optString(p, "workspaceRoot"),
+        });
+        const loginId = randomUUID();
+        this.registerLogin(loginId, "mcp", current, session, { value: undefined });
+        return this.loginStarted(loginId, session);
+      },
+      "mcp.cancelLogin": (p) => {
+        const entry = this.logins.get(reqString(p, "loginId"));
+        if (entry?.kind !== "mcp")
+          throw new RpcProtocolError("unknown_login", "登录会话不存在或已结束");
+        entry.session.cancel();
+        return null;
+      },
+      "mcp.logout": async (p) => {
+        await this.runtime().logoutMcpServer({
+          id: reqString(p, "id"),
+          pluginId: optString(p, "pluginId"),
+          workspaceRoot: optString(p, "workspaceRoot"),
+        });
+        return null;
+      },
       "grants.workspaces": () => this.runtime().listGrantWorkspaces(),
       "grants.list": (p) => this.runtime().listGrants({ workspace: reqString(p, "workspace") }),
       "grants.revoke": async (p) => {

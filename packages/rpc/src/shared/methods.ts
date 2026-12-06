@@ -49,6 +49,7 @@ import type {
   McpAppResourceResult,
   McpAppToolCallResult,
   McpProbeInput,
+  McpLoginTarget,
   McpProbeResult,
   McpSaveInput,
   McpServerOverview,
@@ -795,6 +796,9 @@ export interface RpcMethods {
     result: null;
   };
   "mcp.probeMcpServer": { params: McpProbeInput; result: McpProbeResult };
+  "mcp.startLogin": { params: McpLoginTarget; result: LoginStarted };
+  "mcp.cancelLogin": { params: { loginId: string }; result: null };
+  "mcp.logout": { params: McpLoginTarget; result: null };
   /**
    * 定时任务（ADR-0064，docs/architecture/schedule.md）。`list` 的每条带服务端算好的下次运行时间、
    * 上次运行结果与是否在运行，另返回调度器是否在运行；`save` 不带 id 为新建、带 id 为整体替换
@@ -1295,6 +1299,7 @@ export interface RpcServerNotifications {
   "grants.changed": GrantsChangedPayload;
   /** 登录会话完成或失败（含取消）；绝不先于对应 login.start/startDraft 的响应到达 */
   "login.completed": LoginCompleted;
+  "mcp.loginCompleted": { loginId: string; error?: { code: string; message: string } };
   /** Open Artifact 本机宿主事件（ADR-0125；仅推送给 origin === "local" 的本机连接） */
   "openArtifact.event": OpenArtifactHostEvent;
 }
@@ -1410,6 +1415,9 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "mcp.deleteMcpServer": true,
   "mcp.setMcpServerEnabled": true,
   "mcp.probeMcpServer": true,
+  "mcp.startLogin": true,
+  "mcp.cancelLogin": true,
+  "mcp.logout": true,
   "schedule.list": true,
   "schedule.save": true,
   "schedule.delete": true,
