@@ -18,6 +18,7 @@ import { Menu, MenuItem } from "./Menu";
 import { MoreMenu } from "./MoreMenu";
 import { PluginConfigDialog, PluginMarketList } from "./PluginMarketplace";
 import type { McpLiveStatus } from "./McpPage";
+import { useMcpLogin } from "./McpLogin";
 import { isMacOS } from "./platform";
 import { Scrim } from "./ProvidersPage";
 import {
@@ -119,6 +120,7 @@ export function PluginIcon({
 }
 
 export function PluginsPage({
+  openUrl,
   client,
   workspaceRoot,
   version,
@@ -130,6 +132,7 @@ export function PluginsPage({
   liveRevision,
 }: {
   client: RpcClient | undefined;
+  openUrl?: ((url: string) => Promise<void>) | undefined;
   workspaceRoot?: string | undefined;
   version: number;
   openDirectory: (path: string) => Promise<void>;
@@ -218,6 +221,11 @@ export function PluginsPage({
       }
     }
   }, [client, workspaceRoot]);
+  const refreshLogin = useCallback(async () => {
+    await refresh();
+    if (loadLive) setLive(await loadLive());
+  }, [refresh, loadLive]);
+  const login = useMcpLogin(client, openUrl, refreshLogin, setError);
 
   useEffect(() => {
     void refresh();
@@ -561,6 +569,21 @@ export function PluginsPage({
                   <SettingsGroup title="MCP 服务器" plain count={plugin.mcpServers.length}>
                     <PluginMcpServerList
                       servers={plugin.mcpServers}
+                      actions={(s) => {
+                        if (plugin.state !== "on") return null;
+                        const target = { id: s.id, pluginId: plugin.id, workspaceRoot };
+                        return s.loggedIn && openUrl ? (
+                          <MoreMenu
+                            label={`${s.id} 更多`}
+                            size="sm"
+                            items={[login.logout(target)]}
+                          />
+                        ) : (
+                          (s.needsLogin === true ||
+                            live.some((l) => l.name === s.id && l.state === "auth_required")) &&
+                            login.button(target)
+                        );
+                      }}
                       live={plugin.state === "on" ? live : undefined}
                     />
                   </SettingsGroup>
@@ -868,7 +891,9 @@ function PluginAgentList({ agents }: { agents: readonly PluginAgentOverview[] })
 function PluginMcpServerList({
   servers,
   live,
+  actions,
 }: {
+  actions?: (server: PluginMcpServerOverview) => React.ReactNode;
   servers: readonly PluginMcpServerOverview[];
   live?: readonly McpLiveStatus[] | undefined;
 }) {
@@ -877,7 +902,19 @@ function PluginMcpServerList({
       {servers.map((server) => (
         <div key={server.id} className="plugin-hook-item">
           <div className="plugin-hook-head">
-            <span className="plugin-hook-point">{server.id}</span>
+            <div className="plugin-mcp-identity">
+              <span className="plugin-hook-point">{server.id}</span>
+              {server.command && <code className="plugin-hook-cmd">{server.command}</code>}
+            </div>
+            {!server.skipped &&
+              (server.needsLogin === true ||
+                live?.some((s) => s.name === server.id && s.state === "auth_required")) && (
+                <span className="mcp-status">
+                  <span className="dot warn" />
+                  需要登录
+                </span>
+              )}
+            {!server.skipped && actions?.(server)}
             {!server.skipped &&
               live?.some(
                 (s) => s.name === server.id && (s.state === "failed" || s.state === "crashed"),
@@ -890,9 +927,6 @@ function PluginMcpServerList({
               </span>
             )}
           </div>
-          {server.command !== undefined && server.command !== "" && (
-            <code className="plugin-hook-cmd">{server.command}</code>
-          )}
         </div>
       ))}
     </div>

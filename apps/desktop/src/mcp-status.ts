@@ -21,7 +21,10 @@ export interface UnavailableMcpServer extends McpServerViewState {
 /** 当前处于 failed / crashed 的服务器，按名称排序 */
 export function unavailableMcpServers(view: SessionView): UnavailableMcpServer[] {
   return Object.entries(view.mcpServers)
-    .filter(([, server]) => server.state === "failed" || server.state === "crashed")
+    .filter(
+      ([, server]) =>
+        server.state === "failed" || server.state === "auth_required" || server.state === "crashed",
+    )
     .map(([name, server]) => ({ name, ...server }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }

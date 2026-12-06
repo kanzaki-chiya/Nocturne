@@ -49,9 +49,10 @@ export function mcpText(
   return servers.length === 0
     ? "本会话没有配置 MCP 服务器"
     : servers
-        .map(
-          (server) =>
-            `${server.name}  ${server.state}${server.error === undefined ? "" : `：${server.error}`}`,
+        .map((server) =>
+          server.state === "auth_required"
+            ? `${server.name}  需在电脑上登录`
+            : `${server.name}  ${server.state}${server.error === undefined ? "" : `：${server.error}`}`,
         )
         .join("\n");
 }

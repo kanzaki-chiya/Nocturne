@@ -64,6 +64,36 @@ const desc = (plugins: PluginOverview[], warnings: string[] = []): PluginsDescri
   warnings,
 });
 
+it("插件服务器登录传入插件身份；完成后只在本行更多菜单退出", async () => {
+  let loggedIn = false;
+  const openUrl = vi.fn(async () => undefined);
+  const f = fakeServer(
+    withInit({
+      "plugins.describePlugins": () =>
+        desc([
+          plugin({ state: "on", mcpServers: [{ id: "linear", needsLogin: !loggedIn, loggedIn }] }),
+        ]),
+      "mcp.startLogin": { loginId: "fixture", authorizeUrl: "http://localhost/login" },
+      "mcp.logout": null,
+    }),
+  );
+  await f.initialize();
+  render(<PluginsPage client={f.client} version={0} openDirectory={vi.fn()} openUrl={openUrl} />);
+  fireEvent.click(await screen.findByText("Helper Plugin"));
+  await screen.findByText("需要登录");
+  fireEvent.click(screen.getByRole("button", { name: "登录" }));
+  await waitFor(() => expect(openUrl).toHaveBeenCalledWith("http://localhost/login"));
+  expect(f.calls.find((c) => c.method === "mcp.startLogin")?.params).toMatchObject({
+    id: "linear",
+    pluginId: plugin().id,
+  });
+  loggedIn = true;
+  f.notify("mcp.loginCompleted", { loginId: "fixture" });
+  fireEvent.click(await screen.findByRole("button", { name: "linear 更多" }));
+  expect(screen.getByRole("menuitem", { name: "退出登录" })).toBeTruthy();
+  f.close();
+});
+
 it("市场插件可在更多菜单更新或卸载；启用前先提交缺少的配置", async () => {
   const target = plugin({
     host: "nocturne",

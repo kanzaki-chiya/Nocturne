@@ -90,9 +90,6 @@ export function parseMcpImport(text: string, existing: readonly string[]): McpIm
     const notice = [
       duplicate ? "与已有服务器重名，确认时需要改名" : id ? "可导入" : "确认时填写名称",
       Object.keys(secrets).length ? "密钥将保存到凭据库" : "",
-      http && (!Object.keys(values).some(secretName) || unknown.some((key) => /oauth/i.test(key)))
-        ? "如需 OAuth 登录，本版本暂不支持"
-        : "",
       unknown.length ? `未支持字段 ${unknown.join("、")}，不会导入` : "",
     ]
       .filter(Boolean)

@@ -140,6 +140,13 @@
   color: var(--a-text);
 }
 
+.plugins-page .plugin-mcp-identity {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
 .plugins-page .plugin-hook-matcher {
   font-family: var(--mono);
 }

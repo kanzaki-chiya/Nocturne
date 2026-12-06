@@ -9,6 +9,7 @@ import type {
 } from "@nocturne/core/protocol";
 import { Dropdown } from "./Dropdown";
 import { MoreMenu } from "./MoreMenu";
+import { useMcpLogin } from "./McpLogin";
 import { Scrim } from "./ProvidersPage";
 import {
   overviewValues,
@@ -39,7 +40,7 @@ import "./mcp.css";
 
 export interface McpLiveStatus {
   name: string;
-  state: "standby" | "starting" | "ready" | "failed" | "crashed" | "stopped";
+  state: "standby" | "starting" | "ready" | "failed" | "auth_required" | "crashed" | "stopped";
   toolCount: number;
   error?: string | undefined;
 }
@@ -76,7 +77,11 @@ const resultText = (r: McpProbeResult | undefined): ReactNode =>
       已连接<span className="muted-value">{r.tools.length} 个工具</span>
     </>
   ) : r.error ? (
-    probeErrors[r.error.code]
+    r.needsLogin ? (
+      "需要登录"
+    ) : (
+      probeErrors[r.error.code]
+    )
   ) : (
     "测试失败"
   );
@@ -91,6 +96,8 @@ const liveText = (live: McpLiveStatus | undefined): ReactNode =>
     <>
       未启动<span className="muted-value">{live.toolCount} 个工具</span>
     </>
+  ) : live.state === "auth_required" ? (
+    "需要登录"
   ) : live.state === "starting" ? (
     "连接中"
   ) : (
@@ -165,6 +172,7 @@ function draftOf(server: McpServerOverview): McpDraft {
 }
 
 export function McpPage({
+  openUrl,
   client,
   workspaceRoot,
   version,
@@ -173,6 +181,7 @@ export function McpPage({
   liveRevision,
   onOpenPlugin,
 }: {
+  openUrl?: ((url: string) => Promise<void>) | undefined;
   client: RpcClient | undefined;
   workspaceRoot: string | undefined;
   version: number;
@@ -234,6 +243,13 @@ export function McpPage({
       setError(message(e));
     }
   }, [client, workspaceRoot]);
+
+  const refreshLogin = useCallback(async () => {
+    setResults({});
+    await refresh();
+    if (loadLive) setLive(await loadLive());
+  }, [refresh, loadLive]);
+  const login = useMcpLogin(client, openUrl, refreshLogin, setError);
 
   useEffect(() => {
     void refresh();
@@ -364,6 +380,20 @@ export function McpPage({
                   )
                 }
                 crumb={{ parent: "MCP", onBack: backToList }}
+                actions={
+                  view.kind === "create" && (
+                    <MoreMenu
+                      items={[
+                        {
+                          label: "从 JSON 导入",
+                          onSelect: () => {
+                            setImporting(true);
+                          },
+                        },
+                      ]}
+                    />
+                  )
+                }
               />
               {error && (
                 <div className="errt" role="alert">
@@ -426,6 +456,9 @@ export function McpPage({
                     <MoreMenu
                       busy={busy ? "测试中…" : undefined}
                       items={[
+                        !!current.loggedIn &&
+                          !!openUrl &&
+                          login.logout({ id: current.id, workspaceRoot }),
                         {
                           label: busy ? "测试中…" : "测试连接",
                           disabled: busy || !current.trusted,
@@ -534,22 +567,10 @@ export function McpPage({
               <PageHeader
                 title="MCP"
                 actions={
-                  <>
-                    <Button variant="primary" size="sm" onClick={add} disabled={!client}>
-                      <Icon name="add" size={ICON_SM} />
-                      添加服务器
-                    </Button>
-                    <MoreMenu
-                      items={[
-                        {
-                          label: "从 JSON 导入",
-                          onSelect: () => {
-                            setImporting(true);
-                          },
-                        },
-                      ]}
-                    />
-                  </>
+                  <Button variant="primary" size="sm" onClick={add} disabled={!client}>
+                    <Icon name="add" size={ICON_SM} />
+                    添加服务器
+                  </Button>
                 }
               />
               {error && (
@@ -589,7 +610,12 @@ export function McpPage({
                         count={group === "app" ? undefined : items.length}
                       >
                         {items.map((s) => {
-                          const dot = dotOf(s);
+                          const needsLogin =
+                            s.enabled &&
+                            (s.needsLogin === true ||
+                              results[s.id]?.needsLogin === true ||
+                              liveOf(s)?.state === "auth_required");
+                          const dot = needsLogin ? "warn" : dotOf(s);
                           const probed = results[s.id];
                           return (
                             <SettingsListRow
@@ -611,20 +637,27 @@ export function McpPage({
                                       className={dot === "" ? "dot" : `dot ${dot}`}
                                       aria-hidden="true"
                                     />
-                                    {probed ? resultText(probed) : liveText(liveOf(s))}
+                                    {needsLogin
+                                      ? "需要登录"
+                                      : probed
+                                        ? resultText(probed)
+                                        : liveText(liveOf(s))}
                                   </span>
                                 ) : undefined
                               }
                               toggle={
-                                <Switch
-                                  aria-label="启用"
-                                  checked={s.enabled}
-                                  disabled={!s.editable || busy}
-                                  title={!s.editable ? `来自 ${s.path}，请修改该文件` : undefined}
-                                  onChange={(next) => {
-                                    toggleEnabled(s, next);
-                                  }}
-                                />
+                                <>
+                                  {needsLogin && login.button({ id: s.id, workspaceRoot })}
+                                  <Switch
+                                    aria-label="启用"
+                                    checked={s.enabled}
+                                    disabled={!s.editable || busy}
+                                    title={!s.editable ? `来自 ${s.path}，请修改该文件` : undefined}
+                                    onChange={(next) => {
+                                      toggleEnabled(s, next);
+                                    }}
+                                  />
+                                </>
                               }
                               onOpen={() => {
                                 openDetail(s.id);
@@ -644,7 +677,10 @@ export function McpPage({
                         const dot =
                           liveItem?.state === "ready"
                             ? "ok"
-                            : liveItem?.state === "failed" || liveItem?.state === "crashed"
+                            : server.needsLogin === true ||
+                                liveItem?.state === "auth_required" ||
+                                liveItem?.state === "failed" ||
+                                liveItem?.state === "crashed"
                               ? "warn"
                               : "";
                         return (
@@ -659,8 +695,12 @@ export function McpPage({
                                   className={dot === "" ? "dot" : `dot ${dot}`}
                                   aria-hidden="true"
                                 />
-                                {liveText(liveItem)}
+                                {server.needsLogin ? "需要登录" : liveText(liveItem)}
                               </span>
+                            }
+                            toggle={
+                              (server.needsLogin === true || liveItem?.state === "auth_required") &&
+                              login.button({ id: server.id, pluginId: plugin.id, workspaceRoot })
                             }
                             onOpen={() => {
                               onOpenPlugin?.(plugin.id);

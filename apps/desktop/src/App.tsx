@@ -2791,6 +2791,7 @@ export function App({ host }: { host: DesktopHost }) {
                   ) : settingsPage === "mcp" ? (
                     <PaneErrorBoundary key="mcp">
                       <McpPage
+                        openUrl={(url) => host.openUrl(url)}
                         client={pageClient}
                         workspaceRoot={effectiveWorkspace ?? undefined}
                         version={settingsVersion}
@@ -2808,6 +2809,7 @@ export function App({ host }: { host: DesktopHost }) {
                   ) : settingsPage === "plugins" ? (
                     <PaneErrorBoundary key="plugins">
                       <PluginsPage
+                        openUrl={(url) => host.openUrl(url)}
                         client={pageClient}
                         workspaceRoot={effectiveWorkspace ?? undefined}
                         version={settingsVersion}

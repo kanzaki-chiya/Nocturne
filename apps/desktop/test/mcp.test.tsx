@@ -25,7 +25,7 @@ describe("MCP JSON 导入", () => {
     expect(rows[0]?.notice).toContain("重名");
     expect(rows[0]?.draft?.config.env?.API_TOKEN).toEqual({ stored: true });
     expect(rows[1]?.draft?.config.type).toBe("http");
-    expect(rows[1]?.notice).toContain("OAuth");
+    expect(rows[1]?.notice).toBe("可导入");
     expect(rows[2]?.draft?.secrets.Authorization).toBe("Bearer test-token-123");
     expect(rows[3]?.draft).toBeUndefined();
     expect(rows[3]?.notice).toContain("暂不支持");
@@ -39,7 +39,64 @@ describe("MCP JSON 导入", () => {
 });
 
 describe("MCP 设置页", () => {
-  it("页头只有「添加服务器」和「更多」，从 JSON 导入在更多菜单里", async () => {
+  it("本机登录、取消与完成刷新；退出在更多菜单", async () => {
+    let loggedIn = false;
+    const openUrl = vi.fn(async () => undefined);
+    const f = fakeServer(
+      withInit({
+        "mcp.describeMcpServers": () => ({
+          servers: [
+            {
+              id: "notion",
+              transport: "http",
+              enabled: true,
+              editable: true,
+              trusted: true,
+              origin: "app",
+              headers: [],
+              url: "http://localhost/mcp",
+              needsLogin: !loggedIn,
+              loggedIn,
+            },
+          ],
+          warnings: [],
+        }),
+        "provider.describeProviderSetup": { credential: { backend: { available: true } } },
+        "mcp.startLogin": { loginId: "fixture-login", authorizeUrl: "http://localhost/authorize" },
+        "mcp.cancelLogin": null,
+        "mcp.logout": () => {
+          loggedIn = false;
+        },
+      }),
+    );
+    await f.initialize();
+    render(
+      <McpPage
+        client={f.client}
+        openUrl={openUrl}
+        version={0}
+        onChanged={() => undefined}
+        workspaceRoot={undefined}
+      />,
+    );
+    await screen.findByText("需要登录");
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    await waitFor(() => expect(openUrl).toHaveBeenCalledWith("http://localhost/authorize"));
+    fireEvent.click(screen.getByRole("button", { name: "取消登录" }));
+    await waitFor(() => expect(f.calls.some((c) => c.method === "mcp.cancelLogin")).toBe(true));
+    f.notify("mcp.loginCompleted", { loginId: "fixture-login", error: { code: "cancelled" } });
+    fireEvent.click(await screen.findByRole("button", { name: "登录" }));
+    await waitFor(() => expect(openUrl).toHaveBeenCalledTimes(2));
+    loggedIn = true;
+    f.notify("mcp.loginCompleted", { loginId: "fixture-login" });
+    await waitFor(() => expect(screen.queryByText("需要登录")).toBeNull());
+    fireEvent.click(screen.getByText("notion"));
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
+    await waitFor(() => expect(f.calls.some((c) => c.method === "mcp.logout")).toBe(true));
+    f.close();
+  });
+  it("列表页头只有「添加服务器」，进入新建页后可从菜单导入 JSON", async () => {
     const f = fakeServer(
       withInit({
         "mcp.describeMcpServers": {
@@ -78,8 +135,9 @@ describe("MCP 设置页", () => {
       within(header)
         .getAllByRole("button")
         .map((b) => b.textContent || b.getAttribute("aria-label")),
-    ).toEqual(["添加服务器", "更多"]);
-    const more = within(header).getByRole("button", { name: "更多" });
+    ).toEqual(["添加服务器"]);
+    fireEvent.click(within(header).getByRole("button", { name: "添加服务器" }));
+    const more = await screen.findByRole("button", { name: "更多" });
     fireEvent.click(more);
     fireEvent.click(screen.getByRole("menuitem", { name: "从 JSON 导入" }));
     expect(await screen.findByRole("dialog", { name: "从 JSON 导入" })).toBeTruthy();
