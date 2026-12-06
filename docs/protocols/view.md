@@ -71,7 +71,8 @@ interface SessionView {
   /** 活动转发池中等待用户确认的子代理权限请求（只由临时事件 subagent.permissions 整份替换；持久重放恒为 []，ADR-0091） */
   pendingSubagentPermissions: SubagentPendingPermission[];
   /** 待回答的提问（ADR-0032；只由临时事件 question.requested 产生，
-      至多一个；对应 callId 的 tool.completed 或 turn.completed 到达时清除） */
+      至多一个；对应 callId 的 tool.completed 或 turn.completed 到达时清除；
+      日志重放不重建，对存活 Runtime 的新订阅若仍有待回答提问会补发 eseq: 0 快照） */
   pendingQuestion: PendingQuestion | undefined;
   /** 时间线：只由持久事件创建，可重放（§3） */
   entries: ViewEntry[];
@@ -282,7 +283,7 @@ interface SessionNotice {
 | `message.assistant.delta` | 按 `messageId` 查找/新建 `live.assistants` 项；`kind` 分流追加 `text`/`reasoning` |
 | `tool.input.delta` | 按 `callId` 查找/新建 `live.tools` 项；`inputText += payload.delta`；填 `name`/`turnId` |
 | `tool.progress` | `callId` 的 entries 条目存在时，`stdout`/`stderr` 原样拼接到 `liveOutput`，允许半行；`info` 作为独立一行拼接并在视图中补换行；无条目则忽略——`progress` 不建占位，避免无支撑的幽灵工具行 |
-| `question.requested` | `pendingQuestion = { requestId, callId, questions }`（ADR-0032）；不建 entries/live 条目 |
+| `question.requested` | `pendingQuestion = { requestId, callId, questions, external? }`（ADR-0032；不建 entries/live 条目；日志重放不重建，对存活 Runtime 的新订阅若存在待回答提问会补发 `eseq: 0` 快照） |
 | `subagent.permissions` | `pendingSubagentPermissions = [...payload.pending]`（[ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)；整份替换当前活动转发池快照，不建 entries/live 条目，持久重放恒为 `[]`） |
 
 | `mcp.server` | `state === "stopped"`（服务器被移除、停用或会话关闭）时删除 `mcpServers[name]`；否则 `mcpServers[name] = { state, toolCount?, error? }`，整体覆盖，同名以最新事件为准（恢复 `ready` 不残留旧 `error`） |
@@ -329,7 +330,7 @@ ask 判定
 
 视图不变量：`pendingPermission` 仅在"有未决 requested 且 Turn 未闭合"时非空；同一时刻至多一个待决请求（执行管线串行）。
 
-提问（ADR-0032）的生命周期对应更简单：`question.requested` 是临时事件，设置 `pendingQuestion`；它没有独立的 resolved 事件——回答、逐题拒绝、中断、超时都经等待中的 `ask_user` 调用以 `tool.completed` 落定，`pendingQuestion` 随之清除；`turn.completed` 的防御规则兜底。进程在等待期间被杀时日志止于 `tool.started`（`question.requested` 不落盘），恢复补写 `tool.completed(interrupted)` + `turn.completed(recovered)`，重放路径上 `pendingQuestion` 从未出现，天然一致。客户端对 `ask_user` 条目的标题与回答只读取持久事件 `tool.started.input`、`tool.completed.output`（取消/超时/非交互读取其状态与错误码），不插入提交前的临时摘要，恢复后显示相同。
+提问（ADR-0032）的生命周期对应更简单：`question.requested` 是临时事件，设置 `pendingQuestion`；它没有独立的 resolved 事件——回答、逐题拒绝、中断、超时都经等待中的 `ask_user` 调用以 `tool.completed` 落定（外部表单经 `external.question` 落定），`pendingQuestion` 随之清除；`turn.completed` / `external.turn_completed` 的防御规则兜底。日志重放仍不重建 `pendingQuestion`（进程在等待期间被杀时日志止于 `tool.started`，恢复补写 `tool.completed(interrupted)` + `turn.completed(recovered)`，重放路径上 `pendingQuestion` 从未出现，天然一致）；但对存活 Runtime 的新订阅（含取消订阅后重订与从 `afterSeq` 续订），若提问仍在等待，会补发 `eseq: 0` 的 `question.requested` 快照（置于回放持久事件之后应用，外部表单保留 `external: true`），已结算请求不再补发。客户端对 `ask_user` 条目的标题与回答只读取持久事件 `tool.started.input`、`tool.completed.output`（取消/超时/非交互读取其状态与错误码），不插入提交前的临时摘要，恢复后显示相同。
 
 ### 工具行的显示规则
 
