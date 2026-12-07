@@ -796,6 +796,7 @@ const payloadSchemas = {
   "external.update": z.object({
     recipe: z.string(),
     update: z.record(z.string(), z.unknown()),
+    attachments: z.array(imageAttachmentSchema).optional(),
   }),
   "external.question": z.object({
     requestId: z.string(),

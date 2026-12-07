@@ -32,7 +32,7 @@ export function isSafeAttachmentFilename(file: unknown): file is string {
 }
 
 /**
- * 只授权 `events` 里 message.user / tool.completed 登记过的文件名；读取
+ * 只授权 `events` 里 message.user / tool.completed / external.update 登记过的文件名；读取
  * `<sessionsDir>/attachments/<sessionId>/` 下的实际文件，拒绝链接与逃逸，
  * 每次校验字节数与 sha256，不通过任何上级目录兜底。
  */
@@ -50,7 +50,12 @@ export async function readSessionAttachment(
   // 原始持久日志是授权来源，包含已被回退或压缩隐藏的图片（含处理后分段）；不沿 parent 回溯。
   let attachment: ImageAttachment | FileAttachment | ProcessedImage | undefined;
   for (const event of events) {
-    if (event.type !== "message.user" && event.type !== "tool.completed") continue;
+    if (
+      event.type !== "message.user" &&
+      event.type !== "tool.completed" &&
+      event.type !== "external.update"
+    )
+      continue;
     for (const img of event.payload.attachments ?? []) {
       if (img.file === file) {
         attachment = img;
@@ -63,7 +68,8 @@ export async function readSessionAttachment(
       }
     }
     if (attachment !== undefined) break;
-    attachment = (event.payload.files ?? []).find((ref) => ref.file === file);
+    if (event.type !== "external.update")
+      attachment = (event.payload.files ?? []).find((ref) => ref.file === file);
     if (attachment !== undefined) break;
   }
   if (attachment === undefined) {

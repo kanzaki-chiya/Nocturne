@@ -30,6 +30,7 @@ import {
   type TurnEndReason,
 } from "./protocol/index.js";
 import type { ExternalQuotaReader } from "./external-quota-reader.js";
+import { createExternalToolImages } from "./external-tool-images.js";
 import type { ReservedSteer } from "./pending-inputs.js";
 import { externalQuestionForm } from "./external-question.js";
 import {
@@ -174,6 +175,7 @@ export function createExternalAgentSessionController(
   const recipe = selectedRecipe;
   const sessionRecipe = recipe.session;
   const { session, platform, nocturneHome, nocturneVersion, tools, executor, execEnv } = options;
+  const toolImages = createExternalToolImages(platform, execEnv.attachments);
 
   const permGate: ExternalPermissionGate = createExternalPermissionGate({
     sessionRecipe,
@@ -466,6 +468,7 @@ export function createExternalAgentSessionController(
     if (current !== undefined) {
       await current.close().catch(() => undefined);
     }
+    toolImages.clear();
     await server?.close().catch(() => undefined);
   }
 
@@ -515,10 +518,12 @@ export function createExternalAgentSessionController(
         async onUpdate(update) {
           if (disposed || session.health !== "ok") return;
           trackUpdateForMcpCorrelation(update);
+          const turnId = activeTurnId;
+          const payload = await toolImages.update(update, activeTurnSignal ?? options.closeSignal);
           await session.emit(
             "external.update",
-            { recipe: recipe.name, update },
-            activeTurnId !== undefined ? { turnId: activeTurnId } : {},
+            { recipe: recipe.name, ...payload },
+            turnId !== undefined ? { turnId } : {},
           );
           if (activeTurnId !== undefined && !answeringQuestion) {
             const kind = update.sessionUpdate;
@@ -868,6 +873,7 @@ export function createExternalAgentSessionController(
         activeTurnId = undefined;
         activeTurnSignal = undefined;
         trackedMcpCalls.clear();
+        toolImages.clear();
         if (pendingRestartForPreset && !disposed) {
           pendingRestartForPreset = false;
           await closeHandle();

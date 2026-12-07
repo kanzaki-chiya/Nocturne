@@ -430,10 +430,11 @@ export interface TurnCompletedPayload {
   recovered?: boolean | undefined;
 }
 
-/** 外部 agent 推送的原始 session/update（ADR-0138 §5）。 */
+/** 外部 agent 推送的 session/update，图片字节单独保存（ADR-0138 §5）。 */
 export interface ExternalUpdatePayload {
   recipe: string;
   update: Record<string, unknown>;
+  attachments?: ImageAttachment[] | undefined;
 }
 
 /** 外部 agent 单轮 session/prompt 的结束结果（ADR-0138 §5）。 */

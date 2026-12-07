@@ -1,4 +1,5 @@
 import { formatQuestionAnswers } from "./question.js";
+import { externalRecord, normalizeExternalPath } from "./external-update.js";
 import type { SkillSnapshot } from "./skills.js";
 import {
   applyEnsembleMemberUpdated,
@@ -1159,16 +1160,6 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
   }
 }
 
-function normalizeExternalPath(path: string): string {
-  return path.replace(/^\/(?=[A-Za-z]:\/)/, "");
-}
-
-function externalRecord(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function appendReply(entry: LiveAssistant | AssistantEntry, delta: string, time: string): void {
   if (!delta) return;
   if (entry.text.length === (entry.replyTextOffset ?? 0)) {
@@ -1312,6 +1303,9 @@ function reduceExternalUpdate(
         error: undefined,
         truncated: false,
         spillPath: undefined,
+        ...(event.payload.attachments !== undefined
+          ? { attachments: event.payload.attachments }
+          : {}),
         durationMs: undefined,
       };
       break;

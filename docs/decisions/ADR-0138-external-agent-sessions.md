@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -80,7 +80,8 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 ### 5. 事件与持久化
 
 - ADR-0049 §5 的理由仍然成立：不把 agy 的消息和工具调用伪造成 `message.assistant` 和 `tool.started` / `tool.completed`。
-- 新增持久事件 `external.update`，原样记录 agy 发来的 `session/update`。`session/prompt` 的结果（`stopReason`、`usage`）记为 `external.turn_completed`。用户消息仍用 `message.user`。界面显示、搜索、会话标题等都从这些事件派生（`view.md`）。
+- 新增持久事件 `external.update`，按[事件协议](../protocols/events.md#外部-agent-会话事件)记录 agy 发来的 `session/update`。`session/prompt` 的结果（`stopReason`、`usage`）记为 `external.turn_completed`。用户消息仍用 `message.user`。界面显示、搜索、会话标题等都从这些事件派生（`view.md`）。
+- 外部工具成功结算时，Core 收取 ACP 图片块，并从 `read` 调用的 `locations` 读取本地图片。按文件内容识别格式，沿用[原生读图的校验与上限](ADR-0090-image-downscale-tiles.md)，将图片复制到本会话附件目录。读图或保存失败时继续记录工具结果。桌面和手机沿用现有工具图片预览，文本输出照常显示。
 - 第 4 节 MCP 工具的执行走 Nocturne 执行器，照常写 `tool.started` / `tool.completed`，并带上对应的 agy `toolCallId`，界面据此合并成一行，不重复显示。
 - 外部 agent 会话从不经过上下文构建、压缩、修剪和循环提醒。所有消费事件的模块都要确认，遇到外部 agent 会话时不会误把它当普通会话处理。
 - 降级：旧版 Runtime 遇到 `external.update` 返回 `session_log_newer`。不提升 `formatVersion`。

@@ -14,6 +14,8 @@
 
 `meta.agent` 来自会话元数据。`external.update` 将文本和思考块追加到助手行，将原生工具更新按 `toolCallId` 折叠成工具行，diff 沿用工具结果的文件列表。`tool.started.externalToolCallId` 将对应的 Nocturne MCP 调用并入同一行。`session_info_update` 更新生成标题，`usage_update` 投影为 `externalContextUsage`，`available_commands_update` 投影为 `externalCommands`。清单更新按配方声明的工具和字段映射写入 `todos`。`external.turn_completed` 结算助手行、运行状态和用量。
 
+`external.update.attachments` 投影到对应工具行的 `result.attachments`。已并入 Nocturne MCP 调用的工具行沿用原生执行事件里的结果附件。
+
 原生工具行保存 `externalKind`、`externalTitle` 与 `externalPaths`。路径取 `locations`，文件 diff 到达后使用其路径。配方映射出的清单保存在对应工具行的 `externalTodos`，并入 Nocturne MCP 执行事件时清除 agy 的行标题、类型和路径。等待外部确认时，`pendingPermission.externalTool` 保存操作字段及路径。
 
 外部插话的 `message.user(steer: true)` 结束当前助手段，随后的文本另起一行。`external.question` 按 `toolCallId` 合并原生工具行，投影为 `ask_user` 问答。等待期间 `pendingQuestion.external` 为 `true`。
