@@ -94,6 +94,36 @@ function writeLog(dir: string, id: string, lines: string[], mtimeMs = 1000): voi
 }
 
 describe("跨会话全文搜索", () => {
+  it("索引头部之外的外部生成标题，用户覆盖及清除按日志顺序生效", async () => {
+    const { dir, search } = fixture();
+    const id = "external-title";
+    const log = [
+      created(id, { agent: { recipe: "antigravity" } }),
+      user(id, 2, "首句"),
+      event(id, 3, "external.update", {
+        recipe: "antigravity",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "cmd", description: "x".repeat(65536) }],
+        },
+      }),
+      event(id, 4, "session.titled", { source: "user", title: "自定义标题" }),
+      event(id, 5, "external.update", {
+        recipe: "antigravity",
+        update: { sessionUpdate: "session_info_update", title: " 外部生成标题 " },
+      }),
+    ];
+    writeLog(dir, id, log);
+    expect(await search("外部生成标题")).toEqual([]);
+    expect(await search("自定义标题")).toEqual([{ sessionId: id, mtimeMs: 1000 }]);
+    appendFileSync(
+      path.join(dir, `${id}.jsonl`),
+      `${event(id, 6, "session.titled", { source: "user", title: "" })}\n`,
+    );
+    expect(await search("自定义标题")).toEqual([]);
+    expect(await search("外部生成标题")).toEqual([{ sessionId: id, mtimeMs: expect.any(Number) }]);
+  });
+
   it("先交付标题和正文，再追加工具命中并原位补齐标题行", async () => {
     const { dir, search, platform } = fixture();
     const read = vi.spyOn(platform.fs, "readLines");

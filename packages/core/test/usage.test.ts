@@ -237,6 +237,7 @@ describe("Runtime.usageStats", () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "nctrn-usage-fork-"));
     const sessionsDir = path.join(root, "sessions");
     const skillName = "usage-fork-fixture";
+    const generatedTitle = "Inherited session title";
     const skillDir = path.join(root, ".claude", "skills", skillName);
     await fs.mkdir(skillDir, { recursive: true });
     await fs.writeFile(
@@ -245,6 +246,10 @@ describe("Runtime.usageStats", () => {
     );
     const provider = new FakeProvider({
       strictModels: false,
+      roleHandler: () => [
+        { type: "text_delta", text: generatedTitle },
+        { type: "finish", reason: "stop" },
+      ],
       handler: (_req, index) => [
         { type: "usage", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 80 } },
         ...(index % 2 === 0
@@ -276,6 +281,9 @@ describe("Runtime.usageStats", () => {
       const targetSeq = source.durableEvents().filter((e) => e.type === "message.user")[1]?.seq;
       if (targetSeq === undefined) throw new Error("missing fork target");
       await source.setModel("fake/other");
+      await vi.waitFor(() =>
+        expect(replaySessionView(source.durableEvents()).title).toBe(generatedTitle),
+      );
       await source.close();
       const baseline = await runtime.usageStats({});
       expect(baseline).toMatchObject({ sessions: 1, turns: 2, skippedFiles: 0 });
@@ -330,9 +338,7 @@ describe("Runtime.usageStats", () => {
       expect(withoutSource.daily.reduce((sum, d) => sum + d.tokens, 0)).toBe(720);
       expect(withoutSource.daily.reduce((sum, d) => sum + d.turns, 0)).toBe(3);
       expect(withoutSource.models.map((m) => m.model.model)).toEqual(["other"]);
-      expect(["full fork", "targeted fork", "nested fork"]).toContain(
-        withoutSource.longestTurn?.sessionTitle,
-      );
+      expect(withoutSource.longestTurn?.sessionTitle).toBe(generatedTitle);
     } finally {
       for (const session of opened) await session.close();
       await fs.rm(root, { recursive: true, force: true });

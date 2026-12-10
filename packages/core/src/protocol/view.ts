@@ -1,5 +1,6 @@
 import { formatQuestionAnswers } from "./question.js";
-import { externalRecord, normalizeExternalPath } from "./external-update.js";
+import { externalRecord, externalSessionTitle, normalizeExternalPath } from "./external-update.js";
+import { visibleSessionTitle } from "./session-title.js";
 import type { SkillSnapshot } from "./skills.js";
 import {
   applyEnsembleMemberUpdated,
@@ -179,11 +180,7 @@ export interface SessionView {
 }
 
 function visibleTitle(view: SessionView): string | undefined {
-  return (
-    (view.userTitle?.length ? view.userTitle : undefined) ??
-    (view.generatedTitle?.length ? view.generatedTitle : undefined) ??
-    view.firstTitle
-  );
+  return visibleSessionTitle(view.userTitle, view.generatedTitle, view.firstTitle);
 }
 
 export interface McpServerViewState {
@@ -1310,12 +1307,14 @@ function reduceExternalUpdate(
       };
       break;
     }
-    case "session_info_update":
-      if (typeof update.title === "string") {
-        view.generatedTitle = update.title;
+    case "session_info_update": {
+      const title = externalSessionTitle(update);
+      if (title !== undefined) {
+        view.generatedTitle = title;
         view.title = visibleTitle(view);
       }
       break;
+    }
     case "usage_update":
       if (typeof update.used === "number" && typeof update.size === "number") {
         view.externalContextUsage = { used: update.used, size: update.size };

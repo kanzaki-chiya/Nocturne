@@ -13,7 +13,9 @@ import {
   type DurableEvent,
   type SessionAgentMeta,
 } from "../protocol/index.js";
-import { fsErrorCode, type DirEntry, type Platform } from "../platform/index.js";
+import { externalSessionTitle } from "../protocol/external-update.js";
+import { sessionTitleUpdate, visibleSessionTitle } from "../protocol/session-title.js";
+import { fsErrorCode, type DirEntry, type FileStat, type Platform } from "../platform/index.js";
 import { SessionError } from "./errors.js";
 import { pageDataDir, prunePageData } from "./page-data.js";
 import { acquireSessionLock, lockLooksHeld, type SessionLock } from "./lock.js";
@@ -54,21 +56,15 @@ interface UnsettledFix {
 export interface SessionLogSummary {
   firstText?: string | undefined;
   title?: string | undefined;
+  userTitle?: string | undefined;
   sawUser?: boolean | undefined;
   agent?: SessionAgentMeta | undefined;
 }
 
 export function summarizeLogEvent(summary: SessionLogSummary, ev: DurableEvent): void {
-  if (ev.type === "session.titled" && ev.payload.source !== "user")
-    summary.title = ev.payload.title;
-  if (
-    ev.type === "external.update" &&
-    ev.payload.update.sessionUpdate === "session_info_update" &&
-    typeof ev.payload.update.title === "string" &&
-    ev.payload.update.title.trim() !== ""
-  ) {
-    summary.title = ev.payload.update.title.trim();
-  }
+  const title = sessionTitleUpdate(ev);
+  if (title?.source === "user") summary.userTitle = title.title;
+  if (title?.source === "generated") summary.title = title.title;
   if (ev.type === "session.config_changed" && ev.payload.agent !== undefined) {
     summary.agent =
       summary.agent === undefined
@@ -85,21 +81,26 @@ export function summarizeLogEvent(summary: SessionLogSummary, ev: DurableEvent):
 
 function firstUserTextInLog(logText: string): SessionLogSummary {
   const summary: SessionLogSummary = {};
-  for (const line of logText.split("\n")) {
-    if (
-      !line.includes("message.user") &&
-      !line.includes("session.titled") &&
-      !line.includes("external.update") &&
-      !line.includes("session.config_changed")
-    )
-      continue;
-    try {
-      summarizeLogEvent(summary, decodeDurableEvent(line));
-    } catch {
-      continue;
-    }
-  }
+  for (const line of logText.split("\n")) summarizeLogLine(summary, line);
   return summary;
+}
+
+function summarizeLogLine(summary: SessionLogSummary, line: string): void {
+  if (
+    !(line.includes('"message.user"') && !summary.sawUser) &&
+    !line.includes('"session.titled"') &&
+    !(
+      line.includes('"external.update"') &&
+      (line.includes('"session_info_update"') || line.includes("\\u"))
+    ) &&
+    !line.includes('"session.config_changed"')
+  )
+    return;
+  try {
+    summarizeLogEvent(summary, decodeDurableEvent(line));
+  } catch {
+    // A broken line cannot contribute to the list summary.
+  }
 }
 
 /** list() 对每份日志先读的字节数：够装首行与绝大多数会话的首条用户消息 */
@@ -123,14 +124,14 @@ async function readLogHead(
   fs: Platform["fs"],
   path: string,
   size: number,
-): Promise<{ text: string; truncated: boolean }> {
+): Promise<{ text: string; truncated: boolean; end: number }> {
   const head = await fs.readFileSlice(path, LIST_HEAD_BYTES);
   if (head.length >= size) {
-    return { text: new TextDecoder().decode(head), truncated: false };
+    return { text: new TextDecoder().decode(head), truncated: false, end: head.length };
   }
   let end = head.length;
   while (end > 0 && head[end - 1] !== 0x0a) end -= 1;
-  return { text: new TextDecoder().decode(head.subarray(0, end)), truncated: true };
+  return { text: new TextDecoder().decode(head.subarray(0, end)), truncated: true, end };
 }
 
 export interface SessionStoreDeps {
@@ -176,6 +177,47 @@ export interface SessionSummarySidecars {
 export function createSessionStore(deps: SessionStoreDeps): SessionStore & SessionSummarySidecars {
   const { platform, sessionsDir } = deps;
   const { fs, paths } = platform;
+  const legacyExternalTitles = new Map<
+    string,
+    { stat: FileStat; scan: Promise<{ end: number; summary: SessionLogSummary }> }
+  >();
+
+  async function scanLegacyExternalTitle(
+    path: string,
+    stat: FileStat,
+    headEnd: number,
+    headSummary: SessionLogSummary,
+  ): Promise<SessionLogSummary> {
+    const cached = legacyExternalTitles.get(path);
+    const sameFile = cached?.stat.ino === stat.ino && cached?.stat.birthtimeMs === stat.birthtimeMs;
+    if (
+      cached &&
+      sameFile &&
+      cached.stat.size === stat.size &&
+      cached.stat.mtimeMs === stat.mtimeMs
+    )
+      return (await cached.scan).summary;
+
+    const scan = (async () => {
+      const previous =
+        cached && sameFile && cached.stat.size < stat.size ? await cached.scan : undefined;
+      const summary = { ...(previous?.summary ?? headSummary) };
+      let end = previous?.end ?? headEnd;
+      for await (const line of fs.readLines(path, undefined, { start: end, end: stat.size })) {
+        summarizeLogLine(summary, line.text);
+        end = line.end;
+      }
+      return { end, summary };
+    })();
+    const pending = { stat, scan };
+    legacyExternalTitles.set(path, pending);
+    try {
+      return (await scan).summary;
+    } catch (error) {
+      if (legacyExternalTitles.get(path) === pending) legacyExternalTitles.delete(path);
+      throw error;
+    }
+  }
 
   function logPath(id: string): string {
     return paths.join(sessionsDir, `${id}.jsonl`);
@@ -183,28 +225,38 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
   function lockPath(id: string): string {
     return paths.join(sessionsDir, `${id}.lock`);
   }
-  function titlePath(id: string): string {
-    return paths.join(sessionsDir, `${id}.title.json`);
+  function titlePath(id: string, external = false): string {
+    return paths.join(sessionsDir, external ? `${id}.external-title.json` : `${id}.title.json`);
   }
-  async function writeTitle(id: string, title: string, seq: number): Promise<void> {
+  async function writeTitle(
+    id: string,
+    title: string,
+    seq: number,
+    external = false,
+  ): Promise<void> {
+    const target = titlePath(id, external);
     if (!title) {
-      await fs.unlink(titlePath(id)).catch((e: unknown) => {
+      await fs.unlink(target).catch((e: unknown) => {
         if (fsErrorCode(e) !== "ENOENT") throw e;
       });
       return;
     }
-    const temp = `${titlePath(id)}.${randomBytes(6).toString("hex")}.tmp`;
+    const temp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       await fs.writeFile(temp, JSON.stringify({ title, seq }));
-      await fs.rename(temp, titlePath(id));
+      await fs.rename(temp, target);
     } finally {
       await fs.unlink(temp).catch(() => undefined);
     }
   }
-  async function readTitle(id: string): Promise<{ title: string; seq: number } | undefined> {
-    if (!(await fs.exists(titlePath(id)))) return undefined;
+  async function readTitle(
+    id: string,
+    external = false,
+  ): Promise<{ title: string; seq: number } | undefined> {
+    const target = titlePath(id, external);
+    if (!(await fs.exists(target))) return undefined;
     try {
-      const data: unknown = JSON.parse(await fs.readTextFile(titlePath(id)));
+      const data: unknown = JSON.parse(await fs.readTextFile(target));
       if (
         typeof data === "object" &&
         data !== null &&
@@ -235,6 +287,23 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
       if (actual?.title !== expected.title || actual.seq !== expected.seq)
         await writeTitle(id, expected.title, expected.seq);
     } else if (await fs.exists(titlePath(id))) await writeTitle(id, "", 0);
+  }
+
+  async function reconcileExternalTitle(
+    id: string,
+    events: readonly DurableEvent[],
+  ): Promise<void> {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i];
+      if (event?.type !== "external.update") continue;
+      const title = externalSessionTitle(event.payload.update);
+      if (title === undefined) continue;
+      const cached = await readTitle(id, true);
+      if (cached?.title !== title || cached.seq !== event.seq)
+        await writeTitle(id, title, event.seq, true);
+      return;
+    }
+    if (await fs.exists(titlePath(id, true))) await writeTitle(id, "", 0, true);
   }
 
   function activityPath(id: string): string {
@@ -507,12 +576,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
     };
   }
 
-  /**
-   * list() 的单文件摘要（sessions.md 第 8 节）：只读日志开头（ADR-0051）——
-   * 取首行与第一条用户消息就停；首行被截断（超长首行）或开头里找不到第一条
-   * 用户消息时，再读整份。单个文件的任何异常都在这里吞掉：列表是只读操作，
-   * 一个坏文件不阻塞其他会话。
-   */
+  /** list() 先读日志头部和旁路，缺少摘要时按会话类型补读（sessions.md §8）。 */
   async function summarizeEntry(
     entry: DirEntry,
     filter: SessionListFilter,
@@ -544,11 +608,34 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
       const archivedAt = SESSION_ID_PATTERN.test(id) ? await readArchivedAt(id) : undefined;
       if (filter.includeArchived !== true && archivedAt !== undefined) return undefined;
       let scan = firstUserTextInLog(text);
-      if (!scan.sawUser && head.truncated && text === head.text) {
+      const external = event.payload.agent !== undefined || scan.agent !== undefined;
+      const userTitle = await readTitle(id);
+      const generatedTitle = external ? await readTitle(id, true) : undefined;
+      if (
+        external &&
+        head.truncated &&
+        text === head.text &&
+        !scan.title &&
+        userTitle === undefined &&
+        generatedTitle === undefined
+      ) {
+        scan = await scanLegacyExternalTitle(entry.path, stat, head.end, scan).catch(() => scan);
+      } else if (
+        !scan.sawUser &&
+        head.truncated &&
+        text === head.text &&
+        !(external && (userTitle !== undefined || generatedTitle !== undefined || scan.title))
+      ) {
         text = await fs.readTextFile(entry.path);
         scan = firstUserTextInLog(text);
       }
-      const firstText = (await readTitle(id))?.title ?? scan.title ?? scan.firstText;
+      const firstText = external
+        ? visibleSessionTitle(
+            userTitle?.title ?? scan.userTitle,
+            generatedTitle?.title ?? scan.title,
+            scan.firstText,
+          )
+        : (userTitle?.title ?? scan.title ?? scan.firstText);
       const lastUserMs = SESSION_ID_PATTERN.test(id) ? (await readActivity(id))?.at : undefined;
       const agent = event.payload.agent
         ? scan.agent?.externalSessionId !== undefined
@@ -614,6 +701,10 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
         const { events } = await loadEvents(id);
         if (events[0]?.type === "session.created" && events[0].payload.parent !== undefined)
           throw new SessionError("invalid_command", "子会话不能改名");
+        if (events.some((event) => event.type === "external.update"))
+          await reconcileExternalTitle(id, events).catch(() => {
+            deps.onTitleDiagnostic?.(id, "external_title_reconcile_failed");
+          });
         const session = new SessionImpl({
           id,
           logPath: logPath(id),
@@ -733,6 +824,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
           events: [],
           onClose: () => lock.release(),
           onTitle: (value, seq) => writeTitle(id, value, seq),
+          onExternalTitle: (value, seq) => writeTitle(id, value, seq, true),
           onActivity: (at, seq) => writeActivity(id, at, seq),
         });
         await session.emit("session.created", {
@@ -764,6 +856,9 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
       try {
         const loaded = await loadEvents(id);
         await reconcileTitle(id, loaded.events);
+        await reconcileExternalTitle(id, loaded.events).catch(() => {
+          deps.onTitleDiagnostic?.(id, "external_title_reconcile_failed");
+        });
         await reconcileActivity(id, loaded.events);
         const repaired = await repair(id, loaded.events);
         await prunePageData(
@@ -790,6 +885,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
           ...(recovery !== undefined ? { recovery } : {}),
           onClose: () => lock.release(),
           onTitle: (value, seq) => writeTitle(id, value, seq),
+          onExternalTitle: (value, seq) => writeTitle(id, value, seq, true),
           onActivity: (at, seq) => writeActivity(id, at, seq),
         });
       } catch (e) {
@@ -809,6 +905,11 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
       const files = entries.filter(
         (entry) => entry.type === "file" && entry.name.endsWith(".jsonl"),
       );
+      if (legacyExternalTitles.size > 0) {
+        const paths = new Set(files.map((entry) => entry.path));
+        for (const path of legacyExternalTitles.keys())
+          if (!paths.has(path)) legacyExternalTitles.delete(path);
+      }
       // 逐文件独立的只读扫描，最多 LIST_FILE_CONCURRENCY 个并发；结果按 readdir 顺序
       // 落位，下面的排序又是稳定的，所以 createdAt 相同时的次序与串行遍历一致。
       const found = new Array<SessionSummary | undefined>(files.length);

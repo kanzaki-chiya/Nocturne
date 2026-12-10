@@ -28,6 +28,7 @@ import {
   type SessionPage,
   type SessionPanelPageSummary,
 } from "../protocol/index.js";
+import { sessionTitleUpdate } from "../protocol/session-title.js";
 import { isSafeAttachmentFilename, readSessionAttachment } from "./attachment-read.js";
 import { copyPageDataFile } from "./page-data.js";
 import { assertSafeSessionId, readLogReadonly } from "./readonly-log.js";
@@ -189,10 +190,9 @@ function deriveTitleFromEvents(events: readonly DurableEvent[]): string | undefi
   let generatedTitle: string | undefined;
   let firstTitle: string | undefined;
   for (const event of events) {
-    if (event.type === "session.titled") {
-      if (event.payload.source === "user") userTitle = event.payload.title;
-      else generatedTitle = event.payload.title;
-    }
+    const title = sessionTitleUpdate(event);
+    if (title?.source === "user") userTitle = title.title;
+    if (title?.source === "generated") generatedTitle = title.title;
   }
   if (userTitle) return userTitle;
   if (generatedTitle) return generatedTitle;

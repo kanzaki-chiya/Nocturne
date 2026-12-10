@@ -520,8 +520,7 @@ export function createExternalAgentSessionController(
           trackUpdateForMcpCorrelation(update);
           const turnId = activeTurnId;
           const payload = await toolImages.update(update, activeTurnSignal ?? options.closeSignal);
-          await session.emit(
-            "external.update",
+          await session.emitExternalUpdate(
             { recipe: recipe.name, ...payload },
             turnId !== undefined ? { turnId } : {},
           );

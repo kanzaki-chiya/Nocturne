@@ -67,7 +67,7 @@ MVP 不做快照；若将来出现加载瓶颈，再追加 `session.snapshot` �
 
 RPC 宿主的远程客户端离开不算父会话关闭：引用归零后仍保留正在运行或交付结果的后台子代理、后台命令，以及交付引起的接续 Turn；全部收束后再检查引用数，仍为零才关闭，其间重连直接复用原实例，不设保留时长上限。本机连接断开和宿主退出仍立即发起中断与丢弃。精确宿主规则与 Core 空闲接口见 [rpc.md §6](../protocols/rpc.md#6-生命周期)。
 
-新建根会话首条 `message.user` 落盘后，Runtime 在后台用 smol 角色（未配置时用当时的会话模型）请求标题，不阻塞 Turn；只取用户文字前 2000 字符，要求同语言、不超过 20 字、不带工具与思考档位。结果去引号、换行、首尾空白并截到 40 显示宽度，写入 `session.titled`。与 Turn 共用 Session 写入队列，seq、日志与发布顺序一致；失败只记诊断，不发 warning。旧会话恢复与子会话均不生成。用户可改名或清除用户覆盖；已有任何标题事件（包括清空）时不启动自动生成，后台结果入队落盘前也要复查，避免覆盖用户操作。标题展示优先用户标题、生成标题、首句；回退不撤销标题，见 [ADR-0069](../decisions/ADR-0069-session-rename-title-sidecar.md)。
+新建原生根会话首条 `message.user` 落盘后，Runtime 在后台用 smol 角色（未配置时用当时的会话模型）请求标题，不阻塞 Turn；只取用户文字前 2000 字符，要求同语言、不超过 20 字、不带工具与思考档位。结果去引号、换行、首尾空白并截到 40 显示宽度，写入 `session.titled`。与 Turn 共用 Session 写入队列，seq、日志与发布顺序一致；失败只记诊断，不发 warning。旧会话恢复与子会话均不生成。用户可改名或清除用户覆盖；已有任何标题事件（包括清空）时不启动自动生成，后台结果入队落盘前也要复查，避免覆盖用户操作。外部 agent 会话的生成标题取最近一个非空 `session_info_update.title`。标题展示优先用户标题、生成标题、首句；回退不撤销标题，见 [ADR-0069](../decisions/ADR-0069-session-rename-title-sidecar.md)。
 
 ### 3.1 工作目录分支操作（ADR-0079 / ADR-0081 / ADR-0085）
 
@@ -155,7 +155,11 @@ interface SessionRecovery {
 
 ## 8. 会话列表
 
-读取每个日志的开头和文件修改时间列出会话，可按工作目录过滤：实现只读前 64 KiB（`readFileSlice`），从头部解析 `session.created` 首行、第一条 `message.user`（取 `firstText`）与头部内出现的生成标题；开头里找不到第一条用户消息或首行被截断时，回退读整份日志。截断只按完整行切分，落在多字节字符或一行中间的尾部直接丢弃，不当坏记录。各文件的 stat、读头与旁路读取最多 8 个并发、互不阻塞；结果按 `createdAt` 倒序做稳定排序，同一创建时间保留目录枚举顺序。用户标题优先取每会话的 `<sessionId>.title.json` 旁路缓存，失效时降级至头部扫描；恢复时由日志修复旁路文件，详见 [ADR-0069](../decisions/ADR-0069-session-rename-title-sidecar.md)。最后一条用户发言时间优先取 `<sessionId>.activity.json`（`{ at, seq }`）旁路缓存并作为 `SessionSummary.lastUserMs` 返回：当 `Session` 写入用户发出的 `message.user`（排除 `subagent`、`backgroundShell`、`ensemble` 与 `workMode.source === "runtime"`）后，先写临时文件再原子重命名；写失败只记 `session.activity_write_failed` 不回滚日志，损坏时按缺省 `lastUserMs` 处理并记 `session.activity_sidecar_invalid`，清理失败记 `session.activity_delete_failed`（`list()` 仍不读整份日志或日志尾部）。恢复会话时对照日志（分叉会话只看分叉之后本会话新写入的用户消息，不继承源会话旁路）修复或清理该旁路；分叉不复制旁路，归档不动旁路，日志删除失败或回滚建会话时一并清理。每条摘要附带 `locked`（锁文件存在且持有者看起来存活），不区分持有者；RPC 客户端结合可选的 `openHere` 区分本后台与别的进程持有（见 [rpc.md](../protocols/rpc.md)）。列表是只读操作，不取得锁；除上述头部扫描外不解析日志主体。单个日志损坏不阻塞整个列表（该条按最小摘要返回）。会话数量增长到影响启动时间时，再加入可随时从日志重建的索引文件。
+列表先读取每份日志的修改时间和前 64 KiB，从完整行解析 `session.created`、第一条 `message.user` 与头部里的生成标题。首行被截断，或原生会话头部没有首条用户消息时，回退读整份日志。列表可按工作目录过滤，文件级扫描最多 8 个并发，按 `createdAt` 稳定倒序，同一创建时间保留目录枚举顺序。列表不取锁，单份损坏日志不阻塞其他会话。
+
+用户标题优先取 `<sessionId>.title.json`。外部生成标题取 `<sessionId>.external-title.json`（`{ title, seq }`），由会话写入队列在有效标题变更落盘后原子刷新。标题旁路均由日志重建，恢复时对照日志修复。外部日志既没有旁路标题、头部也没有生成标题时，列表从头部最后一条完整行之后流式补读；同一后台按文件状态缓存结果，包括没有标题的结果。日志追加时续扫后续完整行；替换、截短或同长度修改后重新扫描。列表补读只读，旧日志保留原样。旧外部日志头部已有标题时，列表直接采用头部结果；打开会话后由完整日志补齐旁路。详见 [ADR-0069](../decisions/ADR-0069-session-rename-title-sidecar.md)。
+
+最后一条用户发言时间优先取 `<sessionId>.activity.json`（`{ at, seq }`）旁路缓存并作为 `SessionSummary.lastUserMs` 返回。`Session` 写入用户发出的 `message.user`（排除 `subagent`、`backgroundShell`、`ensemble` 与 `workMode.source === "runtime"`）后，先写临时文件再原子重命名。写失败只记 `session.activity_write_failed`，损坏时按缺省 `lastUserMs` 处理并记 `session.activity_sidecar_invalid`，清理失败记 `session.activity_delete_failed`。恢复时对照日志修复或清理该旁路，分叉会话只看分叉之后新写入的用户消息。分叉不复制活动旁路，归档不动旁路，日志删除失败或回滚建会话时一并清理。摘要的 `locked` 表示会话锁持有者看起来仍存活，RPC 客户端可结合 `openHere` 区分本后台与其他进程（见 [rpc.md](../protocols/rpc.md)）。
 
 首条用户消息用第一个文本块的首个非空行作摘要，引用附加的文本块除外。合奏留言板投递（`message.user.ensemble`）取解包后的帖子正文，安静提醒不参与。会话列表、会话视图、项目页面库和用量统计共用这条摘要规则。
 

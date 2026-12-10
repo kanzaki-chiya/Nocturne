@@ -2,6 +2,7 @@
  * Session 实现：单一写入通道保证"先写后发"；seq 只由日志决定。
  */
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   encodeDurableEvent,
   formatPageCommentsBlock,
@@ -14,6 +15,7 @@ import {
   type EphemeralType,
   type RuntimeEvent,
 } from "../protocol/index.js";
+import { externalSessionTitle } from "../protocol/external-update.js";
 import type { FileSystem } from "../platform/index.js";
 import { foldEvents } from "./fold.js";
 import { SessionError } from "./errors.js";
@@ -58,6 +60,7 @@ export class SessionImpl implements Session {
   private readonly failController = new AbortController();
   private readonly onClose?: (() => Promise<void>) | undefined;
   private readonly onTitle?: ((title: string, seq: number) => Promise<void>) | undefined;
+  private readonly onExternalTitle?: ((title: string, seq: number) => Promise<void>) | undefined;
   private readonly onActivity?: ((at: number, seq: number) => Promise<void>) | undefined;
 
   private writeChain: Promise<void> = Promise.resolve();
@@ -65,6 +68,9 @@ export class SessionImpl implements Session {
   private nextEseq = 1;
   private lastPublishedSeq: number;
   private healthState: SessionHealth = "ok";
+  private lastExternalTitle: string | undefined;
+  private lastExternalCommands: unknown[] | undefined;
+  private externalUpdatesLoaded = false;
 
   constructor(args: {
     id: string;
@@ -76,6 +82,7 @@ export class SessionImpl implements Session {
     /** 关闭时释放的资源（会话锁等） */
     onClose?: (() => Promise<void>) | undefined;
     onTitle?: ((title: string, seq: number) => Promise<void>) | undefined;
+    onExternalTitle?: ((title: string, seq: number) => Promise<void>) | undefined;
     onActivity?: ((at: number, seq: number) => Promise<void>) | undefined;
   }) {
     this.id = args.id;
@@ -86,6 +93,7 @@ export class SessionImpl implements Session {
     this.recovery = args.recovery;
     this.onClose = args.onClose;
     this.onTitle = args.onTitle;
+    this.onExternalTitle = args.onExternalTitle;
     this.onActivity = args.onActivity;
     this.nextSeq = (this.events.at(-1)?.seq ?? 0) + 1;
     this.lastPublishedSeq = this.nextSeq - 1;
@@ -135,6 +143,42 @@ export class SessionImpl implements Session {
       () => undefined,
       () => undefined,
     );
+    return write;
+  }
+
+  async emitExternalUpdate(
+    payload: DurablePayload<"external.update">,
+    options: EmitOptions = {},
+  ): Promise<void> {
+    const { update } = payload;
+    const title = externalSessionTitle(update);
+    const commands = externalCommands(update);
+    if (title === undefined && commands === undefined) {
+      await this.emit("external.update", payload, options);
+      return;
+    }
+    const write = this.writeChain.then(async () => {
+      if (this.healthState === "closed") throw new SessionError("session_closed", "会话已关闭");
+      if (this.healthState === "failed")
+        throw new SessionError("session_failed", "会话已失败，不再写入日志");
+      if (!this.externalUpdatesLoaded) {
+        for (let i = this.events.length - 1; i >= 0; i--) {
+          const event = this.events[i];
+          if (event?.type !== "external.update") continue;
+          this.lastExternalTitle ??= externalSessionTitle(event.payload.update);
+          this.lastExternalCommands ??= externalCommands(event.payload.update);
+          if (this.lastExternalTitle !== undefined && this.lastExternalCommands !== undefined)
+            break;
+        }
+        this.externalUpdatesLoaded = true;
+      }
+      if (title !== undefined && title === this.lastExternalTitle) return;
+      if (commands !== undefined && isDeepStrictEqual(commands, this.lastExternalCommands)) return;
+      await this.appendEvent("external.update", payload, options);
+      if (title !== undefined) this.lastExternalTitle = title;
+      if (commands !== undefined) this.lastExternalCommands = commands;
+    });
+    this.writeChain = write.catch(() => undefined);
     return write;
   }
 
@@ -216,12 +260,15 @@ export class SessionImpl implements Session {
       await this.fs.appendFile(this.logPath, line);
       this.events.push(event);
       this.lastPublishedSeq = event.seq;
-      if (
-        type === "session.titled" &&
-        (payload as DurablePayload<"session.titled">).source === "user"
-      ) {
+      if (event.type === "session.titled" || event.type === "external.update") {
         try {
-          await this.onTitle?.((payload as DurablePayload<"session.titled">).title, event.seq);
+          if (event.type === "session.titled") {
+            const titled = event.payload;
+            if (titled.source === "user") await this.onTitle?.(titled.title, event.seq);
+          } else {
+            const title = externalSessionTitle(event.payload.update);
+            if (title !== undefined) await this.onExternalTitle?.(title, event.seq);
+          }
         } catch {
           /* 日志是事实来源；旁路将在恢复时修复 */
         }
@@ -320,4 +367,10 @@ export class SessionImpl implements Session {
       // 订阅者异常不影响失败传播
     }
   }
+}
+
+function externalCommands(update: Record<string, unknown>): unknown[] | undefined {
+  if (update.sessionUpdate !== "available_commands_update") return undefined;
+  const commands: unknown = update.availableCommands;
+  return Array.isArray(commands) ? commands : undefined;
 }

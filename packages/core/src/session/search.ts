@@ -5,6 +5,7 @@ import type { DurableEvent } from "../protocol/events.js";
 import { historySearchSnippet, historySearchText } from "../protocol/history-search-text.js";
 import { conversationRewindTarget } from "../protocol/rewind.js";
 import { decodeDurableEvent } from "../protocol/schema.js";
+import { visibleSessionTitle } from "../protocol/session-title.js";
 import {
   LIST_HEAD_BYTES,
   summarizeLogEvent,
@@ -18,6 +19,7 @@ const FILE_CONCURRENCY = 4;
 const FILE_SUFFIX = ".jsonl";
 const EVENT_TYPE_PREFIX = /^\s*\{\s*"type"\s*:\s*"([a-z_.]+)"/;
 const BODY_TYPES = new Set([
+  "session.config_changed",
   "session.rewound",
   "session.titled",
   "message.user",
@@ -35,6 +37,7 @@ interface SearchLog {
   stat: FileStat;
   end: number;
   sessionId?: string | undefined;
+  external: boolean;
   head: SessionLogSummary;
   fallback: SessionLogSummary;
   body: BodyEntry[];
@@ -210,6 +213,7 @@ export function createSessionSearch(
       stat,
       end: previous?.end ?? 0,
       sessionId: previous?.sessionId,
+      external: previous?.external ?? false,
       head: { ...previous?.head },
       fallback: { ...previous?.fallback },
       body: previous?.body.slice() ?? [],
@@ -234,6 +238,7 @@ export function createSessionSearch(
           first.sessionId === entry.name.slice(0, -FILE_SUFFIX.length)
         ) {
           log.sessionId = first.sessionId;
+          log.external = first.payload.agent !== undefined;
         } else {
           break;
         }
@@ -253,10 +258,18 @@ export function createSessionSearch(
         tailMatch ??= match(event);
         continue;
       }
+      if (
+        event.type === "session.config_changed" &&
+        event.payload.agent !== undefined &&
+        !log.external
+      ) {
+        log.external = true;
+        if (log.head.sawUser === true) log.fallback = { ...log.head };
+      }
       if (end <= LIST_HEAD_BYTES) {
         summarizeLogEvent(log.head, event);
       }
-      if (log.head.sawUser !== true) summarizeLogEvent(log.fallback, event);
+      if (log.external || log.head.sawUser !== true) summarizeLogEvent(log.fallback, event);
       const target = conversationRewindTarget(event);
       if (target !== undefined) {
         log.body = log.body.filter(({ seq }) => seq < target);
@@ -368,11 +381,17 @@ export function createSessionSearch(
           ]);
           const { log } = scan;
           if (log.sessionId === undefined) return undefined;
-          const logSummary = log.head.sawUser === true ? log.head : log.fallback;
+          const logSummary = !log.external && log.head.sawUser === true ? log.head : log.fallback;
           const summary: Pick<SessionSummary, "id" | "mtimeMs" | "firstText"> = {
             id: log.sessionId,
             mtimeMs: file.stat.mtimeMs,
-            firstText: customTitle?.title ?? logSummary.title ?? logSummary.firstText,
+            firstText: log.external
+              ? visibleSessionTitle(
+                  customTitle?.title ?? logSummary.userTitle,
+                  logSummary.title,
+                  logSummary.firstText,
+                )
+              : (customTitle?.title ?? logSummary.title ?? logSummary.firstText),
           };
           const result = { sessionId: summary.id, mtimeMs: summary.mtimeMs };
           const hit = log.body.find(({ text }) => text.toLowerCase().includes(lowerQuery));

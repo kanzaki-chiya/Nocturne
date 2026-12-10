@@ -160,6 +160,10 @@ export interface Session {
   emitGeneratedTitle(
     payload: DurablePayload<"session.titled">,
   ): Promise<DurableEvent<"session.titled"> | undefined>;
+  emitExternalUpdate(
+    payload: DurablePayload<"external.update">,
+    options?: EmitOptions,
+  ): Promise<void>;
   /** 临时事件：只发布不写日志 */
   emitEphemeral<T extends EphemeralType>(
     type: T,

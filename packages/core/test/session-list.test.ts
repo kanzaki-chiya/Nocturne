@@ -5,6 +5,7 @@
  * 文件级并发（最多 8 个）不改变这些语义，也不改变排序与同时间的先后。
  */
 import {
+  appendFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,10 +16,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createPlatform, type Platform } from "../src/platform/index.js";
 import { createSessionStore, type SessionSummary } from "../src/session/index.js";
+import { replaySessionView } from "../src/protocol/index.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -111,6 +113,58 @@ function counting(): CountedFs {
 function writeLog(dir: string, id: string, lines: string[]): void {
   writeFileSync(path.join(dir, `${id}.jsonl`), `${lines.join("\n")}\n`);
 }
+
+it("补扫旧外部日志并复用缓存，追加时只读取新增行", async () => {
+  const dir = tmpDir();
+  const id = "legacy-external";
+  const file = path.join(dir, `${id}.jsonl`);
+  const { platform, fullReads } = counting();
+  const stream = vi.spyOn(platform.fs, "readLines");
+  function update(seq: number, update: Record<string, unknown>) {
+    return JSON.stringify({
+      type: "external.update",
+      sessionId: id,
+      seq,
+      time: "2026-10-01T00:00:02.000Z",
+      payload: { recipe: "antigravity", update },
+    });
+  }
+  writeLog(dir, id, [
+    createdLineAt(id, dir, "2026-10-01T00:00:00.000Z", { agent: { recipe: "antigravity" } }),
+    userLine(id, 2, "首句"),
+    update(3, {
+      sessionUpdate: "available_commands_update",
+      availableCommands: [{ name: "compact", description: "x".repeat(HEAD) }],
+    }),
+  ]);
+  const store = createSessionStore({ platform, sessionsDir: dir });
+  for (let i = 0; i < 2; i++) expect((await store.list())[0]?.firstText).toBe("首句");
+  expect(stream).toHaveBeenCalledTimes(1);
+  expect(fullReads()).toBe(0);
+  const start = statSync(file).size;
+  appendFileSync(
+    file,
+    `${update(4, { sessionUpdate: "session_info_update", title: " 外部标题 " })}\n`,
+  );
+  const end = statSync(file).size;
+  for (let i = 0; i < 2; i++) expect((await store.list())[0]?.firstText).toBe("外部标题");
+  expect(stream).toHaveBeenCalledTimes(2);
+  expect(stream).toHaveBeenLastCalledWith(file, undefined, { start, end });
+  expect(readdirSync(dir)).toEqual([`${id}.jsonl`]);
+  const before = readFileSync(file, "utf8");
+  const resumed = await store.load(id);
+  try {
+    const view = replaySessionView(resumed.durableEvents());
+    expect(view.title).toBe("外部标题");
+    expect(view.externalCommands?.[0]?.name).toBe("compact");
+  } finally {
+    await resumed.close();
+  }
+  const fresh = createSessionStore({ platform, sessionsDir: dir });
+  expect((await fresh.list())[0]?.firstText).toBe("外部标题");
+  expect(stream).toHaveBeenCalledTimes(2);
+  expect(readFileSync(file, "utf8")).toBe(before);
+});
 
 describe("SessionStore.list 只读日志开头", () => {
   it("首条用户消息在开头之内：只读头部，不回退整份", async () => {

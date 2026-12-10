@@ -19,6 +19,7 @@ import {
   type ModelPricing,
   type PricingSource,
 } from "../protocol/index.js";
+import { sessionTitleUpdate, visibleSessionTitle } from "../protocol/session-title.js";
 import { fsErrorCode, type Platform } from "../platform/index.js";
 import { SKILL_TOOL_NAME } from "../tools/builtin/skill.js";
 
@@ -136,6 +137,10 @@ function parse(text: string): FileAggregate {
   let current: ModelRef | undefined;
   let external = false;
   let forkId: string | undefined;
+  let userTitle: string | undefined;
+  let generatedTitle: string | undefined;
+  let firstTitle: string | undefined;
+  let sawUser = false;
   let seq = 0;
   if (!text.endsWith("\n")) throw new Error("unterminated log");
   for (const line of text.trimEnd().split("\n")) {
@@ -148,6 +153,9 @@ function parse(text: string): FileAggregate {
       forkId = e.sessionId;
       result.forkTime = time;
     }
+    const title = sessionTitleUpdate(e);
+    if (title?.source === "user") userTitle = title.title;
+    if (title?.source === "generated") generatedTitle = title.title;
     if (forkId !== undefined && e.sessionId !== forkId) {
       // 继承的模型配置仍决定分叉的新 Turn；复制的消耗与活动不计入。
       if (e.type === "session.config_changed") current = e.payload.model ?? current;
@@ -164,12 +172,13 @@ function parse(text: string): FileAggregate {
         external ||= e.payload.agent !== undefined;
         break;
       case "message.user":
-        if (!result.title && e.payload.ensembleQuietReminder !== true)
-          result.title = firstUserText(e.payload) ?? "";
+        if (!sawUser && e.payload.ensembleQuietReminder !== true) {
+          sawUser = true;
+          firstTitle = firstUserText(e.payload);
+        }
         if (e.payload.skill) result.skills.push({ time, name: e.payload.skill.name });
         break;
       case "session.titled":
-        result.title = e.payload.title;
         if (e.payload.usage && e.payload.model)
           result.requests.push({ time, usage: e.payload.usage, model: modelRef(e.payload.model) });
         break;
@@ -230,14 +239,6 @@ function parse(text: string): FileAggregate {
         if (start) start.durationMs = Math.max(0, time - start.time);
         break;
       }
-      case "external.update":
-        if (
-          e.payload.update.sessionUpdate === "session_info_update" &&
-          typeof e.payload.update.title === "string"
-        ) {
-          result.title = e.payload.update.title;
-        }
-        break;
       case "external.question":
         result.tools.push({ time, name: "ask_user" });
         break;
@@ -277,6 +278,7 @@ function parse(text: string): FileAggregate {
       }
     }
   }
+  result.title = visibleSessionTitle(userTitle, generatedTitle, firstTitle) ?? "";
   return result;
 }
 

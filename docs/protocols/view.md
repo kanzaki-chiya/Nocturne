@@ -12,7 +12,7 @@
 
 接收中的外部助手段带 `AssistantEntry.receivingExternal: true`，工具调用开始、用户插话或外部回合结束时移除。`currentExternalAssistant(view)` 返回当前归约器正在追加的条目，等待授权时该条目可能位于工具行之前。
 
-`meta.agent` 来自会话元数据。`external.update` 将文本和思考块追加到助手行，将原生工具更新按 `toolCallId` 折叠成工具行，diff 沿用工具结果的文件列表。`tool.started.externalToolCallId` 将对应的 Nocturne MCP 调用并入同一行。`session_info_update` 更新生成标题，`usage_update` 投影为 `externalContextUsage`，`available_commands_update` 投影为 `externalCommands`。清单更新按配方声明的工具和字段映射写入 `todos`。`external.turn_completed` 结算助手行、运行状态和用量。
+`meta.agent` 来自会话元数据。`external.update` 将文本和思考块追加到助手行，将原生工具更新按 `toolCallId` 折叠成工具行，diff 沿用工具结果的文件列表。`tool.started.externalToolCallId` 将对应的 Nocturne MCP 调用并入同一行。`session_info_update` 的非空标题更新生成标题，用户标题优先显示，清除用户覆盖后显示最新生成标题或首句。`usage_update` 投影为 `externalContextUsage`，最后一条带有效命令数组的 `available_commands_update` 决定 `externalCommands`，空数组清除命令。清单更新按配方声明的工具和字段映射写入 `todos`。`external.turn_completed` 结算助手行、运行状态和用量。
 
 `external.update.attachments` 投影到对应工具行的 `result.attachments`。已并入 Nocturne MCP 调用的工具行沿用原生执行事件里的结果附件。
 
@@ -38,7 +38,7 @@ interface SessionView {
   title: string | undefined;
   /** 首条用户消息的第一个文本块的第一个非空行 */
   firstTitle: string | undefined;
-  /** 最近一次模型生成标题；旧 session.titled 缺省为 generated */
+  /** 最近一次模型或外部 agent 提供的生成标题；旧 session.titled 缺省为 generated */
   generatedTitle: string | undefined;
   /** 最近一次用户标题；空串表示清除用户覆盖 */
   userTitle: string | undefined;
