@@ -11,22 +11,21 @@ import { randomBytes } from "node:crypto";
 import {
   externalAgentPresetConfigOption,
   externalAgentPresetLaunchArgs,
+  externalAgentReasoningEfforts,
   externalAgentSessionRecipe,
-  isReasoningEffortLevel,
+  isExternalAgentReasoningEffort,
   parseExternalAgentMcpToolName,
   steerMessage,
-  REASONING_EFFORT_LEVELS,
   type ContentBlock,
   type Diagnostics,
   type ExternalAgentConfig,
-  type ExternalAgentProbeResult,
   type ExternalAgentRecipe,
   type ExternalAgentSessionRecipe,
   type ExternalQuestionAnswer,
   type ExternalSessionQuota,
   type PermissionReply,
   type PreparedInput,
-  type ReasoningEffortLevel,
+  type ReasoningEffort,
   type TurnEndReason,
 } from "./protocol/index.js";
 import type { ExternalQuotaReader } from "./external-quota-reader.js";
@@ -92,8 +91,8 @@ export interface ExternalAgentSessionControllerOptions {
 export interface ExternalAgentSessionController {
   readonly recipe: ExternalAgentRecipe & { session: ExternalAgentSessionRecipe };
   readonly alive: boolean;
-  availableReasoningEfforts(): ReasoningEffortLevel[] | undefined;
-  currentReasoningEffort(): ReasoningEffortLevel | undefined;
+  availableReasoningEfforts(): ReasoningEffort[] | undefined;
+  currentReasoningEffort(): ReasoningEffort | undefined;
   readQuota(): Promise<ExternalSessionQuota | null>;
   deliverSteers(): void;
   runTurn(
@@ -150,19 +149,6 @@ function mapStopReasonToTurnEnd(stopReason: string): TurnEndReason {
   if (stopReason === "refusal" || stopReason === "refused") return "refused";
   if (stopReason === "error") return "error";
   return "done";
-}
-
-function extractEffortsFromConfigOptions(
-  sessionRecipe: ExternalAgentSessionRecipe,
-  configOptions: ExternalAgentProbeResult["configOptions"],
-): ReasoningEffortLevel[] | undefined {
-  if (sessionRecipe.reasoningEffortConfigId === undefined) return undefined;
-  const opt = configOptions.find((item) => item.id === sessionRecipe.reasoningEffortConfigId);
-  if (opt === undefined) return undefined;
-  const levels = opt.options
-    .map((entry) => entry.value.trim().toLowerCase())
-    .filter(isReasoningEffortLevel);
-  return REASONING_EFFORT_LEVELS.filter((level) => levels.includes(level));
 }
 
 export function createExternalAgentSessionController(
@@ -367,7 +353,8 @@ export function createExternalAgentSessionController(
   }
 
   async function openIpcServer(): Promise<ExternalSessionMcpServerSpec[]> {
-    if (options.sessionMcpCommand === undefined) return [];
+    const serverName = sessionRecipe.mcpServerName;
+    if (options.sessionMcpCommand === undefined || serverName === undefined) return [];
     const token = randomBytes(32).toString("hex");
     ipcServer = await createLocalIpcServer({
       nocturneHome,
@@ -425,7 +412,7 @@ export function createExternalAgentSessionController(
     });
     return [
       {
-        name: sessionRecipe.mcpServerName,
+        name: serverName,
         command: options.sessionMcpCommand.command,
         args: [...options.sessionMcpCommand.args],
         env: {
@@ -445,7 +432,7 @@ export function createExternalAgentSessionController(
     if (
       sessionRecipe.reasoningEffortConfigId !== undefined &&
       state.config.reasoningEffort !== undefined &&
-      state.config.reasoningEffort !== "off"
+      (state.config.reasoningEffort !== "off" || sessionRecipe.reasoningEffortSource !== undefined)
     ) {
       list.push({
         configId: sessionRecipe.reasoningEffortConfigId,
@@ -513,6 +500,7 @@ export function createExternalAgentSessionController(
         cwd: options.currentCwd(),
         mcpServers,
         ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
+        ...(sessionRecipe.restore !== undefined ? { restore: sessionRecipe.restore } : {}),
         initialConfigOptions: buildInitialConfigOptions(),
         clientInfo: { name: "nocturne", version: nocturneVersion },
         async onUpdate(update) {
@@ -764,13 +752,17 @@ export function createExternalAgentSessionController(
     },
     availableReasoningEfforts() {
       if (handle === undefined) return undefined;
-      return extractEffortsFromConfigOptions(sessionRecipe, handle.configOptions);
+      return (
+        externalAgentReasoningEfforts(sessionRecipe, handle.configOptions) ??
+        (sessionRecipe.reasoningEffortSource === undefined ? undefined : [])
+      );
     },
     currentReasoningEffort() {
       const value = handle?.configOptions.find(
         (item) => item.id === sessionRecipe.reasoningEffortConfigId,
       )?.currentValue;
-      return value !== undefined && isReasoningEffortLevel(value) ? value : undefined;
+      if (value === undefined || !isExternalAgentReasoningEffort(value)) return undefined;
+      return this.availableReasoningEfforts()?.includes(value) === true ? value : undefined;
     },
     readQuota() {
       const config = options.getAgentConfig(recipe.name);

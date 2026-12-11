@@ -1131,8 +1131,10 @@ export interface ExternalSessionOpenOptions {
   extraArgs?: readonly string[] | undefined;
   cwd: string;
   mcpServers: readonly ExternalSessionMcpServerSpec[];
-  /** 存在时经 session/resume 接回已有外部会话；缺省时走 session/new */
+  /** 存在时接回已有外部会话；缺省时走 session/new */
   resumeSessionId?: string | undefined;
+  /** 仅支持 session/load 的适配器使用它恢复，并跳过对方回放的历史。 */
+  restore?: "load" | undefined;
   /** 建立或恢复成功后按序同步的 ACP configOptions */
   initialConfigOptions?: readonly { configId: string; value: string }[] | undefined;
   /** 客户端名称与版本号（ADR-0138 §8.5：如实报告 Nocturne） */

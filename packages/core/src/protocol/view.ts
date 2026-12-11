@@ -1336,6 +1336,20 @@ function reduceExternalUpdate(
         });
       }
       break;
+    case "plan":
+      if (
+        externalAgentSessionRecipe(event.payload.recipe)?.session.todoFromPlan === true &&
+        Array.isArray(update.entries)
+      ) {
+        view.todos = update.entries.flatMap((item: unknown) => {
+          const entry = externalRecord(item);
+          if (typeof entry?.content !== "string") return [];
+          const status = entry.status;
+          if (status !== "pending" && status !== "in_progress" && status !== "completed") return [];
+          return [{ text: entry.content, status }];
+        });
+      }
+      break;
   }
 }
 

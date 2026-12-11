@@ -14,6 +14,7 @@ import {
   type ExternalAgentSessionGroup,
   type ExternalAgentSessionModel,
   type ExternalAgentSessionRecipe,
+  type ExternalAvailableCommand,
 } from "./protocol/index.js";
 import type { Platform } from "./platform/index.js";
 import type { ExternalAgentConnector } from "./tools/types.js";
@@ -25,6 +26,7 @@ interface CachedModelEntry {
   checkedAt: string;
   defaultModel?: string | undefined;
   models: ExternalAgentSessionModel[];
+  commands?: ExternalAvailableCommand[];
 }
 
 interface ModelCacheFile {
@@ -60,6 +62,7 @@ export function createExternalSessionModelsService(
   const { platform, nocturneHome } = options;
   const cachePath = platform.paths.join(nocturneHome, CACHE_FILE_NAME);
   const inflight = new Map<string, Promise<ExternalAgentSessionGroup>>();
+  let cacheWrites = Promise.resolve();
 
   async function fingerprintConfig(config: ExternalAgentConfig): Promise<string> {
     const parts: string[] = [config.command, ...config.args];
@@ -115,6 +118,15 @@ export function createExternalSessionModelsService(
     }
   }
 
+  function recordEntry(entry: CachedModelEntry): Promise<void> {
+    cacheWrites = cacheWrites.then(async () => {
+      const cache = await readCache();
+      cache.entries[entry.recipe] = entry;
+      await writeCache(cache);
+    });
+    return cacheWrites;
+  }
+
   function buildGroupFromCache(
     recipeName: string,
     displayName: string,
@@ -127,6 +139,7 @@ export function createExternalSessionModelsService(
       ...(entry.defaultModel !== undefined ? { defaultModel: entry.defaultModel } : {}),
       allowedPresets: externalAgentAllowedPresets(sessionRecipe),
       models: entry.models,
+      ...(entry.commands !== undefined ? { commands: entry.commands } : {}),
       ...(entry.agentVersion !== undefined ? { agentVersion: entry.agentVersion } : {}),
     };
   }
@@ -143,7 +156,12 @@ export function createExternalSessionModelsService(
     const key = await fingerprintConfig(config);
 
     const cached = (await readCache()).entries[recipe.name];
-    if (!refresh && cached?.cacheKey === key && cached.models.length > 0) {
+    if (
+      !refresh &&
+      cached?.cacheKey === key &&
+      cached.models.length > 0 &&
+      Array.isArray(cached.commands)
+    ) {
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
     }
 
@@ -183,10 +201,9 @@ export function createExternalSessionModelsService(
         checkedAt: new Date().toISOString(),
         ...(derived.defaultModel !== undefined ? { defaultModel: derived.defaultModel } : {}),
         models: derived.models,
+        commands: probe.commands ?? [],
       };
-      const cache = await readCache();
-      cache.entries[recipe.name] = entry;
-      await writeCache(cache);
+      await recordEntry(entry);
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, entry);
     })();
 
@@ -226,8 +243,7 @@ export function createExternalSessionModelsService(
       const derived = deriveExternalAgentModelsFromProbe(recipe.session, probe);
       if (derived.models.length === 0) return;
       const key = await fingerprintConfig(config);
-      const cache = await readCache();
-      cache.entries[recipe.name] = {
+      await recordEntry({
         cacheKey: key,
         recipe: recipe.name,
         ...(probe.agentInfo?.version !== undefined
@@ -236,8 +252,8 @@ export function createExternalSessionModelsService(
         checkedAt: new Date().toISOString(),
         ...(derived.defaultModel !== undefined ? { defaultModel: derived.defaultModel } : {}),
         models: derived.models,
-      };
-      await writeCache(cache);
+        commands: probe.commands ?? [],
+      });
     },
   };
 }

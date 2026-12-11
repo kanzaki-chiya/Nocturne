@@ -115,6 +115,7 @@ const finishReasonSchema = z.enum(["stop", "tool_calls", "length", "content_filt
 
 /** ReasoningEffort（types.ts）：七档中性思考档位，ADR-0018 */
 const reasoningEffortSchema = z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const sessionReasoningEffortSchema = reasoningEffortSchema.or(z.enum(["auto", "default"]));
 
 const errorInfoSchema = z.object({ code: z.string(), message: z.string() });
 
@@ -298,7 +299,7 @@ const payloadSchemas = {
     workspaceRoot: z.string(),
     model: modelRefSchema,
     permissionPreset: z.string().transform(normalizePermissionPreset),
-    reasoningEffort: reasoningEffortSchema.optional(),
+    reasoningEffort: sessionReasoningEffortSchema.optional(),
     parent: z.object({ sessionId: z.string(), callId: z.string() }).optional(),
     forkedFrom: z.object({ sessionId: z.string(), seq: z.number().int().positive() }).optional(),
     schedule: z
@@ -332,7 +333,7 @@ const payloadSchemas = {
     agent: sessionAgentSchema.optional(),
     model: modelRefSchema.optional(),
     permissionPreset: z.string().transform(normalizePermissionPreset).optional(),
-    reasoningEffort: reasoningEffortSchema.optional(),
+    reasoningEffort: sessionReasoningEffortSchema.optional(),
     shell: z.object({ kind: z.string(), path: z.string() }).optional(),
     branch: z.object({ current: z.string(), previous: z.string().optional() }).optional(),
     worktree: z

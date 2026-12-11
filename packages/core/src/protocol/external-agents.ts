@@ -2,8 +2,9 @@ import {
   isReasoningEffortLevel,
   PERMISSION_PRESET_NAMES,
   REASONING_EFFORT_LEVELS,
+  type ExternalAvailableCommand,
   type PermissionPresetName,
-  type ReasoningEffortLevel,
+  type ReasoningEffort,
 } from "./types.js";
 import type { TodoItem, TodoStatus } from "./todo.js";
 
@@ -93,6 +94,7 @@ export interface ExternalAgentProbeResult {
   durationMs: number;
   agentInfo?: { name: string; version: string; title?: string | undefined } | undefined;
   authMethods?: { id: string; name: string; description?: string | undefined }[] | undefined;
+  commands?: ExternalAvailableCommand[] | undefined;
   /** session/new 返回的模型列表（若对方提供）；用于派生单模型支持的思考档位，不携带账号等级等扩展元数据 */
   models?:
     | {
@@ -151,11 +153,17 @@ export interface ExternalAgentSessionRecipe {
   /** 支持的 Nocturne 预设 → ACP 配置项或进程启动参数；不在表中的预设不可选 */
   presetMap: Readonly<Partial<Record<PermissionPresetName, ExternalAgentPresetMapping>>>;
   /** 传给 session/new mcpServers[].name 的 Nocturne MCP 服务名 */
-  mcpServerName: string;
+  mcpServerName?: string | undefined;
   /** 外部 agent 呈现 MCP 工具名时的前缀格式（`{server}` 替换为 mcpServerName） */
-  mcpToolPrefixTemplate: string;
+  mcpToolPrefixTemplate?: string | undefined;
+  /** 默认用模型变体推导档位；声明后直接使用 ACP 配置项的选项。 */
+  reasoningEffortSource?: "config_option" | undefined;
+  /** 只实现 session/load 的配方需忽略恢复时回放的历史。 */
+  restore?: "load" | undefined;
   /** 清单工具名与入参映射；缺省时不做清单提取 */
   todoTool?: ExternalAgentTodoToolSpec | undefined;
+  /** ACP plan 更新包含完整会话清单。 */
+  todoFromPlan?: true | undefined;
   /** 模型列表获取方式：经 initialize + session/new 探测（零对话额度），按版本缓存 */
   modelDiscovery: "acp_probe";
   steering?: "concurrent_prompt" | undefined;
@@ -181,8 +189,8 @@ export interface ExternalAgentSessionModel {
   id: string;
   name: string;
   description?: string | undefined;
-  reasoningEffort?: ReasoningEffortLevel[] | undefined;
-  defaultReasoningEffort?: ReasoningEffortLevel | undefined;
+  reasoningEffort?: ReasoningEffort[] | undefined;
+  defaultReasoningEffort?: ReasoningEffort | undefined;
 }
 
 /** 模型选择器中已启用外部 agent 配方的一个分组（ADR-0138 §1）。 */
@@ -192,6 +200,7 @@ export interface ExternalAgentSessionGroup {
   defaultModel?: string | undefined;
   allowedPresets: PermissionPresetName[];
   models: ExternalAgentSessionModel[];
+  commands?: ExternalAvailableCommand[] | undefined;
   agentVersion?: string | undefined;
   error?: { code: string; message: string } | undefined;
 }
@@ -246,7 +255,7 @@ export interface ExternalAgentAdapterRecipe extends ExternalAgentRecipeBase {
   cliExecutableEnv?: string | undefined;
   /** 适配器靠 PATH 找 CLI 时置真：把发现的 CLI 所在目录前置到适配器进程 PATH */
   prependCliDirToPath?: boolean | undefined;
-  /** 用户环境若已设置则透传给适配器的变量（登录目录重定向等；仅非机密变量） */
+  /** 启动时从用户环境透传给适配器的变量名。 */
   passEnv: readonly string[];
 }
 
@@ -257,7 +266,7 @@ export interface ExternalAgentNativeRecipe extends ExternalAgentRecipeBase {
   args: readonly string[];
   /** 未配置行副标题展示用的 CLI 调用形态（如 "omp acp"） */
   cliCommand: string;
-  /** 用户环境若已设置则透传给 CLI 进程的变量（登录目录重定向等；仅非机密变量；无透传时为空数组） */
+  /** 启动时从用户环境透传给 CLI 进程的变量名。 */
   passEnv: readonly string[];
 }
 
@@ -278,7 +287,12 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     adapterVersion: "0.113.0",
     adapterEntry: "dist/index.js",
     cliExecutableEnv: "CLAUDE_CODE_EXECUTABLE",
-    passEnv: ["CLAUDE_CONFIG_DIR"],
+    passEnv: [
+      "CLAUDE_CONFIG_DIR",
+      "ANTHROPIC_BASE_URL",
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+    ],
     installUrl: "https://code.claude.com/docs/en/setup",
     cliBinaryName: "claude",
     cliNativePaths: ["node_modules/@anthropic-ai/claude-code/bin/claude"],
@@ -303,10 +317,38 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     displayName: "opencode",
     installUrl: "https://opencode.ai/docs/",
     cliBinaryName: "opencode",
-    cliNativePaths: ["node_modules/opencode-ai/bin/opencode"],
+    cliNativePaths: [
+      "node_modules/@opencode/cli/bin/opencode",
+      "node_modules/opencode-ai/bin/opencode",
+    ],
     args: ["acp"],
     cliCommand: "opencode acp",
-    passEnv: [],
+    passEnv: [
+      "GEMINI_API_KEY",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+    ],
+    session: {
+      modelConfigId: "model",
+      reasoningEffortConfigId: "effort",
+      reasoningEffortSource: "config_option",
+      presetMap: {
+        "read-only": { kind: "configOption", configId: "mode", value: "plan" },
+        default: { kind: "configOption", configId: "mode", value: "build" },
+      },
+      mcpServerName: "nocturne",
+      mcpToolPrefixTemplate: "tools.{server}.",
+      todoTool: {
+        toolName: "todowrite",
+        itemsField: "todos",
+        contentField: "content",
+        statusField: "status",
+        statusMap: { pending: "pending", in_progress: "in_progress", completed: "completed" },
+      },
+      modelDiscovery: "acp_probe",
+      elicitation: "form",
+    },
   },
   {
     kind: "adapter",
@@ -319,9 +361,17 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     // pi-acp 没有 CLI 路径变量：它按 PATH 找 pi（Windows 为 pi.cmd），
     // 因此把发现的 pi 所在目录前置到适配器进程 PATH。
     prependCliDirToPath: true,
-    passEnv: [],
+    passEnv: ["PI_CODING_AGENT_DIR", "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
     installUrl: "https://pi.dev/",
     cliBinaryName: "pi",
+    session: {
+      modelConfigId: "model",
+      reasoningEffortConfigId: "thought_level",
+      reasoningEffortSource: "config_option",
+      presetMap: {},
+      modelDiscovery: "acp_probe",
+      restore: "load",
+    },
   },
   {
     kind: "native",
@@ -334,7 +384,21 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
     cliExtraDirs: ["${LOCALAPPDATA}/omp"],
     cliCommand: "omp acp",
     // omp 继承 pi-mono 的配置目录变量：用户自定义 PI_CONFIG_DIR 时沿用，否则用默认 ~/.omp（omp.sh/install.ps1 注释佐证）
-    passEnv: ["PI_CONFIG_DIR"],
+    passEnv: ["PI_CONFIG_DIR", "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+    session: {
+      modelConfigId: "model",
+      reasoningEffortConfigId: "thinking",
+      reasoningEffortSource: "config_option",
+      presetMap: {
+        "read-only": { kind: "configOption", configId: "mode", value: "plan" },
+        default: { kind: "configOption", configId: "mode", value: "default" },
+      },
+      mcpServerName: "nocturne",
+      mcpToolPrefixTemplate: "mcp__{server}_",
+      todoFromPlan: true,
+      modelDiscovery: "acp_probe",
+      elicitation: "form",
+    },
   },
   {
     kind: "native",
@@ -416,8 +480,11 @@ export function externalAgentPresetConfigOption(
 }
 
 /** 外部 agent 调用 Nocturne MCP 工具时呈现的工具名前缀（如 "mcp_nocturne_"）。 */
-export function externalAgentMcpToolPrefix(session: ExternalAgentSessionRecipe): string {
-  return session.mcpToolPrefixTemplate.replace("{server}", session.mcpServerName);
+export function externalAgentMcpToolPrefix(
+  session: ExternalAgentSessionRecipe,
+): string | undefined {
+  if (session.mcpServerName === undefined) return undefined;
+  return session.mcpToolPrefixTemplate?.replace("{server}", session.mcpServerName);
 }
 
 /** 若该工具名属于 Nocturne 注入给外部 agent 的 MCP 工具，返回原始 Nocturne 工具名。 */
@@ -427,7 +494,7 @@ export function parseExternalAgentMcpToolName(
 ): string | undefined {
   if (toolName === undefined) return undefined;
   const prefix = externalAgentMcpToolPrefix(session);
-  if (!toolName.startsWith(prefix)) return undefined;
+  if (prefix === undefined || !toolName.startsWith(prefix)) return undefined;
   const inner = toolName.slice(prefix.length);
   return inner.length > 0 ? inner : undefined;
 }
@@ -461,6 +528,24 @@ export function externalAgentTodoItems(
   return items;
 }
 
+export function isExternalAgentReasoningEffort(value: string): value is ReasoningEffort {
+  return (
+    value === "off" || value === "auto" || value === "default" || isReasoningEffortLevel(value)
+  );
+}
+
+export function externalAgentReasoningEfforts(
+  session: ExternalAgentSessionRecipe,
+  configOptions: ExternalAgentProbeResult["configOptions"],
+): ReasoningEffort[] | undefined {
+  const option = configOptions.find((item) => item.id === session.reasoningEffortConfigId);
+  if (option === undefined) return undefined;
+  const values = option.options.map((item) => item.value.trim().toLowerCase());
+  return session.reasoningEffortSource === "config_option"
+    ? [...new Set(values.filter(isExternalAgentReasoningEffort))]
+    : REASONING_EFFORT_LEVELS.filter((level) => values.includes(level));
+}
+
 /** 从 ACP probe（configOptions + 可选 models.availableModels）派生模型与思考档位选项。 */
 export function deriveExternalAgentModelsFromProbe(
   session: ExternalAgentSessionRecipe,
@@ -471,34 +556,29 @@ export function deriveExternalAgentModelsFromProbe(
     session.reasoningEffortConfigId !== undefined
       ? probe.configOptions.find((opt) => opt.id === session.reasoningEffortConfigId)
       : undefined;
-  const globalEfforts = (effortOption?.options ?? [])
-    .map((o) => o.value.trim().toLowerCase())
-    .filter(isReasoningEffortLevel);
-  const orderedGlobalEfforts = REASONING_EFFORT_LEVELS.filter((level) =>
-    globalEfforts.includes(level),
-  );
+  const globalEfforts = externalAgentReasoningEfforts(session, probe.configOptions) ?? [];
   const rawDefaultEffort = effortOption?.currentValue.trim().toLowerCase();
   const defaultEffort =
-    rawDefaultEffort !== undefined && isReasoningEffortLevel(rawDefaultEffort)
+    rawDefaultEffort !== undefined && isExternalAgentReasoningEffort(rawDefaultEffort)
       ? rawDefaultEffort
       : undefined;
   const availableModelIds = new Set(
     (probe.models?.availableModels ?? []).map((entry) => entry.modelId),
   );
   const models: ExternalAgentSessionModel[] = (modelOption?.options ?? []).map((opt) => {
-    let efforts: ReasoningEffortLevel[] | undefined;
-    if (orderedGlobalEfforts.length > 0) {
-      if (availableModelIds.size > 0) {
-        const matched = orderedGlobalEfforts.filter((level) =>
+    let efforts: ReasoningEffort[] | undefined;
+    if (globalEfforts.length > 0) {
+      if (availableModelIds.size > 0 && session.reasoningEffortSource !== "config_option") {
+        const matched = globalEfforts.filter((level) =>
           availableModelIds.has(`${opt.value}-${level}`),
         );
         if (matched.length > 0) {
           efforts = matched;
         } else if (!availableModelIds.has(opt.value)) {
-          efforts = [...orderedGlobalEfforts];
+          efforts = globalEfforts;
         }
       } else {
-        efforts = [...orderedGlobalEfforts];
+        efforts = globalEfforts;
       }
     }
     const modelDefaultEffort =

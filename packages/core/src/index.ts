@@ -14,6 +14,7 @@ import { shellTaskTools } from "./tools/builtin/shell-tasks.js";
 import {
   externalAgentAllowedPresets,
   externalAgentSessionRecipe,
+  isExternalAgentReasoningEffort,
   replaySessionView,
   subjectKindSchema,
   type ExternalAgentSessionGroup,
@@ -293,7 +294,6 @@ import type {
   QuestionReply,
   ReadMemoryInput,
   ReasoningEffort,
-  ReasoningEffortLevel,
   RuntimeEvent,
   RewindTarget,
   RewindMode,
@@ -332,6 +332,7 @@ import { resolveFileRefs } from "./tools/file-refs.js";
 import { buildFileIndex, type FileIndexEntry } from "./tools/file-index.js";
 import {
   isReasoningEffort,
+  isReasoningEffortLevel,
   preparedContent,
   REASONING_EFFORT_ORDER,
   type PreparedInput,
@@ -938,7 +939,7 @@ export interface RuntimeSession {
   reasoningEffortInfo(): {
     current: ReasoningEffort;
     effective: ReasoningEffort;
-    available: ReasoningEffortLevel[];
+    available: ReasoningEffort[];
   };
   /**
    * 手动压缩（context.md 6.2/6.6，ADR-0123 修订）：一次模型调用生成 L2 摘要，
@@ -2103,8 +2104,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   });
   const makeExternalResolvedModel = (
     ref: ModelRef,
-    efforts?: readonly ReasoningEffortLevel[],
+    efforts?: readonly ReasoningEffort[],
   ): ResolvedModel => {
+    const levels = efforts?.filter(isReasoningEffortLevel);
     const info: ModelInfo = {
       ref,
       displayName: ref.model,
@@ -2115,7 +2117,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         promptCache: false,
         editTool: "edit",
         reasoning: (efforts?.length ?? 0) > 0 ? "visible" : "none",
-        ...(efforts !== undefined && efforts.length > 0 ? { reasoningEffort: [...efforts] } : {}),
+        ...(levels !== undefined && levels.length > 0 ? { reasoningEffort: levels } : {}),
       },
     };
     const stubProvider: Provider = {
@@ -3751,7 +3753,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     warnUnavailableRoles(resolved?.modelRoles);
     let model: ResolvedModel;
     let externalAgentController: ExternalAgentSessionController | undefined;
-    let cachedExternalEfforts: ReasoningEffortLevel[] | undefined;
+    let cachedExternalEfforts: ReasoningEffort[] | undefined;
+    let cachedExternalDefaultEffort: ReasoningEffort | undefined;
     const attachExternalAgentController = (recipeName: string): ExternalAgentSessionController => {
       const ctrl = createExternalAgentSessionController({
         recipeName,
@@ -3780,7 +3783,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const refreshExternalEfforts = async (
       recipeName: string,
       modelId: string,
-    ): Promise<ReasoningEffortLevel[] | undefined> => {
+    ): Promise<ReasoningEffort[] | undefined> => {
       const live = externalAgentController?.availableReasoningEfforts();
       if (live !== undefined) {
         cachedExternalEfforts = live;
@@ -3788,8 +3791,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
       const found = group?.models.find((item) => item.id === modelId);
-      if (found?.reasoningEffort !== undefined) {
-        cachedExternalEfforts = [...found.reasoningEffort];
+      cachedExternalDefaultEffort = found?.defaultReasoningEffort;
+      if (found !== undefined) {
+        cachedExternalEfforts = found.reasoningEffort ?? [];
         return cachedExternalEfforts;
       }
       return cachedExternalEfforts;
@@ -7452,7 +7456,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ? undefined
           : allowedPresets.includes("default")
             ? "default"
-            : allowedPresets[0];
+            : (allowedPresets[0] ?? "default");
         const group = await externalSessionModels.getGroup(recipe.name).catch(() => undefined);
         if (
           busy() ||
@@ -7589,12 +7593,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         assertUsable();
         if (externalAgentController !== undefined) {
           const normalized = level.trim().toLowerCase();
-          if (!isReasoningEffort(normalized)) {
-            throw new RuntimeCommandError(
-              "invalid_command",
-              `未知思考档位：${level}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
-            );
-          }
+          const useConfigOptions =
+            externalAgentController.recipe.session.reasoningEffortSource !== undefined;
           const available =
             (await refreshExternalEfforts(
               externalAgentController.recipe.name,
@@ -7602,7 +7602,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             )) ??
             model.model.capabilities.reasoningEffort ??
             [];
-          if (normalized === "off" || (available.length > 0 && !available.includes(normalized))) {
+          if (
+            !isExternalAgentReasoningEffort(normalized) ||
+            (useConfigOptions
+              ? !available.includes(normalized)
+              : normalized === "off" ||
+                !isReasoningEffort(normalized) ||
+                (available.length > 0 && !available.includes(normalized)))
+          ) {
             throw new RuntimeCommandError(
               "invalid_command",
               `模型 ${model.model.ref.provider}/${model.model.ref.model} 不支持档位 ${normalized}` +
@@ -7651,9 +7658,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             model.model.capabilities.reasoningEffort ??
             [];
           const stored = session.state().config.reasoningEffort;
+          const useConfigOptions =
+            externalAgentController.recipe.session.reasoningEffortSource !== undefined;
           const current =
             externalAgentController.currentReasoningEffort() ??
-            clampReasoningEffort(stored, available) ??
+            (useConfigOptions
+              ? stored !== undefined && available.includes(stored)
+                ? stored
+                : cachedExternalDefaultEffort
+              : clampReasoningEffort(stored, available.filter(isReasoningEffortLevel))) ??
             (available.length > 0 ? (available[available.length - 1] ?? "high") : "off");
           return { current, effective: current, available: [...available] };
         }
@@ -9135,7 +9148,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ) {
         throw new RuntimeCommandError(
           "invalid_command",
-          `threadDefaults.reasoningEffort 无效：${String(threadDefaults.reasoningEffort)}`,
+          `threadDefaults.reasoningEffort 无效：${threadDefaults.reasoningEffort}`,
         );
       }
       if (
@@ -9226,7 +9239,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ) {
           throw new RuntimeCommandError(
             "invalid_command",
-            `threadDefaults.reasoningEffort 无效：${String(input.threadDefaults.reasoningEffort)}`,
+            `threadDefaults.reasoningEffort 无效：${input.threadDefaults.reasoningEffort}`,
           );
         }
         if (
@@ -9872,7 +9885,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         throw invalidModelError(resolved.model.unavailable.reason, resolved.model);
       }
       const levels = resolved.model.capabilities.reasoningEffort ?? [];
-      if (effort !== null && effort !== "off" && !levels.includes(effort)) {
+      if (
+        effort !== null &&
+        effort !== "off" &&
+        (!isReasoningEffortLevel(effort) || !levels.includes(effort))
+      ) {
         throw new RuntimeCommandError(
           "invalid_command",
           `模型不支持档位 ${effort}（可选：${["off", ...levels].join(" | ")}）`,
@@ -9900,6 +9917,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
       }
       let initialModelRef: ModelRef;
+      let useExternalEffortOptions = false;
       if (opts.agent !== undefined) {
         if (options.externalSessionsReadOnly === true) {
           throw new RuntimeCommandError("invalid_command", "当前客户端不能新建外部 agent 会话");
@@ -9923,15 +9941,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             `外部 agent ${recipe.displayName} 未启用`,
           );
         }
+        useExternalEffortOptions = recipe.session.reasoningEffortSource !== undefined;
         if (!isExternalPermissionPresetAllowed(recipe.session, preset)) {
-          if (opts.permissionPreset !== undefined) {
-            const allowed = externalAgentAllowedPresets(recipe.session);
+          const allowed = externalAgentAllowedPresets(recipe.session);
+          if (opts.permissionPreset !== undefined && (allowed.length > 0 || preset !== "default")) {
             throw new RuntimeCommandError(
               "invalid_command",
               `外部 agent 会话不支持权限预设 ${preset}（可选：${allowed.join(" | ")}）`,
             );
           }
-          const allowed = externalAgentAllowedPresets(recipe.session);
           preset = allowed.includes("default") ? "default" : (allowed[0] ?? "default");
         }
         initialModelRef =
@@ -9950,8 +9968,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       // 模型解析在 wrapSession 内进行（会话级注册表含项目层条目）；
       // 失败时关闭已创建的会话，避免遗留打开的日志
-      const initialEffort = opts.reasoningEffort ?? defaults?.reasoningEffort;
-      if (initialEffort !== undefined && !isReasoningEffort(initialEffort)) {
+      const initialEffort =
+        opts.reasoningEffort ?? (useExternalEffortOptions ? undefined : defaults?.reasoningEffort);
+      const validateEffort = useExternalEffortOptions
+        ? isExternalAgentReasoningEffort
+        : isReasoningEffort;
+      if (initialEffort !== undefined && !validateEffort(initialEffort)) {
         throw new RuntimeCommandError(
           "invalid_command",
           `未知思考档位：${initialEffort}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,

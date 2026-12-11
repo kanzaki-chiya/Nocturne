@@ -194,7 +194,8 @@ export const REASONING_EFFORT_LEVELS = [
 ] as const;
 
 export type ReasoningEffortLevel = (typeof REASONING_EFFORT_LEVELS)[number];
-export type ReasoningEffort = "off" | ReasoningEffortLevel;
+/** `auto` 和 `default` 仅用于由 ACP agent 解释的会话档位。 */
+export type ReasoningEffort = "off" | ReasoningEffortLevel | "auto" | "default";
 
 /**
  * 模型暴露的编辑工具（ADR-0035 §5）：
@@ -216,7 +217,7 @@ export function isReasoningEffortLevel(v: string): v is ReasoningEffortLevel {
   return REASONING_EFFORT_LEVEL_SET.has(v);
 }
 
-export function isReasoningEffort(v: string): v is ReasoningEffort {
+export function isReasoningEffort(v: string): v is "off" | ReasoningEffortLevel {
   return REASONING_EFFORT_SET.has(v);
 }
 
