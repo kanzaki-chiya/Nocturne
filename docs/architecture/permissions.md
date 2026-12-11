@@ -23,6 +23,14 @@ ACP 权限或提问等待期间，外部插话暂留队列，待答复写入连�
 
 外部 agent 会话中，agy 原生工具的改动不经过 Nocturne 权限层。agy 使用自身设置决定是否确认。Nocturne 将 `read-only`、`default`、`auto-edit` 分别映射为 agy 的 `plan`、`default`、`accept-edits`，`bypass` 通过启动参数生效，进出该档重启进程并恢复会话。`guarded` 和 `smart` 不可选。agy 原生确认卡使用 agy 提供的选项，选择原样回传且不写 Nocturne Grant。由 Nocturne 注入的 MCP 工具在 agy 侧自动允许，执行时仍经过 Nocturne 的权限与 Hook 管线。见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
 
+opencode、Oh My Pi 与 Pi 的原生工具同样由各自实现控制。
+
+- **opencode**：`default` 对应 `build`，内置规则默认允许原生编辑。`read-only` 对应 `plan`，内置规则拒绝编辑，计划目录例外。用户可以在 opencode 中覆盖默认规则，命中 `ask` 的原生操作由 ACP 向 Nocturne 请求确认。
+- **Oh My Pi**：`default` 模式的常规原生编辑直接执行。`plan` 模式限制文件编辑和命令，允许自己的计划产物，并可通过 ACP 表单请求批准计划。批准后 Oh My Pi 可以退出计划模式。
+- **Pi**：原生工具直接执行文件改动，pi-acp 没有暴露权限确认或权限预设，也不透传 Nocturne 的会话 MCP 工具。
+
+对方发出 `session/request_permission` 时，Nocturne 对配方前缀识别出的自有 MCP 工具直接答复允许，该工具执行仍走 Nocturne 的权限层与 Hook。其他确认使用对方发来的选项，用户选择原样回传。原生操作是否发起确认由外部 agent 决定。
+
 | 概念                 | 是什么                                                                                                                                     | 谁产生                                               | 记录位置                                          |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | ------------------------------------------------- |
 | `SubjectRequest`     | 工具声明的、未解析的主体：`{ kind, target, detail? }`                                                                                      | 工具的 `permissionSubjects(input)`（纯函数）         | —                                                 |

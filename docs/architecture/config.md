@@ -238,7 +238,9 @@ describeToggleImpact({ provider, models? }): ToggleImpact
 
 ### 外部 agent 配置
 
-受管配方可声明 `session` 段，包含 `modelConfigId`、`reasoningEffortConfigId`、`presetMap`、`mcpServerName`、`mcpToolPrefixTemplate`、`todoTool` 与 `modelDiscovery`。`presetMap` 的条目可配置 ACP 选项或追加进程启动参数。当前仅 Antigravity 声明会话配方。启用对应受管配方后才开放会话入口，手写同名配置继续作为自定义条目。会话行为见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
+受管配方可声明 `session` 段。当前 Antigravity、opencode、Oh My Pi 与 Pi 支持会话。启用对应受管配方后才开放会话入口，手写同名配置继续作为自定义条目。字段和行为见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md#9-配方数据)。
+
+受管配方的 `passEnv` 声明要从 Nocturne 进程传给外部 agent 的变量名，例如 Pi 的 `GEMINI_API_KEY` 与 Claude Code 的 `ANTHROPIC_BASE_URL`。启动时才读取，显式 `env` 可覆盖同名项。启用配方时，运行时读取的值不写入受管配置。
 
 外部 agent 可以在用户手写的 `<NOCTURNE_HOME>/config.json` 的 `externalAgents` 数组中声明，也可以通过管理界面写入 `<NOCTURNE_HOME>/external-agents.json`：
 

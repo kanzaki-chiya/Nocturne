@@ -7,6 +7,7 @@
 ### 外部 agent 会话事件
 
 - `session.created`、`session.config_changed` 可带 `agent: { recipe, externalSessionId? }`。其中 `recipe` 在空会话上设定，外部进程返回会话 ID 后追加 `externalSessionId`。
+- 这两个事件的 `reasoningEffort` 允许保存外部 ACP 配置项提供的 `auto` 与 `default`。普通模型档位的校验规则沿用 ADR-0018。
 - `external.update` 的 payload 为 `{ recipe, update, attachments? }`。`attachments` 是已保存到本会话附件目录的外部工具图片引用（`ImageAttachment[]`），在工具成功结算时记录。`update` 保留 ACP `session/update` 的其余字段，图片内容块中的 `data` 不写入日志。旧日志可以没有 `attachments`。初始化阶段可以没有 `turnId`。新事件类型由旧读端以 `session_log_newer` 拒绝，`formatVersion` 沿用原值。
 - `session_info_update` 的非空标题去除首尾空白后参与生成标题投影。与上次记录的有效外部标题相同的更新不追加日志。`available_commands_update` 的完整命令数组与上次记录的有效数组内容相同也不追加日志，比较保留数组顺序。重开会话后沿用日志中最后的有效值进行比较。其他更新照常记录，仍可读取含重复更新的旧日志。
 - `external.turn_completed` 的 payload 为 `{ recipe, stopReason, usage?, rawUsage?, error?, recovered? }`，记录 `session/prompt` 的结束原因、归一化与原始用量，或连接失败及恢复结算。用户输入、轮次起点继续使用 `message.user` 和 `turn.started`。

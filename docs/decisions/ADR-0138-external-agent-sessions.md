@@ -197,7 +197,7 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 - 回退、分叉、编辑重发。
 - TUI、CLI、手机端新建会话。
-- 其他配方。
+- Claude Code、Codex 与手写的 ACP 条目仍使用委派和斜杠入口。
 
 ## 修订（2026-12-05）：外部 agent 模型进「最近使用」
 
@@ -210,3 +210,17 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 - 会话列表通过可重建的旁路显示外部 agent 提供的标题，用户改名优先。已有外部日志的补读规则见[会话列表](../architecture/sessions.md#8-会话列表)。
 - 会话写入队列跳过相同标题和相同命令数组的重复更新，重开时以已有的最后一条有效记录为比较基准。事件的读取与归约规则见[事件协议](../protocols/events.md#外部-agent-会话事件)和[会话视图](../protocols/view.md#外部-agent-会话)。
+
+## 修订（2026-12-11）opencode、Oh My Pi 与 Pi
+
+| 配方 | 模型 / 思考配置项 | 预设 | Nocturne MCP 名称前缀 | 清单 | ACP 表单 |
+|---|---|---|---|---|---|
+| opencode | `model` / `effort` | `read-only` → `mode=plan`，`default` → `mode=build` | `tools.nocturne.` | `todowrite` 的 `todos[].content/status` | 支持 |
+| Oh My Pi | `model` / `thinking` | `read-only` → `mode=plan`，`default` → `mode=default` | `mcp__nocturne_` | `todo` 接收增量操作，完整清单取 ACP `plan` | 支持 |
+| Pi | `model` / `thought_level` | 无 | 无，pi-acp 不透传 MCP | 无已确认映射 | 无已确认支持 |
+
+三个配方从 ACP 配置项读取档位，保留 opencode 的 `default` 与 Oh My Pi 的 `off`、`auto`。Pi 使用 `session/load` 恢复，同一段历史使用 Nocturne 已保存的事件。三家运行中的消息均等当前轮完成后发送。opencode 同一会话只运行一个 prompt。Oh My Pi 的上游插话使用独立 ACP 扩展。Pi 未确认并发 `session/prompt` 语义。权限映射对应的原生工具行为见[权限文档](../architecture/permissions.md#外部-agent-会话)。
+
+四个会话配方的探测收集当前探测会话的 `available_commands_update`，随模型写入 `external-agent-models.json`。`session/new` 返回后最多等 500 毫秒，仍受原探测总时限约束。桌面和手机的新会话补全使用缓存，建会话后用当前工作区的实际列表。探测运行在临时目录，缓存没有工作区技能。
+
+托管配方按清单从当前进程环境读取定位和模型变量，经精简环境传给探测、会话及委派进程。子进程继续继承精简环境中的代理变量。详见[配置文档](../architecture/config.md#外部-agent-配置)。

@@ -16,6 +16,8 @@
 
 `external.update.attachments` 投影到对应工具行的 `result.attachments`。已并入 Nocturne MCP 调用的工具行沿用原生执行事件里的结果附件。
 
+配方声明 `todoFromPlan` 时，ACP `plan` 更新中的 `entries` 以 `content` 与 `status` 投影到会话清单。配方声明的清单工具仍可直接更新清单及对应工具行。
+
 原生工具行保存 `externalKind`、`externalTitle` 与 `externalPaths`。路径取 `locations`，文件 diff 到达后使用其路径。配方映射出的清单保存在对应工具行的 `externalTodos`，并入 Nocturne MCP 执行事件时清除 agy 的行标题、类型和路径。等待外部确认时，`pendingPermission.externalTool` 保存操作字段及路径。
 
 外部插话的 `message.user(steer: true)` 结束当前助手段，随后的文本另起一行。`external.question` 按 `toolCallId` 合并原生工具行，投影为 `ask_user` 问答。等待期间 `pendingQuestion.external` 为 `true`。
