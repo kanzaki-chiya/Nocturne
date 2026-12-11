@@ -1238,11 +1238,14 @@ function reduceExternalUpdate(
       }
       const name = typeof update.name === "string" ? update.name : undefined;
       const input = update.rawInput ?? update.args;
-      const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
-      const todos = recipe === undefined ? undefined : externalAgentTodoItems(recipe, name, input);
       const entry = promoteTool(view, book, callId, event.turnId ?? "", event.seq);
       if (book.ownedExternalCalls?.has(callId)) return;
       markEntryChanged(entry);
+      const recipe = externalAgentSessionRecipe(event.payload.recipe)?.session;
+      const todos =
+        recipe === undefined
+          ? undefined
+          : externalAgentTodoItems(recipe, name ?? entry.name, input);
       if (todos !== undefined) {
         view.todos = todos;
         entry.externalTodos = todos;
