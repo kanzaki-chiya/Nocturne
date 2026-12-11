@@ -744,6 +744,7 @@ export function DraftComposer({
     <PhoneComposer
       variant="draft"
       skills={skills}
+      externalCommands={draft.externalCommands}
       controls={draft.controls}
       running={false}
       disabled={!connected ? "电脑尚未连接" : draft.loading ? "正在读取电脑上的模型…" : undefined}

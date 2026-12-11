@@ -813,6 +813,51 @@ describe("草稿默认跟随最近使用外部模型（useDraftControls）", () 
     });
   });
 
+  it("按配方切换新会话的命令、思考档位和权限菜单", async () => {
+    const groups: ExternalAgentSessionGroup[] = [
+      { ...antigravitySampleGroup, commands: [{ name: "usage" }] },
+      ...[
+        { recipe: "opencode", displayName: "opencode", command: "review" },
+        { recipe: "omp", displayName: "Oh My Pi", command: "compact" },
+        { recipe: "pi", displayName: "Pi", command: "tree" },
+      ].map(({ recipe, displayName, command }): ExternalAgentSessionGroup => ({
+        recipe,
+        displayName,
+        allowedPresets: recipe === "pi" ? [] : ["read-only", "default"],
+        models: [
+          { id: "provider/model", name: "External Model", reasoningEffort: ["low", "high"] },
+        ],
+        commands: [{ name: command }],
+      })),
+    ];
+    const runtime = {
+      listModels: vi.fn(async () => [model("local", "ordinary")]),
+      listRecentModels: vi.fn(async () => []),
+      defaultModel: vi.fn(async () => ({ provider: "local", model: "ordinary" })),
+      describeSettings: vi.fn(async () => []),
+      listExternalAgentSessionGroups: vi.fn(async () => groups),
+    } as unknown as RpcRuntime;
+    const draft = renderHook(() => useDraftControls(runtime, undefined));
+    await waitFor(() =>
+      expect(draft.result.current.controls.model.groups.map((group) => group.label)).toEqual(
+        expect.arrayContaining(["Antigravity", "opencode", "Oh My Pi", "Pi"]),
+      ),
+    );
+    expect(draft.result.current.externalCommands).toBeUndefined();
+    act(() => draft.result.current.controls.model.onSelect("antigravity/gemini-4-hydrogen"));
+    expect(draft.result.current.externalCommands).toEqual([{ name: "usage" }]);
+    act(() => draft.result.current.controls.model.onSelect("pi/provider/model"));
+    expect(draft.result.current.externalCommands).toEqual([{ name: "tree" }]);
+    expect(draft.result.current.controls.preset.groups[0]?.options).toEqual([]);
+    expect(
+      draft.result.current.controls.effort.groups[0]?.options.map((option) => option.value),
+    ).toEqual(["low", "high"]);
+    expect(draft.result.current.createOptions()).toEqual({
+      model: { provider: "pi", model: "provider/model" },
+      agent: { recipe: "pi" },
+    });
+  });
+
   it.each([
     ["加载失败（reject）", () => Promise.reject(new Error("probe failed"))],
     ["配方已停用（返回空组）", () => Promise.resolve([] as ExternalAgentSessionGroup[])],

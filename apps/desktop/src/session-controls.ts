@@ -4,6 +4,7 @@ import {
   externalAgentAllowedPresets,
   externalAgentSessionRecipe,
   type ExternalAgentSessionGroup,
+  type ExternalAvailableCommand,
   type ModelRef,
   type SessionView,
 } from "@nocturne/core/protocol";
@@ -626,6 +627,7 @@ export interface DraftCreateOptions {
 
 export interface DraftControls {
   controls: ComposerControls;
+  externalCommands?: readonly ExternalAvailableCommand[] | undefined;
   /** 第一条消息建会话用的选项；未触碰的预设/档位省略，让 Core 解析项目默认 */
   createOptions(): DraftCreateOptions;
   /** 模型列表与默认模型尚未读到 */
@@ -826,7 +828,7 @@ export function useDraftControls(
   const preset =
     externalGroup === undefined || presets.some((item) => item.value === pickedPreset)
       ? pickedPreset
-      : "default";
+      : (presets.find((item) => item.value === "default") ?? presets[0])?.value;
   const effortNote =
     model !== undefined && (model.capabilities.reasoningEffort?.length ?? 0) === 0
       ? "该模型未声明可用思考档位"
@@ -880,6 +882,7 @@ export function useDraftControls(
   return {
     controls,
     createOptions,
+    externalCommands: externalGroup === undefined ? undefined : (externalGroup.commands ?? []),
     loading: (data === null || waitingExternalDefault) && error === undefined,
     ...(error !== undefined ? { error } : {}),
   };

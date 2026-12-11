@@ -920,9 +920,15 @@ export function PhoneComposer({
       <div className="phone-tools" role="toolbar" aria-label="会话控件">
         {(allowWorkMode || skills.length > 0) && tool("plus", "添加", <Icon name="add" />)}
         {allowAttachments && tool("attach", "添加文件", <IconPaperclip />)}
-        {tool("preset", "切换权限预设", <IconShield risk={controls?.preset.value === "bypass"} />, {
-          disabled: busyDisabled(controls?.preset),
-        })}
+        {(!external || controls?.preset.groups.some((group) => group.options.length > 0)) &&
+          tool(
+            "preset",
+            "切换权限预设",
+            <IconShield risk={controls?.preset.value === "bypass"} />,
+            {
+              disabled: busyDisabled(controls?.preset),
+            },
+          )}
         {selectedWorkMode && (
           <button
             type="button"
@@ -947,18 +953,22 @@ export function PhoneComposer({
             className: "grow",
           },
         )}
-        <span className="phone-tools-sep" aria-hidden="true" />
-        {tool(
-          "effort",
-          "切换思考档位",
-          <span className="phone-tool-text">
-            {controls?.effort.groups
-              .flatMap((group) => group.options)
-              .find((option) => option.value === controls.effort.value)?.tag ??
-              controls?.effort.label ??
-              "—"}
-          </span>,
-          { disabled: busyDisabled(controls?.effort) },
+        {(!external || controls?.effort.groups.some((group) => group.options.length > 0)) && (
+          <>
+            <span className="phone-tools-sep" aria-hidden="true" />
+            {tool(
+              "effort",
+              "切换思考档位",
+              <span className="phone-tool-text">
+                {controls?.effort.groups
+                  .flatMap((group) => group.options)
+                  .find((option) => option.value === controls.effort.value)?.tag ??
+                  controls?.effort.label ??
+                  "—"}
+              </span>,
+              { disabled: busyDisabled(controls?.effort) },
+            )}
+          </>
         )}
       </div>
       {(error ?? controls?.error) !== undefined && (

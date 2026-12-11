@@ -4357,7 +4357,7 @@ function DraftPane({
         <Composer
           skills={skills}
           externalAgents={externalAgents}
-          externalCommands={draft.createOptions().agent === undefined ? undefined : []}
+          externalCommands={draft.externalCommands}
           running={false}
           disabled={disabled}
           onSubmit={(input, mode) => {

@@ -1836,6 +1836,7 @@ export function Composer({
             {plusButton}
             {allowAttachments && paperclipButton}
             {controls !== undefined &&
+              (!external || controls.preset.groups.some((group) => group.options.length > 0)) &&
               chip(
                 "preset",
                 controls.preset,
@@ -1881,6 +1882,7 @@ export function Composer({
                 controls.model.label,
               )}
             {controls !== undefined &&
+              (!external || controls.effort.groups.some((group) => group.options.length > 0)) &&
               chip(
                 "effort",
                 controls.effort,
