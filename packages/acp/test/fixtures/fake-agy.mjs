@@ -131,9 +131,14 @@ async function prompt(id, params) {
           title: "todowrite",
           toolCallId: "todo-opencode",
           kind: "other",
-          rawInput: { todos: [{ content: "Check paths", status: "completed" }] },
+          rawInput: {},
         };
         update("tool_call", { ...tool, status: "pending" });
+        update("tool_call_update", {
+          toolCallId: tool.toolCallId,
+          status: "in_progress",
+          rawInput: { todos: [{ content: "Check paths", status: "completed" }] },
+        });
         update("tool_call_update", { toolCallId: tool.toolCallId, status: "completed" });
       } else if (recipe === "omp") {
         update("plan", {

@@ -227,8 +227,12 @@ it.each([
         session.durableEvents().filter((event) => event.type === "external.turn_completed"),
       ).toHaveLength(2),
     );
-    const todos = replaySessionView(session.durableEvents()).todos;
+    const events = session.durableEvents();
+    const firstTurnEnd = events.findIndex((event) => event.type === "external.turn_completed");
+    expect(firstTurnEnd).toBeGreaterThan(-1);
+    const todos = replaySessionView(events.slice(0, firstTurnEnd + 1)).todos;
     expect(todos).toEqual(recipe === "pi" ? [] : [{ text: "Check paths", status: "completed" }]);
+    expect(replaySessionView(events).todos).toEqual([]);
     await session.setReasoningEffort(current);
     expect(await session.reasoningEffortInfo()).toMatchObject({ current });
     const latestConfig = session
