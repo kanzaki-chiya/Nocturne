@@ -13,6 +13,7 @@ import { useMemo, useState } from "react";
 
 import type { ModelInfo, ModelRef, ProviderOverview, ProviderPreset } from "@nocturne/core";
 import { clampReasoningEffort, type ReasoningEffort } from "@nocturne/core";
+import { isReasoningEffortLevel } from "@nocturne/core/protocol";
 import { Segmented } from "./dialog/segmented.js";
 
 import { useTuiEnv } from "../env.js";
@@ -316,7 +317,8 @@ export function ModelPicker({
         if (action === 1 && levels.length > 0) {
           const preferred =
             currentEffort !== undefined &&
-            (currentEffort === "off" || levels.includes(currentEffort))
+            (currentEffort === "off" ||
+              (isReasoningEffortLevel(currentEffort) && levels.includes(currentEffort)))
               ? currentEffort
               : (clampReasoningEffort(savedEffort ?? "off", levels) ?? "off");
           setEffort(preferred);
