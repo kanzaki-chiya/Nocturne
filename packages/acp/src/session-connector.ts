@@ -214,6 +214,7 @@ export async function openExternalAgentSession(
   let stopped = false;
   let abortInput: (() => void) | undefined;
   let externalSessionId = options.resumeSessionId ?? "";
+  let replaying = options.resumeSessionId !== undefined && options.restore === "load";
   let currentConfigOptions: ExternalAgentProbeResult["configOptions"] = [];
   let updateChain: Promise<void> = Promise.resolve();
   const rawPermToolCalls = new Map<string, Record<string, unknown>>();
@@ -334,14 +335,22 @@ export async function openExternalAgentSession(
                 const normalized = normalizeRawConfigOptions(rawUpdate.configOptions);
                 if (normalized !== undefined) currentConfigOptions = normalized;
               }
-              updateChain = updateChain
-                .then(() => options.onUpdate(rawUpdate))
-                .catch((err: unknown) => {
-                  diagnostics?.record("external_session.update_error", {
-                    agent: config.name,
-                    error: err instanceof Error ? err.message : String(err),
+              if (
+                !replaying ||
+                rawUpdate.sessionUpdate === "available_commands_update" ||
+                rawUpdate.sessionUpdate === "usage_update" ||
+                rawUpdate.sessionUpdate === "plan" ||
+                rawUpdate.sessionUpdate === "session_info_update"
+              ) {
+                updateChain = updateChain
+                  .then(() => options.onUpdate(rawUpdate))
+                  .catch((err: unknown) => {
+                    diagnostics?.record("external_session.update_error", {
+                      agent: config.name,
+                      error: err instanceof Error ? err.message : String(err),
+                    });
                   });
-                });
+              }
             }
           } else if (message.method === CLIENT_METHODS.session_request_permission) {
             if ("id" in message && message.id != null) interactionIds.add(message.id);
@@ -502,13 +511,15 @@ export async function openExternalAgentSession(
 
     if (options.resumeSessionId !== undefined) {
       try {
+        const method = replaying ? AGENT_METHODS.session_load : AGENT_METHODS.session_resume;
         const resumed = await raceExit(
-          connection.agent.request(AGENT_METHODS.session_resume, {
+          connection.agent.request(method, {
             sessionId: options.resumeSessionId,
             cwd: options.cwd,
             mcpServers: acpMcpServers,
           }),
         );
+        replaying = false;
         externalSessionId = options.resumeSessionId;
         currentConfigOptions = normalizeConfigOptions(resumed.configOptions);
       } catch (err) {

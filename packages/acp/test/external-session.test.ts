@@ -32,8 +32,9 @@ async function setup(
   args: string[] = [],
   trackHooks = false,
   interactive = true,
-  options: { agents?: Record<string, unknown>[]; quota?: boolean } = {},
+  options: { agents?: Record<string, unknown>[]; quota?: boolean; recipe?: string } = {},
 ) {
+  const recipe = options.recipe ?? "antigravity";
   const root = await mkdtemp(path.join(os.tmpdir(), "nctrn-agy-"));
   roots.push(root);
   const home = path.join(root, "home");
@@ -72,11 +73,16 @@ async function setup(
       version: 1,
       agents: [
         {
-          name: "antigravity",
+          name: recipe,
           command: process.execPath,
-          args: [fixture, tracePath, ...args],
+          args: [
+            fixture,
+            tracePath,
+            ...(options.recipe === undefined ? [] : [`--recipe=${recipe}`]),
+            ...args,
+          ],
           enabled: true,
-          managedAdapter: { recipe: "antigravity", adapterVersion: "native" },
+          managedAdapter: { recipe, adapterVersion: "native" },
         },
         ...(options.agents ?? []),
       ],
@@ -125,19 +131,161 @@ async function setup(
             names?: string[];
             choice?: unknown;
             prompt?: unknown;
+            envMatches?: boolean;
+            unrelatedAbsent?: boolean;
           },
       );
   const create = async (preset = "default") => {
     const session = await runtime.createSession({
       model: "fixture-model",
-      agent: { recipe: "antigravity" },
+      agent: { recipe },
       permissionPreset: preset,
     });
     sessions.push(session);
     return session;
   };
-  return { runtime, openSession, probe, readSessionQuota, create, normal, trace, hookPath };
+  return { runtime, openSession, probe, readSessionQuota, create, normal, trace, hookPath, home };
 }
+
+it.each([
+  {
+    recipe: "opencode",
+    effortId: "effort",
+    levels: ["low", "medium", "high", "xhigh", "default"],
+    current: "default",
+    change: "xhigh",
+    mcpCount: 1,
+  },
+  {
+    recipe: "omp",
+    effortId: "thinking",
+    levels: ["off", "auto", "low", "medium", "high", "xhigh"],
+    current: "auto",
+    change: "off",
+    mcpCount: 1,
+  },
+  {
+    recipe: "pi",
+    effortId: "thought_level",
+    levels: ["low", "medium", "high"],
+    current: "medium",
+    change: "high",
+    mcpCount: 0,
+  },
+])(
+  "$recipe uses its ACP catalog and queues steering",
+  async ({ recipe, effortId, levels, current, change, mcpCount }) => {
+    const f = await setup([], false, true, { recipe });
+    const presets = mcpCount === 0 ? [] : ["read-only", "default"];
+    const groups = await f.runtime.listExternalAgentSessionGroups();
+    expect(groups).toMatchObject([
+      {
+        recipe,
+        models: [{ id: "fixture-model", reasoningEffort: levels }, { id: "fixture-second" }],
+        allowedPresets: presets,
+        commands: [{ name: recipe, description: "Fixture command" }],
+      },
+    ]);
+    expect(await f.runtime.listExternalAgentSessionGroups()).toEqual(groups);
+    expect(f.probe).toHaveBeenCalledTimes(1);
+    const session = await f.create(mcpCount === 0 ? "default" : "read-only");
+    expect(await session.reasoningEffortInfo()).toMatchObject({ current, available: levels });
+    await session.setModel({ provider: recipe, model: "fixture-second" });
+    await session.setReasoningEffort(change);
+    await expect(session.setReasoningEffort("max")).rejects.toMatchObject({
+      code: "invalid_command",
+    });
+    await expect(session.setPermissionPreset("bypass")).rejects.toMatchObject({
+      code: "invalid_command",
+    });
+    const first = session.submit({ text: "queue-first" });
+    await vi.waitFor(async () =>
+      expect((await f.trace()).some((row) => row.method === "session/prompt")).toBe(true),
+    );
+    await session.enqueueInput("steer", { text: "second" });
+    await expect(first).resolves.toBe("done");
+    await vi.waitFor(async () =>
+      expect((await f.trace()).filter((row) => row.method === "session/prompt")).toHaveLength(2),
+    );
+    const trace = await f.trace();
+    const wireOrder = trace
+      .map((row) => row.method)
+      .filter((method) => method === "session/prompt" || method === "fixture.first-finished");
+    expect(wireOrder).toEqual(["session/prompt", "fixture.first-finished", "session/prompt"]);
+    expect(trace.filter((row) => row.method === "session/new").map((row) => row.mcpCount)).toEqual([
+      0,
+      mcpCount,
+    ]);
+    expect(trace).toContainEqual(
+      expect.objectContaining({ configId: "model", value: "fixture-second" }),
+    );
+    expect(trace).toContainEqual(expect.objectContaining({ configId: effortId, value: change }));
+    const modes = trace.filter((row) => row.configId === "mode").map((row) => row.value);
+    expect(modes).toEqual(mcpCount === 0 ? [] : ["plan"]);
+    await vi.waitFor(() =>
+      expect(
+        session.durableEvents().filter((event) => event.type === "external.turn_completed"),
+      ).toHaveLength(2),
+    );
+    const todos = replaySessionView(session.durableEvents()).todos;
+    expect(todos).toEqual(recipe === "pi" ? [] : [{ text: "Check paths", status: "completed" }]);
+    await session.setReasoningEffort(current);
+    expect(await session.reasoningEffortInfo()).toMatchObject({ current });
+    const latestConfig = session
+      .durableEvents()
+      .findLast((event) => event.type === "session.config_changed");
+    assert(latestConfig !== undefined);
+    expect(decodeDurableEvent(encodeDurableEvent(latestConfig))).toMatchObject({
+      payload: { reasoningEffort: current },
+    });
+    if (mcpCount > 0) {
+      await session.setPermissionPreset("default");
+      await expect(session.submit({ text: "mcp" })).resolves.toBe("done");
+      expect(await f.trace()).toContainEqual(
+        expect.objectContaining({
+          method: "fixture.mcp-permission",
+          choice: { outcome: { outcome: "selected", optionId: "allow" } },
+        }),
+      );
+    } else {
+      await session.close();
+      const resumed = await f.runtime.resumeSession(session.id);
+      sessions.push(resumed);
+      await expect(resumed.submit({ text: "resumed" })).resolves.toBe("done");
+      expect(await f.trace()).toContainEqual(
+        expect.objectContaining({ method: "session/load", mcpCount: 0 }),
+      );
+      expect(JSON.stringify(resumed.durableEvents())).not.toContain("Already persisted transcript");
+    }
+  },
+  15_000,
+);
+
+it("passes managed model variables only to the child process", async () => {
+  vi.stubEnv("GEMINI_API_KEY", "fixture-only-model-key");
+  vi.stubEnv("UNRELATED_FIXTURE_VAR", "fixture-unrelated");
+  try {
+    const f = await setup(["--check-env"], false, true, { recipe: "pi" });
+    const groups = await f.runtime.listExternalAgentSessionGroups();
+    const session = await f.create();
+    await expect(session.submit({ text: "hello" })).resolves.toBe("done");
+    const starts = (await f.trace()).filter((row) => row.method === "fixture.start");
+    expect(starts).toHaveLength(2);
+    expect(starts).toEqual(
+      starts.map(() => expect.objectContaining({ envMatches: true, unrelatedAbsent: true })),
+    );
+    const persisted = await Promise.all(
+      ["external-agents.json", "external-agent-models.json"].map((file) =>
+        readFile(path.join(f.home, file), "utf8"),
+      ),
+    );
+    expect(JSON.stringify([persisted, groups, session.durableEvents()])).not.toContain(
+      "fixture-only-model-key",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("额度只读取外部会话，并合并并发查询与六十秒内的重读", async () => {
   const f = await setup();

@@ -1,5 +1,6 @@
 import {
   AGENT_METHODS,
+  CLIENT_METHODS,
   client,
   ndJsonStream,
   PROTOCOL_VERSION,
@@ -9,14 +10,17 @@ import {
 } from "@agentclientprotocol/sdk";
 import {
   NOCTURNE_VERSION,
+  externalAgentSessionRecipe,
   type Diagnostics,
   type ExternalAgentConfig,
   type ExternalAgentProbeResult,
   type PipeProcess,
   type Platform,
 } from "@nocturne/core";
+import { externalSessionEnv } from "./session-env.js";
 
 const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_COMMANDS_WAIT_MS = 500;
 
 /**
  * 探测目录清理的 rm 重试参数：Windows 上进程终止到 cwd 句柄释放之间存在
@@ -97,6 +101,7 @@ export async function probeAgent(
   let connection: ClientConnection | undefined;
   let abortInput: (() => void) | undefined;
   let stopped = false;
+  let commandsTimer: ReturnType<typeof setTimeout> | undefined;
   const failed = Promise.withResolvers<never>();
   void failed.promise.catch(() => undefined);
   const timer = setTimeout(() => {
@@ -109,18 +114,11 @@ export async function probeAgent(
     // 先清扫上次遗留的过期探测目录（best-effort，不阻塞探测）；
     // 在分配本次目录之前执行，不可能误删本次目录。
     await wait(sweepStaleProbeDirs(platform, input.nocturneHome).catch(() => undefined));
-    const env = Object.fromEntries(
-      Object.entries(config.env ?? {}).map(([key, value]) => [
-        key,
-        value.replaceAll(
-          /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-          (_match, name: string) => platform.env(name) ?? "",
-        ),
-      ]),
-    );
+    const env = externalSessionEnv(platform, config);
     const windows = process.platform === "win32";
     const envValue = (name: string) =>
-      Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] ?? platform.env(name);
+      Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1] ??
+      platform.env(name);
     const hasPath = /[/\\]/.test(config.command);
     const directories = hasPath
       ? [""]
@@ -243,7 +241,23 @@ export async function probeAgent(
         },
       }),
     );
-    connection = client().connect({ writable: baseStream.writable, readable: tappedReadable });
+    const recipe = externalAgentSessionRecipe(config.managedAdapter?.recipe ?? "");
+    type Commands = NonNullable<ExternalAgentProbeResult["commands"]>;
+    const commandsBySession = new Map<string, Commands>();
+    const commandsReceived = Promise.withResolvers<Commands>();
+    let probeSessionId: string | undefined;
+    connection = client()
+      .onNotification(CLIENT_METHODS.session_update, ({ params }) => {
+        if (recipe === undefined || params.update.sessionUpdate !== "available_commands_update")
+          return;
+        const commands = params.update.availableCommands.map(({ name, description }) => ({
+          name,
+          ...(typeof description === "string" ? { description } : {}),
+        }));
+        if (params.sessionId === probeSessionId) commandsReceived.resolve(commands);
+        else if (probeSessionId === undefined) commandsBySession.set(params.sessionId, commands);
+      })
+      .connect({ writable: baseStream.writable, readable: tappedReadable });
     void connection.closed.then(
       () => {
         if (!stopped)
@@ -298,6 +312,21 @@ export async function probeAgent(
           : [],
     }));
     if (rawModels !== undefined) result.models = rawModels;
+    if (recipe !== undefined) {
+      probeSessionId = session.sessionId;
+      result.commands =
+        commandsBySession.get(probeSessionId) ??
+        (await wait(
+          Promise.race([
+            commandsReceived.promise,
+            new Promise<Commands>((resolve) => {
+              commandsTimer = setTimeout(() => {
+                resolve([]);
+              }, PROBE_COMMANDS_WAIT_MS);
+            }),
+          ]),
+        ).catch(() => []));
+    }
     result.ok = true;
   } catch (error) {
     const code =
@@ -332,6 +361,7 @@ export async function probeAgent(
   } finally {
     stopped = true;
     clearTimeout(timer);
+    clearTimeout(commandsTimer);
     // 收尾任何一步抛错都不能盖掉探测结果（无论成功还是真实失败原因），
     // 也不能产生未处理的 rejection——逐步独立捕获，只有目录清理失败记一条诊断。
     try {

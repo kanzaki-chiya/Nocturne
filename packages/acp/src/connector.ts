@@ -35,6 +35,7 @@ import { stripVTControlCharacters } from "node:util";
 import { probeAgent } from "./probe.js";
 import { permissionOutcome, permissionSubjects } from "./permissions.js";
 import { openExternalAgentSession } from "./session-connector.js";
+import { externalSessionEnv } from "./session-env.js";
 import { readExternalSessionQuota } from "./session-quota.js";
 
 const CANCEL_GRACE_MS = 250;
@@ -405,24 +406,12 @@ async function runAgent(
       }, request.timeoutMs);
       timer.unref();
     }
-    const env =
-      config.env === undefined
-        ? undefined
-        : Object.fromEntries(
-            Object.entries(config.env).map(([key, value]) => [
-              key,
-              value.replaceAll(
-                /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-                (_match, name: string) => platform.env(name) ?? "",
-              ),
-            ]),
-          );
     proc = platform.process.spawnPipe(config.command, config.args, {
       // ADR-0127 第五阶段：续派时进程 cwd 用 worker 原工作树——
       // 外部 agent 进程的工作目录与会话工作树一致，避免换目录后路径错位。
       cwd: existingWorker?.cwd ?? request.cwd,
       envMode: "minimal",
-      env,
+      env: externalSessionEnv(platform, config),
     });
     const processHandle = proc;
     void processHandle.exited().then(async (exit) => {

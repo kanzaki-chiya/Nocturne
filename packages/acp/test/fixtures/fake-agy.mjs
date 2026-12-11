@@ -4,6 +4,14 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 const [trace, ...flags] = process.argv.slice(2);
+const recipe = flags.find((flag) => flag.startsWith("--recipe="))?.slice(9) ?? "antigravity";
+const effort = {
+  opencode: ["effort", "default", "low", "medium", "high", "xhigh", "default"],
+  omp: ["thinking", "auto", "off", "auto", "low", "medium", "high", "xhigh"],
+  pi: ["thought_level", "medium", "low", "medium", "high"],
+  antigravity: ["thought_level", "medium", "low", "medium", "high", "xhigh"],
+}[recipe];
+const mcpPrefix = { opencode: "tools.nocturne.", omp: "mcp__nocturne_" }[recipe];
 const sessionId = "fixture-agy-session";
 let requestId = 1000;
 let turn = 0;
@@ -22,8 +30,18 @@ const selector = (id, name, currentValue, ...options) => ({
 });
 const configOptions = [
   selector("model", "Model", "fixture-model", "fixture-model", "fixture-second"),
-  selector("thought_level", "Thought Level", "medium", "low", "medium", "high", "xhigh"),
-  selector("mode", "Mode", "default", "default", "plan", "accept-edits"),
+  selector(effort[0], "Thought Level", ...effort.slice(1)),
+  ...(recipe === "pi"
+    ? []
+    : [
+        selector(
+          "mode",
+          "Mode",
+          ...(recipe === "opencode"
+            ? ["build", "build", "plan"]
+            : ["default", "default", "plan", "accept-edits"]),
+        ),
+      ]),
 ];
 const record = (method, details = {}) =>
   appendFileSync(trace, `${JSON.stringify({ method, pid: process.pid, ...details })}\n`);
@@ -93,6 +111,40 @@ async function prompt(id, params) {
   const ordinal = ++turn;
   record("session/prompt", { prompt: params.prompt });
   const text = params.prompt[0]?.text;
+  if (recipe !== "antigravity") {
+    if (text === "mcp" && mcpPrefix !== undefined) {
+      const name = `${mcpPrefix}note_write`;
+      const choice = await ask({
+        toolCallId: "fixture-mcp",
+        name,
+        title: `Run ${name}`,
+        kind: "other",
+      });
+      record("fixture.mcp-permission", { choice });
+    }
+    if (text === "queue-first") {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      record("fixture.first-finished");
+      if (recipe === "opencode") {
+        const tool = {
+          name: "todowrite",
+          title: "todowrite",
+          toolCallId: "todo-opencode",
+          kind: "other",
+          rawInput: { todos: [{ content: "Check paths", status: "completed" }] },
+        };
+        update("tool_call", { ...tool, status: "pending" });
+        update("tool_call_update", { toolCallId: tool.toolCallId, status: "completed" });
+      } else if (recipe === "omp") {
+        update("plan", {
+          entries: [{ content: "Check paths", status: "completed", priority: "medium" }],
+        });
+      }
+    }
+    chunk("message", `Fixture response: ${text}`);
+    reply(id, { stopReason: "end_turn" });
+    return;
+  }
   // B1/B4/B5: phase2-ab.log:126–131,248–255,275–281. Elicitation is
   // linked to a tool row, cancellation settles the prompt, and peers
   // without the form capability get an ordinary chat message.
@@ -280,7 +332,15 @@ async function prompt(id, params) {
   });
 }
 
-record("fixture.start", { flags });
+record("fixture.start", {
+  flags,
+  ...(flags.includes("--check-env")
+    ? {
+        envMatches: process.env.GEMINI_API_KEY === "fixture-only-model-key",
+        unrelatedAbsent: process.env.UNRELATED_FIXTURE_VAR === undefined,
+      }
+    : {}),
+});
 const lines = createInterface({ input: process.stdin });
 lines.on("line", (line) => {
   const { id, method, params, result } = JSON.parse(line);
@@ -308,23 +368,36 @@ lines.on("line", (line) => {
       reply(id, {
         protocolVersion: 1,
         agentInfo: { name: "agy-fixture", version: "1.5.18" },
-        agentCapabilities: { sessionCapabilities: { resume: {} } },
+        agentCapabilities:
+          recipe === "pi" ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
       });
       break;
     case "session/new":
       cwd = params.cwd;
       servers = params.mcpServers;
       reply(id, { sessionId, configOptions });
-      update("available_commands_update", {
-        availableCommands: [{ name: "compact", description: "Compact conversation" }],
-      });
+      if (recipe === "antigravity") {
+        update("available_commands_update", {
+          availableCommands: [{ name: "compact", description: "Compact conversation" }],
+        });
+      } else {
+        setTimeout(
+          () =>
+            update("available_commands_update", {
+              availableCommands: [{ name: recipe, description: "Fixture command" }],
+            }),
+          30,
+        );
+      }
       break;
+    case "session/load":
     case "session/resume":
       if (params.sessionId !== sessionId || flags.includes("--fail-resume")) {
         send({ id, error: { code: -32602, message: "Fixture session unavailable" } });
       } else {
         cwd = params.cwd;
         servers = params.mcpServers;
+        if (method === "session/load") chunk("message", "Already persisted transcript");
         reply(id, { configOptions });
       }
       break;

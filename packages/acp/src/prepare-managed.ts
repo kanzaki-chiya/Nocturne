@@ -4,7 +4,7 @@
  * （command/args/env）。原生配方不经适配器、无网络动作，直接以 CLI 本身做 agent。
  *
  * 行为差异全部来自配方表数据：cliBinaryName / cliNativePaths / cliExtraDirs /
- * cliExecutableEnv / prependCliDirToPath / passEnv / args——本文件不按配方名写分支。
+ * cliExecutableEnv / prependCliDirToPath / args——本文件不按配方名写分支。
  */
 import type {
   ExternalAgentAdapterRecipe,
@@ -202,7 +202,7 @@ const pathDelimiter = process.platform === "win32" ? ";" : ":";
 
 /**
  * 适配器型配方：组装适配器进程的 env。CLI 定位用变量或 PATH 前置（二选一，
- * 由配方数据决定）；passEnv 里用户已设置的变量原样透传（登录目录重定向等）。
+ * 由配方数据决定）。配方声明的透传变量在启动时读取。
  */
 function adapterEnv(
   platform: Platform,
@@ -218,12 +218,6 @@ function adapterEnv(
     const dir = platform.paths.dirname(cli.executable);
     const hostPath = readEnv("PATH") ?? "";
     env.PATH = hostPath === "" ? dir : `${dir}${pathDelimiter}${hostPath}`;
-  }
-  // 用户自己重定向过登录/配置目录时透传，保持与终端里的 CLI 一致；
-  // 未设置时不发明默认值（CLI 自身有默认位置）。
-  for (const name of recipe.passEnv) {
-    const value = readEnv(name);
-    if (value !== undefined && value.length > 0) env[name] = value;
   }
   return env;
 }
