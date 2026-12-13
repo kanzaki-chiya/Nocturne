@@ -1307,6 +1307,8 @@
 /* 概览浮层的「子代理」分组 */
 .ovpop-group {
   display: grid;
+  /* 行高按内容：默认的 auto 行会在超出 max-height 时压到按钮的 min-height，两行文字叠在一起 */
+  grid-auto-rows: max-content;
   gap: 2px;
   max-height: 240px;
   margin-top: 6px;
