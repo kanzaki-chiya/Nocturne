@@ -72,7 +72,7 @@
 
 - 成员生命周期有四种状态：
   - `working`：正在运行一轮 Turn（含等待用户确认权限期间）；
-  - `waiting`：空闲等待，不发模型请求、不占并发槽；
+  - `waiting`：空闲等待，不发模型请求；
   - `paused`：上一轮 Turn 以非用户中断的错误结束（如额度用尽、重试耗尽、步数上限或重复调用保护）；待发输入暂停，**不自动重试**；当有新帖 `@` 它、指挥为它调用 `ensemble_change_model` 换模型，或用户直接向该成员会话发消息时恢复；
   - `removed`：已移除，子会话关闭，不能恢复或再次被唤醒；后续需要时添加新成员。
 - 状态按 [view.md](../protocols/view.md) 规则由 `protocol` 层的纯函数归约进 `SessionView.ensemble`：持久骨架由指挥日志中的 `ensemble.*` 事件重建，成员实时运行态（`working` / `waiting` / `paused`、当前工具行摘要 `toolActivity`、暂停错误 `pauseError`、等待确认的权限请求 `pendingPermissions`）经指挥会话的临时事件 `ensemble.member_updated` 更新（新订阅者连接时立即推送活动快照）。视图包含指挥与每名成员的模型、最近帖子编号 `lastPostNumber`、最近活动摘要 `activity`（工具行摘要、等待确认摘要、暂停原因或最近帖子首行）以及 `awaitingPermissionMembers` 列表，供桌面端、TUI 与手机网页共用。
@@ -81,8 +81,7 @@
 
 - 帖子解析正文中代码块外的 `@目标`（排除作者自身）：`@<成员名>` 唤醒对应成员，`@<前缀>` 唤醒 `<前缀>-<数字>` 整组未移除成员，`@maestro` / `@指挥` 唤醒指挥，`@all` 送达除作者外的全体在场者（全部未移除成员及指挥）。提及已移除成员时报错且不唤醒。
 - 帖子经目标会话的待发输入通道（`PendingInputStore`，`mode: "ensemble"`）送达：目标正在跑 Turn 时在安全点作为插话（`steer: true`）并入当前 Turn；目标空闲时开启新 Turn。
-- **并发控制**：只有正在跑一轮 Turn 的成员占用 Runtime 级 `maxConcurrent` 并发槽（默认 4，不改默认值）；`waiting` 与 `paused` 的成员不占 `maxConcurrent` 槽，也不占 `maxBackground`。成员总数不设默认上限。
-- **槽满排队且无死锁证明**：普通 `task` 子代理可嵌套派生（`depth < maxDepth`），若父子代理持槽等待子子代理拿槽会形成等待环，故 `task` 采用 `tryAcquire` 立即失败；而 Ensemble 指挥是顶层会话（不占 `subagentLimiter` 槽），Ensemble 成员没有 `task` 工具也不能添加成员（无嵌套派生），持槽成员必然在单轮 Turn 结束后释放槽位（或等用户确认），资源等待图是深度为 1 的无环图，因此 Ensemble 成员唤醒遇到槽满时安全排队等待（`limiter.acquire(signal)`），槽释放后按 FIFO 依次执行，不报错。
+- **并发**（修订 2026-12-13）：成员被唤醒后立即开始一轮，不占 `maxConcurrent` 槽，也不占 `maxBackground`。成员总数与同时运行数都不设默认上限。
 
 ### 7. 留言板持久事件、`<ensemble-post>` 格式、回退、分叉、重启与远程
 
@@ -108,7 +107,7 @@
 ### 8. 权限确认（对 `subagent.md` §7.1 的修订）
 
 - **修订内容与理由**：[subagent.md](../architecture/subagent.md) §7.1 原规定所有子会话一律使用 `interactive: false`，剩余 `ask` 直接 `deny(source: "non_interactive")`。这对短命一次性 `task` 成立，但在 Ensemble 中指挥自身没有改文件工具，全部实现与测试执行都由成员完成；若成员仍按非交互直接拒绝，在默认的 `default` 预设下 Ensemble 无法写任何文件或跑任何非常规命令。因此修订为：**交互宿主下的 Ensemble 常驻成员使用交互式 `PermissionGate`，其权限 `ask` 请求等待用户确认，不再按非交互直接拒绝**（一次性 `task` 子代理与外部 ACP agent 保持非交互收敛不变）。
-- **挂接与视图路由**：权限请求原样挂在**成员自己的子会话**上，发出成员会话的 `permission.requested` 持久事件并经成员会话既有的 `respondPermission(requestId, reply)` 结算；成员子会话与父指挥共享同一 `workspaceRoot`、权限预设、项目 Grant、会话树内存 `sessionGrants` 与 `smart` 安全审查器（`smart` 下照常先经审查器，`unsure` 才询问用户；其他预设与授权规则不变，不自动放宽）。等待确认期间该成员保持 `working` 状态并继续占用并发槽。指挥会话通过 `ensemble.member_updated` 在 `SessionView.ensemble.awaitingPermissionMembers` 与对应成员的 `pendingPermissions` 中实时反映待确认项，供客户端提示用户并跳转到该成员会话确认。
+- **挂接与视图路由**：权限请求原样挂在**成员自己的子会话**上，发出成员会话的 `permission.requested` 持久事件并经成员会话既有的 `respondPermission(requestId, reply)` 结算；成员子会话与父指挥共享同一 `workspaceRoot`、权限预设、项目 Grant、会话树内存 `sessionGrants` 与 `smart` 安全审查器（`smart` 下照常先经审查器，`unsure` 才询问用户；其他预设与授权规则不变，不自动放宽）。等待确认期间该成员保持 `working` 状态。指挥会话通过 `ensemble.member_updated` 在 `SessionView.ensemble.awaitingPermissionMembers` 与对应成员的 `pendingPermissions` 中实时反映待确认项，供客户端提示用户并跳转到该成员会话确认。
 
 ### 9. Runtime 安静提醒
 
@@ -146,7 +145,7 @@
 | 代理间通信 | 无，结果只回父代理 | 无，全部回主代理汇总 | 共享留言板，成员与验证者直接 `@` 协作与返工 |
 | 工作区默认策略 | 可写后台默认建独立工作树 | 实现类子任务各自建独立工作树 | 默认共用主工作区按任务书划界，按需开启独立工作树 |
 | 权限确认 | 非交互，剩余 `ask` 直接拒绝 | 同左，`default` 预设下写操作受阻 | 交互式 gate，成员权限请求等用户确认 |
-| 并发满时行为 | `tryAcquire` 立即报 `subagent_concurrency` | 受 `maxBackground`（3）与 fail-fast 限制 | 仅 `working` 成员占 `maxConcurrent`（4），满槽排队等待 |
+| 并发满时行为 | `tryAcquire` 立即报 `subagent_concurrency` | 受 `maxBackground`（3）与 fail-fast 限制 | 不占 `maxConcurrent`，同时运行数不限 |
 
 ## 本轮不做的事
 
@@ -225,4 +224,8 @@
   - 指挥派工时复用成员任务书已有的 `doneWhen` 写明必验行为与验证项；收尾前对照任务书与留言板（必要时用 `ensemble_read` 翻帖）核对覆盖情况。
   - 调用 `ensemble_end` 后的汇报逐项列出必验项结论（连同未并回分支）：已通过（附验证证据所在的帖子编号）、发现问题、未验证（写明原因）；成员结束工作、没有回帖、发了 `UNVERIFIABLE` 或构建通过，均不能代替某一项的验证通过结论。
 
+## 修订（2026-12-13）：成员同时运行数不设上限
 
+原先成员每轮占用一个 Runtime 级 `maxConcurrent` 槽（默认 4），与所有会话的 `task` 子代理共用，满槽时排队。实际使用中 9 名成员只有 4 名在跑，其余 5 名没有任何输出，状态却是 `working`，发给它们的消息也一直待发。等待确认的成员还会继续占槽。
+
+成员由指挥按任务显式添加，也没有 `task` 工具，不会嵌套派生，因此去掉这层限制：合奏成员与组曲线程（[ADR-0097](ADR-0097-suites.md)）被唤醒后立即开始，`working` 只表示正在跑一轮。`maxConcurrent` 只约束一次性 `task` 子代理。

@@ -563,7 +563,7 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
         extraTools: [],
         basePrompt: () => buildThreadSystemPrompt(t),
         onTurnLifecycle: {
-          onSlotWaitStart: () => {
+          onTurnStarting: () => {
             t.status = "working";
             t.pauseError = undefined;
             emitThreadUpdate(t);

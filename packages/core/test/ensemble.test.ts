@@ -1162,10 +1162,9 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
     expect(remainingRecords.map((r) => r.childSessionId)).toEqual([iso2Member.childSessionId]);
   }, 30_000);
 
-  it("并发控制：等待中的成员不占 maxConcurrent 槽；槽满时唤醒排队等待，槽释放后依次执行", async () => {
+  it("并发：被唤醒的成员全部立即开始，不受 maxConcurrent 限制", async () => {
     const ws = makeTempDir();
     let activeWorkers = 0;
-    let peakWorkers = 0;
     const finishedWorkers: string[] = [];
     let releaseBatch!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -1179,14 +1178,12 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
         if (!coordInited) {
           coordInited = true;
           return [
-            callTool("i", "ensemble_init", { title: "Concurrency Queue" }),
-            // 添加 4 名等待中的成员（maxConcurrent 设为 2：等待成员不占槽，所以 4 名都能顺利创建）
+            callTool("i", "ensemble_init", { title: "Parallel Members" }),
             callTool("m1", "ensemble_add_member", { name: "w-1", charter: VALID_CHARTER }),
             callTool("m2", "ensemble_add_member", { name: "w-2", charter: VALID_CHARTER }),
             callTool("m3", "ensemble_add_member", { name: "w-3", charter: VALID_CHARTER }),
             callTool("m4", "ensemble_add_member", { name: "w-4", charter: VALID_CHARTER }),
-            // 一次性用 @w 同时唤醒全部 4 人！槽上限为 2，另外 2 人必须排队等待而不报错
-            callTool("go", "ensemble_post", { text: "@w run in parallel up to slot limit" }),
+            callTool("go", "ensemble_post", { text: "@w run in parallel" }),
             { type: "finish", reason: "tool_calls" },
           ];
         }
@@ -1194,11 +1191,7 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
       }
       if (role.startsWith("member:w-")) {
         activeWorkers++;
-        peakWorkers = Math.max(peakWorkers, activeWorkers);
         await gate;
-        // eslint-disable-next-line no-restricted-syntax -- 测试替身故意延时，使并发成员保持活跃以测 maxConcurrent 峰值
-        await new Promise((r) => setTimeout(r, 25));
-        activeWorkers--;
         finishedWorkers.push(role);
         return stopText(`${role} finished`);
       }
@@ -1211,7 +1204,7 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
       sessionsDir: path.join(ws, ".sessions"),
       providers: [provider],
       interactive: true,
-      subagent: { background: true, maxConcurrent: 2 },
+      subagent: { background: true, maxConcurrent: 1 },
     });
     const session = await rt.createSession({ model: "fake/m1", permissionPreset: "bypass" });
     openRuntimes.push({ sessions: [session] });
@@ -1219,12 +1212,10 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
     await session.submit({ text: "test concurrency", workMode: "ensemble" });
     await vi.waitFor(
       () => {
-        expect(activeWorkers).toBe(2);
+        expect(activeWorkers).toBe(4);
       },
       { timeout: 10_000 },
     );
-    // 严格遵守 maxConcurrent = 2：另外 2 名在队列中等待，未超过上限
-    expect(peakWorkers).toBe(2);
 
     releaseBatch();
     await vi.waitFor(
@@ -1234,7 +1225,6 @@ describe("Ensemble 执行方式（ADR-0089）", { timeout: 30_000 }, () => {
       },
       { timeout: 10_000 },
     );
-    expect(peakWorkers).toBeLessThanOrEqual(2);
     expect(finishedWorkers.sort()).toEqual([
       "member:w-1",
       "member:w-2",

@@ -6047,18 +6047,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         settleTurn = resolve;
       });
       let idleTurnId: string | undefined;
-      let heldSubagentSlot = false;
       // 空闲边界：controller 先置位（busy 语义立即生效），再重建
       // updateProviders 标记的会话级注册表（provider-setup.md 第 6 节）
       try {
         if (pageCleanupNeeded) await cleanPageData();
         if (residentChild !== undefined) {
-          residentChild.onTurnLifecycle.onSlotWaitStart();
-          heldSubagentSlot = await subagentLimiter.acquire(ac.signal);
-          if (!heldSubagentSlot) {
-            pendingInputStore.pauseAll();
-            return "aborted";
-          }
+          residentChild.onTurnLifecycle.onTurnStarting();
         }
         let prepare: (() => Promise<PreparedInput>) | undefined = first;
         let reason: TurnEndReason | "failed" = "done";
@@ -6285,9 +6279,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return reason;
       } finally {
         activeTurnTools = undefined;
-        if (heldSubagentSlot) {
-          subagentLimiter.release();
-        }
         if (ensembleTurnStarting) {
           ensembleTurnStarting = false;
           syncEnsembleTools();

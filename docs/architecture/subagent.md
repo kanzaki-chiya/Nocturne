@@ -109,7 +109,7 @@ Subagent 是"一个工具启动一个受控子会话"：父会话中的模型调
 subagent?: {
   enabled?: boolean          // 默认 true；false 时 task 不注册（模型不可见）
   maxDepth?: number          // 允许的最大会话深度，默认 1（子代理默认不能再派生）
-  maxConcurrent?: number     // Runtime 级并存子会话上限，默认 4（第 11 节）
+  maxConcurrent?: number     // Runtime 级并存 task 子会话上限，默认 4（第 11 节）
   maxStepsPerTurn?: number   // 子会话单 Turn 步数上限；省略时不限
   maxAttempts?: number       // 缺 finish 时的总轮次上限（首轮 + 催促），默认 3
   timeoutMs?: number         // 可选 task 超时；省略时不设默认超时
@@ -246,7 +246,7 @@ launch(request, ctx)
 ## 11. 并发
 
 - 当前执行管线**串行**（agent-loop.md 3.2），同一 Turn 内多个 `task` 调用顺序执行；`task` 标 `concurrencySafe: false`，将来并行调度也不参与。
-- 仍然需要上限：`maxConcurrent`（默认 4）是 **Runtime 级**信号量，覆盖两种真实并发达成路径——同一 Runtime 的多个会话同时跑子代理（多会话宿主/未来 RPC），以及嵌套派生形成的祖先链各占一个槽。槽满时 `launch` 立即以 `subagent_concurrency` 失败（fail-fast 而非排队：排队在嵌套持槽时会形成等待环）。失败是普通工具结果，模型可稍后重试。
+- 仍然需要上限：`maxConcurrent`（默认 4）是 **Runtime 级**信号量，覆盖两种真实并发达成路径——同一 Runtime 的多个会话同时跑子代理（多会话宿主/未来 RPC），以及嵌套派生形成的祖先链各占一个槽。槽满时 `launch` 立即以 `subagent_concurrency` 失败（fail-fast 而非排队：排队在嵌套持槽时会形成等待环）。失败是普通工具结果，模型可稍后重试。合奏成员与组曲线程不占槽（[ADR-0089](../decisions/ADR-0089-ensemble.md) §6）。
 
 ## 12. 客户端呈现
 

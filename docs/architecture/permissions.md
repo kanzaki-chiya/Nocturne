@@ -347,7 +347,7 @@ PermissionGate.check(subjects, signal)
 
 等待回复期间 `signal` 中止：记 `permission.resolved(action="deny", source="cancelled")`，该调用按 `cancelled` 结算。
 
-Ensemble 常驻成员（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8）：交互式宿主下，Ensemble 成员子会话使用交互式 `PermissionGate`，其剩余 `ask`（`smart` 下先经审查器且结果为 `unsure`）在成员自己的子会话上发出 `permission.requested` 并等待 `respondPermission`，不走 `non_interactive` 拒绝；等待期间成员仍算 `working` 并占并发槽，指挥（Maestro，`@maestro`）派生视图列出等待确认的成员名。
+Ensemble 常驻成员（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8）：交互式宿主下，Ensemble 成员子会话使用交互式 `PermissionGate`，其剩余 `ask`（`smart` 下先经审查器且结果为 `unsure`）在成员自己的子会话上发出 `permission.requested` 并等待 `respondPermission`，不走 `non_interactive` 拒绝；等待期间成员仍算 `working`，指挥（Maestro，`@maestro`）派生视图列出等待确认的成员名。
 
 一次性内置 `task` 子代理（[ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)）：交互式父会话下，内置 `task` 子会话通过注入的 `SubagentPermissionsDeps` 打开 `interactive` 闸门并将剩余 `ask` 登记到最外层交互父会话的活动转发池与 `SessionView.pendingSubagentPermissions`，`permission.requested` / `permission.resolved` 仍只写入子会话自身日志，用户可在父会话直接通过 `respondSubagentPermission` 回应并写入树共享 `sessionGrants` / 项目 Grant；等待确认不设超时且通过 `pauseTimeouts` 暂停各层显式运行时限。非交互宿主（`interactive: false`、定时任务、`nctrn -p`）与外部 ACP 仍维持 `non_interactive` 拒绝不变。
 

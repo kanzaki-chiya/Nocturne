@@ -825,7 +825,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
           extraTools,
           basePrompt: () => buildMemberSystemPrompt(member),
           onTurnLifecycle: {
-            onSlotWaitStart: () => {
+            onTurnStarting: () => {
               armed = true;
               if (member.status !== "removed") {
                 member.status = "working";

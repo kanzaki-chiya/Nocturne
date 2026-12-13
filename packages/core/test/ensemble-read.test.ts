@@ -571,7 +571,7 @@ describe("ADR-0095 §2 ensemble_read Core 单元与集成测试", { timeout: 30_
     );
 
     // 触发状态变化：shared-impl 进入 working，iso-reviewer 进入 paused，temp 被移除
-    must(memberSpecs.get("shared-impl")).onTurnLifecycle.onSlotWaitStart();
+    must(memberSpecs.get("shared-impl")).onTurnLifecycle.onTurnStarting();
     await must(memberSpecs.get("iso-reviewer")).onTurnLifecycle.onTurnCompleted("error", {
       code: "rate_limit",
       message: "429",

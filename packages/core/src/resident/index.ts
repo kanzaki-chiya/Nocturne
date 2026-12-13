@@ -85,7 +85,7 @@ export interface ResidentChildOpenSpec {
   extraTools: ToolDefinition[];
   basePrompt(): string;
   onTurnLifecycle: {
-    onSlotWaitStart(): void;
+    onTurnStarting(): void;
     onTurnCompleted(
       reason: TurnEndReason,
       error?: { code: string; message: string },
