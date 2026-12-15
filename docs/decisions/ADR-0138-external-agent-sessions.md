@@ -213,10 +213,10 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 ## 修订（2026-12-11）opencode、Oh My Pi 与 Pi
 
-| 配方 | 模型 / 思考配置项 | 预设 | Nocturne MCP 名称前缀 | 清单 | ACP 表单 |
+| 配方 | 模型 / 思考配置项 | 预设 | Nocturne MCP 调用的 ACP 工具名 | 清单 | ACP 表单 |
 |---|---|---|---|---|---|
-| opencode | `model` / `effort` | `read-only` → `mode=plan`，`default` → `mode=build` | `tools.nocturne.` | `todowrite` 的 `todos[].content/status` | 支持 |
-| Oh My Pi | `model` / `thinking` | `read-only` → `mode=plan`，`default` → `mode=default` | `mcp__nocturne_` | `todo` 接收增量操作，完整清单取 ACP `plan` | 支持 |
+| opencode | `model` / `effort` | `read-only` → `mode=plan`，`default` → `mode=build` | 2.5.1 实测为 `execute` | 未声明 | 支持 |
+| Oh My Pi | `model` / `thinking` | `read-only` → `mode=plan`，`default` → `mode=default` | 19.4.10 实测为 `bash` | `todo` 接收增量操作，完整清单取 ACP `plan` | 支持 |
 | Pi | `model` / `thought_level` | 无 | 无，pi-acp 不透传 MCP | 无已确认映射 | 无已确认支持 |
 
 三个配方从 ACP 配置项读取档位，保留 opencode 的 `default` 与 Oh My Pi 的 `off`、`auto`。Pi 使用 `session/load` 恢复，同一段历史使用 Nocturne 已保存的事件。三家运行中的消息均等当前轮完成后发送。opencode 同一会话只运行一个 prompt。Oh My Pi 的上游插话使用独立 ACP 扩展。Pi 未确认并发 `session/prompt` 语义。权限映射对应的原生工具行为见[权限文档](../architecture/permissions.md#外部-agent-会话)。
@@ -224,3 +224,13 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 四个会话配方的探测收集当前探测会话的 `available_commands_update`，随模型写入 `external-agent-models.json`。`session/new` 返回后最多等 500 毫秒，仍受原探测总时限约束。桌面和手机的新会话补全使用缓存，建会话后用当前工作区的实际列表。探测运行在临时目录，缓存没有工作区技能。
 
 托管配方按清单从当前进程环境读取定位和模型变量，经精简环境传给探测、会话及委派进程。子进程继续继承精简环境中的代理变量。详见[配置文档](../architecture/config.md#外部-agent-配置)。
+
+## 修订（2026-12-13）启动消息、模式同步与工具名
+
+新建或恢复 ACP 连接时，首个 `session/prompt` 发出前收到的 `agent_message_chunk` 不进入会话日志和视图。命令、用量、标题和配置更新照常处理。
+
+opencode 与 Oh My Pi 按 `presetMap` 反查 `current_mode_update` 和 `config_option_update` 中的模式。映射到不同预设时写一次 `session.config_changed` 并更新权限策略。未映射的模式不改预设。Antigravity 沿用原有行为。
+
+opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowrite` 插件受功能开关控制，当前实测工具列表未提供它。Oh My Pi 的 `mcp__nocturne_*` 可出现在 `bash` 命令标题中。两家均保留 MCP 注入，均不按前缀自动允许原生工具，亦不解析代码或标题来推断权限。未对 v1 的工具名称作假设。
+
+已知限制是新会话页的思考档位取自探测时的默认模型。部分模型提供的档位不同，例如实测 Flash-Lite 缺少 `xhigh`、多出 `minimal`。会话建立后以对方返回的选项为准。
