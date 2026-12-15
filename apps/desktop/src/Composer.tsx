@@ -111,6 +111,7 @@ export interface ChoiceControl {
   /** 菜单顶部标题 */
   heading?: string;
   groups: ChoiceGroup[];
+  hidden?: boolean;
   /** 整个控件禁用的原因 */
   disabled?: string;
   /** 菜单底部说明 */
@@ -1836,7 +1837,7 @@ export function Composer({
             {plusButton}
             {allowAttachments && paperclipButton}
             {controls !== undefined &&
-              (!external || controls.preset.groups.some((group) => group.options.length > 0)) &&
+              !controls.preset.hidden &&
               chip(
                 "preset",
                 controls.preset,
@@ -1882,7 +1883,7 @@ export function Composer({
                 controls.model.label,
               )}
             {controls !== undefined &&
-              (!external || controls.effort.groups.some((group) => group.options.length > 0)) &&
+              !controls.effort.hidden &&
               chip(
                 "effort",
                 controls.effort,

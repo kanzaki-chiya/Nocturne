@@ -185,6 +185,37 @@ const pick = async (files: File[]) => {
   });
 };
 
+it.each(["draft", "session"] as const)(
+  "手机外部会话 %s 在菜单为空时仍按声明显示控件",
+  async (variant) => {
+    const control = { value: "high", label: "high", groups: [], onSelect: vi.fn() };
+    const renderControls = (hidePreset: boolean) =>
+      act(async () =>
+        root?.render(
+          <PhoneComposer
+            variant={variant}
+            externalCommands={[]}
+            controls={{
+              preset: { ...control, hidden: hidePreset },
+              model: control,
+              effort: control,
+            }}
+            running={false}
+            onSubmit={vi.fn()}
+            onInterrupt={vi.fn()}
+            onSlash={vi.fn()}
+          />,
+        ),
+      );
+    await renderControls(false);
+    expect(container.querySelector('[aria-label="切换权限预设"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="切换思考档位"]')?.textContent).toBe("high");
+    await renderControls(true);
+    expect(container.querySelector('[aria-label="切换权限预设"]')).toBeNull();
+    expect(container.querySelector('[aria-label="切换思考档位"]')?.textContent).toBe("high");
+  },
+);
+
 it("权限底栏附会话授权段", async () => {
   const control = {
     value: "default",

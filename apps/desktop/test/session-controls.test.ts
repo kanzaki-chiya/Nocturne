@@ -846,8 +846,12 @@ describe("草稿默认跟随最近使用外部模型（useDraftControls）", () 
     expect(draft.result.current.externalCommands).toBeUndefined();
     act(() => draft.result.current.controls.model.onSelect("antigravity/gemini-4-hydrogen"));
     expect(draft.result.current.externalCommands).toEqual([{ name: "usage" }]);
+    expect(draft.result.current.controls.preset.hidden).toBe(false);
+    expect(draft.result.current.controls.effort.hidden).toBe(false);
     act(() => draft.result.current.controls.model.onSelect("pi/provider/model"));
     expect(draft.result.current.externalCommands).toEqual([{ name: "tree" }]);
+    expect(draft.result.current.controls.preset.hidden).toBe(true);
+    expect(draft.result.current.controls.effort.hidden).toBe(false);
     expect(draft.result.current.controls.preset.groups[0]?.options).toEqual([]);
     expect(
       draft.result.current.controls.effort.groups[0]?.options.map((option) => option.value),

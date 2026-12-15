@@ -920,7 +920,7 @@ export function PhoneComposer({
       <div className="phone-tools" role="toolbar" aria-label="会话控件">
         {(allowWorkMode || skills.length > 0) && tool("plus", "添加", <Icon name="add" />)}
         {allowAttachments && tool("attach", "添加文件", <IconPaperclip />)}
-        {(!external || controls?.preset.groups.some((group) => group.options.length > 0)) &&
+        {!controls?.preset.hidden &&
           tool(
             "preset",
             "切换权限预设",
@@ -953,7 +953,7 @@ export function PhoneComposer({
             className: "grow",
           },
         )}
-        {(!external || controls?.effort.groups.some((group) => group.options.length > 0)) && (
+        {!controls?.effort.hidden && (
           <>
             <span className="phone-tools-sep" aria-hidden="true" />
             {tool(

@@ -223,11 +223,16 @@ function useExternalModelGroups(
   };
 }
 
-function sessionPresetOptions(recipe: string | undefined) {
+// 续接时菜单选项可能尚未返回，控件是否可用由配方声明决定。
+function sessionControlOptions(recipe: string | undefined) {
   const session = recipe === undefined ? undefined : externalAgentSessionRecipe(recipe)?.session;
-  return session === undefined
-    ? presetOptions()
-    : externalAgentAllowedPresets(session).map(presetOption);
+  return {
+    presets:
+      session === undefined
+        ? presetOptions()
+        : externalAgentAllowedPresets(session).map(presetOption),
+    hideEffort: session !== undefined && session.reasoningEffortConfigId === undefined,
+  };
 }
 
 export interface SessionControls {
@@ -537,7 +542,9 @@ export function useSessionControls(
         await session.setModel(info?.ref ?? value);
       }),
   };
+  const { presets, hideEffort } = sessionControlOptions(externalRecipe);
   const effortControl: ChoiceControl = {
+    hidden: hideEffort,
     value: effort?.current ?? view.config.reasoningEffort,
     label: effort?.current ?? view.config.reasoningEffort ?? "—",
     heading: `思考档位（${modelLabel ?? "—"}）`,
@@ -558,9 +565,10 @@ export function useSessionControls(
       }),
   };
   const presetControl: ChoiceControl = {
+    hidden: presets.length === 0,
     value: values?.preset ?? view.config.permissionPreset,
     label: values?.preset ?? view.config.permissionPreset ?? "—",
-    groups: [{ options: sessionPresetOptions(externalRecipe) }],
+    groups: [{ options: presets }],
     onSelect: (value) =>
       choose(async (session) => {
         await session.setPermissionPreset(value);
@@ -824,7 +832,7 @@ export function useDraftControls(
     picked.effort !== undefined && levels.includes(picked.effort) ? picked.effort : fallbackEffort;
   const pickedPreset =
     picked.preset ?? data?.settings.find((item) => item.key === "permissions.preset")?.effective;
-  const presets = sessionPresetOptions(externalGroup?.recipe);
+  const { presets, hideEffort } = sessionControlOptions(externalGroup?.recipe);
   const preset =
     externalGroup === undefined || presets.some((item) => item.value === pickedPreset)
       ? pickedPreset
@@ -851,6 +859,7 @@ export function useDraftControls(
       },
     },
     effort: {
+      hidden: hideEffort,
       value: effortExplicit || settingsLabel === undefined ? effort : undefined,
       label: effortExplicit ? effort : (settingsLabel ?? effort),
       heading: `思考档位（${draftModelLabel ?? "—"}）`,
@@ -862,6 +871,7 @@ export function useDraftControls(
       },
     },
     preset: {
+      hidden: presets.length === 0,
       value: preset,
       label: preset ?? settingsLabel ?? "—",
       groups: [{ options: presets }],

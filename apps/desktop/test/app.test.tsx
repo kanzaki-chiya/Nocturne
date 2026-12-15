@@ -1005,14 +1005,16 @@ const externalGroups = [
   { recipe: "antigravity", displayName: "Antigravity", models: externalModels },
 ];
 
-async function openExternalGamma() {
+async function openExternalGamma(recipe: "antigravity" | "pi" = "antigravity") {
   let model = "gemini-fixture";
   let holdResume = false;
   let holdGroups = false;
-  const agent = { recipe: "antigravity" };
+  const agent = { recipe };
+  const groups =
+    recipe === "pi" ? [{ recipe, displayName: "Pi", models: externalModels }] : externalGroups;
   const config = () => ({
     model: { provider: agent.recipe, model },
-    permissionPreset: "auto-edit",
+    permissionPreset: recipe === "pi" ? "default" : "auto-edit",
     reasoningEffort: "medium",
   });
   const opened = () => ({
@@ -1049,7 +1051,7 @@ async function openExternalGamma() {
     undefined,
     true,
     ({ method, params }) => {
-      if (method === "agents.listSessionModels") return { result: externalGroups };
+      if (method === "agents.listSessionModels") return { result: groups };
       if (params.sessionId !== "gamma") return undefined;
       if (method === "runtime.resumeSession") return { result: opened() };
       if (method === "session.state") return { result: { config: config() } };
@@ -1085,13 +1087,13 @@ async function openExternalGamma() {
     model: modelButton().querySelector(".t")?.textContent,
     icon: modelButton().querySelector(".brand-icon svg path")?.getAttribute("d"),
     effort: screen.queryByRole("button", { name: "切换思考档位" })?.textContent,
-    preset: button("切换权限预设").textContent,
+    preset: screen.queryByRole("button", { name: "切换权限预设" })?.textContent,
   });
   await waitFor(() =>
     expect(controls()).toMatchObject({
       model: "Gemini Fixture",
       effort: "high",
-      preset: "auto-edit",
+      preset: recipe === "pi" ? undefined : "auto-edit",
     }),
   );
   async function reopen() {
@@ -1126,9 +1128,9 @@ async function openExternalGamma() {
         expect(host.deferred[1]?.request.method).toBe("agents.listSessionModels"),
       );
     },
-    releaseGroups: async (groups = externalGroups) => {
+    releaseGroups: async (latest = groups) => {
       holdGroups = false;
-      await act(async () => host.deferred[1]?.respond(groups));
+      await act(async () => host.deferred[1]?.respond(latest));
     },
   };
 }
@@ -1180,6 +1182,21 @@ it("外部会话换模型后切回显示新模型，清单移除该模型时恢�
   expect.soft(f.controls()).toEqual(changed);
   await f.releaseGroups([{ recipe: "antigravity", displayName: "Antigravity", models: [] }]);
   expect(f.controls().model).toBe("claude-fixture");
+});
+
+it("Pi 已建会话及续接期间始终隐藏权限预设并保留思考档位", async () => {
+  const f = await openExternalGamma("pi");
+  const check = () => {
+    expect(screen.queryByRole("button", { name: "切换权限预设" })).toBeNull();
+    expect(f.button("切换思考档位").textContent).toBe("high");
+  };
+  check();
+  await f.reopen();
+  check();
+  await f.releaseResume();
+  check();
+  await f.releaseGroups();
+  check();
 });
 
 it("缓存续接前可打开作品卡，并立即显示待提交消息", async () => {
