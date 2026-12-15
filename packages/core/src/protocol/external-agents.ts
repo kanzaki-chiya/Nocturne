@@ -152,6 +152,8 @@ export interface ExternalAgentSessionRecipe {
   reasoningEffortConfigId?: string | undefined;
   /** 支持的 Nocturne 预设 → ACP 配置项或进程启动参数；不在表中的预设不可选 */
   presetMap: Readonly<Partial<Record<PermissionPresetName, ExternalAgentPresetMapping>>>;
+  /** 外部 agent 可自行切换模式，按 presetMap 反查会话预设。 */
+  syncPresetFromMode?: true | undefined;
   /** 传给 session/new mcpServers[].name 的 Nocturne MCP 服务名 */
   mcpServerName?: string | undefined;
   /** 外部 agent 呈现 MCP 工具名时的前缀格式（`{server}` 替换为 mcpServerName） */
@@ -338,14 +340,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
         default: { kind: "configOption", configId: "mode", value: "build" },
       },
       mcpServerName: "nocturne",
-      mcpToolPrefixTemplate: "tools.{server}.",
-      todoTool: {
-        toolName: "todowrite",
-        itemsField: "todos",
-        contentField: "content",
-        statusField: "status",
-        statusMap: { pending: "pending", in_progress: "in_progress", completed: "completed" },
-      },
+      syncPresetFromMode: true,
       modelDiscovery: "acp_probe",
       elicitation: "form",
     },
@@ -394,7 +389,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
         default: { kind: "configOption", configId: "mode", value: "default" },
       },
       mcpServerName: "nocturne",
-      mcpToolPrefixTemplate: "mcp__{server}_",
+      syncPresetFromMode: true,
       todoFromPlan: true,
       modelDiscovery: "acp_probe",
       elicitation: "form",

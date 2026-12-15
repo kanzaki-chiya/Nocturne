@@ -3765,6 +3765,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         connector: options.externalAgents,
         sessionMcpCommand: options.sessionMcpCommand,
         getAgentConfig: findEnabledExternalSessionAgent,
+        async onPresetChanged(permissionPreset) {
+          await session.emit("session.config_changed", { permissionPreset });
+          policy = buildPolicy(permissionPreset);
+          void syncOpenArtifactSession();
+        },
         currentCwd,
         currentWorkspaceRoot,
         interactive: sessionInteractive,

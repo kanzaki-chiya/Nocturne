@@ -9,6 +9,7 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  externalAgentAllowedPresets,
   externalAgentPresetConfigOption,
   externalAgentPresetLaunchArgs,
   externalAgentReasoningEfforts,
@@ -24,6 +25,7 @@ import {
   type ExternalQuestionAnswer,
   type ExternalSessionQuota,
   type PermissionReply,
+  type PermissionPresetName,
   type PreparedInput,
   type ReasoningEffort,
   type TurnEndReason,
@@ -74,6 +76,7 @@ export interface ExternalAgentSessionControllerOptions {
   connector: ExternalAgentConnector | undefined;
   sessionMcpCommand: SessionMcpCommandSpec | undefined;
   getAgentConfig: (recipeName: string) => ExternalAgentConfig | undefined;
+  onPresetChanged: (preset: PermissionPresetName) => Promise<void>;
   currentCwd: () => string;
   currentWorkspaceRoot: () => string;
   interactive: () => boolean;
@@ -151,6 +154,26 @@ function mapStopReasonToTurnEnd(stopReason: string): TurnEndReason {
   return "done";
 }
 
+function externalModeUpdate(update: Record<string, unknown>): string | undefined {
+  if (update.sessionUpdate === "current_mode_update") {
+    return typeof update.currentModeId === "string" ? update.currentModeId : undefined;
+  }
+  if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+    for (const item of update.configOptions as unknown[]) {
+      if (item === null || typeof item !== "object") continue;
+      if (
+        "id" in item &&
+        item.id === "mode" &&
+        "currentValue" in item &&
+        typeof item.currentValue === "string"
+      ) {
+        return item.currentValue;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function createExternalAgentSessionController(
   options: ExternalAgentSessionControllerOptions,
 ): ExternalAgentSessionController {
@@ -160,6 +183,13 @@ export function createExternalAgentSessionController(
   }
   const recipe = selectedRecipe;
   const sessionRecipe = recipe.session;
+  const modePresets = new Map<string, PermissionPresetName>();
+  if (sessionRecipe.syncPresetFromMode) {
+    for (const preset of externalAgentAllowedPresets(sessionRecipe)) {
+      const option = externalAgentPresetConfigOption(sessionRecipe, preset);
+      if (option?.configId === "mode") modePresets.set(option.value, preset);
+    }
+  }
   const { session, platform, nocturneHome, nocturneVersion, tools, executor, execEnv } = options;
   const toolImages = createExternalToolImages(platform, execEnv.attachments);
 
@@ -512,6 +542,13 @@ export function createExternalAgentSessionController(
             { recipe: recipe.name, ...payload },
             turnId !== undefined ? { turnId } : {},
           );
+          if (handle !== undefined && modePresets.size > 0) {
+            const mode = externalModeUpdate(update);
+            const preset = mode === undefined ? undefined : modePresets.get(mode);
+            if (preset !== undefined && preset !== session.state().config.permissionPreset) {
+              await options.onPresetChanged(preset);
+            }
+          }
           if (activeTurnId !== undefined && !answeringQuestion) {
             const kind = update.sessionUpdate;
             if (kind === "tool_call" && update.status === "in_progress") {
