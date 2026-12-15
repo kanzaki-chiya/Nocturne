@@ -11,7 +11,6 @@ const effort = {
   pi: ["thought_level", "medium", "low", "medium", "high"],
   antigravity: ["thought_level", "medium", "low", "medium", "high", "xhigh"],
 }[recipe];
-const mcpPrefix = { opencode: "tools.nocturne.", omp: "mcp__nocturne_" }[recipe];
 const sessionId = "fixture-agy-session";
 let requestId = 1000;
 let turn = 0;
@@ -50,6 +49,16 @@ const reply = (id, result) => send({ id, result });
 const update = (sessionUpdate, fields) =>
   send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...fields } } });
 const chunk = (kind, text) => update(`agent_${kind}_chunk`, { content: { type: "text", text } });
+function startup() {
+  if (!flags.includes("--startup")) return;
+  chunk("message", "After handshake");
+  update("available_commands_update", {
+    availableCommands: [{ name: "startup", description: "Start" }],
+  });
+  update("usage_update", { used: 9, size: 100 });
+  update("session_info_update", { title: "Fixture title" });
+  update("config_option_update", { configOptions });
+}
 const request = (method, params) =>
   new Promise((resolve) => {
     const id = String(requestId++);
@@ -112,35 +121,51 @@ async function prompt(id, params) {
   record("session/prompt", { prompt: params.prompt });
   const text = params.prompt[0]?.text;
   if (recipe !== "antigravity") {
-    if (text === "mcp" && mcpPrefix !== undefined) {
-      const name = `${mcpPrefix}note_write`;
+    if (text === "mcp") {
       const choice = await ask({
         toolCallId: "fixture-mcp",
-        name,
-        title: `Run ${name}`,
+        ...(recipe === "omp"
+          ? { name: "bash", title: "$ mcp__nocturne_note_write --add hi" }
+          : {
+              name: "execute",
+              title: "execute",
+              rawInput: { code: "return tools.nocturne.note_write(...)" },
+            }),
         kind: "other",
       });
       record("fixture.mcp-permission", { choice });
     }
+    if (text === "approve") {
+      const answer = await request("elicitation/create", {
+        sessionId,
+        mode: "form",
+        message: "Plan",
+        requestedSchema: {
+          type: "object",
+          required: ["choice"],
+          properties: {
+            choice: { type: "string", title: "Plan", enum: ["Approve and execute", "Refine plan"] },
+          },
+        },
+      });
+      if (answer?.content?.choice === "Approve and execute") {
+        configOptions.find((item) => item.id === "mode").currentValue = "default";
+        update("current_mode_update", { currentModeId: "default" });
+        update("config_option_update", { configOptions });
+      }
+    }
+    if (text === "unmapped") {
+      update("current_mode_update", { currentModeId: "custom" });
+      update("config_option_update", {
+        configOptions: [selector("mode", "Mode", "custom", "custom")],
+      });
+    }
+    if (text === "mode-only") update("current_mode_update", { currentModeId: "plan" });
+    if (text === "config-only") update("config_option_update", { configOptions });
     if (text === "queue-first") {
       await new Promise((resolve) => setTimeout(resolve, 350));
       record("fixture.first-finished");
-      if (recipe === "opencode") {
-        const tool = {
-          name: "todowrite",
-          title: "todowrite",
-          toolCallId: "todo-opencode",
-          kind: "other",
-          rawInput: {},
-        };
-        update("tool_call", { ...tool, status: "pending" });
-        update("tool_call_update", {
-          toolCallId: tool.toolCallId,
-          status: "in_progress",
-          rawInput: { todos: [{ content: "Check paths", status: "completed" }] },
-        });
-        update("tool_call_update", { toolCallId: tool.toolCallId, status: "completed" });
-      } else if (recipe === "omp") {
+      if (recipe === "omp") {
         update("plan", {
           entries: [{ content: "Check paths", status: "completed", priority: "medium" }],
         });
@@ -380,7 +405,9 @@ lines.on("line", (line) => {
     case "session/new":
       cwd = params.cwd;
       servers = params.mcpServers;
+      if (flags.includes("--startup")) chunk("message", "Before handshake");
       reply(id, { sessionId, configOptions });
+      startup();
       if (recipe === "antigravity") {
         update("available_commands_update", {
           availableCommands: [{ name: "compact", description: "Compact conversation" }],
@@ -404,10 +431,13 @@ lines.on("line", (line) => {
         servers = params.mcpServers;
         if (method === "session/load") chunk("message", "Already persisted transcript");
         reply(id, { configOptions });
+        startup();
       }
       break;
     case "session/set_config_option":
       configOptions.find((option) => option.id === params.configId).currentValue = params.value;
+      if (params.configId === "mode" && recipe === "omp")
+        update("current_mode_update", { currentModeId: params.value });
       reply(id, { configOptions });
       update("config_option_update", { configOptions });
       break;

@@ -215,6 +215,7 @@ export async function openExternalAgentSession(
   let abortInput: (() => void) | undefined;
   let externalSessionId = options.resumeSessionId ?? "";
   let replaying = options.resumeSessionId !== undefined && options.restore === "load";
+  let promptSent = false;
   let currentConfigOptions: ExternalAgentProbeResult["configOptions"] = [];
   let updateChain: Promise<void> = Promise.resolve();
   const rawPermToolCalls = new Map<string, Record<string, unknown>>();
@@ -311,6 +312,7 @@ export async function openExternalAgentSession(
   const wire = stream.writable.getWriter();
   const requestOutput = new WritableStream<AnyMessage>({
     async write(message) {
+      if ("method" in message && message.method === AGENT_METHODS.session_prompt) promptSent = true;
       await wire.write(message);
       if (!("method" in message) && message.id != null && interactionIds.delete(message.id)) {
         options.onInteractionSettled?.();
@@ -335,13 +337,17 @@ export async function openExternalAgentSession(
                 const normalized = normalizeRawConfigOptions(rawUpdate.configOptions);
                 if (normalized !== undefined) currentConfigOptions = normalized;
               }
-              if (
-                !replaying ||
-                rawUpdate.sessionUpdate === "available_commands_update" ||
-                rawUpdate.sessionUpdate === "usage_update" ||
-                rawUpdate.sessionUpdate === "plan" ||
-                rawUpdate.sessionUpdate === "session_info_update"
-              ) {
+              const kind = rawUpdate.sessionUpdate;
+              const startupMessage = !promptSent && kind === "agent_message_chunk";
+              const history =
+                replaying &&
+                kind !== "available_commands_update" &&
+                kind !== "usage_update" &&
+                kind !== "plan" &&
+                kind !== "session_info_update" &&
+                kind !== "config_option_update" &&
+                kind !== "current_mode_update";
+              if (!startupMessage && !history) {
                 updateChain = updateChain
                   .then(() => options.onUpdate(rawUpdate))
                   .catch((err: unknown) => {
@@ -555,6 +561,8 @@ export async function openExternalAgentSession(
       );
       currentConfigOptions = normalizeConfigOptions(updated.configOptions);
     }
+    // 初始模型切换也会回推整组配置。在交出句柄前处理完这些旧模式快照。
+    await updateChain;
   } catch (err) {
     await cleanup();
     throw formatAuthError(config.name, err);

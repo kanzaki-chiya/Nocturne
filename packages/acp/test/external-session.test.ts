@@ -231,7 +231,7 @@ it.each([
     const firstTurnEnd = events.findIndex((event) => event.type === "external.turn_completed");
     expect(firstTurnEnd).toBeGreaterThan(-1);
     const todos = replaySessionView(events.slice(0, firstTurnEnd + 1)).todos;
-    expect(todos).toEqual(recipe === "pi" ? [] : [{ text: "Check paths", status: "completed" }]);
+    expect(todos).toEqual(recipe === "omp" ? [{ text: "Check paths", status: "completed" }] : []);
     expect(replaySessionView(events).todos).toEqual([]);
     await session.setReasoningEffort(current);
     expect(await session.reasoningEffortInfo()).toMatchObject({ current });
@@ -244,11 +244,23 @@ it.each([
     });
     if (mcpCount > 0) {
       await session.setPermissionPreset("default");
+      const data = externalAgentSessionRecipe(recipe)?.session;
+      expect(data?.mcpToolPrefixTemplate).toBeUndefined();
+      expect(data?.todoTool).toBeUndefined();
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "permission.requested") {
+          void session.respondPermission(event.payload.requestId, {
+            decision: "deny",
+            externalOptionId: "deny",
+          });
+        }
+      });
       await expect(session.submit({ text: "mcp" })).resolves.toBe("done");
+      unsubscribe();
       expect(await f.trace()).toContainEqual(
         expect.objectContaining({
           method: "fixture.mcp-permission",
-          choice: { outcome: { outcome: "selected", optionId: "allow" } },
+          choice: { outcome: { outcome: "selected", optionId: "deny" } },
         }),
       );
     } else {
@@ -264,6 +276,84 @@ it.each([
   },
   15_000,
 );
+
+it("启动和恢复时忽略首个 prompt 之前的正文，保留 ACP 元数据", async () => {
+  const f = await setup(["--startup"], false, true, { recipe: "pi" });
+  const first = await f.create();
+  await first.setModel({ provider: "pi", model: "fixture-second" });
+  await expect(first.submit({ text: "initial" })).resolves.toBe("done");
+  await first.close();
+  const resumed = await f.runtime.resumeSession(first.id);
+  sessions.push(resumed);
+  await expect(resumed.submit({ text: "continued" })).resolves.toBe("done");
+  const events = resumed.durableEvents();
+  const updates = events.flatMap((event) =>
+    event.type === "external.update" ? [event.payload.update] : [],
+  );
+  expect(
+    updates
+      .filter((item) => item.sessionUpdate === "agent_message_chunk")
+      .map((item) => item.content),
+  ).toEqual([
+    { type: "text", text: "Fixture response: initial" },
+    { type: "text", text: "Fixture response: continued" },
+  ]);
+  expect(updates.map((item) => item.sessionUpdate)).toEqual(
+    expect.arrayContaining([
+      "available_commands_update",
+      "config_option_update",
+      "usage_update",
+      "session_info_update",
+    ]),
+  );
+  const view = replaySessionView(events);
+  expect(view.generatedTitle).toBe("Fixture title");
+  expect(view.externalContextUsage).toEqual({ used: 9, size: 100 });
+  expect(view.entries.flatMap((entry) => (entry.kind === "assistant" ? [entry.text] : []))).toEqual(
+    ["Fixture response: initial", "Fixture response: continued"],
+  );
+}, 15_000);
+
+it("计划获批后同步预设，合并两种通知与手动切换回推，并在重开后保持", async () => {
+  const f = await setup([], false, true, { recipe: "omp" });
+  const session = await f.create("read-only");
+  const q = observeQuestions(session);
+  const changes = () =>
+    session
+      .durableEvents()
+      .flatMap((event) =>
+        event.type === "session.config_changed" && event.payload.permissionPreset !== undefined
+          ? [event.payload.permissionPreset]
+          : [],
+      );
+  const running = session.submit({ text: "approve" });
+  const question = await q.next();
+  expect(session.state().config.permissionPreset).toBe("read-only");
+  await session.respondQuestion(question.requestId, {
+    answers: [{ selected: ["Approve and execute"] }],
+  });
+  await expect(running).resolves.toBe("done");
+  expect(q.view.config.permissionPreset).toBe("default");
+  expect(changes()).toEqual(["default"]);
+  await session.setPermissionPreset("read-only");
+  await session.submit({ text: "unmapped" });
+  expect(changes()).toEqual(["default", "read-only"]);
+  await session.setPermissionPreset("default");
+  await session.submit({ text: "mode-only" });
+  expect(session.state().config.permissionPreset).toBe("read-only");
+  await session.submit({ text: "config-only" });
+  expect(changes()).toEqual(["default", "read-only", "default", "read-only", "default"]);
+  expect(
+    (await f.trace()).filter((row) => row.configId === "mode").map((row) => row.value),
+  ).toEqual(["plan", "plan", "default"]);
+  q.unsubscribe();
+  await session.close();
+  const reopened = await f.runtime.resumeSession(session.id);
+  sessions.push(reopened);
+  expect(reopened.state().config.permissionPreset).toBe("default");
+  await expect(reopened.submit({ text: "resume" })).resolves.toBe("done");
+  expect(replaySessionView(reopened.durableEvents()).config.permissionPreset).toBe("default");
+}, 15_000);
 
 it("passes managed model variables only to the child process", async () => {
   vi.stubEnv("GEMINI_API_KEY", "fixture-only-model-key");
