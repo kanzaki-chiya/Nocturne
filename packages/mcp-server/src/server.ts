@@ -293,7 +293,7 @@ export interface NocturneMcpServerHandle {
   close(): Promise<void>;
 }
 
-const SERVER_VERSION = "0.78.2";
+const SERVER_VERSION = "0.78.3";
 
 export function createNocturneMcpServer(
   options: NocturneMcpServerOptions = {},
