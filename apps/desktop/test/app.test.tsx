@@ -2673,7 +2673,7 @@ it("面板最大化可还原，关闭面板和切换会话都会重置", async (
   expect(isMaximized()).toBe(false);
 });
 
-// ── 项目手动排序 ──────────────────────────────────────────────
+// ── 项目折叠与手动排序 ──────────────────────────────────────────────
 
 const projectNames = () =>
   [...document.querySelectorAll(".side .gname")].map((el) => el.textContent ?? "");
@@ -2681,8 +2681,51 @@ const storedPrefs = () =>
   JSON.parse(localStorage.getItem("nocturne.desktop.prefs.v1") ?? "{}") as {
     projectSort?: string;
     projectOrder?: string[];
+    collapsedProjects?: string[];
     projects?: string[];
   };
+
+it("手动折叠和展开项目后，重新挂载仍保持选择", async () => {
+  const first = render(<App host={replayHost()} />);
+  await screen.findByText("alpha 会话");
+  fireEvent.click(screen.getByText("qa-alpha"));
+  expect(screen.queryByText("alpha 会话")).toBeNull();
+  expect(storedPrefs().collapsedProjects).toEqual(["z:\\qa-alpha"]);
+  first.unmount();
+
+  const second = render(<App host={replayHost()} />);
+  await screen.findByText("beta 会话");
+  expect(screen.queryByText("alpha 会话")).toBeNull();
+  fireEvent.click(screen.getByText("qa-alpha"));
+  expect(screen.getByText("alpha 会话")).toBeTruthy();
+  second.unmount();
+
+  render(<App host={replayHost()} />);
+  expect(await screen.findByText("alpha 会话")).toBeTruthy();
+});
+
+it("搜索临时展开项目后，手动折叠其他项目仍保留原来的折叠偏好", async ({ onTestFinished }) => {
+  if (!Object.hasOwn(Element.prototype, "scrollIntoView")) {
+    Element.prototype.scrollIntoView = vi.fn();
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    });
+  }
+  const first = render(<App host={replayHost()} />);
+  fireEvent.click(await screen.findByText("qa-alpha"));
+  fireEvent.click(screen.getByText("搜索"));
+  fireEvent.click(await screen.findByRole("tab", { name: "项目" }));
+  fireEvent.click(await screen.findByRole("option", { name: /qa-alpha/ }));
+  expect(await screen.findByText("alpha 会话")).toBeTruthy();
+  expect(storedPrefs().collapsedProjects).toEqual(["z:\\qa-alpha"]);
+  fireEvent.click(screen.getByText("qa-beta"));
+  first.unmount();
+
+  render(<App host={replayHost()} />);
+  await screen.findByText("gamma 会话");
+  expect(screen.queryByText("alpha 会话")).toBeNull();
+  expect(screen.queryByText("beta 会话")).toBeNull();
+});
 
 it("「＋」打开新项目后排在项目列表第一位", async () => {
   const host = replayHost();

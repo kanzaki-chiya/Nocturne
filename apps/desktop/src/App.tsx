@@ -364,7 +364,9 @@ export function App({ host }: { host: DesktopHost }) {
     },
     [host, prefs],
   );
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+    () => new Set(p.collapsedProjects),
+  );
   /** 分叉出的新会话首次挂载输入框时填入的原消息；取用后清掉，不随恢复或重开再填 */
   const [forkDraft, setForkDraft] = useState<{ id: string; text: string } | null>(null);
   const composerDrafts = useRef(
@@ -2518,7 +2520,13 @@ export function App({ host }: { host: DesktopHost }) {
             }}
             onSelectSession={openListedSession}
             onToggleCollapse={(key) => {
-              setCollapsed((s) => toggleIn(s, key));
+              const next = toggleIn(collapsed, key);
+              setCollapsed(next);
+              // 只保存点击的项目，避免把搜索临时展开的其他项目也写回去。
+              const saved = new Set(prefs.get().collapsedProjects);
+              if (next.has(key)) saved.add(key);
+              else saved.delete(key);
+              prefs.update({ collapsedProjects: [...saved] });
             }}
             onExpandProject={(key) => {
               setProjectLimits((map) => {

@@ -63,6 +63,8 @@ export interface Prefs {
    * undefined = 旧数据还没有这个字段，App 拿到会话列表后经 migrateLegacyProjectOrder 初始化一次。
    */
   projectOrder?: string[] | undefined;
+  /** 用户手动折叠的项目归并键，缺省全部展开。 */
+  collapsedProjects?: string[] | undefined;
   /** 上次选用的思考档位（新会话草稿的默认档位） */
   lastEffort?: string | undefined;
   /** 主题：跟随系统 / 月之亮面（浅色） / 月之暗面（深色）；取值仍是 system/light/dark（桌面端本机设置，不进 Core） */
@@ -218,6 +220,7 @@ function parse(raw: string | null): Prefs {
   }
   // 有这个字段就不是旧数据：类型不对按空数组（不再触发迁移），缺字段保持 undefined
   if ("projectOrder" in obj) prefs.projectOrder = strings(obj.projectOrder) ?? [];
+  if ("collapsedProjects" in obj) prefs.collapsedProjects = strings(obj.collapsedProjects) ?? [];
   if (typeof obj.lastEffort === "string") prefs.lastEffort = obj.lastEffort;
   if (obj.theme === "system" || obj.theme === "light" || obj.theme === "dark") {
     prefs.theme = obj.theme;
@@ -348,6 +351,9 @@ export function createPrefsStore(storage: Storage | undefined): PrefsStore {
         hidden: [...prefs.hidden],
         projectSort: prefs.projectSort,
         ...(prefs.projectOrder !== undefined ? { projectOrder: [...prefs.projectOrder] } : {}),
+        ...(prefs.collapsedProjects !== undefined
+          ? { collapsedProjects: [...prefs.collapsedProjects] }
+          : {}),
         plainWorkspaces: [...prefs.plainWorkspaces],
         ...(prefs.lastEffort !== undefined ? { lastEffort: prefs.lastEffort } : {}),
         ...(prefs.theme !== undefined ? { theme: prefs.theme } : {}),

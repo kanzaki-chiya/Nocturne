@@ -155,6 +155,21 @@ describe("prefs store", () => {
     }
   });
 
+  it("collapsedProjects 保留旧键，非字符串数组整项回退为空", () => {
+    const storage = memoryStorage();
+    const store = createPrefsStore(storage);
+    expect(store.get().collapsedProjects).toBeUndefined();
+    store.update({ collapsedProjects: ["z:\\a", "z:\\old"] });
+    const restored = createPrefsStore(storage);
+    expect(restored.get().collapsedProjects).toEqual(["z:\\a", "z:\\old"]);
+    restored.get().collapsedProjects?.pop();
+    expect(restored.get().collapsedProjects).toEqual(["z:\\a", "z:\\old"]);
+    for (const bad of ["nope", ["z:\\a", 1], null]) {
+      const invalid = memoryStorage({ [PREFS_KEY]: JSON.stringify({ collapsedProjects: bad }) });
+      expect(createPrefsStore(invalid).get().collapsedProjects).toEqual([]);
+    }
+  });
+
   it("旧数据（无 projectOrder）迁移：activity 改 manual、name 保留，顺序取升级前最近活动顺序", () => {
     const legacy = createPrefsStore(
       memoryStorage({
