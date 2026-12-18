@@ -30,6 +30,7 @@
       { "slug": "documents", "title": "文档处理" },
       { "slug": "hooks", "title": "Hook" },
       { "slug": "subagents", "title": "子代理" },
+      { "slug": "assistant", "title": "助理" },
       { "slug": "schedule", "title": "定时任务" },
       { "slug": "remote", "title": "手机远程" },
       { "slug": "outside-agents", "title": "外部 Agent" }

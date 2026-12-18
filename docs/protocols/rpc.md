@@ -282,7 +282,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | 方法 | 参数 → 结果 |
 |---|---|
 | `schedule.list` | 仅普通任务。`{}` → `{ tasks: ScheduleTaskOverview[], scheduler: { running, reason? }, warnings: string[] }` |
-| `schedule.save` | `ScheduleSaveInput`（`id?`、`name`、`prompt`、`workspace?`、`model?`、`reasoningEffort?`、`permissionPreset?`、`schedule`、`enabled?`、`maxDurationMinutes?`、`target?`、`kind?`）→ `ScheduleTaskOverview`。不带 `id` 为新建，带 `id` 为整体替换；暂停与恢复也走它（`enabled`） |
+| `schedule.save` | `ScheduleSaveInput`（`id?`、`name`、`prompt`、`workspace?`、`model?`、`reasoningEffort?`、`permissionPreset?`、`schedule`、`enabled?`、`maxDurationMinutes?`、`target?`、`kind?`）→ `ScheduleTaskOverview`。不带 `id` 为新建，带 `id` 为整体替换；暂停与恢复也走它（`enabled`）。仅带 `target` 的 `briefing` 和 `check` 可传空字符串作为 `prompt`，提醒和普通任务须填指令 |
 | `schedule.delete` | `{ id }` → `null`；任务和它的历史一并删除，已产生的会话保留；任务不存在时不报错 |
 | `schedule.runNow` | `{ id }` → `{ started: true, sessionId }` 或 `{ started: false, reason: "previous_running" \| "concurrency" \| "awaiting_approval" }`。`trigger` 记 `manual`，重复计划的下一次时间不变 |
 | `schedule.history` | `{ id }` → `ScheduleHistoryEntry[]`，新的在前，最多 200 条 |
