@@ -301,7 +301,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 |---|---|
 | `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
 | `assistant.create` | 不带 id 的配置 → 带 id 的配置，创建第一段 |
-| `assistant.update` | id 与要修改的字段 → 更新后的配置 |
+| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位 |
 | `assistant.delete` | `{ id }` → `null` |
 | `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
 | `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
@@ -387,7 +387,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 | 方法 | 参数 → 结果 |
 |---|---|
-| `memory.describeMemory` | `{ workspaceRoot?, suiteId? }` → `MemoryDescription`（`{ global, project?, suite?, otherProjects }`） |
+| `memory.describeMemory` | `{ workspaceRoot?, suiteId?, assistantId? }` → `MemoryDescription`（`{ global, project?, suite?, assistant?, otherProjects }`）；带 `assistantId` 时 `assistant` 为该助理范围的概览，单条读取与删除用 `scope: "assistant"` 加 `key` |
 | `memory.readMemory` | `{ scope, key?, workspaceRoot?, name }` → `MemoryEntry`（`scope` 为 `"global" \| "project" \| "suite"`，组曲记忆传 `scope: "suite", key: suiteId`） |
 | `memory.deleteMemory` | `{ scope, key?, workspaceRoot?, name }` → `null`；实际删除后推 `runtime.providersChanged` |
 | `memory.clearMemory` | `{ scope, key?, workspaceRoot? }` → `null`；清空后推 `runtime.providersChanged` |

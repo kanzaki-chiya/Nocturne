@@ -2269,9 +2269,11 @@ class Connection implements HubPeer {
       // 长期记忆管理（ADR-0098 §7）：只在本机连接开放（返回绝对路径，不在 REMOTE_METHODS）
       "memory.describeMemory": async (p) => {
         const suiteId = optString(p, "suiteId");
+        const assistantId = optString(p, "assistantId");
         return this.runtime().describeMemory({
           workspaceRoot: await this.workspaceOf(p),
           ...(suiteId !== undefined ? { suiteId } : {}),
+          ...(assistantId !== undefined ? { assistantId } : {}),
         });
       },
       "memory.readMemory": async (p) => {

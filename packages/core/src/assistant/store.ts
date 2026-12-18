@@ -6,6 +6,7 @@ import {
   isReasoningEffort,
   PERMISSION_PRESET_NAMES,
   type AssistantConfig,
+  type AssistantUpdate,
 } from "../protocol/index.js";
 
 export class AssistantError extends Error {
@@ -62,7 +63,7 @@ export function createAssistantStore(platform: Platform, home: string) {
       const { entries } = await read();
       return id === undefined ? entries.values().next().value : entries.get(id);
     },
-    change(id: string | undefined, input?: Partial<AssistantConfig>) {
+    change(id: string | undefined, input?: Omit<AssistantUpdate, "id"> & { id?: string }) {
       return enqueueConfigWrite(fs, async () => {
         const { entries, corrupt } = await read();
         if (id === undefined && entries.size)
@@ -70,10 +71,16 @@ export function createAssistantStore(platform: Platform, home: string) {
         if (id !== undefined && !entries.has(id))
           throw new AssistantError("assistant_not_found", "助理不存在");
         const key = id ?? randomUUID();
-        const parsed =
-          input === undefined
-            ? undefined
-            : schema.safeParse({ ...entries.get(key), ...input, id: key });
+        // 省略或 undefined 的字段保持原值，null 清除（只用于可选字段）
+        let merged: Record<string, unknown> | undefined;
+        if (input !== undefined) {
+          const kept = Object.entries({ ...entries.get(key) }).filter(
+            ([field]) => (input as Record<string, unknown>)[field] !== null,
+          );
+          const given = Object.entries(input).filter(([, value]) => value != null);
+          merged = { ...Object.fromEntries(kept), ...Object.fromEntries(given), id: key };
+        }
+        const parsed = merged === undefined ? undefined : schema.safeParse(merged);
         if (parsed && !parsed.success)
           throw new AssistantError(
             "invalid_field",

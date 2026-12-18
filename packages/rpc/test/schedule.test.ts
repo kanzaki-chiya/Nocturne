@@ -94,6 +94,40 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   await Promise.all([h.served, phone.served]);
 });
 
+it("助理：null 清除思考档位，记忆按 assistantId 列出，简报与检查可留空指令", async () => {
+  const h = await connectManyWithConfig({ scheduler: true });
+  const api = h.client.runtime;
+  const { id } = await api.createAssistant({
+    name: "助理",
+    model: MODEL,
+    reasoningEffort: "high",
+    permissionPreset: "default",
+    workspaces: [],
+    instructions: "",
+  });
+  expect((await api.updateAssistant({ id, name: "日程" })).reasoningEffort).toBe("high");
+  expect(await api.updateAssistant({ id, reasoningEffort: null })).not.toHaveProperty(
+    "reasoningEffort",
+  );
+  expect(await api.getAssistant(id)).not.toHaveProperty("reasoningEffort");
+  const memory = await api.describeMemory({ workspaceRoot: h.ws, assistantId: id });
+  expect(memory.assistant).toMatchObject({ enabled: true, entries: [] });
+  expect((await api.describeMemory({ workspaceRoot: h.ws })).assistant).toBeUndefined();
+  const briefing = await api.saveSchedule({
+    name: "每日简报",
+    prompt: "",
+    target: { assistantId: id },
+    kind: "briefing",
+    schedule: { type: "daily", time: "08:00" },
+  });
+  expect(briefing).toMatchObject({ kind: "briefing", prompt: "" });
+  await expect(
+    api.saveSchedule({ ...task(h.ws), prompt: "", target: { assistantId: id }, kind: "reminder" }),
+  ).rejects.toMatchObject({ code: "invalid_field", data: { field: "prompt" } });
+  await h.client.shutdown();
+  await h.served;
+});
+
 const writeScript = [
   {
     type: "tool_call" as const,

@@ -54,6 +54,7 @@ export interface MemoryDescription {
   global: MemoryScopeOverview;
   project?: MemoryScopeOverview | undefined;
   suite?: MemoryScopeOverview | undefined;
+  assistant?: MemoryScopeOverview | undefined;
   otherProjects: OtherProjectMemory[];
 }
 

@@ -393,6 +393,7 @@ export interface RpcRuntime {
   describeMemory(input?: {
     workspaceRoot?: string | undefined;
     suiteId?: string | undefined;
+    assistantId?: string | undefined;
   }): Promise<MemoryDescription>;
   readMemory(input: ReadMemoryInput): Promise<MemoryEntry>;
   deleteMemory(input: DeleteMemoryInput): Promise<void>;

@@ -16,7 +16,7 @@
 
 任务字段：`id`、`name`、`prompt`、`workspace`（`null` 为普通对话）、可选的 `model`（`provider/model`）、`reasoningEffort`、`permissionPreset`、`schedule`、`enabled`、`maxDurationMinutes`（缺省 60，上限 1440）。文件里另有两个不出现在对外类型中的记账时刻：`createdAt`，以及 `anchorAt`（创建、改计划、从暂停恢复时重置；此前的计划时间不算错过）。
 
-带 `target: { assistantId }` 的任务进入[助理当前段](assistant.md)，`kind` 为 `briefing`（每日简报）、`check`（定期检查）或 `reminder`（提醒，省略时的默认值）。设置页通过 `assistant.get.tasks` 取得这些任务，通用 `schedule.list` 只返回无目标的任务。
+带 `target: { assistantId }` 的任务进入[助理当前段](assistant.md)，`kind` 为 `briefing`（每日简报）、`check`（定期检查）或 `reminder`（提醒，省略时的默认值）。简报和检查自带内置指令，`prompt` 可以为空；提醒和普通任务必填。设置页通过 `assistant.get.tasks` 取得这些任务，通用 `schedule.list` 只返回无目标的任务。
 
 ## 2. 计划
 

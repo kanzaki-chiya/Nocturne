@@ -3,6 +3,7 @@ import type {
   AssistantConfig,
   AssistantOverview,
   AssistantPartSummary,
+  AssistantUpdate,
   DurableEvent,
   PermissionRequestedPayload,
   RuntimeEvent,
@@ -198,7 +199,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         await release();
         changed();
       }),
-    save: (input: Omit<AssistantConfig, "id"> | (Partial<AssistantConfig> & { id: string })) =>
+    save: (input: Omit<AssistantConfig, "id"> | AssistantUpdate) =>
       serial(async () => {
         const id = "id" in input ? input.id : undefined;
         if (held && !held.isIdle()) throw new AssistantError("assistant_busy", "助理正忙");
@@ -209,7 +210,10 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
           if (held) await deps.apply(held, config);
           else if (!id || deps.enabled()) await activate(config, false);
         } catch (error) {
-          await deps.store.change(config.id, before);
+          await deps.store.change(
+            config.id,
+            before && { ...before, reasoningEffort: before.reasoningEffort ?? null },
+          );
           if (held && before) await deps.apply(held, before);
           throw error;
         }

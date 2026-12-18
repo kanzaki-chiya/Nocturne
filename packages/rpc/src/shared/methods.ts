@@ -576,7 +576,11 @@ export interface RpcMethods {
     result: { affectedSessions: number };
   };
   "memory.describeMemory": {
-    params: { workspaceRoot?: string | undefined; suiteId?: string | undefined };
+    params: {
+      workspaceRoot?: string | undefined;
+      suiteId?: string | undefined;
+      assistantId?: string | undefined;
+    };
     result: MemoryDescription;
   };
   "memory.readMemory": {

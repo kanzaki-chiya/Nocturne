@@ -91,9 +91,11 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
       throw new ScheduleError("name", `名称必填，不超过 ${MAX_NAME_CHARS} 个字符，不含换行`);
     const reminder =
       raw.target !== undefined && (raw.kind === undefined || raw.kind === "reminder");
+    // 助理的简报与检查自带内置指令，正文可以为空
+    const builtin = raw.target !== undefined && (raw.kind === "briefing" || raw.kind === "check");
     const prompt =
       typeof raw.prompt === "string" ? (reminder ? raw.prompt : raw.prompt.trim()) : "";
-    if (prompt.trim() === "") throw new ScheduleError("prompt", "指令必填");
+    if (prompt.trim() === "" && !builtin) throw new ScheduleError("prompt", "指令必填");
     if (Array.from(prompt).length > MAX_PROMPT_CHARS)
       throw new ScheduleError("prompt", `指令不超过 ${MAX_PROMPT_CHARS} 个字符`);
 

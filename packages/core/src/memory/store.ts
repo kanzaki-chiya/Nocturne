@@ -400,6 +400,7 @@ export async function describeMemoryStore(
     workspaceRoot: string;
     switches: MemorySettings;
     suiteId?: string | undefined;
+    assistantId?: string | undefined;
   },
 ): Promise<MemoryDescription> {
   const globalDir = globalMemoryDir(platform, nocturneHome);
@@ -475,10 +476,28 @@ export async function describeMemoryStore(
     }
   }
 
+  let assistant: MemoryScopeOverview | undefined;
+  if (input.assistantId !== undefined) {
+    const resolvedAssistant = await resolveMemoryScopeDir(platform, nocturneHome, {
+      scope: "assistant",
+      key: input.assistantId,
+    });
+    if (resolvedAssistant !== undefined) {
+      const assistantList = await listMemoryDir(platform, resolvedAssistant.dir);
+      assistant = {
+        enabled: true,
+        dir: resolvedAssistant.dir,
+        entries: assistantList.entries,
+        warnings: assistantList.warnings,
+      };
+    }
+  }
+
   return {
     global,
     ...(project !== undefined ? { project } : {}),
     ...(suite !== undefined ? { suite } : {}),
+    ...(assistant !== undefined ? { assistant } : {}),
     otherProjects,
   };
 }

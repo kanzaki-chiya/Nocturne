@@ -13,6 +13,7 @@ import type {
   AssistantPartSummary,
   AssistantApprovalExpired,
   AssistantPart,
+  AssistantUpdate,
 } from "./protocol/assistant.js";
 /**
  * @nocturne/core 公开入口（modules.md 第 3 节"core/index（公开 API）"）。
@@ -161,6 +162,7 @@ import {
   deleteMemoryEntry,
   describeMemoryStore,
   isDefaultMemoryWorkspace,
+  isValidMemoryScopeKey,
   readMemoryEntry,
   resolveMemoryScopeDir,
   snapshotMemoryContext,
@@ -1085,7 +1087,7 @@ export interface Runtime {
   /** 助理设置、任务概览及当前段的待确认状态。 */
   getAssistant(id?: string): Promise<AssistantOverview | null>;
   createAssistant(input: Omit<AssistantConfig, "id">): Promise<AssistantConfig>;
-  updateAssistant(input: Partial<AssistantConfig> & { id: string }): Promise<AssistantConfig>;
+  updateAssistant(input: AssistantUpdate): Promise<AssistantConfig>;
   deleteAssistant(id: string): Promise<void>;
   newAssistantPart(id: string): Promise<AssistantPartSummary>;
   listAssistantParts(id: string): Promise<AssistantPartSummary[]>;
@@ -1129,6 +1131,7 @@ export interface Runtime {
   describeMemory(input?: {
     workspaceRoot?: string | undefined;
     suiteId?: string | undefined;
+    assistantId?: string | undefined;
   }): Promise<MemoryDescription>;
   readMemory(input: ReadMemoryInput): Promise<MemoryEntry>;
   deleteMemory(input: DeleteMemoryInput): Promise<void>;
@@ -8631,17 +8634,29 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             workspaceRoot: config.workspaces[0] ?? workspaceRoot,
             assistant: { assistantId: config.id, part },
           }),
-    async apply(session, config) {
+    async apply(session, assistant) {
       const ref = session.state().config.model;
-      if (`${ref.provider}/${ref.model}` !== config.model) await session.setModel(config.model);
-      if (session.state().config.permissionPreset !== config.permissionPreset)
-        await session.setPermissionPreset(config.permissionPreset);
+      if (`${ref.provider}/${ref.model}` !== assistant.model)
+        await session.setModel(assistant.model);
+      if (session.state().config.permissionPreset !== assistant.permissionPreset)
+        await session.setPermissionPreset(assistant.permissionPreset);
+      // 未设档位时与不带档位新建会话一致：取工作区默认；默认也没有时，
+      // off 与缺省在发送侧都省略思考参数（clampReasoningEffort）。
+      const fallback =
+        assistant.reasoningEffort === undefined && config !== undefined
+          ? (await config.forWorkspace(session.state().meta.workspaceRoot)).resolved.reasoningEffort
+          : undefined;
+      const effort =
+        assistant.reasoningEffort ??
+        (fallback !== undefined && isReasoningEffort(fallback) ? fallback : undefined);
+      const currentEffort = session.state().config.reasoningEffort;
       if (
-        config.reasoningEffort !== undefined &&
-        session.state().config.reasoningEffort !== config.reasoningEffort
+        effort !== undefined
+          ? currentEffort !== effort
+          : currentEffort !== undefined && currentEffort !== "off"
       )
-        await session.setReasoningEffort(config.reasoningEffort);
-      controlsFor(session).instructions(config);
+        await session.setReasoningEffort(effort ?? "off");
+      controlsFor(session).instructions(assistant);
     },
     expired: (session, payload) => controlsFor(session).expired(payload),
     async memoryCount(id) {
@@ -9369,11 +9384,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         .object({
           workspaceRoot: z.string().min(1).optional(),
           suiteId: z.string().min(1).optional(),
+          assistantId: z.string().min(1).optional(),
         })
         .strict()
         .parse(input ?? {});
       if (parsed.suiteId !== undefined && !isValidSuiteId(parsed.suiteId)) {
         throw new RuntimeCommandError("invalid_command", `无效的 suiteId：${parsed.suiteId}`);
+      }
+      if (parsed.assistantId !== undefined && !isValidMemoryScopeKey(parsed.assistantId)) {
+        throw new RuntimeCommandError(
+          "invalid_command",
+          `无效的 assistantId：${parsed.assistantId}`,
+        );
       }
       const root =
         parsed.workspaceRoot !== undefined
@@ -9384,6 +9406,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         workspaceRoot: root,
         switches,
         ...(parsed.suiteId !== undefined ? { suiteId: parsed.suiteId } : {}),
+        ...(parsed.assistantId !== undefined ? { assistantId: parsed.assistantId } : {}),
       });
     },
     async readMemory(input) {

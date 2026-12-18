@@ -19,6 +19,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntime, replaySessionView, ScheduleError, type Runtime } from "../src/index.js";
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
 import { createRulePolicy } from "../src/permission/index.js";
+import { resolveMemoryScopeDir, writeMemoryEntry } from "../src/memory/index.js";
+import { createPlatform } from "../src/platform/index.js";
 
 const roots: string[] = [];
 const runtimes: Runtime[] = [];
@@ -381,6 +383,80 @@ describe("助理", () => {
     expect(JSON.stringify(provider.requests.at(-1)?.messages.at(-1))).toContain(
       "2026-11-05 Thursday 09:14",
     );
+  });
+
+  it("assistant.update 省略档位保持原值，传 null 清除，当前段与不带档位的新会话发送一致", async () => {
+    const { runtime, provider } = await setup([done, done, done]);
+    const { id } = await runtime.createAssistant({ ...config, reasoningEffort: "high" });
+    const session = required(runtime.currentAssistantSession());
+    expect(session.state().config.reasoningEffort).toBe("high");
+    await runtime.updateAssistant({ id, name: "日程二" });
+    await runtime.updateAssistant({ id, reasoningEffort: undefined });
+    expect((await runtime.getAssistant(id))?.reasoningEffort).toBe("high");
+    await session.submit({ text: "one" });
+    expect(provider.requests.at(-1)?.reasoningEffort).toBe("high");
+    const cleared = await runtime.updateAssistant({ id, reasoningEffort: null });
+    expect(cleared).not.toHaveProperty("reasoningEffort");
+    expect(await runtime.getAssistant(id)).not.toHaveProperty("reasoningEffort");
+    expect(
+      JSON.parse(
+        readFileSync(path.join(process.env.NOCTURNE_HOME ?? "", "assistants.json"), "utf8"),
+      ).assistants[0],
+    ).not.toHaveProperty("reasoningEffort");
+    await session.submit({ text: "two" });
+    const plain = await runtime.createSession({ model: config.model });
+    await plain.submit({ text: "three" });
+    expect(provider.requests[1]?.reasoningEffort).toBeUndefined();
+    expect(provider.requests[2]?.reasoningEffort).toBeUndefined();
+    await plain.close();
+  });
+
+  it("记忆概览按 assistantId 列出助理范围，单条读取与删除后计数更新", async () => {
+    const { runtime, home } = await setup([]);
+    const { id } = await runtime.createAssistant(config);
+    const platform = createPlatform();
+    const target = required(
+      await resolveMemoryScopeDir(platform, home, { scope: "assistant", key: id }),
+    );
+    await writeMemoryEntry(
+      platform,
+      { dir: target.dir, scope: "assistant" },
+      { name: "dates", description: "deadlines", type: "user", content: "example" },
+    );
+    expect((await runtime.describeMemory()).assistant).toBeUndefined();
+    const described = await runtime.describeMemory({ assistantId: id });
+    expect(described.assistant?.entries.map((e) => e.name)).toEqual(["dates"]);
+    expect(described.assistant?.dir).toBe(target.dir);
+    await expect(runtime.describeMemory({ assistantId: "../x" })).rejects.toThrow();
+    expect((await runtime.getAssistant(id))?.memoryCount).toBe(1);
+    const entry = await runtime.readMemory({ scope: "assistant", key: id, name: "dates" });
+    expect(entry.content).toContain("example");
+    await runtime.deleteMemory({ scope: "assistant", key: id, name: "dates" });
+    expect((await runtime.describeMemory({ assistantId: id })).assistant?.entries).toEqual([]);
+    expect((await runtime.getAssistant(id))?.memoryCount).toBe(0);
+  });
+
+  it("简报与检查允许空指令并只发内置指令，提醒与普通任务仍要求指令", async () => {
+    const { runtime, provider } = await setup([done]);
+    const { id } = await runtime.createAssistant(config);
+    for (const kind of ["briefing", "check"] as const) {
+      const saved = await runtime.saveSchedule({ ...check(id), kind, prompt: "" });
+      expect(saved.prompt).toBe("");
+    }
+    await expect(
+      runtime.saveSchedule({ ...check(id), kind: "reminder", prompt: " " }),
+    ).rejects.toMatchObject({ field: "prompt" });
+    await expect(
+      runtime.saveSchedule({ name: "plain", prompt: "", schedule: { type: "manual" } }),
+    ).rejects.toMatchObject({ field: "prompt" });
+    const briefing = required(
+      (await runtime.getAssistant(id))?.tasks.find((t) => t.kind === "briefing"),
+    );
+    await runtime.runSchedule(briefing);
+    await waitForHistory(runtime, briefing.id, "done");
+    const sent = JSON.stringify(provider.requests[0]?.messages.at(-1));
+    expect(sent).toContain("Prepare today's briefing");
+    expect(sent).not.toMatch(/notify_user\.\\n\\n/);
   });
 
   it("无调度器时只存配置和首段，调度后台恢复同一段并使用新配置", async () => {

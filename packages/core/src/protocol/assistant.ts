@@ -11,6 +11,12 @@ export interface AssistantConfig {
   instructions: string;
 }
 
+/** assistant.update 的入参：省略的字段保持原值，reasoningEffort 为 null 时清除 */
+export type AssistantUpdate = Partial<Omit<AssistantConfig, "id" | "reasoningEffort">> & {
+  id: string;
+  reasoningEffort?: ReasoningEffort | null | undefined;
+};
+
 export interface AssistantPart {
   assistantId: string;
   part: number;
