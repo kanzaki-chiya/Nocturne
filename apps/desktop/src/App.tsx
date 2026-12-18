@@ -93,6 +93,16 @@ import { hasPrimaryMod, hasPrimaryModOrMetaOnOther, isMacOS } from "./platform";
 import { ContextUsage, type StatusPanel } from "./ContextUsage";
 import type { ConversationPresentation } from "./conversation-presentation";
 import { BranchMenu } from "./BranchMenu";
+import { useAssistant } from "./use-assistant";
+import { AssistantSettings, AssistantHeader, assistantTarget } from "./AssistantSettings";
+import {
+  displayPart,
+  useAssistantHistory,
+  type AssistantHistory,
+  type Hit,
+} from "./assistant-history";
+import { assistantPending, isAssistantSession } from "./assistant-ui";
+import type { AssistantOverview } from "@nocturne/core/protocol";
 import { ConversationHeader } from "./ConversationHeader";
 import { PaneErrorBoundary } from "./ErrorBoundary";
 import { ProvidersPage } from "./ProvidersPage";
@@ -459,6 +469,11 @@ export function App({ host }: { host: DesktopHost }) {
   const [page, setPage] = useState<SettingsSection | null>(null);
   const [pluginJump, setPluginJump] = useState<{ id: string; seq: number }>();
   /** 定时任务页盖在会话区上，左栏会话树保持显示（不同于设置区） */
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantSettings, setAssistantSettings] = useState(false);
+  const [creatingAssistant, setCreatingAssistant] = useState(false);
+  const [assistantHit, setAssistantHit] = useState<Hit | null>(null);
+  const [assistantError, setAssistantError] = useState<string>();
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   /** 组曲列表页盖在会话区上，左栏会话树保持显示 */
   const [suitesOpen, setSuitesOpen] = useState(false);
@@ -582,6 +597,29 @@ export function App({ host }: { host: DesktopHost }) {
       ),
     [pool],
   );
+  const assistant = useAssistant(pool, conversations);
+  const [assistantSummaries, setAssistantSummaries] = useState<SessionSummary[]>([]);
+  const assistantIds = useRef(new Set<string>());
+  const overview = assistant.overview;
+  const current = overview?.current;
+  const assistantEntry = current ? conversations.opened.get(current.sessionId) : undefined;
+  const assistantStatus = assistantEntry ? conversationStatus(assistantEntry) : undefined;
+  const waiting = assistantPending(overview?.awaitingApproval, assistantStatus);
+  const assistantBusy = waiting || assistantStatus === "running";
+  const assistantVisible =
+    assistantOpen && !schedulesOpen && !suitesOpen && !pagesOpen && page === null;
+  const assistantCovered =
+    assistantVisible &&
+    (assistantSettings ||
+      creatingAssistant ||
+      !current ||
+      !!assistant.openError ||
+      !!assistant.error ||
+      selectedId !== current.sessionId);
+  const history = useAssistantHistory(pool.get()?.runtime, overview, assistantOpen, assistantHit);
+  const assistantTimes = useRef(new Map<string, Map<number, string>>());
+  const assistantState = useRef({ overview, assistantVisible, assistantCovered, searchOpen });
+  assistantState.current = { overview, assistantVisible, assistantCovered, searchOpen };
   const stopActiveComputer = useCallback(() => {
     const activeComputer = computerActiveRef.current;
     if (activeComputer) conversations.opened.get(activeComputer.sessionId)?.session.interrupt();
@@ -624,6 +662,32 @@ export function App({ host }: { host: DesktopHost }) {
   const onSessionEvent = useCallback(
     (sessionId: string, event: RuntimeEvent, live: boolean) => {
       const state = notifyState.current;
+      const context = assistantState.current;
+      const assistantView = conversations.opened.get(sessionId)?.view;
+      const isAssistant =
+        context.overview?.current?.sessionId === sessionId || !!assistantView?.meta?.assistant;
+      if (
+        isAssistant &&
+        "seq" in event &&
+        (event.type === "message.user" ||
+          event.type === "message.assistant" ||
+          event.type === "tool.started" ||
+          event.type === "session.created")
+      ) {
+        let times = assistantTimes.current.get(sessionId);
+        if (!times) {
+          times = new Map();
+          assistantTimes.current.clear();
+          assistantTimes.current.set(sessionId, times);
+        }
+        times.set(event.seq, event.time);
+      }
+      const source = isAssistant
+        ? {
+            name: context.overview?.name ?? "助理",
+            turnOrigin: event.turnId ? assistantView?.turnOrigins?.[event.turnId] : undefined,
+          }
+        : undefined;
       if (live && event.type === "tool.completed" && event.payload.ui !== undefined) {
         const entry = conversations.opened.get(sessionId);
         const toolEntry = entry?.view.entries.find(
@@ -692,8 +756,11 @@ export function App({ host }: { host: DesktopHost }) {
         !state.schedulesOpen &&
         !state.suitesOpen &&
         !state.pagesOpen &&
-        state.selectedId === sessionId;
-      if (live && !watching) {
+        state.selectedId === sessionId &&
+        (isAssistant
+          ? context.assistantVisible && !context.assistantCovered && !context.searchOpen
+          : !context.assistantVisible);
+      if (!isAssistant && live && !watching) {
         const mark = sessionMarkFor(event);
         if (mark !== null) {
           setSessionMarks((cur) => (cur[sessionId] === mark ? cur : { ...cur, [sessionId]: mark }));
@@ -701,7 +768,7 @@ export function App({ host }: { host: DesktopHost }) {
       }
       const summary = state.sessions.find((s) => s.id === sessionId);
       const notifySession = {
-        title: conversations.opened.get(sessionId)?.view.title,
+        title: source?.name ?? conversations.opened.get(sessionId)?.view.title,
         firstText: summary?.firstText,
       };
       let seenRequests = state.ensembleSeenRequests.get(sessionId);
@@ -755,6 +822,7 @@ export function App({ host }: { host: DesktopHost }) {
         return;
       }
       const decision = decideNotification({
+        assistant: source,
         event,
         prefs: state.prefs,
         live,
@@ -802,9 +870,11 @@ export function App({ host }: { host: DesktopHost }) {
     void refreshSuites(client);
     try {
       // 归档页与项目存在判定也要归档摘要；侧栏树自己剔除（ADR-0080）
-      const list = await client.runtime.listSessions({
-        includeArchived: true,
-      });
+      const all = await client.runtime.listSessions({ includeArchived: true });
+      const list = all.filter((s) => !isAssistantSession(s));
+      const segments = all.filter(isAssistantSession);
+      setAssistantSummaries(segments);
+      for (const s of segments) assistantIds.current.add(s.id);
       const previouslyListed = new Set(sessionsRef.current.map((session) => session.id));
       const available = new Set(
         list.filter((session) => session.archivedAt === undefined).map((session) => session.id),
@@ -815,7 +885,7 @@ export function App({ host }: { host: DesktopHost }) {
         (!previouslyListed.has(id) || available.has(id));
       conversations.pruneHistory(keep);
       for (const [id, { workspace }] of composerDrafts.current) {
-        if (!keep(id, workspace)) composerDrafts.current.delete(id);
+        if (!id.startsWith("assistant:") && !keep(id, workspace)) composerDrafts.current.delete(id);
       }
       sessionsRef.current = list;
       setSessions(list);
@@ -1208,6 +1278,11 @@ export function App({ host }: { host: DesktopHost }) {
 
   const selectSession = useCallback(
     async (id: string, workspace: string, force = false, model?: ModelRef) => {
+      if (id !== assistantState.current.overview?.current?.sessionId) {
+        setAssistantOpen(false);
+        setAssistantSettings(false);
+        setAssistantHit(null);
+      }
       const request = ++navigationRequest.current;
       // 选中立即生效：会话区先显示「正在打开…」，内容到了再渲染（ADR-0051）
       selectedIdRef.current = id;
@@ -1262,6 +1337,9 @@ export function App({ host }: { host: DesktopHost }) {
       setSchedulesOpen(false);
       setSuitesOpen(false);
       setPagesOpen(false);
+      setAssistantOpen(false);
+      setAssistantSettings(false);
+      setAssistantHit(null);
       selectedIdRef.current = existing.coordinatorSessionId;
       setSelectedId(existing.coordinatorSessionId);
       setPanel(null);
@@ -1348,10 +1426,42 @@ export function App({ host }: { host: DesktopHost }) {
     if (!schedulesOpen) setScheduleTarget(undefined);
   }, [schedulesOpen]);
 
+  const openAssistant = useCallback(
+    (hit: Hit | null = null) => {
+      setPage(null);
+      setSchedulesOpen(false);
+      setSuitesOpen(false);
+      setPagesOpen(false);
+      setSearchOpen(false);
+      setAssistantSettings(false);
+      setAssistantOpen(true);
+      setAssistantHit(hit);
+      setPanel(null);
+      const activeId = assistantState.current.overview?.current?.sessionId;
+      if (activeId) markSeen(activeId);
+    },
+    [markSeen],
+  );
+  useEffect(() => {
+    if (
+      assistantOpen &&
+      !creatingAssistant &&
+      current &&
+      listed &&
+      assistantEntry &&
+      !assistantEntry.dead &&
+      selectedId !== current.sessionId
+    )
+      void selectSessionRef.current?.(current.sessionId, assistantEntry.workspace);
+  }, [assistantOpen, creatingAssistant, current?.sessionId, listed, assistantEntry, selectedId]);
   const openSearchItem = (item: SearchItem) => {
     setSearchOpen(false);
     setPage(null);
     if (item.kind === "sessions" && item.sessionId !== undefined) {
+      if (assistantIds.current.has(item.sessionId) || item.sessionId === current?.sessionId) {
+        openAssistant({ sessionId: item.sessionId, seq: item.seq, nonce: Date.now() });
+        return;
+      }
       const summary = sessions.find((session) => session.id === item.sessionId);
       setSchedulesOpen(false);
       setSuitesOpen(false);
@@ -1392,6 +1502,14 @@ export function App({ host }: { host: DesktopHost }) {
   useEffect(
     () =>
       host.onNotificationActivated((sessionId) => {
+        if (
+          assistantTimes.current.has(sessionId) ||
+          assistantState.current.overview?.current?.sessionId === sessionId ||
+          assistantIds.current.has(sessionId)
+        ) {
+          openAssistant();
+          return;
+        }
         const summary = sessionsRef.current.find((s) => s.id === sessionId);
         if (summary === undefined) return;
         const memberName = notifyState.current.ensembleNotifyMember.get(sessionId);
@@ -1422,7 +1540,13 @@ export function App({ host }: { host: DesktopHost }) {
     notifyState.current.focused = document.hasFocus();
     const onFocus = () => {
       notifyState.current.focused = true;
-      if (notifyState.current.page === null) markSeen(notifyState.current.selectedId);
+      const context = assistantState.current;
+      if (
+        notifyState.current.page === null &&
+        (notifyState.current.selectedId !== context.overview?.current?.sessionId ||
+          (context.assistantVisible && !context.assistantCovered && !context.searchOpen))
+      )
+        markSeen(notifyState.current.selectedId);
     };
     const onBlur = () => {
       notifyState.current.focused = false;
@@ -1436,8 +1560,21 @@ export function App({ host }: { host: DesktopHost }) {
   }, [markSeen]);
 
   useEffect(() => {
-    if (page === null && notifyState.current.focused) markSeen(selectedId);
-  }, [page, selectedId, markSeen]);
+    if (
+      page === null &&
+      notifyState.current.focused &&
+      (selectedId !== current?.sessionId || (assistantVisible && !assistantCovered && !searchOpen))
+    )
+      markSeen(selectedId);
+  }, [
+    page,
+    selectedId,
+    markSeen,
+    assistantVisible,
+    assistantCovered,
+    searchOpen,
+    current?.sessionId,
+  ]);
 
   /**
    * 通知设置的生效值：连上后台后取一次，设置页保存后再取（保存经 onConfigSaved）。
@@ -1490,6 +1627,9 @@ export function App({ host }: { host: DesktopHost }) {
   };
 
   const newSession = async (workspace?: string) => {
+    setAssistantOpen(false);
+    setAssistantSettings(false);
+    setAssistantHit(null);
     pendingSelection.current = null;
     const target = workspace ?? effectiveWorkspace;
     if (target === null) return;
@@ -1859,7 +1999,13 @@ export function App({ host }: { host: DesktopHost }) {
     const now = Date.now();
     const suiteCoordinatorIds = new Set(suites.map((suite) => suite.coordinatorSessionId));
     for (const [id, entry] of conversations.opened) {
-      if (known.has(id) || entry.dead === true) continue;
+      if (
+        known.has(id) ||
+        entry.dead === true ||
+        entry.view.meta?.assistant ||
+        assistantTimes.current.has(id)
+      )
+        continue;
       if (entry.view.suite !== undefined || suiteCoordinatorIds.has(id)) continue;
       const firstText = entry.view.title ?? outgoingTitle(entry.outgoing);
       if (firstText === undefined) continue;
@@ -1889,6 +2035,10 @@ export function App({ host }: { host: DesktopHost }) {
   listedSessionRoutes.current = { suites, displayedSessions, selectSuite, selectSession };
   /** 按 id 打开列表里的会话：侧栏点选、来源图标与派发回报行共用（ADR-0136 §6、§7） */
   const openListedSession = useCallback((id: string) => {
+    if (assistantIds.current.has(id)) {
+      openAssistant({ sessionId: id, nonce: Date.now() });
+      return;
+    }
     const routes = listedSessionRoutes.current;
     const target = resolveOpenTarget(id, routes.suites, routes.displayedSessions);
     if (target?.kind === "suite") {
@@ -2061,8 +2211,11 @@ export function App({ host }: { host: DesktopHost }) {
     [active, conversations],
   );
   const pickImages = useCallback(() => host.pickImages(), [host]);
+  const draftId = displayedView?.meta?.assistant
+    ? "assistant:" + displayedView.meta.assistant.assistantId
+    : displayedId;
   const composerDraft =
-    displayedId === undefined ? undefined : composerDrafts.current.get(displayedId)?.draft;
+    draftId === undefined ? undefined : composerDrafts.current.get(draftId)?.draft;
   const currentDraftReset = composerDraftReset.current;
   const composerRevision =
     currentDraftReset !== null && currentDraftReset.id === displayedId
@@ -2096,8 +2249,9 @@ export function App({ host }: { host: DesktopHost }) {
         : { sessionId, kind },
     );
   }, []);
-  const overlayOpen = page !== null || schedulesOpen || suitesOpen || pagesOpen;
+  const overlayOpen = page !== null || schedulesOpen || suitesOpen || pagesOpen || assistantCovered;
   const sidePanel = useSidePanel({
+    hideTitleButtons: assistantVisible,
     prefs,
     host,
     // 面板跟着会话走：首页和新建会话页没有面板（ADR-0060 修订 2026-10-18（二））
@@ -2275,10 +2429,14 @@ export function App({ host }: { host: DesktopHost }) {
   /** 归档（ADR-0080）：不确认；移除置顶；归档当前会话时按树里的顺序切走 */
   function discardComposerDrafts(matches: (id: string, workspace: string) => boolean) {
     for (const [id, { workspace }] of composerDrafts.current) {
-      if (matches(id, workspace)) composerDrafts.current.delete(id);
+      if (!id.startsWith("assistant:") && matches(id, workspace)) composerDrafts.current.delete(id);
     }
     const entry = conversations.selected;
-    if (entry !== undefined && matches(entry.session.id, entry.workspace)) {
+    if (
+      entry !== undefined &&
+      !entry.view.meta?.assistant &&
+      matches(entry.session.id, entry.workspace)
+    ) {
       composerDraftReset.current = {
         id: entry.session.id,
         revision: (composerDraftReset.current?.revision ?? 0) + 1,
@@ -2371,7 +2529,9 @@ export function App({ host }: { host: DesktopHost }) {
     } else {
       panelRef.current?.openPage(item.page, undefined, item.sessionId);
     }
-    void selectSession(item.sessionId, summary?.cwd ?? effectiveWorkspace ?? "");
+    if (assistantIds.current.has(item.sessionId))
+      openAssistant({ sessionId: item.sessionId, nonce: Date.now() });
+    else void selectSession(item.sessionId, summary?.cwd ?? effectiveWorkspace ?? "");
   };
 
   openArtifactEventRef.current = (event) => {
@@ -2417,7 +2577,8 @@ export function App({ host }: { host: DesktopHost }) {
         setSchedulesOpen(false);
         setSuitesOpen(false);
         setPagesOpen(false);
-        void selectSession(sid, target?.cwd ?? effectiveWorkspace ?? "");
+        if (assistantIds.current.has(sid)) openAssistant({ sessionId: sid, nonce: Date.now() });
+        else void selectSession(sid, target?.cwd ?? effectiveWorkspace ?? "");
       } else if (shellEv.type === "open_external") {
         void host.openUrl(shellEv.url).catch(() => undefined);
       } else if (shellEv.type === "close") {
@@ -2480,7 +2641,12 @@ export function App({ host }: { host: DesktopHost }) {
           <Sidebar
             tree={tree}
             pinnedIds={pinnedIds}
-            selectedId={selectedId}
+            selectedId={assistantVisible ? null : selectedId}
+            assistantOpen={assistantVisible}
+            assistantPending={waiting}
+            onOpenAssistant={() => {
+              openAssistant();
+            }}
             collapsed={collapsed}
             enabledScheduleCount={enabledScheduleCount}
             schedulesOpen={schedulesOpen}
@@ -2703,6 +2869,56 @@ export function App({ host }: { host: DesktopHost }) {
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+            {assistantCovered && (
+              <div className="settings-over">
+                <PaneErrorBoundary key="assistant-settings">
+                  {assistant.error ||
+                  assistant.openError ||
+                  (overview && !current && !assistantSettings) ? (
+                    <div className="center">
+                      <div className="nodecard">
+                        <div className="errt">
+                          {assistant.scheduler?.reason === "locked"
+                            ? "另一个 Nocturne 正在调度，这个窗口不会触发。"
+                            : (assistant.error ?? assistant.openError ?? "助理不可用")}
+                        </div>
+                        <Button
+                          onClick={() => {
+                            assistant.retryOpen();
+                          }}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    </div>
+                  ) : pageClient &&
+                    overview !== undefined &&
+                    (assistantSettings || creatingAssistant || !overview) ? (
+                    <AssistantSettings
+                      api={pageClient.runtime}
+                      overview={creatingAssistant ? null : overview}
+                      onCreating={setCreatingAssistant}
+                      workspace={effectiveWorkspace}
+                      busy={assistantBusy}
+                      locked={assistant.scheduler?.reason === "locked"}
+                      pick={() => host.pickFolder()}
+                      openUrl={openReplyLink}
+                      reload={() => assistant.reload()}
+                      error={assistantError}
+                      onBack={() => {
+                        setAssistantSettings(false);
+                        setAssistantError(undefined);
+                      }}
+                      onCreated={(failure) => {
+                        setAssistantError(failure);
+                        setAssistantSettings(!!failure);
+                        void assistant.reload();
+                      }}
+                    />
+                  ) : null}
+                </PaneErrorBoundary>
               </div>
             )}
             {schedulesOpen && page === null && (
@@ -3126,9 +3342,26 @@ export function App({ host }: { host: DesktopHost }) {
             >
               {displayedId !== undefined &&
               displayedView !== undefined &&
+              (!displayedView.meta?.assistant || displayedId === current?.sessionId) &&
               selectedOpenError === undefined ? (
                 <PaneErrorBoundary key={displayedId}>
                   <SessionPane
+                    assistant={
+                      overview && displayedId === current?.sessionId
+                        ? {
+                            overview,
+                            history: {
+                              ...history,
+                              current,
+                              times: assistantTimes.current.get(displayedId),
+                            },
+                            openSettings: () => {
+                              setAssistantSettings(true);
+                            },
+                            busy: assistantBusy,
+                          }
+                        : undefined
+                    }
                     view={displayedView}
                     ruleEligibleCalls={cached?.ruleEligibleCalls ?? active?.ruleEligibleCalls}
                     openWarnings={cached === undefined ? (active?.warnings ?? []) : []}
@@ -3149,7 +3382,11 @@ export function App({ host }: { host: DesktopHost }) {
                     running={active !== undefined && conversationStatus(active) !== "idle"}
                     turnNavHidden={overlayOpen}
                     searchTarget={
-                      searchTarget?.sessionId === displayedId ? searchTarget : undefined
+                      assistantHit?.sessionId === displayedId
+                        ? assistantHit
+                        : searchTarget?.sessionId === displayedId
+                          ? searchTarget
+                          : undefined
                     }
                     onResubmit={resubmit}
                     onFork={forkAt}
@@ -3186,6 +3423,7 @@ export function App({ host }: { host: DesktopHost }) {
                       const reset = composerDraftReset.current;
                       if (reset?.id === displayedId && reset.revision !== composerRevision) return;
                       if (
+                        !displayedView.meta?.assistant &&
                         prefs
                           .get()
                           .hidden.some(
@@ -3205,9 +3443,9 @@ export function App({ host }: { host: DesktopHost }) {
                         draft.attachments.length === 0 &&
                         draft.workMode === null
                       ) {
-                        composerDrafts.current.delete(displayedId);
+                        composerDrafts.current.delete(draftId ?? displayedId);
                       } else {
-                        composerDrafts.current.set(displayedId, {
+                        composerDrafts.current.set(draftId ?? displayedId, {
                           workspace: displayedWorkspace,
                           draft,
                         });
@@ -3486,7 +3724,7 @@ export function App({ host }: { host: DesktopHost }) {
             <SearchDialog
               api={pageClient.runtime}
               client={pageClient}
-              sessions={treeSessions}
+              sessions={[...treeSessions, ...assistantSummaries]}
               projects={tree.projects}
               hiddenProjects={new Set(p.hidden.map(projectKey))}
               plainKey={plainKey}
@@ -3598,6 +3836,14 @@ export function App({ host }: { host: DesktopHost }) {
 // ── 会话界面：消息流 + 输入框 + 状态栏 ──
 
 interface SessionPaneProps {
+  assistant?:
+    | {
+        overview: AssistantOverview;
+        history: AssistantHistory;
+        openSettings: () => void;
+        busy: boolean;
+      }
+    | undefined;
   view: SessionView;
   ruleEligibleCalls?: ReadonlyMap<string, boolean> | undefined;
   /** 会话打开时的警告，显示在对话页顶部 */
@@ -3712,6 +3958,7 @@ function scheduleSourceFor(
 }
 
 function SessionPane({
+  assistant,
   view,
   openWarnings,
   replaying,
@@ -3831,29 +4078,39 @@ function SessionPane({
   const currentCwd = view.currentCwd ?? workspace;
   return (
     <>
-      <ConversationHeader
-        title={suiteRecord?.name ?? view.title ?? selected?.firstText ?? "新会话"}
-        workspace={workspace}
-        branch={
-          <BranchMenu
-            client={client?.runtime}
-            presentation={presentation}
-            session={session}
-            workspace={currentCwd}
-            view={view}
-            replaying={replaying}
-          />
-        }
-        computerActive={session === undefined ? undefined : computerActive}
-        onStopComputer={session === undefined ? undefined : onStopComputer}
-      />
+      {assistant ? (
+        <AssistantHeader
+          overview={assistant.overview}
+          api={client?.runtime}
+          busy={assistant.busy}
+          settings={assistant.openSettings}
+        />
+      ) : (
+        <ConversationHeader
+          title={suiteRecord?.name ?? view.title ?? selected?.firstText ?? "新会话"}
+          workspace={workspace}
+          branch={
+            <BranchMenu
+              client={client?.runtime}
+              presentation={presentation}
+              session={session}
+              workspace={currentCwd}
+              view={view}
+              replaying={replaying}
+            />
+          }
+          computerActive={session === undefined ? undefined : computerActive}
+          onStopComputer={session === undefined ? undefined : onStopComputer}
+        />
+      )}
       <Conversation
+        assistantHistory={assistant?.history}
         key={`conversation:${id}`}
         skills={skills}
         {...(session === undefined
           ? { session: readOnlySession, readOnly: { frozen: true, preserveUserMessages: true } }
           : { session })}
-        view={view}
+        view={assistant ? displayPart(view) : view}
         ruleEligibleCalls={ruleEligibleCalls}
         openWarnings={openWarnings.map(desktopWarningText)}
         openUrl={openUrl}
@@ -3874,7 +4131,11 @@ function SessionPane({
         onResubmit={view.meta?.agent === undefined ? onResubmit : undefined}
         pickImages={composer.pickImages}
         onQuote={onQuote}
-        onFork={view.suite === undefined && view.meta?.agent === undefined ? onFork : undefined}
+        onFork={
+          !assistant && view.suite === undefined && view.meta?.agent === undefined
+            ? onFork
+            : undefined
+        }
         onApprovePlan={restoringDead ? undefined : onApprovePlan}
         {...(turnChanges !== undefined ? { turnChanges } : {})}
         {...(view.meta?.agent === undefined ? { onRewindFiles } : {})}
@@ -3902,6 +4163,7 @@ function SessionPane({
         entryKey={entryKey}
       />
       <SessionComposer
+        assistant={assistant}
         id={id}
         presentation={presentation}
         key={composerRevision}
@@ -3922,6 +4184,7 @@ function SessionPane({
 type SessionComposerProps = Pick<
   SessionPaneProps,
   | "prefs"
+  | "assistant"
   | "plainKey"
   | "home"
   | "onSubmit"
@@ -3967,6 +4230,7 @@ type SessionComposerProps = Pick<
 };
 
 function SessionComposer({
+  assistant,
   id,
   presentation,
   live,
@@ -4022,8 +4286,9 @@ function SessionComposer({
     workspace,
     replaying,
     false,
-    true,
+    !assistant,
     presentation,
+    assistant && runtime ? assistantTarget(runtime, assistant.overview, assistant.busy) : undefined,
   );
   const effectiveShellKind = controls.shell?.effective?.kind;
   useEffect(() => {
@@ -4052,6 +4317,7 @@ function SessionComposer({
         </div>
       ) : null}
       <Composer
+        {...(assistant ? { placeholder: "" } : {})}
         sessionOpening={session === undefined}
         hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}

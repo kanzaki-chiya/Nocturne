@@ -115,8 +115,9 @@ function entryTime(
   entry: ViewEntry,
   userTimes: ReadonlyMap<number, string> | undefined,
 ): string | undefined {
+  if (userTimes?.has(entry.seq)) return userTimes.get(entry.seq);
   if (entry.kind === "assistant") return entry.time;
-  if (entry.kind === "user") return userTimes?.get(entry.seq) ?? entry.schedule?.scheduledAt;
+  if (entry.kind === "user") return entry.schedule?.scheduledAt;
   return undefined;
 }
 
@@ -223,8 +224,6 @@ export function assistantPending(
 }
 
 /** 关闭窗口提醒只数用户自己写的待发输入；定时输入由 Core 产生 */
-export function userPendingCount(
-  items: readonly { origin?: "user" | "schedule" | undefined }[],
-): number {
-  return items.filter((item) => item.origin !== "schedule").length;
+export function userPendingCount(items: readonly { schedule?: unknown }[]): number {
+  return items.filter((item) => item.schedule === undefined).length;
 }

@@ -9,6 +9,7 @@ import {
 } from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
+import { assistantTarget } from "../src/AssistantSettings";
 import { createConversationPresentation } from "../src/conversation-presentation";
 import { Conversations, type ConversationBackendPool } from "../src/conversations";
 import type { PrefsStore } from "../src/prefs";
@@ -397,6 +398,59 @@ describe("useSessionControls 模型清单缓存", () => {
     });
   };
 
+  it("助理输入框三项选择写入助理配置，忙时全部禁用", async () => {
+    const { session } = makeSession(hydrogenRef);
+    const view = makeView(hydrogenRef);
+    const updateAssistant = vi.fn();
+    const runtime = { ...makeExternalRuntime(), updateAssistant };
+    const overview = {
+      id: "a",
+      name: "助理",
+      model: refKey(hydrogenRef),
+      permissionPreset: "default",
+      workspaces: [],
+      instructions: "",
+      tasks: [],
+      awaitingApproval: false,
+      memoryCount: 0,
+    };
+    const hook = renderHook(
+      (busy: boolean) =>
+        useSessionControls(
+          session,
+          runtime,
+          view,
+          undefined,
+          0,
+          "/ws",
+          false,
+          false,
+          false,
+          undefined,
+          assistantTarget(runtime, overview, busy),
+        ),
+      { initialProps: false },
+    );
+    await flush();
+    for (const [key, value] of [
+      ["model", "local/ordinary"],
+      ["effort", "low"],
+      ["preset", "smart"],
+    ] as const) {
+      await act(async () => {
+        await hook.result.current.controls[key].onSelect(value);
+      });
+      await flush();
+    }
+    expect(updateAssistant.mock.calls.map((c) => c[0])).toMatchObject([
+      { id: "a", model: "local/ordinary" },
+      { id: "a", reasoningEffort: "low" },
+      { id: "a", permissionPreset: "smart" },
+    ]);
+    hook.rerender(true);
+    for (const key of ["model", "effort", "preset"] as const)
+      expect(hook.result.current.controls[key].disabled).toBeTruthy();
+  });
   it("第一次打开无缓存时先显示原始模型 ID，清单返回后更新为显示名", async () => {
     const pendingModels = deferred<ModelInfo[]>();
     const runtime = {

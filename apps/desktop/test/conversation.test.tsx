@@ -33,7 +33,74 @@ import {
 import { createAttachmentImageSource } from "../src/attachment-images";
 import { findConversationMatches } from "../src/conversation-find";
 
+import { displayPart } from "../src/assistant-history";
 const imageData = new Uint8Array([1, 2, 3]);
+it("助理将定时消息和无轮次提醒放在正确位置，旧段只读且顶部滚动加载", () => {
+  const time = new Date(2026, 11, 18, 8).toISOString();
+  const view = createSessionView();
+  const old = createSessionView();
+  const user: UserEntry = {
+    kind: "user",
+    key: "u",
+    turnId: "t",
+    seq: 2,
+    content: [{ type: "text", text: "private instructions" }],
+    schedule: { kind: "briefing", taskId: "daily", trigger: "schedule", scheduledAt: time },
+  };
+  view.entries.push(user, {
+    ...user,
+    key: "u2",
+    seq: 5,
+    schedule: undefined,
+    origin: "schedule",
+    content: [{ type: "text", text: "任务回报" }],
+  });
+  view.assistantRecords = [
+    {
+      type: "assistant.notified",
+      sessionId: "a",
+      seq: 3,
+      time,
+      payload: { title: "到期", body: "完整正文" },
+    } as Extract<DurableEvent, { type: "assistant.notified" }>,
+  ];
+  old.entries.push({
+    ...user,
+    schedule: undefined,
+    content: [{ type: "text", text: "第一段内容" }],
+  });
+  const current = { assistantId: "a", sessionId: "a", part: 2, createdAt: time };
+  const load = vi.fn(async () => undefined);
+  const { container } = mount(displayPart(view), {
+    onResubmit: vi.fn(),
+    assistantHistory: {
+      current,
+      load,
+      error: undefined,
+      hit: null,
+      times: undefined,
+      parts: [
+        {
+          part: { ...current, sessionId: "old", part: 1 },
+          times: new Map(),
+          session: { readOnly: true, id: "old", readAttachment: vi.fn() },
+          view: old,
+        },
+      ],
+    },
+  });
+  const text = container.textContent;
+  expect(text).toMatch(
+    /第一段内容.*12-18 08:00.*每日简报 · 08:00.*已通知 · 08:00.*到期.*完整正文.*任务回报/s,
+  );
+  expect(text).not.toContain("private instructions");
+  const part = container.querySelector(".assistant-part");
+  expect(
+    part?.querySelector('[aria-label*="编辑"],[aria-label*="回退"],[aria-label*="重发"]'),
+  ).toBeNull();
+  fireEvent.wheel(screen.getByRole("region", { name: "会话消息" }), { deltaY: -10 });
+  expect(load).toHaveBeenCalledOnce();
+});
 
 it("桌面与手机共用工具行：子代理准入拒绝收起为未启动，展开保留原因", () => {
   const view = createSessionView();
@@ -721,6 +788,7 @@ function mount(
       | "hidePersistentPermissions"
       | "openWarnings"
       | "scheduleSource"
+      | "assistantHistory"
     >
   > & { resolveFilesImpl?: RpcSession["resolveFiles"] } = {},
 ) {

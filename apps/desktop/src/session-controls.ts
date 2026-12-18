@@ -249,6 +249,18 @@ export interface SessionControls {
 }
 
 /** 会话内输入框与状态栏共用的会话数据（模型/档位/预设/Shell）。 */
+/**
+ * 选择框改的不是会话自身而是上层配置时传入（助理，ADR-0147）：模型、思考档位、权限预设
+ * 写到配置里，换段后不会变回去；运行或等待确认期间三项都禁用。
+ */
+export interface SessionConfigTarget {
+  busy: boolean;
+  /** clearEffort：新模型不支持当前档位，需要一起清除 */
+  setModel(ref: ModelRef, clearEffort: boolean): Promise<void>;
+  setReasoningEffort(effort: string): Promise<void>;
+  setPermissionPreset(preset: string): Promise<void>;
+}
+
 export function useSessionControls(
   session: RpcSession | undefined,
   runtime: RpcRuntime | undefined,
@@ -265,6 +277,7 @@ export function useSessionControls(
   observed = false,
   allowExternalSelection = true,
   presentation?: ConversationPresentation,
+  configTarget?: SessionConfigTarget,
 ): SessionControls {
   const [snapshot, setSnapshot] = useState<(SessionControlValues & ModelCatalogCache) | null>(null);
   const [liveRecents, setLiveRecents] = useState<ModelRef[] | undefined>(undefined);
@@ -450,7 +463,7 @@ export function useSessionControls(
   const cachedValues = presentation?.controls;
   const values = liveValues ?? (matchesConfig(cachedValues) ? cachedValues : undefined);
   const model = values?.model ?? viewModel;
-  const busy = view.status !== "idle" && view.status !== "failed";
+  const busy = configTarget?.busy === true || (view.status !== "idle" && view.status !== "failed");
   const effort = values?.effort;
   const currentModel =
     model === undefined ? undefined : models.find((item) => refKey(item.ref) === refKey(model));
@@ -524,6 +537,18 @@ export function useSessionControls(
     onSelect: (value) =>
       choose(async (session) => {
         const info = models.find((item) => refKey(item.ref) === value);
+        if (configTarget !== undefined) {
+          if (info === undefined) return;
+          const currentEffort = effort?.current ?? view.config.reasoningEffort;
+          const supported = info.capabilities.reasoningEffort ?? [];
+          await configTarget.setModel(
+            info.ref,
+            currentEffort !== undefined &&
+              currentEffort !== "off" &&
+              !supported.includes(currentEffort as (typeof supported)[number]),
+          );
+          return;
+        }
         if (externalRecipe === undefined) {
           if (info !== undefined) {
             await session.setModel(info.ref);
@@ -558,8 +583,13 @@ export function useSessionControls(
     ...(externalRecipe === undefined && effort?.available.length === 0
       ? { note: "该模型未声明可用思考档位" }
       : {}),
+    ...(configTarget !== undefined && busy ? { disabled: "本轮结束后可切换" } : {}),
     onSelect: (value) =>
       choose(async (session) => {
+        if (configTarget !== undefined) {
+          await configTarget.setReasoningEffort(value);
+          return;
+        }
         await session.setReasoningEffort(value);
         prefs?.update({ lastEffort: value });
       }),
@@ -569,8 +599,13 @@ export function useSessionControls(
     value: values?.preset ?? view.config.permissionPreset,
     label: values?.preset ?? view.config.permissionPreset ?? "—",
     groups: [{ options: presets }],
+    ...(configTarget !== undefined && busy ? { disabled: "本轮结束后可切换" } : {}),
     onSelect: (value) =>
       choose(async (session) => {
+        if (configTarget !== undefined) {
+          await configTarget.setPermissionPreset(value);
+          return;
+        }
         await session.setPermissionPreset(value);
       }),
   };
@@ -654,7 +689,7 @@ type DefaultModelPick =
   | { kind: "pending" }
   | { kind: "none" };
 
-function pickDefaultModel(
+export function pickDefaultModel(
   models: ModelInfo[],
   recents: ModelRef[],
   configured: ModelRef | undefined,

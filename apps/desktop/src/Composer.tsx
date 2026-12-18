@@ -1759,6 +1759,7 @@ export function Composer({
         )}
         {isSession && pendingInputs !== undefined && pendingInputs.items.length > 0 && (
           <PendingInputs
+            desktop
             snapshot={pendingInputs}
             running={running}
             disabled={disabled}

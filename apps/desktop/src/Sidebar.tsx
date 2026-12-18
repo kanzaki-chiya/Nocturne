@@ -51,6 +51,9 @@ export interface SidebarProps {
   /** 启用中的定时任务数；还没读到时不显示 */
   enabledScheduleCount?: number | undefined;
   /** 主区正在显示定时任务页 */
+  assistantOpen?: boolean;
+  assistantPending?: boolean;
+  onOpenAssistant?: () => void;
   schedulesOpen?: boolean;
   onOpenSchedules?: () => void;
   /** 未归档的组曲列表 */
@@ -883,6 +886,16 @@ export function Sidebar(props: SidebarProps) {
         <button type="button" className="item" onClick={props.onSearch}>
           <Icon name="search" size={ICON_MD} className="glyph" />
           <span className="t">搜索</span>
+        </button>
+        <button
+          type="button"
+          className={props.assistantOpen ? "item on" : "item"}
+          aria-current={props.assistantOpen ? "page" : undefined}
+          onClick={props.onOpenAssistant}
+        >
+          <Icon name="sparkles_2" size={ICON_MD} className="glyph" />
+          <span className="t">助理</span>
+          {props.assistantPending && <span className="tag need">待确认</span>}
         </button>
         <button
           type="button"

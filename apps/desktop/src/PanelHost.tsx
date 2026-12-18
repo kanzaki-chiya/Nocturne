@@ -304,6 +304,7 @@ export interface SidePanelController {
 }
 
 export function useSidePanel({
+  hideTitleButtons,
   prefs,
   host,
   sessionId,
@@ -329,6 +330,7 @@ export function useSidePanel({
   providersVersion,
   onAppMessage,
 }: {
+  hideTitleButtons?: boolean;
   prefs: PrefsStore;
   host: DesktopHost;
   /** 面板所属的会话；首页和新建会话页为 null（没有面板） */
@@ -2445,19 +2447,21 @@ export function useSidePanel({
 
   const mainOverlays = (
     <>
-      <TitlebarButtons
-        overviewOpen={overviewVisible}
-        overviewDisabled={(active === undefined && cachedView === undefined) || settingsOpen}
-        overviewWaiting={active === undefined && cachedView !== undefined}
-        panelOpen={shown}
-        panelDisabled={!hasPanel}
-        onToggleOverview={() => {
-          setOverviewOpen(!overview);
-        }}
-        onTogglePanel={() => {
-          setPanelOpen(!open);
-        }}
-      />
+      {!hideTitleButtons && (
+        <TitlebarButtons
+          overviewOpen={overviewVisible}
+          overviewDisabled={(active === undefined && cachedView === undefined) || settingsOpen}
+          overviewWaiting={active === undefined && cachedView !== undefined}
+          panelOpen={shown}
+          panelDisabled={!hasPanel}
+          onToggleOverview={() => {
+            setOverviewOpen(!overview);
+          }}
+          onTogglePanel={() => {
+            setPanelOpen(!open);
+          }}
+        />
+      )}
       {overviewVisible && projectWorkspace !== undefined && (
         <SessionOverview
           project={project}

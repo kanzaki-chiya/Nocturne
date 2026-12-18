@@ -1,3 +1,4 @@
+import { userPendingCount } from "./assistant-ui";
 import {
   createSessionView,
   replayPersistedSessionView,
@@ -148,7 +149,7 @@ export function activeConversationCount(entries: Iterable<OpenConversation>): nu
 export function pendingInputCount(entries: Iterable<OpenConversation>): number {
   let count = 0;
   for (const entry of entries) {
-    count += entry.pendingInputs.items.length;
+    count += userPendingCount(entry.pendingInputs.items);
     count += entry.outgoing.items.filter((item) => item.place === "pending").length;
   }
   return count;

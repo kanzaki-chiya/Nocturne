@@ -10,9 +10,11 @@ import { Button, ICON_MD, ICON_SM, Icon, IconButton } from "./ui";
 
 import { InputLabel } from "./InputLabel";
 import { workModeLabel } from "./input-labels";
+import { triggerText } from "./assistant-ui";
 import "./pending-inputs.css";
 
 export interface PendingInputsProps {
+  desktop?: boolean;
   snapshot: PendingInputsSnapshot;
   running?: boolean | undefined;
   /** 编辑（只换文本）或切换插话/排队 */
@@ -54,6 +56,7 @@ function errorText(error: unknown): string {
 export function PendingInputs({
   snapshot,
   running = true,
+  desktop,
   onUpdate,
   onCancel,
   onResume,
@@ -160,17 +163,20 @@ export function PendingInputs({
           .split("\n")
           .find((line) => line.trim() !== "")
           ?.trim();
-        const rowText = isShell
-          ? `后台任务 · ${item.shellName ?? ""} · 等待送达`
-          : isSubagent
-            ? "子代理结果"
-            : isEnsemblePost
-              ? unwrappedEnsemble
-              : item.text === "" && item.workMode === undefined && commentLabel === undefined
-                ? firstQuoteLine !== undefined
-                  ? `> ${firstQuoteLine}`
-                  : "（仅图片）"
-                : item.text;
+        const trigger = desktop ? item.schedule : undefined;
+        const rowText = trigger
+          ? triggerText(trigger)
+          : isShell
+            ? `后台任务 · ${item.shellName ?? ""} · 等待送达`
+            : isSubagent
+              ? "子代理结果"
+              : isEnsemblePost
+                ? unwrappedEnsemble
+                : item.text === "" && item.workMode === undefined && commentLabel === undefined
+                  ? firstQuoteLine !== undefined
+                    ? `> ${firstQuoteLine}`
+                    : "（仅图片）"
+                  : item.text;
         return (
           <div key={item.id} className={`pi-row pi-${item.mode}`}>
             <span className="pi-lead" aria-hidden="true">
@@ -240,7 +246,8 @@ export function PendingInputs({
                 </>
               ) : (
                 <>
-                  {running &&
+                  {!trigger &&
+                    running &&
                     item.mode === "queue" &&
                     item.workMode === undefined &&
                     !isEnsemblePost && (
@@ -258,7 +265,7 @@ export function PendingInputs({
                         <IconSendNow />
                       </IconButton>
                     )}
-                  {!isSubagent && !isShell && !isEnsemblePost && !isCompact && (
+                  {!trigger && !isSubagent && !isShell && !isEnsemblePost && !isCompact && (
                     <IconButton
                       disabled={disabled || busy}
                       title="编辑"
@@ -270,7 +277,7 @@ export function PendingInputs({
                       <IconEdit />
                     </IconButton>
                   )}
-                  {!isEnsemblePost && (
+                  {(trigger !== undefined || !isEnsemblePost) && (
                     <IconButton
                       className="del"
                       disabled={disabled || busy}

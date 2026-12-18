@@ -266,6 +266,7 @@ export function SearchDialog({
     const now = Date.now();
     const searchableSessions = sessions.filter((session) => {
       if (session.parent !== undefined) return false;
+      if (session.assistant) return true;
       const hasText = session.firstText !== undefined && session.firstText.trim() !== "";
       if (!hasText && session.locked !== true && session.client === undefined) return false;
       const key = projectKey(session.cwd);
@@ -274,7 +275,7 @@ export function SearchDialog({
     const sessionById = new Map(searchableSessions.map((session) => [session.id, session]));
     // 空查询的「最近使用」只列未归档；有查询时归档结果照常出现在命中里
     const visibleSessions = searchableSessions.filter(
-      (session) => session.archivedAt === undefined,
+      (session) => !session.assistant && session.archivedAt === undefined,
     );
     const projectTimes = new Map<string, number>();
     for (const session of visibleSessions) {
@@ -287,6 +288,7 @@ export function SearchDialog({
       const isPlain = plainKey !== null && plainKey !== undefined && key === plainKey;
       const project = isPlain ? undefined : projectNames.get(key);
       const time = formatRelative(session.mtimeMs, now);
+      if (session.assistant) return `助理 · ${time}`;
       return project === undefined ? time : `${project} · ${time}`;
     };
 
@@ -309,9 +311,11 @@ export function SearchDialog({
               {
                 key: `session:${session.id}`,
                 kind: "sessions",
-                title: session.firstText ?? session.id,
+                title: session.assistant
+                  ? (session.firstText ?? "助理")
+                  : (session.firstText ?? session.id),
                 info: sessionInfo(session),
-                ...(match.snippet !== undefined
+                ...(!session.assistant && match.snippet !== undefined
                   ? { snippet: match.snippet, ranges: match.ranges }
                   : {}),
                 ...(match.seq !== undefined ? { seq: match.seq } : {}),

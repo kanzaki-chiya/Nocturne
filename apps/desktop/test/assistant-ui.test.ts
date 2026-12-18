@@ -26,7 +26,7 @@ function local(y: number, m: number, d: number, h = 0, min = 0): Date {
 }
 const NOW = local(2026, 12, 18, 20, 0);
 
-function user(seq: number, schedule?: ViewEntry & { kind: "user" }["schedule"]): ViewEntry {
+function user(seq: number, schedule?: Extract<ViewEntry, { kind: "user" }>["schedule"]): ViewEntry {
   return {
     kind: "user",
     key: `u:${seq}`,
@@ -255,6 +255,11 @@ describe("其他规则", () => {
   });
 
   it("关窗提醒只数用户的待发输入", () => {
-    expect(userPendingCount([{ origin: "user" }, {}, { origin: "schedule" }])).toBe(2);
+    const entries = [
+      { origin: "user" },
+      { origin: "schedule" },
+      { origin: "schedule", schedule: { kind: "check" } },
+    ];
+    expect(userPendingCount(entries)).toBe(2);
   });
 });

@@ -471,6 +471,27 @@ function fixture(
   };
 }
 
+it("助理在启动时订阅且不抢选中，切走仍收实时通知，换段后才释放", async () => {
+  const callback = vi.fn();
+  const f = fixture(undefined, false, undefined, undefined, undefined, callback);
+  f.controller.setPinned(new Set(["part"]));
+  await f.controller.ensureOpen("part", "project");
+  expect(f.controller.selected).toBeUndefined();
+  await f.controller.open("part", "project");
+  await f.controller.open("normal", "project");
+  expect(f.controller.selectedId).toBe("normal");
+  expect(activeConversationCount(f.controller.opened.values())).toBe(0);
+  f.event("part", "assistant.notified", { title: "通知", body: "测试" });
+  await vi.waitFor(() =>
+    expect(callback).toHaveBeenCalledWith(
+      "part",
+      expect.objectContaining({ type: "assistant.notified" }),
+      true,
+    ),
+  );
+  f.controller.setPinned(new Set(["next"]));
+  await vi.waitFor(() => expect(f.controller.opened.has("part")).toBe(false));
+});
 it("纯正文分片只在首次进入等待状态时通知界面，完成事件正常刷新", async () => {
   const f = fixture();
   await f.controller.open("a", "project");

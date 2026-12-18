@@ -100,7 +100,81 @@ function makeSchedule(
   };
 }
 
+import { ArchivePage } from "../src/ArchivePage";
+import { buildSessionTree } from "../src/session-tree";
+import { isAssistantSession } from "../src/assistant-ui";
 describe("SearchDialog 组件", () => {
+  it("助理段不进入普通分组和最近使用，归档搜索能按段和序号打开，片段不露内置指令", () => {
+    const assistant = { assistantId: "a", part: 1 };
+    const rows = [
+      makeSession("part", "Z:/only", 1, "第一段", { assistant }),
+      makeSession("old", "Z:/only", 2, "第二段", {
+        assistant,
+        archivedAt: new Date().toISOString(),
+      }),
+      makeSession("ordinary", "Z:/repo", 3, "普通对话"),
+      makeSession("chat", "Z:/home", 4, "助理对话", { assistant }),
+      makeSession("daily", "Z:/repo", 5, "检查", {
+        assistant,
+        schedule: { taskId: "check", scheduledAt: new Date().toISOString(), trigger: "schedule" },
+      }),
+    ];
+    const tree = buildSessionTree(
+      rows.filter((s) => !isAssistantSession(s)),
+      { pinned: ["part"], projects: [], hidden: [] },
+      { plainWorkspace: "Z:/home", collapsed: new Set<string>() },
+    );
+    expect(tree.pinned).toHaveLength(0);
+    expect(tree.chats.rows).toHaveLength(0);
+    expect(tree.scheduled.rows).toHaveLength(0);
+    expect(tree.projects).toHaveLength(1);
+    expect(tree.projects[0]?.sessions).toHaveLength(1);
+    const archive = render(
+      <ArchivePage
+        sessions={[
+          ...rows,
+          makeSession("archived", "Z:/only", 7, "普通归档", {
+            archivedAt: new Date().toISOString(),
+          }),
+        ]}
+        plainWorkspaces={[]}
+        onOpen={vi.fn()}
+        onRestore={vi.fn()}
+      />,
+    );
+    expect(archive.container.textContent).toContain("普通归档");
+    expect(archive.container.textContent).not.toContain("第二段");
+    archive.unmount();
+    const onOpen = vi.fn();
+    const dialog = (query: string) => (
+      <SearchDialog
+        sessions={rows}
+        schedules={[]}
+        hiddenProjects={new Set()}
+        projects={[]}
+        api={{ searchSessions: vi.fn(async () => []) }}
+        query={query}
+        settled={{
+          query,
+          matches: query
+            ? [{ sessionId: "old", seq: 12, mtimeMs: 2, snippet: "private instructions" }]
+            : [],
+        }}
+        onQueryChange={vi.fn()}
+        onSettledChange={vi.fn()}
+        onClose={vi.fn()}
+        onOpen={onOpen}
+      />
+    );
+    const ui = render(dialog(""));
+    expect(ui.container.textContent).not.toContain("第一段");
+    expect(ui.container.textContent).toContain("普通对话");
+    ui.rerender(dialog("第二"));
+    expect(ui.container.textContent).not.toContain("private instructions");
+    expect(ui.container.textContent).toContain("助理 ·");
+    fireEvent.click(screen.getByRole("option", { name: /第二段/ }));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "old", seq: 12 }));
+  });
   function progressive(
     initial: SettledSearch = {
       query: "旧",

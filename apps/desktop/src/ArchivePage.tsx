@@ -84,11 +84,11 @@ export function ArchivePage({
 }: ArchivePageProps) {
   const [query, setQuery] = useState("");
   const archived = useMemo(
-    () => sessions.filter((session) => session.archivedAt !== undefined),
+    () => sessions.filter((session) => !session.assistant && session.archivedAt !== undefined),
     [sessions],
   );
   const groups = useMemo(() => {
-    const all = groupArchived(sessions, plainWorkspaces);
+    const all = groupArchived(archived, plainWorkspaces);
     const needle = query.trim().toLowerCase();
     if (needle === "") return all;
     return all
@@ -97,7 +97,7 @@ export function ArchivePage({
         rows: group.rows.filter((row) => row.title.toLowerCase().includes(needle)),
       }))
       .filter((group) => group.rows.length > 0);
-  }, [sessions, plainWorkspaces, query]);
+  }, [archived, plainWorkspaces, query]);
 
   if (archived.length === 0) {
     return (

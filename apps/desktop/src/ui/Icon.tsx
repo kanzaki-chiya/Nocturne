@@ -11,7 +11,8 @@
  *   you may not use this file except in compliance with the License.
  *   You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  *   Modifications: Extracted the visible <path> data and fillRule from selected
- *   svg/*_line.svg files and replaced fixed fill colors with currentColor.
+ *   svg/*_line.svg files and replaced fixed fill colors with currentColor;
+ *   sparkles_2 keeps the large star with a plus at bottom right.
  *   See THIRD-PARTY-NOTICES.md for the full Apache License 2.0 text.
  */
 
@@ -307,6 +308,16 @@ export const ICON_DATA = {
   terminal_box: {
     source: "development/terminal_box_line.svg",
     d: "M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2H5v14h14zm-3 9a1 1 0 0 1 .117 1.993L16 16h-2a1 1 0 0 1-.117-1.993L14 14zM9.05 8.465l2.829 2.828a1 1 0 0 1 0 1.414L9.05 15.536a1 1 0 0 1-1.414-1.415l2.121-2.12-2.12-2.122A1 1 0 1 1 9.05 8.465",
+  },
+  notification: {
+    source: "media/notification_line.svg",
+    d: "M5 9a7 7 0 0 1 14 0v3.764l1.822 3.644A1.1 1.1 0 0 1 19.838 18h-3.964a4.002 4.002 0 0 1-7.748 0H4.162a1.1 1.1 0 0 1-.984-1.592L5 12.764zm5.268 9a2 2 0 0 0 3.464 0zM12 4a5 5 0 0 0-5 5v3.764a2 2 0 0 1-.211.894L5.619 16h12.763l-1.17-2.342a2.001 2.001 0 0 1-.212-.894V9a5 5 0 0 0-5-5",
+    fillRule: "evenodd",
+  },
+  sparkles_2: {
+    // 去掉了原图左侧的小星，只留大四角星与加号（助理入口，ADR-0147）
+    source: "weather/sparkles_2_line.svg",
+    d: "M10 2.24c.335 0 .588.141.777.342.305.324.434.801.624 1.196a11.71 11.71 0 0 0 4.429 4.91l.434.257c.393.239.735.518.736 1.053.001.732-.636.986-1.17 1.313a11.711 11.711 0 0 0-4.429 4.91c-.19.396-.32.873-.624 1.197-.188.201-.442.342-.777.342s-.589-.141-.777-.342c-.176-.187-.292-.422-.395-.662l-.15-.36a4.365 4.365 0 0 0-.079-.174 11.71 11.71 0 0 0-4.429-4.91l-.321-.191c-.433-.26-.85-.556-.849-1.123.002-.73.637-.982 1.17-1.309a11.71 11.71 0 0 0 4.429-4.91c.19-.396.32-.873.624-1.197.188-.2.442-.342.777-.342m-.001 3.176c-1.041 1.812-2.435 3.418-4.181 4.584 1.743 1.177 3.13 2.771 4.182 4.583 1.053-1.814 2.45-3.388 4.18-4.583-1.738-1.186-3.129-2.772-4.181-4.584M18 14a1 1 0 0 1 1 1v2h2a1 1 0 1 1 0 2h-2v2a1 1 0 1 1-2 0v-2h-2a1 1 0 1 1 0-2h2v-2a1 1 0 0 1 1-1",
   },
   time: {
     source: "system/time_line.svg",

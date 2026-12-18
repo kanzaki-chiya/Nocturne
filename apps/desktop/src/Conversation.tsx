@@ -267,6 +267,13 @@ import {
 } from "./streaming-markdown";
 import { type MathToken } from "./marked-math";
 import { MathTex } from "./MathTex";
+import { partTimeline, type AssistantHistory } from "./assistant-history";
+import {
+  isDeliveredNotifyTool,
+  triggerText,
+  notifiedText,
+  type TimelineMark,
+} from "./assistant-ui";
 import "./conversation.css";
 
 export { isClosedCodeFence, toolMeta };
@@ -308,6 +315,7 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
 }
 
 export interface ConversationProps {
+  assistantHistory?: AssistantHistory | undefined;
   skills?: readonly SkillOverview[] | undefined;
   session: RpcSession;
   /** task 行的「在面板中查看」；缺省不显示（手机不传） */
@@ -6204,7 +6212,35 @@ export function scrollToSessionSeq(params: ScrollToSessionSeqParams): boolean {
   return true;
 }
 
+function renderMark(mark: TimelineMark) {
+  if (mark.kind === "date")
+    return (
+      <div key={mark.key} className="assistant-date">
+        {mark.label}
+      </div>
+    );
+  const { payload, time } = mark.event;
+  return (
+    <div key={mark.key} className="assistant-record">
+      <div className="assistant-event">
+        <Icon name="notification" size={ICON_SM} />
+        {notifiedText(time)}
+      </div>
+      <div>{payload.title}</div>
+      <div>{payload.body}</div>
+    </div>
+  );
+}
+function triggerRow(entry: UserEntry, hit: boolean) {
+  return (
+    <div data-session-seq={entry.seq} className={"assistant-event" + (hit ? " search-hit" : "")}>
+      <Icon name="time" size={ICON_SM} />
+      {entry.schedule && triggerText(entry.schedule)}
+    </div>
+  );
+}
 function ConversationContent({
+  assistantHistory: history,
   session,
   view,
   openUrl,
@@ -6273,6 +6309,100 @@ function ConversationContent({
     view.pendingQuestion !== undefined ||
     view.status === "waiting_permission" ||
     view.status === "waiting_user";
+  const older = useMemo(() => {
+    let previous: Date | undefined;
+    const rows = history?.parts.map((snapshot) => {
+      const { part, view: old, session: source, times } = snapshot;
+      const line = partTimeline(part, old, times, previous);
+      previous = line.lastSeparator;
+      const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
+      return (
+        <div
+          className="conversation-transcript assistant-part"
+          data-part={source.id}
+          key={source.id}
+        >
+          <ShellSessionContext.Provider value={undefined}>
+            <FrozenContext.Provider value={true}>
+              {line.head.map(renderMark)}
+              {old.entries.map((entry, index) => {
+                const found = matchesSearchSeq(entry, hit);
+                return (
+                  <Fragment key={entry.key}>
+                    {line.before.get(index)?.map(renderMark)}
+                    {isDeliveredNotifyTool(entry) ? null : entry.kind === "user" &&
+                      entry.schedule ? (
+                      triggerRow(entry, found)
+                    ) : (
+                      <MemoEntryView
+                        entry={entry}
+                        session={source}
+                        openUrl={openUrl}
+                        cwd={old.meta?.cwd ?? ""}
+                        images={images}
+                        busy={false}
+                        onResubmit={undefined}
+                        repliesAfter={0}
+                        fileLinks={fileLinks}
+                        showReplyActions={entry.kind === "assistant"}
+                        searchHit={found}
+                        searchExpand={found}
+                      />
+                    )}
+                  </Fragment>
+                );
+              })}
+              {line.tail.map(renderMark)}
+              {old.notices.map((notice, i) => (
+                <div key={i} className={"conversation-notice conversation-notice-" + notice.level}>
+                  {notice.message}
+                </div>
+              ))}
+            </FrozenContext.Provider>
+          </ShellSessionContext.Provider>
+        </div>
+      );
+    });
+    return { rows, previous };
+  }, [history?.parts, history?.hit, images, openUrl, fileLinks]);
+  const timeline = history
+    ? partTimeline(history.current, view, history.times, older.previous)
+    : undefined;
+  const anchorBefore = useRef<{ element: Element; top: number } | null>(null);
+  const loadPrevious = () => {
+    const el = scroll.current;
+    if (!history || !el || el.scrollTop > 1) return;
+    const first = el.querySelector("[data-part]");
+    if (first) anchorBefore.current = { element: first, top: first.getBoundingClientRect().top };
+    void history.load();
+  };
+  const jumped = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el || !history) return;
+    const hit = history.hit;
+    const before = anchorBefore.current;
+    anchorBefore.current = null;
+    if (hit && hit.nonce !== jumped.current && hit.sessionId !== session.id) {
+      const part = Array.from(el.querySelectorAll<HTMLElement>("[data-part]")).find(
+        (node) => node.dataset.part === hit.sessionId,
+      );
+      if (part) {
+        follow.current = false;
+        setFollowing(false);
+        jumped.current = hit.nonce;
+        (part.querySelector(".search-hit") ?? part).scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+    if (before?.element.isConnected) {
+      const fits = el.scrollHeight <= el.clientHeight;
+      follow.current = fits;
+      setFollowing(fits);
+      el.scrollTop += before.element.getBoundingClientRect().top - before.top;
+      previousTop.current = el.scrollTop;
+    }
+  }, [history?.parts, history?.hit]);
   const compactionRunning = compaction?.active?.status === "running";
   const { parts, now } = useReasoning(subscribeEvents, compactionRunning);
   // The main conversation keeps the same row type when its cached preview becomes live.
@@ -7277,6 +7407,7 @@ function ConversationContent({
         tabIndex={0}
         onWheel={(event) => {
           if (event.deltaY < 0) {
+            loadPrevious();
             follow.current = false;
             setFollowing(false);
             if (scroll.current) updateVirtualWindowFromScroll(scroll.current, false);
@@ -7284,6 +7415,7 @@ function ConversationContent({
         }}
         onScroll={(event) => {
           const element = event.currentTarget;
+          if (element.scrollTop < previousTop.current) loadPrevious();
           let nextFollowing = follow.current;
           if (element.scrollHeight - element.clientHeight - element.scrollTop <= 2) {
             follow.current = true;
@@ -7300,7 +7432,18 @@ function ConversationContent({
         }}
       >
         <ThinkScrollContext.Provider value={thinkScroll}>
-          <div className="conversation-transcript" ref={content}>
+          {history?.error && (
+            <div role="alert" className="errt">
+              {history.error}
+            </div>
+          )}
+          {older.rows}
+          <div
+            className="conversation-transcript"
+            data-part={history?.current.sessionId}
+            ref={content}
+          >
+            {timeline?.head.map(renderMark)}
             {openWarningsToShow(openWarnings, view.notices).map((warning, index) => (
               <div
                 key={`open-warning:${index}`}
@@ -7455,105 +7598,117 @@ function ConversationContent({
                       : (shellToolStatus(tool, view) ?? backgroundToolStatus(tool, view.entries));
                 return (
                   <>
-                    <Row
-                      entry={entry}
-                      version={entryVersion(entry)}
-                      shellOutputChars={shell?.outputChars}
-                      shellEndedAt={shell?.endedAt}
-                      shellExitCode={shell?.exitCode}
-                      changesReverted={changes?.reverted}
-                      changeFiles={changes?.files}
-                      untrackedChangeCalls={changes?.untrackedCalls}
-                      untrackedChangesByKind={changes?.untrackedByKind}
-                      subagentLinks={
-                        user?.subagent !== undefined || tool?.name === "task"
-                          ? subagentLinks
-                          : undefined
-                      }
-                      shellTask={shell}
-                      backgroundStatus={shellStatus}
-                      childPermission={tool?.name === "task" && taskPermissions.has(tool.callId)}
-                      pages={hasInlineFiles ? pages : undefined}
-                      pageRow={
-                        hasInlineFiles || tool?.result?.artifact !== undefined ? pageRow : undefined
-                      }
-                      ensembleRow={
-                        tool?.status === "ok" && effectiveToolName(tool) === "ensemble_init"
-                          ? (ensembleRow ?? undefined)
-                          : undefined
-                      }
-                      sessionArgument={
-                        tool === undefined ? undefined : sessionToolArgument(tool, sessionTitles)
-                      }
-                      searchHit={
-                        matchesSearchSeq(entry, highlightedSeq) ||
-                        matchesSearchSeq(entry, findFallbackSeq)
-                      }
-                      showPartial={
-                        entry.kind === "assistant" &&
-                        entry.receivingExternal === true &&
-                        (paused || externalWaiting)
-                      }
-                      searchExpand={
-                        matchesSearchSeq(entry, searchTarget?.seq) ||
-                        matchesSearchSeq(entry, activeFindSeq)
-                      }
-                      openUrl={openUrl}
-                      cwd={cwd}
-                      reasoningPart={part}
-                      now={
-                        part?.active === true || (compacted && inPlaceRunningSeq === entry.seq)
-                          ? now
-                          : undefined
-                      }
-                      images={images}
-                      session={session}
-                      busy={user !== undefined && busy}
-                      waitingCallId={
-                        view.pendingQuestion?.callId === tool?.callId ? tool?.callId : undefined
-                      }
-                      userRole={roleOf(entry)}
-                      repliesAfter={entry.kind === "user" ? (repliesAfter.get(entry.seq) ?? 0) : 0}
-                      scheduleSource={
-                        entry.kind === "user" && entry.seq === firstUserSeq
-                          ? scheduleSource
-                          : undefined
-                      }
-                      ensembleRecipientLabel={
-                        user?.ensemble !== undefined ? ensembleRecipientLabel : undefined
-                      }
-                      suiteTitle={thread?.title}
-                      suiteLine={thread?.lastReportLine}
-                      suiteTone={
-                        report === undefined ? undefined : suiteReportDotTone(report.status, thread)
-                      }
-                      onOpenSuiteThread={report === undefined ? undefined : onOpenSuiteThread}
-                      onOpenSession={user?.sessionReport === undefined ? undefined : onOpenSession}
-                      onResubmit={user === undefined ? undefined : onResubmit}
-                      pickImages={user === undefined ? undefined : pickImages}
-                      onFork={user === undefined ? undefined : onFork}
-                      fileLinks={fileLinks}
-                      quoteFlash={quoteFlash?.seq === entry.seq}
-                      quoteFlashMode={quoteFlash?.seq === entry.seq ? quoteFlash.mode : undefined}
-                      availableSeqs={user?.quotes?.length ? availableSeqs : undefined}
-                      onJumpQuote={user?.quotes?.length ? handleJumpQuote : undefined}
-                      quotable={quotable}
-                      compaction={compacted ? compaction : undefined}
-                      compactionRunningSeq={compacted ? inPlaceRunningSeq : undefined}
-                      compactionPendingSucceededSeq={
-                        compacted ? pendingMatchedSucceededSeq : undefined
-                      }
-                      showReplyActions={replyActionKeys.has(entry.key)}
-                      onApprovePlan={
-                        canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
-                      }
-                      changes={entry.kind === "assistant" ? changes : undefined}
-                      renderChanges={
-                        entry.kind === "assistant" && changes !== undefined
-                          ? renderChanges
-                          : undefined
-                      }
-                    />
+                    {history && isDeliveredNotifyTool(entry) ? null : history && user?.schedule ? (
+                      triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
+                    ) : (
+                      <Row
+                        entry={entry}
+                        version={entryVersion(entry)}
+                        shellOutputChars={shell?.outputChars}
+                        shellEndedAt={shell?.endedAt}
+                        shellExitCode={shell?.exitCode}
+                        changesReverted={changes?.reverted}
+                        changeFiles={changes?.files}
+                        untrackedChangeCalls={changes?.untrackedCalls}
+                        untrackedChangesByKind={changes?.untrackedByKind}
+                        subagentLinks={
+                          user?.subagent !== undefined || tool?.name === "task"
+                            ? subagentLinks
+                            : undefined
+                        }
+                        shellTask={shell}
+                        backgroundStatus={shellStatus}
+                        childPermission={tool?.name === "task" && taskPermissions.has(tool.callId)}
+                        pages={hasInlineFiles ? pages : undefined}
+                        pageRow={
+                          hasInlineFiles || tool?.result?.artifact !== undefined
+                            ? pageRow
+                            : undefined
+                        }
+                        ensembleRow={
+                          tool?.status === "ok" && effectiveToolName(tool) === "ensemble_init"
+                            ? (ensembleRow ?? undefined)
+                            : undefined
+                        }
+                        sessionArgument={
+                          tool === undefined ? undefined : sessionToolArgument(tool, sessionTitles)
+                        }
+                        searchHit={
+                          matchesSearchSeq(entry, highlightedSeq) ||
+                          matchesSearchSeq(entry, findFallbackSeq)
+                        }
+                        showPartial={
+                          entry.kind === "assistant" &&
+                          entry.receivingExternal === true &&
+                          (paused || externalWaiting)
+                        }
+                        searchExpand={
+                          matchesSearchSeq(entry, searchTarget?.seq) ||
+                          matchesSearchSeq(entry, activeFindSeq)
+                        }
+                        openUrl={openUrl}
+                        cwd={cwd}
+                        reasoningPart={part}
+                        now={
+                          part?.active === true || (compacted && inPlaceRunningSeq === entry.seq)
+                            ? now
+                            : undefined
+                        }
+                        images={images}
+                        session={session}
+                        busy={user !== undefined && busy}
+                        waitingCallId={
+                          view.pendingQuestion?.callId === tool?.callId ? tool?.callId : undefined
+                        }
+                        userRole={roleOf(entry)}
+                        repliesAfter={
+                          entry.kind === "user" ? (repliesAfter.get(entry.seq) ?? 0) : 0
+                        }
+                        scheduleSource={
+                          entry.kind === "user" && entry.seq === firstUserSeq
+                            ? scheduleSource
+                            : undefined
+                        }
+                        ensembleRecipientLabel={
+                          user?.ensemble !== undefined ? ensembleRecipientLabel : undefined
+                        }
+                        suiteTitle={thread?.title}
+                        suiteLine={thread?.lastReportLine}
+                        suiteTone={
+                          report === undefined
+                            ? undefined
+                            : suiteReportDotTone(report.status, thread)
+                        }
+                        onOpenSuiteThread={report === undefined ? undefined : onOpenSuiteThread}
+                        onOpenSession={
+                          user?.sessionReport === undefined ? undefined : onOpenSession
+                        }
+                        onResubmit={user === undefined ? undefined : onResubmit}
+                        pickImages={user === undefined ? undefined : pickImages}
+                        onFork={user === undefined ? undefined : onFork}
+                        fileLinks={fileLinks}
+                        quoteFlash={quoteFlash?.seq === entry.seq}
+                        quoteFlashMode={quoteFlash?.seq === entry.seq ? quoteFlash.mode : undefined}
+                        availableSeqs={user?.quotes?.length ? availableSeqs : undefined}
+                        onJumpQuote={user?.quotes?.length ? handleJumpQuote : undefined}
+                        quotable={quotable}
+                        compaction={compacted ? compaction : undefined}
+                        compactionRunningSeq={compacted ? inPlaceRunningSeq : undefined}
+                        compactionPendingSucceededSeq={
+                          compacted ? pendingMatchedSucceededSeq : undefined
+                        }
+                        showReplyActions={replyActionKeys.has(entry.key)}
+                        onApprovePlan={
+                          canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
+                        }
+                        changes={entry.kind === "assistant" ? changes : undefined}
+                        renderChanges={
+                          entry.kind === "assistant" && changes !== undefined
+                            ? renderChanges
+                            : undefined
+                        }
+                      />
+                    )}
                     {entry.kind !== "assistant" && changes !== undefined && renderChanges(changes)}
                     {(byAfterEntry.get(entryIndex + 1) ?? []).map(renderNotice)}
                     {terminalCompactionPos !== undefined &&
@@ -7600,11 +7755,17 @@ function ConversationContent({
 
               const renderEntries = () => {
                 if (!virtualize) {
-                  return view.entries.map((entry, entryIndex) => (
-                    <Fragment key={entryKeysList[entryIndex] ?? entry.key}>
-                      {renderEntryBlock(entry, entryIndex)}
-                    </Fragment>
-                  ));
+                  const rows: ReactNode[] = [];
+                  for (const [entryIndex, entry] of view.entries.entries()) {
+                    const before = timeline?.before.get(entryIndex);
+                    if (before) rows.push(...before.map(renderMark));
+                    rows.push(
+                      <Fragment key={entryKeysList[entryIndex] ?? entry.key}>
+                        {renderEntryBlock(entry, entryIndex)}
+                      </Fragment>,
+                    );
+                  }
+                  return rows;
                 }
                 if (effectiveRange.end >= effectiveRange.start) {
                   const lo = Math.max(0, effectiveRange.start);
@@ -7720,6 +7881,7 @@ function ConversationContent({
                   {virtualize ? renderEntries() : null}
                   {[
                     ...(virtualize ? [] : (renderEntries() as ReactNode[])),
+                    ...(timeline?.tail.map(renderMark) ?? []),
                     ...localEntries.map((entry) => (
                       <Fragment key={entry.key}>
                         <Row

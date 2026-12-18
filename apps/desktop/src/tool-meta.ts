@@ -32,6 +32,7 @@ export const TOOL_META: Record<string, string> = {
   task: "子代理",
   finish: "提交结果",
   ask_user: "提问",
+  notify_user: "发送通知",
   schedule: "定时任务",
   mcp_search: "搜索 MCP 工具",
   mcp_call: "调用 MCP 工具",
