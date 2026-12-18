@@ -97,6 +97,8 @@ export function scheduleErrorLabel(error: string): string {
 
 export function scheduleSkipLabel(reason: ScheduleSkipReason | undefined): string {
   switch (reason) {
+    case "awaiting_approval":
+      return "等待确认";
     case "previous_running":
       return "上一次还在运行";
     case "concurrency":

@@ -410,6 +410,12 @@ export interface RpcRuntime {
   }): Promise<void>;
   probeMcpServer(input: McpProbeInput): Promise<McpProbeResult>;
   /** 定时任务（ADR-0064）；变化经 `onNotification("schedule.changed")` 通知 */
+  getAssistant: Runtime["getAssistant"];
+  createAssistant: Runtime["createAssistant"];
+  updateAssistant: Runtime["updateAssistant"];
+  deleteAssistant: Runtime["deleteAssistant"];
+  newAssistantPart: Runtime["newAssistantPart"];
+  listAssistantParts: Runtime["listAssistantParts"];
   listSchedules(): Promise<ScheduleListResult>;
   saveSchedule(input: ScheduleSaveInput): Promise<ScheduleTaskOverview>;
   deleteSchedule(input: { id: string }): Promise<void>;
@@ -1289,6 +1295,14 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       await call("mcp.setMcpServerEnabled", input);
     },
     probeMcpServer: (input) => call("mcp.probeMcpServer", input),
+    getAssistant: (id) => call("assistant.get", id ? { id } : {}),
+    createAssistant: (input) => call("assistant.create", input),
+    updateAssistant: (input) => call("assistant.update", input),
+    deleteAssistant: async (id) => {
+      await call("assistant.delete", { id });
+    },
+    newAssistantPart: (id) => call("assistant.newPart", { id }),
+    listAssistantParts: (id) => call("assistant.listParts", { id }),
     listSchedules: () => call("schedule.list", {}),
     saveSchedule: (input) => call("schedule.save", input),
     deleteSchedule: async (input) => {

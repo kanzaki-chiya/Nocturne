@@ -247,6 +247,8 @@ interface SessionNotice {
 
 ## 3. 持久事件归约
 
+[助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin` 和 `schedule`。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。完成通知据此识别定时轮。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，后者还生成 `permission` 类型的 notice。回退时随有效历史重建。
+
 `entries` 只在持久事件到达时创建；同 `callId`/`messageId` 已存在条目则就地更新：
 
 | 事件 | 归约 |

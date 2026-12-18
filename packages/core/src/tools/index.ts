@@ -84,7 +84,13 @@ export {
   type RenderHtmlOutput,
 } from "./builtin/render-html.js";
 export { askUserTool } from "./builtin/ask-user.js";
-export { scheduleTool, scheduleSubjectDetail, type ScheduleToolInput } from "./builtin/schedule.js";
+export { createNotifyUserTool } from "./builtin/notify-user.js";
+export {
+  assistantScheduleTool,
+  scheduleTool,
+  scheduleSubjectDetail,
+  type ScheduleToolInput,
+} from "./builtin/schedule.js";
 export { sessionTools } from "./builtin/sessions.js";
 export { webFetchTool } from "./builtin/web-fetch.js";
 export { diffLines } from "./builtin/diff.js";

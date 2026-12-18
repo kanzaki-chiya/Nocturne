@@ -2,7 +2,7 @@
  * 定时任务的数据形态（ADR-0064 第 2、3 节，docs/architecture/schedule.md）。
  * 类型、常量与纯展示函数，客户端与 Core 共用；校验与计算在 Core 的 schedule 模块。
  */
-import type { ReasoningEffort, ScheduleTrigger } from "./types.js";
+import type { AssistantTaskKind, ReasoningEffort, ScheduleTrigger } from "./types.js";
 
 /** 相邻两次触发的最小间隔（分钟）；`interval` 与 `cron` 都按它校验 */
 export const SCHEDULE_MIN_INTERVAL_MINUTES = 30;
@@ -19,10 +19,11 @@ export const SCHEDULE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] a
 export type ScheduleDay = (typeof SCHEDULE_DAYS)[number];
 
 /**
- * 计划（七种）。`time` 是本地时间 `HH:MM`（24 小时制），`cron` 是五段表达式、本地时区。
+ * 计划。`time` 是本地时间 `HH:MM`（24 小时制），`cron` 是五段表达式、本地时区。
  * `hourly` 在每个整点触发。
  */
 export type SchedulePlan =
+  | { type: "once"; at: string }
   | { type: "interval"; minutes: number }
   | { type: "hourly" }
   | { type: "daily"; time: string }
@@ -46,6 +47,8 @@ export interface ScheduleSaveInput {
   reasoningEffort?: ReasoningEffort | undefined;
   /** 缺省用运行时的默认预设 */
   permissionPreset?: string | undefined;
+  target?: { assistantId: string } | undefined;
+  kind?: AssistantTaskKind | undefined;
   schedule: SchedulePlan;
   /** 缺省 true */
   enabled?: boolean | undefined;
@@ -62,6 +65,8 @@ export interface ScheduledTask {
   model?: string | undefined;
   reasoningEffort?: ReasoningEffort | undefined;
   permissionPreset?: string | undefined;
+  target?: { assistantId: string } | undefined;
+  kind?: AssistantTaskKind | undefined;
   schedule: SchedulePlan;
   enabled: boolean;
   maxDurationMinutes: number;
@@ -71,7 +76,8 @@ export interface ScheduledTask {
 export type ScheduleRunResult = "running" | "done" | "error" | "aborted" | "skipped";
 
 /** 跳过原因（ADR-0064 第 3、4 节） */
-export type ScheduleSkipReason = "previous_running" | "concurrency" | "missed";
+export type ScheduleSkipReason =
+  "awaiting_approval" | "previous_running" | "concurrency" | "missed";
 
 /** 历史里的一次触发 */
 export interface ScheduleHistoryEntry {
@@ -157,6 +163,8 @@ export function scheduleDayLabel(day: ScheduleDay): string {
  */
 export function describeSchedulePlan(plan: SchedulePlan): string {
   switch (plan.type) {
+    case "once":
+      return plan.at.replace("T", " ");
     case "interval":
       return `每 ${plan.minutes} 分钟`;
     case "hourly":

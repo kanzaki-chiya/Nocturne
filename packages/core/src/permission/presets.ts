@@ -247,6 +247,9 @@ export function presetRules(name: PermissionPresetName, ctx: PresetContext): Pre
           userOnly: true,
         });
       }
+      for (const pattern of [`${home}/assistants.json`, `${home}/memory/assistants/**`]) {
+        rules.push({ kind: "edit", pattern, action: "ask", label: "修改助理数据", userOnly: true });
+      }
       // 直接改任务文件会绕过 schedule 主体的确认。与授权数据一样只是提示：shell 仍可绕过。
       for (const pattern of [`${home}/schedules.json`, `${home}/schedules/**`]) {
         rules.push({

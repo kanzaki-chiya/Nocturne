@@ -7,6 +7,7 @@ import type { BackgroundShellResult, MessageUserPayload, SubagentResult } from "
 import type { EnsemblePostDelivery } from "./ensemble.js";
 import type { SuiteReportDelivery } from "./suite.js";
 import type {
+  AssistantInput,
   AgentDelegation,
   ContentBlock,
   FileRef,
@@ -20,7 +21,7 @@ import type { OpenArtifactWakeSnapshot } from "./open-artifact.js";
 import type { MessageQuote } from "./quotes.js";
 import type { SessionDispatchSource, SessionReportDelivery } from "./session-dispatch.js";
 
-export interface PreparedInput {
+export interface PreparedInput extends AssistantInput {
   dispatch?: SessionDispatchSource | undefined;
   sessionReport?: SessionReportDelivery | undefined;
   subagent?: SubagentResult | undefined;
@@ -62,6 +63,7 @@ export function preparedContent(input: PreparedInput): ContentBlock[] {
 export function steerMessage(item: PreparedInput, messageId: string): MessageUserPayload {
   return {
     messageId,
+    ...(item.origin ? { origin: item.origin } : {}),
     content: preparedContent(item),
     ...(item.attachments?.length ? { attachments: item.attachments } : {}),
     ...(item.files?.length ? { files: item.files } : {}),

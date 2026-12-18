@@ -2,7 +2,7 @@
 
 > 状态：已接受 v0.1 ｜ 前置阅读：[ADR-0064](../decisions/ADR-0064-scheduled-tasks.md) ｜ 接口：[rpc.md](../protocols/rpc.md) 第 3.10 节
 
-定时任务只在桌面端打开时运行。到点时新开一个无人值守的会话，把任务指令作为第一条用户消息提交。关机或关窗期间错过的，只补最近一次。
+定时任务只在桌面端打开时运行。普通任务到点时新开一个无人值守的会话，把任务指令作为第一条用户消息提交。关机或关窗期间错过的，只补最近一次。
 
 实现在 `packages/core/src/schedule/`。它不依赖 agent、tools 或任何 UI；开会话并提交由 `createRuntime` 注入。`tools` 经 `ToolContext.schedule` 读写，不 import 这个模块。
 
@@ -16,9 +16,11 @@
 
 任务字段：`id`、`name`、`prompt`、`workspace`（`null` 为普通对话）、可选的 `model`（`provider/model`）、`reasoningEffort`、`permissionPreset`、`schedule`、`enabled`、`maxDurationMinutes`（缺省 60，上限 1440）。文件里另有两个不出现在对外类型中的记账时刻：`createdAt`，以及 `anchorAt`（创建、改计划、从暂停恢复时重置；此前的计划时间不算错过）。
 
+带 `target: { assistantId }` 的任务进入[助理当前段](assistant.md)，`kind` 为 `briefing`（每日简报）、`check`（定期检查）或 `reminder`（提醒，省略时的默认值）。设置页通过 `assistant.get.tasks` 取得这些任务，通用 `schedule.list` 只返回无目标的任务。
+
 ## 2. 计划
 
-七种，本地时区，最小间隔 30 分钟：
+计划使用本地时区。重复计划的最小间隔为 30 分钟。
 
 | 类型 | 字段 | 含义 |
 |---|---|---|
@@ -27,6 +29,7 @@
 | `daily` | `time`（`HH:mm`） | 每天这个时刻 |
 | `weekdays` | `time` | 周一到周五 |
 | `weekly` | `day`、`time` | 每周这一天；`day` 为 `mon`…`sun` |
+| `once` | `at`（`YYYY-MM-DDTHH:mm`） | 仅助理任务，保存时须晚于当前时间，不限最小间隔。到点或补跑后停用并保留历史 |
 | `manual` | — | 不自动触发，只在「立即运行」时跑 |
 | `cron` | `expr` | 五段 cron，见下 |
 
@@ -35,6 +38,8 @@
 cron 自己实现，不引入依赖。支持 `*`、数字、范围、步长、列表、月和星期的英文缩写；星期 `0` 和 `7` 都是周日；日和星期都限定时取「或」。不支持 `@daily`、`?`、`L`、`W`、`#` 和秒字段。最小间隔按未来 800 天内任意相邻两次触发校验。
 
 ## 3. 调度循环
+
+`once` 读盘时允许过去的时刻以便补跑。手动运行成功启动后也会停用。下述新建会话、并发上限和超时只适用于普通任务。助理目标的排队、跳过与结算见[定时投递](assistant.md#4-定时投递)。
 
 只有 `nctrn rpc --stdio --scheduler` 启用循环。桌面端拉起后台时带这个参数；TUI、`nctrn -p` 和普通 `rpc` 不带，避免两个进程重复触发。
 

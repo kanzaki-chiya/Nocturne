@@ -362,6 +362,7 @@ export async function snapshotMemoryContext(
   input: {
     scopes: readonly MemoryScope[];
     workspaceRoot: string;
+    assistantId?: string | undefined;
     suiteId?: string | undefined;
     writable: boolean;
   },
@@ -371,7 +372,11 @@ export async function snapshotMemoryContext(
   for (const scope of input.scopes) {
     const resolved = await resolveMemoryScopeDir(platform, nocturneHome, {
       scope,
-      ...(scope === "suite" ? { key: input.suiteId } : { workspaceRoot: input.workspaceRoot }),
+      ...(scope === "assistant"
+        ? { key: input.assistantId }
+        : scope === "suite"
+          ? { key: input.suiteId }
+          : { workspaceRoot: input.workspaceRoot }),
     });
     if (resolved === undefined) continue;
     const { entries } = await listMemoryDir(platform, resolved.dir);

@@ -1,4 +1,5 @@
 import type {
+  AssistantInput,
   ExternalAgentConfig,
   ExternalPermissionOption,
   FileAttachment,
@@ -219,6 +220,8 @@ export type ToolResult<Output = unknown> =
 
 /** 求值权限主体时可用的最少信息（tool-api.md 第 2 节） */
 export interface ToolScope {
+  /** ADR-0147：仅助理段，取本轮首条输入的来源。 */
+  origin?: AssistantInput["origin"];
   /** 会话工作目录（绝对路径） */
   cwd: string;
   /** 已解析为真实路径的工作区根目录 */
@@ -862,6 +865,7 @@ export interface ShellProvider {
  * 不直接接触 Platform——平台能力经 ExecutionScope 进入工具。
  */
 export interface ExecutionEnvironment {
+  assistantOrigin?: (() => NonNullable<AssistantInput["origin"]>) | undefined;
   currentDirectory?: (() => { cwd: string; workspaceRoot: string }) | undefined;
   /** ADR-0041: root-session recorder; executors supply resolved subjects. */
   checkpoint?:

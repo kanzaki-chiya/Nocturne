@@ -15,7 +15,9 @@ function visible(tool: ToolDefinition, editTool: EditToolKind | undefined): bool
   return need === undefined || editTool === undefined || need === editTool;
 }
 
-export function createToolRegistry(): ToolRegistry {
+export function createToolRegistry(
+  include: (tool: ToolDefinition) => boolean = () => true,
+): ToolRegistry {
   const tools = new Map<string, ToolDefinition>();
 
   return {
@@ -33,14 +35,14 @@ export function createToolRegistry(): ToolRegistry {
     },
     get(name, editTool) {
       const tool = tools.get(name);
-      return tool !== undefined && visible(tool, editTool) ? tool : undefined;
+      return tool !== undefined && include(tool) && visible(tool, editTool) ? tool : undefined;
     },
     list() {
-      return [...tools.values()];
+      return [...tools.values()].filter(include);
     },
     specs(editTool): ToolSpec[] {
       return [...tools.values()]
-        .filter((t) => visible(t, editTool))
+        .filter((t) => include(t) && visible(t, editTool))
         .map((t) => ({
           name: t.name,
           description: t.description,

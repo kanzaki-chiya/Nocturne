@@ -721,6 +721,12 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       note = [note, "包含 PowerShell -EncodedCommand（内容不透明）"].filter(Boolean).join("；");
     }
 
+    if (s.kind === "memory" && action !== "deny")
+      return {
+        action: "ask",
+        userOnly: true,
+        hit: { origin: "default", description: "定时任务修改记忆" },
+      };
     // 提权只能由用户当次确认。旧 Grant、显式 allow、--yes 和 Hook 不能代批；
     // 显式 deny 仍优先。bypass 不会自然产生 elevated，伪造的事实也保守确认。
     const elevatedSession = s.kind === "session" && s.elevated === true;

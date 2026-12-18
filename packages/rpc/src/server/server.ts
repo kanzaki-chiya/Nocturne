@@ -47,6 +47,7 @@ import {
   type ProviderLoginOptions,
   type QuestionReply,
   type RewindMode,
+  type MemoryScope,
   type Runtime,
   type RuntimeConfig,
   type RuntimeEvent,
@@ -241,6 +242,8 @@ export const REMOTE_METHODS = [
   "skills.describeSkills",
   // ADR-0064：手机能看任务与历史、立即运行（不改任务、跑完不留撤销后仍生效的东西，等同会话内操作）；
   // schedule.save / schedule.delete 改持久配置（含启停），只在本机
+  "assistant.get",
+  "assistant.listParts",
   "schedule.list",
   "schedule.history",
   "schedule.runNow",
@@ -762,6 +765,13 @@ class Connection implements HubPeer {
       this.initPromise !== undefined
     )
       await this.initPromise.catch(() => undefined);
+    if (
+      (method === "session.setModel" ||
+        method === "session.setReasoningEffort" ||
+        method === "session.setPermissionPreset") &&
+      this.session(p).session.state().meta.assistant
+    )
+      deny("助理设置只读");
     // 持久授权（写入项目 Grant）只能在电脑上选；会话级与单次批准照常
     if (
       (method === "session.respondPermission" ||
@@ -993,7 +1003,7 @@ class Connection implements HubPeer {
 
   private async parseMemoryTarget(
     p: Params,
-  ): Promise<{ scope: "global" | "project" | "suite"; key?: string; workspaceRoot?: string }> {
+  ): Promise<{ scope: MemoryScope; key?: string; workspaceRoot?: string }> {
     const scope = reqString(p, "scope");
     if (!isMemoryScope(scope)) {
       throw new InvalidParamsError(`无效的记忆范围：${scope}`);
@@ -2357,6 +2367,16 @@ class Connection implements HubPeer {
         await this.runtime().revokeAllSessionGrants({ sessionId: reqString(p, "sessionId") });
         return null;
       },
+      "assistant.get": (p) => this.runtime().getAssistant(optString(p, "id")),
+      "assistant.create": (p) =>
+        this.runtime().createAssistant(p as unknown as Parameters<Runtime["createAssistant"]>[0]),
+      "assistant.update": (p) => this.runtime().updateAssistant({ ...p, id: reqString(p, "id") }),
+      "assistant.delete": async (p) => {
+        await this.runtime().deleteAssistant(reqString(p, "id"));
+        return null;
+      },
+      "assistant.newPart": (p) => this.runtime().newAssistantPart(reqString(p, "id")),
+      "assistant.listParts": (p) => this.runtime().listAssistantParts(reqString(p, "id")),
       "schedule.list": () => this.runtime().listSchedules(),
       "schedule.save": (p) =>
         this.runtime().saveSchedule(p as unknown as Parameters<Runtime["saveSchedule"]>[0]),
@@ -2364,7 +2384,15 @@ class Connection implements HubPeer {
         await this.runtime().deleteSchedule({ id: reqString(p, "id") });
         return null;
       },
-      "schedule.runNow": (p) => this.runtime().runSchedule({ id: reqString(p, "id") }),
+      "schedule.runNow": async (p) => {
+        const id = reqString(p, "id");
+        if (
+          this.origin === "remote" &&
+          !(await this.runtime().listSchedules()).tasks.some((t) => t.id === id)
+        )
+          throw new RpcProtocolError("remote_not_allowed", "不能远程运行助理任务");
+        return this.runtime().runSchedule({ id });
+      },
       "schedule.history": (p) => this.runtime().scheduleHistory({ id: reqString(p, "id") }),
       "suites.list": (p) => {
         const includeArchived = optBool(p, "includeArchived");

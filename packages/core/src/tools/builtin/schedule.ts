@@ -133,10 +133,10 @@ function fieldLines(input: ScheduleToolInput, defaults: boolean): string[] {
  * 确认卡片展示的多行纯文本（PermissionSubject.detail，仅供阅读，不参与规则或授权）：
  * 创建时列出任务的全部字段与完整指令；修改只列出要改的字段。
  */
-export function scheduleSubjectDetail(input: ScheduleToolInput): string {
+export function scheduleSubjectDetail(input: ScheduleToolInput, assistant = false): string {
   switch (input.action) {
     case "create":
-      return ["新建定时任务", ...fieldLines(input, true)].join("\n");
+      return ["新建定时任务", ...fieldLines(input, !assistant)].join("\n");
     case "update":
       return [
         `修改定时任务 ${input.id ?? ""}（以下字段将被改写）`,
@@ -166,7 +166,7 @@ function summarize(task: ScheduleTaskOverview): string {
   const parts = [
     `${task.id}｜${task.name}｜${describeSchedulePlan(task.schedule)}`,
     task.enabled ? "启用" : "已暂停",
-    task.workspace ?? "普通对话",
+    task.target ? "助理" : (task.workspace ?? "普通对话"),
   ];
   if (task.nextRunAt !== undefined) parts.push(`下次 ${task.nextRunAt}`);
   if (task.lastRun !== undefined) parts.push(`上次 ${task.lastRun.result}`);
@@ -177,6 +177,7 @@ function summarize(task: ScheduleTaskOverview): string {
 function toSaveInput(task: ScheduledTask): ScheduleSaveInput {
   return {
     id: task.id,
+    ...(task.target ? { target: task.target, kind: task.kind } : {}),
     name: task.name,
     prompt: task.prompt,
     workspace: task.workspace,
@@ -203,125 +204,151 @@ function patchOf(input: ScheduleToolInput): Partial<ScheduleSaveInput> {
   return patch;
 }
 
-export const scheduleTool: ToolDefinition<ScheduleToolInput, ScheduleToolOutput> = {
-  name: "schedule",
-  description: [
-    "管理定时任务：按计划自动运行一段指令。动作：list（列出全部任务及 id）、create（新建）、update（按 id 修改，只传要改的字段；用 enabled: true 恢复）、pause（按 id 暂停）、delete（按 id 删除，运行历史一并删除）。update、pause、delete 前先 list 取得 id。",
-    "重要：每次运行都在一个全新的会话里进行，看不到当前这段对话。运行所需的全部背景（关注的目录或仓库、输出格式、判断标准、写到哪里）都必须写进 prompt，不要写「按刚才说的做」。",
-    "运行时无人值守：需要用户确认的操作会被直接拒绝，不会等待。要让任务能完成，选择合适的 permissionPreset（例如只读汇总用 read-only，需要写工作区文件用 auto-edit），并让 prompt 只做该预设允许的事。",
-    `schedule 是对象：{type:"interval",minutes}（不少于 ${SCHEDULE_MIN_INTERVAL_MINUTES} 分钟）、{type:"hourly"}、{type:"daily",time:"09:00"}、{type:"weekdays",time}、{type:"weekly",day:"mon"…"sun",time}、{type:"manual"}（只手动运行）或 {type:"cron",expr}（五段、本地时区，相邻两次触发不少于 ${SCHEDULE_MIN_INTERVAL_MINUTES} 分钟）。time 是本地时间 HH:MM。workspace 缺省或 null 为普通对话；model 用 provider/model 形式，缺省用当前默认。`,
-    "定时任务只在 Nocturne 桌面端打开时运行；错过的只补最近一次。create、update、pause、delete 需要用户确认。",
-  ].join("\n"),
-  inputSchema: {
-    type: "object",
-    required: ["action"],
-    properties: {
-      action: { type: "string", enum: [...ACTIONS] },
-      id: { type: "string" },
-      name: { type: "string" },
-      prompt: { type: "string" },
-      workspace: { type: ["string", "null"] },
-      model: { type: "string" },
-      reasoningEffort: { type: "string" },
-      permissionPreset: { type: "string" },
-      schedule: {
-        type: "object",
-        required: ["type"],
-        properties: {
-          type: {
-            type: "string",
-            enum: ["interval", "hourly", "daily", "weekdays", "weekly", "manual", "cron"],
+function makeScheduleTool(
+  assistant: boolean,
+): ToolDefinition<ScheduleToolInput, ScheduleToolOutput> {
+  return {
+    name: "schedule",
+    description: [
+      "管理定时任务：按计划自动运行一段指令。动作：list（列出全部任务及 id）、create（新建）、update（按 id 修改，只传要改的字段；用 enabled: true 恢复）、pause（按 id 暂停）、delete（按 id 删除，运行历史一并删除）。update、pause、delete 前先 list 取得 id。",
+      ...(assistant
+        ? [
+            '任务进入当前助理对话。创建提醒用 prompt 写提醒内容，一次性提醒用 {type:"once",at:"YYYY-MM-DDTHH:MM"}（本地时间）。',
+          ]
+        : [
+            "重要：每次运行都在一个全新的会话里进行，看不到当前这段对话。运行所需的全部背景（关注的目录或仓库、输出格式、判断标准、写到哪里）都必须写进 prompt，不要写「按刚才说的做」。",
+            "运行时无人值守：需要用户确认的操作会被直接拒绝，不会等待。要让任务能完成，选择合适的 permissionPreset（例如只读汇总用 read-only，需要写工作区文件用 auto-edit），并让 prompt 只做该预设允许的事。",
+          ]),
+      `schedule 是对象：{type:"interval",minutes}（不少于 ${SCHEDULE_MIN_INTERVAL_MINUTES} 分钟）、{type:"hourly"}、{type:"daily",time:"09:00"}、{type:"weekdays",time}、{type:"weekly",day:"mon"…"sun",time}、{type:"manual"}（只手动运行）或 {type:"cron",expr}（五段、本地时区，相邻两次触发不少于 ${SCHEDULE_MIN_INTERVAL_MINUTES} 分钟）。time 是本地时间 HH:MM。${assistant ? "" : "workspace 缺省或 null 为普通对话；model 用 provider/model 形式，缺省用当前默认。"}`,
+      "定时任务只在 Nocturne 桌面端打开时运行；错过的只补最近一次。create、update、pause、delete 需要用户确认。",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: [...ACTIONS] },
+        id: { type: "string" },
+        name: { type: "string" },
+        prompt: { type: "string" },
+        ...(assistant
+          ? {}
+          : {
+              workspace: { type: ["string", "null"] },
+              model: { type: "string" },
+              reasoningEffort: { type: "string" },
+              permissionPreset: { type: "string" },
+              maxDurationMinutes: { type: "integer" },
+            }),
+        schedule: {
+          type: "object",
+          required: ["type"],
+          properties: {
+            type: {
+              type: "string",
+              enum: [
+                "interval",
+                "hourly",
+                "daily",
+                "weekdays",
+                "weekly",
+                "manual",
+                "cron",
+                ...(assistant ? ["once"] : []),
+              ],
+            },
+            ...(assistant ? { at: { type: "string" } } : {}),
+            minutes: { type: "integer" },
+            time: { type: "string" },
+            day: { type: "string", enum: [...SCHEDULE_DAYS] },
+            expr: { type: "string" },
           },
-          minutes: { type: "integer" },
-          time: { type: "string" },
-          day: { type: "string", enum: [...SCHEDULE_DAYS] },
-          expr: { type: "string" },
+          additionalProperties: false,
         },
-        additionalProperties: false,
+        enabled: { type: "boolean" },
       },
-      enabled: { type: "boolean" },
-      maxDurationMinutes: { type: "integer" },
+      additionalProperties: false,
     },
-    additionalProperties: false,
-  },
-  // 不改工作区文件（写的是 Nocturne 自己的 schedules.json），回退与未追踪统计不计入
-  traits: {
-    externalAgentExposed: true,
-    mutates: true,
-    fileEffects: "none",
-    concurrencySafe: false,
-    timeoutMs: 15_000,
-    mutatesSchedule: true,
-  },
-  validateInput: validate,
-  permissionSubjects(input): SubjectRequest[] {
-    if (input.action === "list") return [];
-    // update/pause/delete 的入参只有 id（权限主体是纯函数，读不到任务名）
-    const label = input.action === "create" ? (input.name ?? "").trim() : (input.id ?? "").trim();
-    return [
-      {
-        kind: "schedule",
-        target: `${input.action}:${label}`,
-        detail: scheduleSubjectDetail(input),
-      },
-    ];
-  },
-  async execute(input, ctx) {
-    const access = ctx.schedule;
-    if (access === undefined) {
-      return fail("schedule_unavailable", "当前环境没有提供定时任务能力，无法管理定时任务");
-    }
-    try {
-      const listed = await access.list();
-      const note = listed.scheduler.running ? "" : `\n${OFFLINE_NOTE}`;
-      if (input.action === "list") {
-        const lines =
-          listed.tasks.length === 0 ? ["（没有定时任务）"] : listed.tasks.map(summarize);
-        return {
-          status: "ok",
-          modelContent: `${lines.join("\n")}${note}`,
-          output: {
-            action: "list",
-            tasks: listed.tasks,
-            schedulerRunning: listed.scheduler.running,
-          },
-        };
+    // 不改工作区文件（写的是 Nocturne 自己的 schedules.json），回退与未追踪统计不计入
+    traits: {
+      externalAgentExposed: true,
+      mutates: true,
+      fileEffects: "none",
+      concurrencySafe: false,
+      timeoutMs: 15_000,
+      mutatesSchedule: true,
+    },
+    validateInput: validate,
+    permissionSubjects(input): SubjectRequest[] {
+      if (input.action === "list") return [];
+      // update/pause/delete 的入参只有 id（权限主体是纯函数，读不到任务名）
+      const label = input.action === "create" ? (input.name ?? "").trim() : (input.id ?? "").trim();
+      return [
+        {
+          kind: "schedule",
+          target: `${input.action}:${label}`,
+          detail: scheduleSubjectDetail(input, assistant),
+        },
+      ];
+    },
+    async execute(input, ctx) {
+      const access = ctx.schedule;
+      if (access === undefined) {
+        return fail("schedule_unavailable", "当前环境没有提供定时任务能力，无法管理定时任务");
       }
-      if (input.action === "create") {
-        // validateInput 已保证 name、prompt、schedule 齐全
-        const saved = await access.save(patchOf(input) as ScheduleSaveInput);
-        return changed("create", saved, listed.scheduler.running, `已创建定时任务`, note);
+      try {
+        const listed = await access.list();
+        const note = listed.scheduler.running ? "" : `\n${OFFLINE_NOTE}`;
+        if (input.action === "list") {
+          const lines =
+            listed.tasks.length === 0 ? ["（没有定时任务）"] : listed.tasks.map(summarize);
+          return {
+            status: "ok",
+            modelContent: `${lines.join("\n")}${note}`,
+            output: {
+              action: "list",
+              tasks: listed.tasks,
+              schedulerRunning: listed.scheduler.running,
+            },
+          };
+        }
+        if (input.action === "create") {
+          // validateInput 已保证 name、prompt、schedule 齐全
+          const saved = await access.save(patchOf(input) as ScheduleSaveInput);
+          return changed("create", saved, listed.scheduler.running, `已创建定时任务`, note);
+        }
+        const id = (input.id ?? "").trim();
+        const existing = listed.tasks.find((t) => t.id === id);
+        if (existing === undefined) {
+          return fail("not_found", `没有 id 为 ${id} 的定时任务；先用 list 查看现有任务`);
+        }
+        if (input.action === "delete") {
+          await access.remove(id);
+          return {
+            status: "ok",
+            modelContent: `已删除定时任务「${existing.name}」（${id}）及其运行历史；已产生的会话保留。`,
+            output: { action: "delete", id },
+          };
+        }
+        const patch = input.action === "pause" ? { enabled: false } : patchOf(input);
+        const saved = await access.save({ ...toSaveInput(existing), ...patch, id });
+        return changed(
+          input.action,
+          saved,
+          listed.scheduler.running,
+          input.action === "pause" ? "已暂停定时任务" : "已修改定时任务",
+          note,
+        );
+      } catch (e) {
+        if (ctx.signal.aborted) throw e;
+        const field = fieldError(e);
+        if (field !== undefined) return fail("invalid_input", `${field.field}：${field.message}`);
+        throw e;
       }
-      const id = (input.id ?? "").trim();
-      const existing = listed.tasks.find((t) => t.id === id);
-      if (existing === undefined) {
-        return fail("not_found", `没有 id 为 ${id} 的定时任务；先用 list 查看现有任务`);
-      }
-      if (input.action === "delete") {
-        await access.remove(id);
-        return {
-          status: "ok",
-          modelContent: `已删除定时任务「${existing.name}」（${id}）及其运行历史；已产生的会话保留。`,
-          output: { action: "delete", id },
-        };
-      }
-      const patch = input.action === "pause" ? { enabled: false } : patchOf(input);
-      const saved = await access.save({ ...toSaveInput(existing), ...patch, id });
-      return changed(
-        input.action,
-        saved,
-        listed.scheduler.running,
-        input.action === "pause" ? "已暂停定时任务" : "已修改定时任务",
-        note,
-      );
-    } catch (e) {
-      if (ctx.signal.aborted) throw e;
-      const field = fieldError(e);
-      if (field !== undefined) return fail("invalid_input", `${field.field}：${field.message}`);
-      throw e;
-    }
-  },
-};
+    },
+  };
+}
+export const scheduleTool = makeScheduleTool(false);
+export const assistantScheduleTool = makeScheduleTool(true);
 
 function changed(
   action: "create" | "update" | "pause",

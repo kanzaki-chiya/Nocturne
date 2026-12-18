@@ -100,3 +100,7 @@ Nocturne 此前没有跨会话记忆。[context.md](../architecture/context.md) 
 - **在 `memory/` 目录维护一份 `index.json` 或 `INDEX.md`**：多进程并发写或用户手工删改 `.md` 文件时极易与真实文件集合脱节，改为快照时直接扫描并解析各 `.md` 文件前言。
 - **由会话结束钩子或后台模型自动提取记忆**：成本不可控且容易写入噪音或误记，按既定决策只由模型在对话中显式判断并调用 `memory_write` / `memory_delete`。
 - **把记忆开关放进 `config.json` 通用合并层**：项目配置可能来自外部仓库，不允许仓库配置开启/关闭用户长期记忆，故沿用 `settings.json` 用户级专用字段。
+
+## 修订（2026-12-18）
+
+[ADR-0147](ADR-0147-assistant.md) 规定第 2、4 节增加助理专属记忆，写删权限按轮次来源决定。实现见[助理](../architecture/assistant.md)。

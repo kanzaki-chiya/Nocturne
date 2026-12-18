@@ -703,6 +703,7 @@ export function createToolExecutor(
       const attachmentStore = scope.attachments;
       let abandoned = false;
       const toolCtx = {
+        ...(scope.origin ? { origin: scope.origin } : {}),
         cwd: scope.cwd,
         workspaceRoot: scope.workspaceRoot,
         paths: scope.paths,

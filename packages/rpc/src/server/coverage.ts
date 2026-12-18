@@ -12,6 +12,8 @@ import type { RpcMethodName } from "../shared/methods.js";
 export const RUNTIME_NOT_MAPPED = {
   onGrantsChanged: "事件订阅：Hub 广播 grants.changed 给全部已握手连接",
   onSessionsChanged: "事件订阅：Hub 广播 runtime.sessionsChanged，含发送时自动恢复归档",
+  onAssistantChanged: "Hub 广播 assistant.changed",
+  currentAssistantSession: "Hub 持有常开会话",
   onScheduleChanged: "事件订阅：Hub 订阅后以 schedule.changed 通知广播给所有已握手的连接",
   onMemoryChanged: "事件订阅：Hub 订阅后以 runtime.providersChanged 通知广播给所有已握手的连接",
   onOpenArtifactEvent: "事件订阅：Hub 仅向本机连接推送 openArtifact.event（ADR-0125）",
@@ -91,6 +93,12 @@ export const RUNTIME_METHODS: Record<
   // 参数是含函数的进程内 RuntimeConfig，无法序列化：服务端从磁盘重载出新配置
   // 再调用它（配置变更方法之后也自动这样做），客户端收 runtime.providersChanged
   updateProviders: "runtime.reloadConfig",
+  getAssistant: "assistant.get",
+  createAssistant: "assistant.create",
+  updateAssistant: "assistant.update",
+  deleteAssistant: "assistant.delete",
+  newAssistantPart: "assistant.newPart",
+  listAssistantParts: "assistant.listParts",
   listSchedules: "schedule.list",
   saveSchedule: "schedule.save",
   deleteSchedule: "schedule.delete",

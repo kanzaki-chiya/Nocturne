@@ -2,6 +2,11 @@
  * 事件信封与事件类型（docs/protocols/events.md 第 2、3 节）。
  * 持久化事件构成会话日志的唯一事实来源；临时事件只发布不写日志。
  */
+import type {
+  AssistantPart,
+  AssistantNotification,
+  AssistantApprovalExpired,
+} from "./assistant.js";
 import type { SkillSnapshot } from "./skills.js";
 import type { HookContextEntry, HookContextPoint } from "./hook-context.js";
 import type {
@@ -53,6 +58,7 @@ import type {
   ReasoningEffort,
   SessionAgentMeta,
   SessionClient,
+  AssistantInput,
   SessionSchedule,
   SessionSuiteMeta,
   ToolCallRef,
@@ -76,6 +82,8 @@ export interface SessionCreatedPayload {
   forkedFrom?: { sessionId: string; seq: number } | undefined;
   /** 定时任务发起的会话的来源（ADR-0064）；旧版本读到时忽略 */
   schedule?: SessionSchedule | undefined;
+  /** ADR-0147：仅助理段，旧会话缺省。 */
+  assistant?: AssistantPart | undefined;
   /** 外部 agent 或顶层会话创建的来源（ADR-0074 §5、ADR-0136 §6）。 */
   client?: SessionClient | undefined;
   /** 组曲会话归属（ADR-0097）；旧版本读到时忽略 */
@@ -157,7 +165,7 @@ export interface BackgroundShellResult {
   signal?: string | undefined;
 }
 
-export interface MessageUserPayload {
+export interface MessageUserPayload extends AssistantInput {
   /** 派发消息的发起方与关联 id（ADR-0136 §3）。 */
   dispatch?: SessionDispatchSource | undefined;
   /** 顶层会话自动回报；旧只读客户端按普通用户消息显示。 */
@@ -597,6 +605,8 @@ export interface DurablePayloadMap {
   "page.model_called": PageModelCalledPayload;
   "page.comment_resolved": { page: string; comment: string };
   "turn.started": TurnStartedPayload;
+  "assistant.notified": AssistantNotification;
+  "assistant.approval_expired": AssistantApprovalExpired;
   "message.user": MessageUserPayload;
   "attachment.described": AttachmentDescribedPayload;
   "message.assistant": MessageAssistantPayload;
@@ -731,6 +741,8 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "attachment.described",
   "message.assistant",
   "tool.started",
+  "assistant.notified",
+  "assistant.approval_expired",
   "permission.requested",
   "permission.resolved",
   "permission.reviewed",

@@ -805,6 +805,27 @@ export interface RpcMethods {
    * （启停也走它）；`runNow` 是立即运行（trigger: manual），不改计划的下一次时间。
    * 状态变化经 `schedule.changed` 通知。list / history / runNow 在远程白名单内，save / delete 只在本机。
    */
+  "assistant.get": {
+    params: { id?: string };
+    result: Awaited<ReturnType<Runtime["getAssistant"]>>;
+  };
+  "assistant.create": {
+    params: Parameters<Runtime["createAssistant"]>[0];
+    result: Awaited<ReturnType<Runtime["createAssistant"]>>;
+  };
+  "assistant.update": {
+    params: Parameters<Runtime["updateAssistant"]>[0];
+    result: Awaited<ReturnType<Runtime["updateAssistant"]>>;
+  };
+  "assistant.delete": { params: { id: string }; result: null };
+  "assistant.newPart": {
+    params: { id: string };
+    result: Awaited<ReturnType<Runtime["newAssistantPart"]>>;
+  };
+  "assistant.listParts": {
+    params: { id: string };
+    result: Awaited<ReturnType<Runtime["listAssistantParts"]>>;
+  };
   "schedule.list": { params: Record<string, never>; result: ScheduleListResult };
   "schedule.save": { params: ScheduleSaveInput; result: ScheduleTaskOverview };
   "schedule.delete": { params: { id: string }; result: null };
@@ -1295,6 +1316,7 @@ export interface RpcServerNotifications {
    * 保存、删除、一次运行开始/结束/被跳过之后推送，广播给所有已握手的连接（含远程）。
    * `taskId` 缺省表示整体变化。
    */
+  "assistant.changed": Record<string, never>;
   "schedule.changed": ScheduleChangedPayload;
   "grants.changed": GrantsChangedPayload;
   /** 登录会话完成或失败（含取消）；绝不先于对应 login.start/startDraft 的响应到达 */
@@ -1418,6 +1440,12 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "mcp.startLogin": true,
   "mcp.cancelLogin": true,
   "mcp.logout": true,
+  "assistant.get": true,
+  "assistant.create": true,
+  "assistant.update": true,
+  "assistant.delete": true,
+  "assistant.newPart": true,
+  "assistant.listParts": true,
   "schedule.list": true,
   "schedule.save": true,
   "schedule.delete": true,

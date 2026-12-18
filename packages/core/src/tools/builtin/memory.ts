@@ -43,7 +43,7 @@ export interface MemoryToolDeps {
 /**
  * 创建长期记忆工具组（ADR-0098 §4）：
  * - memory_read / memory_write / memory_delete
- * - 不接收路径参数，不弹权限确认（permissionSubjects 为空）
+ * - 不接收路径参数，仅助理定时轮的修改声明权限主体
  * - scope 仅接受当前会话可用且开关打开的范围，否则 validateInput 报 invalid_input 并列出可用范围
  */
 export function createMemoryTools(deps: MemoryToolDeps): {
@@ -179,7 +179,16 @@ export function createMemoryTools(deps: MemoryToolDeps): {
       }
       return undefined;
     },
-    permissionSubjects: () => [],
+    permissionSubjects: (input, scope) =>
+      scope.origin === "schedule"
+        ? [
+            {
+              kind: "memory",
+              target: `write:${input.scope}:${input.name}`,
+              detail: [input.type, input.description, input.content].join("\n"),
+            },
+          ]
+        : [],
     async execute(input) {
       try {
         const entry = await deps.writeMemory(input);
@@ -233,7 +242,10 @@ export function createMemoryTools(deps: MemoryToolDeps): {
     validateInput(input) {
       return validateScope(input.scope) ?? validateName(input.name);
     },
-    permissionSubjects: () => [],
+    permissionSubjects: (input, scope) =>
+      scope.origin === "schedule"
+        ? [{ kind: "memory", target: `delete:${input.scope}:${input.name}` }]
+        : [],
     async execute(input) {
       const deleted = await deps.deleteMemory(input.scope, input.name);
       if (!deleted) {

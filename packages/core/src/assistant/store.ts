@@ -1,0 +1,78 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { enqueueConfigWrite, writeJsonAtomic } from "../config/files.js";
+import type { Platform } from "../platform/index.js";
+import {
+  isReasoningEffort,
+  PERMISSION_PRESET_NAMES,
+  type AssistantConfig,
+} from "../protocol/index.js";
+
+export function createAssistantStore(platform: Platform, home: string) {
+  const { fs, paths } = platform;
+  const file = paths.join(home, "assistants.json");
+  const schema = z.object({
+    id: z.string().regex(/^[a-z0-9-]+$/),
+    name: z.string().trim().min(1),
+    model: z.string().regex(/^[^/\s]+\/\S+$/),
+    reasoningEffort: z.string().refine(isReasoningEffort).optional(),
+    permissionPreset: z.enum(PERMISSION_PRESET_NAMES),
+    workspaces: z.array(z.string().refine((dir) => paths.isAbsolute(dir))),
+    instructions: z.string(),
+  });
+  const envelope = z.object({ version: z.literal(1), assistants: z.array(z.unknown()) });
+
+  async function read() {
+    const entries = new Map<string, AssistantConfig>();
+    if (!(await fs.exists(file))) return { entries, corrupt: false };
+    const text = await fs.readTextFile(file);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { entries, corrupt: true };
+    }
+    const data = envelope.safeParse(parsed);
+    if (!data.success) return { entries, corrupt: true };
+    for (const raw of data.data.assistants) {
+      const entry = schema.safeParse(raw);
+      if (entry.success && !entries.has(entry.data.id)) entries.set(entry.data.id, entry.data);
+    }
+    return { entries, corrupt: false };
+  }
+
+  return {
+    async get(id?: string): Promise<AssistantConfig | undefined> {
+      const { entries } = await read();
+      return id === undefined ? entries.values().next().value : entries.get(id);
+    },
+    change(id: string | undefined, input?: Partial<AssistantConfig>) {
+      return enqueueConfigWrite(fs, async () => {
+        const { entries, corrupt } = await read();
+        if (id === undefined && entries.size) throw new Error("助理已存在");
+        if (id !== undefined && !entries.has(id)) throw new Error("助理不存在");
+        const key = id ?? randomUUID();
+        const next =
+          input === undefined
+            ? undefined
+            : schema.parse({ ...entries.get(key), ...input, id: key });
+        if (next) {
+          for (const dir of next.workspaces) {
+            if ((await fs.stat(dir).catch(() => undefined))?.type !== "directory")
+              throw new Error("工作目录不存在");
+          }
+          entries.set(key, next);
+        } else entries.delete(key);
+        if (corrupt) await fs.rename(file, `${file}.corrupt-${randomUUID()}`);
+        await writeJsonAtomic(
+          fs,
+          paths,
+          file,
+          { version: 1, assistants: [...entries.values()] },
+          { dirMode: 0o700 },
+        );
+        return next;
+      });
+    },
+  };
+}

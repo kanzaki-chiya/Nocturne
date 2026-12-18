@@ -138,6 +138,10 @@
 - **依赖**：protocol、platform。**不能依赖**：config、tools、agent、session、provider、context。
 - 详见 [skills.md](skills.md)。
 
+### assistant
+
+负责[助理](assistant.md)配置、当前段生命周期与内置提示词。依赖 protocol、platform 和 config 的文件写入接口。Runtime 注入会话、记忆与调度能力。
+
 ### schedule
 
 - **负责**：定时任务的计划校验、`schedules.json` 与运行历史、调度循环和补跑。开会话由 `core/index` 注入，本模块不碰 Agent。

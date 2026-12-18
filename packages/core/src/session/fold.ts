@@ -112,6 +112,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
           nocturneVersion: p.nocturneVersion,
           ...(p.parent !== undefined ? { parent: p.parent } : {}),
           ...(p.forkedFrom !== undefined ? { forkedFrom: p.forkedFrom } : {}),
+          ...(p.assistant ? { assistant: p.assistant } : {}),
           ...(p.schedule !== undefined ? { schedule: p.schedule } : {}),
           ...(p.client !== undefined ? { client: p.client } : {}),
           ...(p.suite !== undefined ? { suite: p.suite } : {}),

@@ -13,8 +13,9 @@ export const UNATTENDED_DENY_HINT =
   "这是无人值守的定时任务，无法请求确认；被拒绝的操作请在最终回复中列出，由用户之后处理";
 
 export interface AttendanceOptions {
-  /** Runtime 本身是否交互；非交互的 Runtime 里不会有交互会话 */
+  /** Runtime 本身是否交互；助理段单独判定 */
   runtimeInteractive: boolean;
+  assistantOrigin?: (() => "user" | "schedule") | undefined;
   /** 会话是否以无人值守方式创建（`interactive: false` 或带定时任务来源） */
   unattended: boolean;
   /** 日志里已有的 `message.user` 条数 */
@@ -28,6 +29,8 @@ export interface AttendanceOptions {
 export function createAttendance(options: AttendanceOptions): () => boolean {
   let attended = false;
   return () => {
+    const origin = options.assistantOrigin?.();
+    if (origin === "user" || origin === "schedule") return true;
     if (!options.runtimeInteractive) return false;
     if (!options.unattended || attended) return true;
     if (options.userMessageCount() >= 2) attended = true;

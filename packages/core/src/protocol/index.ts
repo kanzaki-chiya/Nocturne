@@ -66,3 +66,4 @@ export * from "./page-comments.js";
 export * from "./quotes.js";
 export * from "./shell-pattern.js";
 export * from "./git.js";
+export * from "./assistant.js";

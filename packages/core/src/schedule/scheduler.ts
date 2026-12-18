@@ -89,6 +89,8 @@ export interface SchedulerOptions {
   home: string;
   store: ScheduleStore;
   runner: ScheduleRunner;
+  onStart?: () => Promise<void>;
+  awaitingApproval?: (assistantId: string) => boolean;
   /** 是否在本进程里调度（`RuntimeOptions.scheduler`）；false 时只能管理任务 */
   enabled: boolean;
   clock?: ScheduleClock | undefined;
@@ -99,6 +101,7 @@ export interface SchedulerOptions {
 }
 
 interface ActiveRun {
+  assistant: boolean;
   taskId: string;
   entryId: string;
   controller: AbortController;
@@ -179,8 +182,14 @@ export function createScheduler(options: SchedulerOptions) {
     scheduledAt: number,
     trigger: ScheduleTrigger,
   ): ActiveRun | Exclude<ScheduleSkipReason, "missed"> {
+    if (task.target && options.awaitingApproval?.(task.target.assistantId))
+      return "awaiting_approval";
     if (runs.has(task.id)) return "previous_running";
-    if (runs.size >= SCHEDULE_MAX_CONCURRENT) return "concurrency";
+    if (
+      !task.target &&
+      [...runs.values()].filter((r) => !r.assistant).length >= SCHEDULE_MAX_CONCURRENT
+    )
+      return "concurrency";
     const entryId = `${scheduledAt.toString(36)}-${randomUUID().slice(0, 6)}`;
     const controller = new AbortController();
     let resolveSession!: (id: string | undefined) => void;
@@ -189,6 +198,7 @@ export function createScheduler(options: SchedulerOptions) {
     });
     const startedAt = clock.now();
     const run: ActiveRun = {
+      assistant: task.target !== undefined,
       taskId: task.id,
       entryId,
       controller,
@@ -204,10 +214,12 @@ export function createScheduler(options: SchedulerOptions) {
       };
       // 对象字段：计时器回调里置位，避免被当成恒为 false 的局部变量
       const flags = { timedOut: false };
-      const cancelTimer = clock.setTimeout(() => {
-        flags.timedOut = true;
-        controller.abort("max_duration");
-      }, task.maxDurationMinutes * MINUTE);
+      const cancelTimer = task.target
+        ? () => undefined
+        : clock.setTimeout(() => {
+            flags.timedOut = true;
+            controller.abort("max_duration");
+          }, task.maxDurationMinutes * MINUTE);
       let sessionId: string | undefined;
       // 「拿到会话」那一行必须先于结束行落盘，否则合并时会把结果盖回 running
       let sessionRow: Promise<void> = Promise.resolve();
@@ -264,7 +276,7 @@ export function createScheduler(options: SchedulerOptions) {
       } finally {
         cancelTimer();
         resolveSession(sessionId);
-        runs.delete(task.id);
+        if (runs.get(task.id) === run) runs.delete(task.id);
         emit(task.id);
       }
     })();
@@ -289,6 +301,10 @@ export function createScheduler(options: SchedulerOptions) {
     const trigger: ScheduleTrigger = now - latest > CATCHUP_GRACE_MS ? "catchup" : "schedule";
     const result = launch(task, latest, trigger);
     if (typeof result === "string") await skip(task, latest, trigger, result);
+    if (task.schedule.type === "once") {
+      await store.disable(task);
+      emit(task.id);
+    }
   }
 
   async function tick(): Promise<void> {
@@ -344,6 +360,7 @@ export function createScheduler(options: SchedulerOptions) {
       return status();
     }
     lockedByOther = false;
+    await options.onStart?.();
     await recoverStaleRuns();
     // 启动时先检查一次（补跑），再按固定间隔检查
     await tick();
@@ -432,6 +449,13 @@ export function createScheduler(options: SchedulerOptions) {
       return overview(saved);
     },
 
+    async pause(id: string) {
+      const task = await store.get(id);
+      if (task) {
+        await store.disable(task);
+        emit(id);
+      }
+    },
     async remove(id: string): Promise<boolean> {
       const removed = await store.remove(id);
       cursors.delete(id);
@@ -455,6 +479,10 @@ export function createScheduler(options: SchedulerOptions) {
       if (typeof result === "string") {
         await skip(task, now, "manual", result);
         return { started: false, reason: result };
+      }
+      if (task.schedule.type === "once") {
+        await store.disable(task);
+        emit(task.id);
       }
       const sessionId = await result.sessionReady;
       if (sessionId === undefined) {

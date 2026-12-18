@@ -281,10 +281,10 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 | 方法 | 参数 → 结果 |
 |---|---|
-| `schedule.list` | `{}` → `{ tasks: ScheduleTaskOverview[], scheduler: { running, reason? }, warnings: string[] }` |
-| `schedule.save` | `ScheduleSaveInput`（`id?`、`name`、`prompt`、`workspace?`、`model?`、`reasoningEffort?`、`permissionPreset?`、`schedule`、`enabled?`、`maxDurationMinutes?`）→ `ScheduleTaskOverview`。不带 `id` 为新建，带 `id` 为整体替换；暂停与恢复也走它（`enabled`） |
+| `schedule.list` | 仅普通任务。`{}` → `{ tasks: ScheduleTaskOverview[], scheduler: { running, reason? }, warnings: string[] }` |
+| `schedule.save` | `ScheduleSaveInput`（`id?`、`name`、`prompt`、`workspace?`、`model?`、`reasoningEffort?`、`permissionPreset?`、`schedule`、`enabled?`、`maxDurationMinutes?`、`target?`、`kind?`）→ `ScheduleTaskOverview`。不带 `id` 为新建，带 `id` 为整体替换；暂停与恢复也走它（`enabled`） |
 | `schedule.delete` | `{ id }` → `null`；任务和它的历史一并删除，已产生的会话保留；任务不存在时不报错 |
-| `schedule.runNow` | `{ id }` → `{ started: true, sessionId }` 或 `{ started: false, reason: "previous_running" \| "concurrency" }`。`trigger` 记 `manual`，不改动计划的下一次时间 |
+| `schedule.runNow` | `{ id }` → `{ started: true, sessionId }` 或 `{ started: false, reason: "previous_running" \| "concurrency" \| "awaiting_approval" }`。`trigger` 记 `manual`，重复计划的下一次时间不变 |
 | `schedule.history` | `{ id }` → `ScheduleHistoryEntry[]`，新的在前，最多 200 条 |
 
 - `ScheduleTaskOverview` 在任务定义之外带服务端算好的 `nextRunAt`（已暂停或 `manual` 缺省）、`lastRun`（最近一次实际运行，跳过的不算）、`running`、`stats.last7Days.{runs, skipped}`，客户端的列表与概况格直接用，不自己算。历史条目的 `denied` 是这次运行中被无人值守规则拒绝（`non_interactive`）的操作数，由 Core 在运行结束时从该会话的结算记录统计，客户端不扫会话日志。
@@ -292,6 +292,21 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 - 字段校验失败报 `-32005 / invalid_field`，`data.field` 为出错的字段（`name`、`prompt`、`workspace`、`model`、`reasoningEffort`、`permissionPreset`、`schedule`、`enabled`、`maxDurationMinutes`），客户端据此标输入框；任务数超上限等整体错误为 `config`，任务不存在或 id 无效为 `id`。`schedule.runNow` 在非调度器进程里报同一错误码，`field: "scheduler"`，运行没能开始为 `field: "run"`。字段级校验放在这里，没有给 `RuntimeCommandError` 的 `detail` 加字段。
 - `runtime.createSession` 的参数**不含** `interactive` 与 `schedule`：前者是进程内会话选项，后者只由调度器写入。服务端只摘取列出的字段，客户端强行带上也会被忽略，不能伪造定时来源或把会话开成无人值守。
 - 远程连接：`schedule.list`、`schedule.history`、`schedule.runNow` 在白名单内，`schedule.save`、`schedule.delete` 只在本机（第 7 节）。
+
+#### 助理（ADR-0147）
+
+配置与投递规则见[助理](../architecture/assistant.md)。以下方法的 id 都指助理 id。普通提交、排队及创建会话的 RPC 不接受助理身份或定时来源。
+
+| 方法 | 参数 → 结果 |
+|---|---|
+| `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
+| `assistant.create` | 不带 id 的配置 → 带 id 的配置，创建第一段 |
+| `assistant.update` | id 与要修改的字段 → 更新后的配置 |
+| `assistant.delete` | `{ id }` → `null` |
+| `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
+| `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
+
+`assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get` 和 `assistant.listParts` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
 
 ### 3.11 `grants.*` 与会话授权（ADR-0068、ADR-0106）
 
@@ -613,7 +628,8 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 | `session.describeContext`、`session.describeSkills`、`session.describeExternalAgents`、`session.mcpServers`、`session.listShells`、`session.shellInfo`、`session.reasoningEffortInfo`、`session.visionInfo`、`session.fileIndex`、`session.resolveFiles` | 允许（只读） |
 | `session.readAttachment` | 允许；附件原始字节超过远程上限报 `attachment_too_large` |
 | `session.readInputHistory`、`session.recordInputHistory` | 允许 |
-| `schedule.list`、`schedule.history`、`schedule.runNow` | 允许（ADR-0064）。前两者只读；`runNow` 不改任务、不留下撤销手机后仍生效的东西，等同会话内操作（它跑的是电脑上已有的、用户在本机写好的指令，权限仍按任务的预设，无人值守时越权操作被直接拒绝） |
+| `assistant.get`、`assistant.listParts` | 允许，其他 `assistant.*` 仅本机 |
+| `schedule.list`、`schedule.history`、`schedule.runNow` | `runNow` 仅限普通任务。允许（ADR-0064）。前两者只读；`runNow` 不改任务、不留下撤销手机后仍生效的东西，等同会话内操作（它跑的是电脑上已有的、用户在本机写好的指令，权限仍按任务的预设，无人值守时越权操作被直接拒绝） |
 | `grants.workspaces`、`grants.list`、`grants.revoke`、`grants.revokeAll`、`session.listGrants`、`session.revokeGrant`、`session.revokeAllGrants` | 允许：查看和收紧授权，不允许新增项目授权 |
 | `grants.setTrusted`、`grants.describeProject` | 拒绝且不调用 Core；信任会放宽，项目命令无需发送手机 |
 | `schedule.save`、`schedule.delete` | 拒绝：改的是持久配置，启停与编辑也走 `save`，手机页面里这些控件禁用并提示「请在电脑上操作」 |

@@ -654,6 +654,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
         locked: await lockLooksHeld(fs, platform, lockPath(id)),
         ...(event.payload.parent !== undefined ? { parent: event.payload.parent } : {}),
         ...(event.payload.forkedFrom !== undefined ? { forkedFrom: event.payload.forkedFrom } : {}),
+        ...(event.payload.assistant ? { assistant: event.payload.assistant } : {}),
         ...(event.payload.schedule !== undefined ? { schedule: event.payload.schedule } : {}),
         ...(event.payload.client !== undefined ? { client: event.payload.client } : {}),
         ...(event.payload.suite !== undefined ? { suite: event.payload.suite } : {}),
@@ -770,6 +771,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
             parent: undefined,
             // 分叉是用户亲自开的会话：不继承定时任务来源（ADR-0064），也就不再是无人值守
             schedule: undefined,
+            assistant: undefined,
             suite: undefined,
             forkedFrom: { sessionId: source.id, seq: targetSeq ?? source.state().lastSeq },
           },
@@ -838,6 +840,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
             ? { reasoningEffort: input.reasoningEffort }
             : {}),
           ...(input.parent !== undefined ? { parent: input.parent } : {}),
+          ...(input.assistant ? { assistant: input.assistant } : {}),
           ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           ...(input.client !== undefined ? { client: input.client } : {}),
           ...(input.suite !== undefined ? { suite: input.suite } : {}),

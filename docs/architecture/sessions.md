@@ -43,6 +43,8 @@ MVP 不做快照；若将来出现加载瓶颈，再追加 `session.snapshot` �
 
 ## 3. 生命周期
 
+[助理段](assistant.md)是独立的顶层日志，列表摘要与会话元数据均带可选的 `assistant`，当前段由调度后台持有。
+
 ```text
             create                         submit
   (none) ─────────▶ open/idle ◀────────────────────────┐

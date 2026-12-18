@@ -3,12 +3,20 @@
  * 被拒绝的写入计入历史、补跑前缀、调度器未启用时的行为。
  * 隔离的 NOCTURNE_HOME，FakeProvider 脚本化模型。
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createRuntime, ScheduleError, type Runtime } from "../src/index.js";
+import { createRuntime, replaySessionView, ScheduleError, type Runtime } from "../src/index.js";
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
 
 const roots: string[] = [];
@@ -24,11 +32,11 @@ const tmp = (prefix: string): string => {
   return d;
 };
 
-async function setup(scripts: FakeScript[], scheduler = true) {
+async function setup(scripts: FakeScript[] | FakeProvider, scheduler = true) {
   const home = tmp("nct-sr-home-");
   const ws = tmp("nct-sr-ws-");
   vi.stubEnv("NOCTURNE_HOME", home);
-  const provider = new FakeProvider({ scripts });
+  const provider = scripts instanceof FakeProvider ? scripts : new FakeProvider({ scripts });
   const runtime = await createRuntime({
     cwd: ws,
     sessionsDir: path.join(home, "sessions"),
@@ -61,6 +69,318 @@ async function waitForHistory(runtime: Runtime, id: string, result: string) {
     { timeout: 5_000, interval: 10 },
   );
 }
+
+function required<T>(value: T | undefined | null): T {
+  if (value == null) throw new Error("缺少预期记录");
+  return value;
+}
+
+describe("助理", () => {
+  const config = {
+    name: "日程",
+    model: "fake/fake-1",
+    permissionPreset: "bypass",
+    workspaces: [],
+    instructions: "Prioritize deadlines.",
+  };
+  const done: FakeScript = [
+    { type: "text_delta", text: "ok" },
+    { type: "finish", reason: "stop" },
+  ];
+  const call = (name: string, input: Record<string, unknown>): FakeScript => [
+    { type: "tool_call", toolCallId: name, name, input },
+    { type: "finish", reason: "tool_calls" },
+  ];
+  const memory = {
+    scope: "assistant",
+    name: "dates",
+    description: "deadlines",
+    type: "user",
+    content: "example",
+  };
+  const check = (assistantId: string) => ({
+    target: { assistantId },
+    kind: "check" as const,
+    name: "check",
+    prompt: "review",
+    schedule: { type: "manual" as const },
+  });
+
+  it("无调度器时只存配置和首段，调度后台恢复同一段并使用新配置", async () => {
+    const { runtime, ws, home } = await setup([], false);
+    const { id } = await runtime.createAssistant({ ...config, workspaces: [ws, home] });
+    const first = required((await runtime.getAssistant(id))?.current);
+    expect(runtime.currentAssistantSession()).toBeUndefined();
+    const provider = new FakeProvider({ scripts: [done] });
+    const next = await createRuntime({
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      providers: [provider],
+      scheduler: true,
+    });
+    runtimes.push(next);
+    const current = required(next.currentAssistantSession());
+    expect(current.id).toBe(first.sessionId);
+    await next.updateAssistant({ id, instructions: "report today", permissionPreset: "default" });
+    expect(current.state().config.permissionPreset).toBe("default");
+    await current.submit({ text: "test" });
+    const prompt = JSON.stringify(provider.requests[0]?.system);
+    expect(prompt).toContain("report today");
+    expect(prompt).not.toContain(config.instructions);
+    await next.deleteAssistant(id);
+    expect(next.currentAssistantSession()).toBeUndefined();
+    expect(existsSync(path.join(home, "sessions", `${first.sessionId}.lock`))).toBe(false);
+  });
+
+  it("配置损坏时写前备份，并发创建只保留一个，逐条跳过非法项", async () => {
+    const { runtime, home } = await setup([]);
+    const file = path.join(home, "assistants.json");
+    writeFileSync(file, "{");
+    const results = await Promise.allSettled([
+      runtime.createAssistant(config),
+      runtime.createAssistant(config),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const backup = required(
+      readdirSync(home).find((name) => name.startsWith("assistants.json.corrupt-")),
+    );
+    expect(readFileSync(path.join(home, backup), "utf8")).toBe("{");
+    const saved = await runtime.getAssistant();
+    writeFileSync(file, JSON.stringify({ version: 1, assistants: [{ id: "../" }, saved] }));
+    expect((await runtime.getAssistant())?.id).toBe(saved?.id);
+  });
+
+  it("助理会话创建提醒须确认，自动绑定助理且触发后要求通知", async () => {
+    const { runtime, provider } = await setup([
+      call("schedule", {
+        action: "create",
+        name: "date",
+        prompt: "report",
+        schedule: { type: "once", at: "2099-12-18T09:01" },
+      }),
+      done,
+      done,
+    ]);
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const sent = session.submit({ text: "date" });
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+    );
+    const request = required(
+      session.durableEvents().find((e) => e.type === "permission.requested"),
+    );
+    expect(request.payload.subjects[0]?.kind).toBe("schedule");
+    await session.respondPermission(request.payload.requestId, { decision: "allow" });
+    expect(await sent).toBe("done");
+    const reminder = required((await runtime.getAssistant())?.tasks[0]);
+    expect(reminder).toMatchObject({
+      target: { assistantId: id },
+      kind: "reminder",
+      prompt: "report",
+    });
+    await runtime.runSchedule(reminder);
+    await waitForHistory(runtime, reminder.id, "done");
+    expect(JSON.stringify(provider.requests.at(-1)?.messages.at(-1))).toContain("notify_user");
+    expect((await runtime.getAssistant())?.tasks[0]?.enabled).toBe(false);
+  });
+
+  it("用户直接写，检查即使 bypass 也等批准，插话不换来源，推送可重放", async () => {
+    const { runtime, provider, home } = await setup([
+      call("memory_write", memory),
+      done,
+      call("memory_write", { ...memory, content: "change" }),
+      call("notify_user", { title: "T", body: "B" }),
+      done,
+      done,
+    ]);
+    expect(runtime.currentAssistantSession()).toBeUndefined();
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    await session.submit({ text: "save" });
+    expect(existsSync(path.join(home, "memory", "assistants", id, "dates.md"))).toBe(true);
+    expect((await runtime.getAssistant())?.memoryCount).toBe(1);
+    expect(provider.requests[0]?.tools.map((t) => t.name)).toContain("schedule");
+    const task = await runtime.saveSchedule(check(id));
+    expect(await runtime.runSchedule(task)).toEqual({ started: true, sessionId: session.id });
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+    );
+    expect(provider.requests[2]?.tools.map((t) => t.name)).not.toContain("schedule");
+    const request = required(
+      session.durableEvents().find((e) => e.type === "permission.requested"),
+    );
+    expect(request.payload.subjects[0]).toMatchObject({
+      kind: "memory",
+      target: "write:assistant:dates",
+      detail: expect.stringContaining("change"),
+    });
+    expect(request.payload.options).toEqual(["allow_once", "deny", "deny_stop"]);
+    expect(await runtime.runSchedule(task)).toMatchObject({
+      started: false,
+      reason: "awaiting_approval",
+    });
+    expect(
+      (await runtime.scheduleHistory(task)).some(
+        (e) => e.result === "skipped" && e.reason === "awaiting_approval",
+      ),
+    ).toBe(true);
+    await session.enqueueInput("steer", { text: "note" });
+    await session.enqueueInput("queue", { text: "next" });
+    expect(session.pendingInputs().items.map((item) => item.origin)).toEqual(["user", "user"]);
+    await session.respondPermission(request.payload.requestId, { decision: "allow" });
+    await vi.waitFor(() => expect(session.isIdle()).toBe(true));
+    expect(provider.requests[3]?.tools.map((t) => t.name)).not.toContain("schedule");
+    expect(provider.requests.at(-1)?.tools.map((t) => t.name)).toContain("schedule");
+    const view = replaySessionView(session.durableEvents());
+    const trigger = view.entries.find((e) => e.kind === "user" && e.origin === "schedule");
+    expect(trigger).toMatchObject({
+      schedule: {
+        taskId: task.id,
+        kind: "check",
+        trigger: "manual",
+        scheduledAt: expect.any(String),
+      },
+    });
+    expect(view.turnOrigins?.[required(request.turnId)]).toBe("schedule");
+    expect(view.assistantRecords).toMatchObject([
+      { type: "assistant.notified", time: expect.any(String), payload: { title: "T", body: "B" } },
+    ]);
+    const second = await runtime.newAssistantPart(id);
+    expect(second.part).toBe(2);
+    expect(
+      runtime
+        .currentAssistantSession()
+        ?.durableEvents()
+        .some((e) => e.type === "message.user"),
+    ).toBe(false);
+    expect((await runtime.getAssistant())?.memoryCount).toBe(1);
+    const old = await runtime.resumeSession(session.id);
+    await expect(old.submit({ text: "old" })).rejects.toMatchObject({ code: "invalid_command" });
+    expect(replaySessionView(old.durableEvents()).assistantRecords).toEqual(view.assistantRecords);
+    await old.close();
+  });
+
+  it("用户轮后消费排队简报，后续用户轮中断不影响任务结果", async () => {
+    let release: () => void = () => {
+      throw new Error("首轮尚未开始");
+    };
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const provider = new FakeProvider({
+      handler: async (_, index) => {
+        if (index === 0) await waiting;
+        return index < 2 ? done : [{ type: "wait" }];
+      },
+    });
+    const { runtime } = await setup(provider);
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const running = session.submit({ text: "first" });
+    const task = await runtime.saveSchedule({ ...check(id), kind: "briefing" });
+    await runtime.runSchedule(task);
+    await session.enqueueInput("queue", { text: "last" });
+    release();
+    const row = await waitForHistory(runtime, task.id, "done");
+    expect(row.sessionId).toBe(session.id);
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
+    expect(JSON.stringify(provider.requests[1]?.messages.at(-1))).toContain("briefing");
+    expect(provider.requests[1]?.tools.map((t) => t.name)).not.toContain("schedule");
+    session.interrupt();
+    expect(await running).toBe("aborted");
+    expect((await runtime.scheduleHistory(task))[0]?.result).toBe("done");
+  });
+
+  it("普通会话不写来源、不提供推送和助理记忆", async () => {
+    const { runtime, provider } = await setup([call("memory_write", memory), done]);
+    const session = await runtime.createSession({ model: config.model });
+    await session.submit({ text: "test" });
+    expect(
+      session.durableEvents().find((e) => e.type === "message.user")?.payload,
+    ).not.toHaveProperty("origin");
+    expect(provider.requests[0]?.tools.map((t) => t.name)).not.toContain("notify_user");
+    expect(session.durableEvents().find((e) => e.type === "tool.completed")?.payload.status).toBe(
+      "error",
+    );
+    await session.close();
+  });
+
+  it("忙时入队，同一任务去重，撤回只结算对应的任务", async () => {
+    const { runtime } = await setup([[{ type: "wait" }]]);
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const running = session.submit({ text: "busy" });
+    const task = await runtime.saveSchedule(check(id));
+    await runtime.runSchedule(task);
+    const item = required(session.pendingInputs().items[0]);
+    expect(item).toMatchObject({
+      mode: "queue",
+      origin: "schedule",
+      schedule: { kind: "check", taskId: task.id },
+    });
+    expect(await runtime.runSchedule(task)).toEqual({ started: false, reason: "previous_running" });
+    await session.cancelInput(item.id);
+    await vi.waitFor(async () =>
+      expect((await runtime.scheduleHistory(task)).some((e) => e.result === "aborted")).toBe(true),
+    );
+    session.interrupt();
+    expect(await running).toBe("aborted");
+  });
+
+  it.each([false, true])(
+    "重启后只记录一次失效的删除请求，不恢复审批队列，模拟崩溃 %s",
+    async (crash) => {
+      const { runtime, home, ws } = await setup([
+        call("memory_delete", { scope: "assistant", name: "dates" }),
+      ]);
+      const { id } = await runtime.createAssistant(config);
+      const task = await runtime.saveSchedule(check(id));
+      await runtime.runSchedule(task);
+      await vi.waitFor(async () =>
+        expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+      );
+      const log = path.join(
+        home,
+        "sessions",
+        `${required(runtime.currentAssistantSession()).id}.jsonl`,
+      );
+      const pendingLog = readFileSync(log, "utf8");
+      await runtime.stopScheduler();
+      if (crash) writeFileSync(log, pendingLog);
+      for (let i = 0; i < 2; i++) {
+        const next = await createRuntime({
+          cwd: ws,
+          sessionsDir: path.join(home, "sessions"),
+          providers: [new FakeProvider({ scripts: [] })],
+          scheduler: true,
+        });
+        runtimes.push(next);
+        expect((await next.getAssistant())?.awaitingApproval).toBe(false);
+        const view = replaySessionView(required(next.currentAssistantSession()).durableEvents());
+        if (crash)
+          expect(required(next.currentAssistantSession()).durableEvents()).toContainEqual(
+            expect.objectContaining({
+              type: "turn.completed",
+              payload: expect.objectContaining({
+                reason: "error",
+                recovered: true,
+                error: expect.objectContaining({ code: "process_exited" }),
+              }),
+            }),
+          );
+        expect(view.assistantRecords).toMatchObject([
+          {
+            type: "assistant.approval_expired",
+            payload: { targets: ["memory delete:assistant:dates"] },
+          },
+        ]);
+        expect(view.pendingPermission).toBeUndefined();
+        await next.stopScheduler();
+      }
+    },
+  );
+});
 
 describe("Runtime 定时任务", () => {
   it("立即运行：新会话带 meta.schedule、标题「任务名 · 月-日 时:分」，被拒绝的写入计入历史", async () => {

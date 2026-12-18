@@ -3,7 +3,7 @@
  * 属于 @nocturne/core/protocol，无 Node 或运行时依赖。
  */
 
-export const MEMORY_SCOPES = ["global", "project", "suite"] as const;
+export const MEMORY_SCOPES = ["global", "project", "suite", "assistant"] as const;
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
 
 export const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;

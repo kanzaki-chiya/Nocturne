@@ -11,6 +11,76 @@ import { cleanupTmp, connectManyWithConfig, MODEL, textScript, until } from "./h
 
 afterEach(cleanupTmp);
 
+it("助理常开，远程只读，普通任务列表隔离", async () => {
+  const h = await connectManyWithConfig({ scheduler: true });
+  const phone = await h.add();
+  const api = h.client.runtime;
+  const other = phone.client.runtime;
+  const changed = vi.fn();
+  phone.client.onNotification("assistant.changed", changed);
+  expect(REMOTE_METHODS.filter((m) => m.startsWith("assistant.")).sort()).toEqual([
+    "assistant.get",
+    "assistant.listParts",
+  ]);
+  expect(await api.getAssistant()).toBeNull();
+  const config = {
+    name: "日程",
+    model: MODEL,
+    permissionPreset: "default",
+    workspaces: [h.ws],
+    instructions: "",
+  };
+  await expect(other.createAssistant(config)).rejects.toMatchObject({ code: "remote_not_allowed" });
+  const { id } = await api.createAssistant(config);
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  const first = await other.getAssistant(id);
+  expect(first).toMatchObject({
+    id,
+    current: { part: 1 },
+    awaitingApproval: false,
+    memoryCount: 0,
+  });
+  expect((await api.listSessions()).find((s) => s.id === first?.current?.sessionId)).toMatchObject({
+    openHere: true,
+    assistant: { assistantId: id, part: 1 },
+  });
+  if (!first?.current) throw new Error("缺少当前段");
+  const { session } = await other.resumeSession(first.current.sessionId);
+  await expect(session.setPermissionPreset("bypass")).rejects.toMatchObject({
+    code: "remote_not_allowed",
+  });
+  await expect(session.setModel(MODEL)).rejects.toMatchObject({ code: "remote_not_allowed" });
+  await expect(session.setReasoningEffort("low")).rejects.toMatchObject({
+    code: "remote_not_allowed",
+  });
+  await session.close();
+  expect((await api.listSessions()).find((s) => s.id === first.current?.sessionId)?.openHere).toBe(
+    true,
+  );
+  await expect(
+    api.saveSchedule({ ...task(h.ws), schedule: { type: "once", at: "2099-01-01T08:30" } }),
+  ).rejects.toMatchObject({ code: "invalid_field" });
+  const check = await api.saveSchedule({
+    ...task(h.ws),
+    target: { assistantId: id },
+    kind: "check",
+  });
+  expect((await api.listSchedules()).tasks).toEqual([]);
+  expect((await other.getAssistant(id))?.tasks[0]).toMatchObject({ id: check.id, kind: "check" });
+  await expect(other.runSchedule({ id: check.id })).rejects.toMatchObject({
+    code: "remote_not_allowed",
+  });
+  await api.updateAssistant({ id, name: "助理" });
+  expect((await other.getAssistant())?.name).toBe("助理");
+  const second = await api.newAssistantPart(id);
+  expect(second.part).toBe(2);
+  expect(await other.listAssistantParts(id)).toEqual([first?.current, second]);
+  await api.deleteAssistant(id);
+  expect(await other.getAssistant()).toBeNull();
+  await h.client.shutdown();
+  await Promise.all([h.served, phone.served]);
+});
+
 const writeScript = [
   {
     type: "tool_call" as const,

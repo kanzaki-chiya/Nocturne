@@ -60,6 +60,7 @@ export class PendingInputs {
   constructor(
     private readonly emit: (snapshot: PendingInputsSnapshot) => void,
     private readonly newId: () => string = () => randomUUID(),
+    private readonly assistant = false,
   ) {}
 
   get size(): number {
@@ -93,6 +94,8 @@ export class PendingInputs {
       return {
         id: entry.id,
         mode: entry.mode,
+        ...(entry.input.origin ? { origin: entry.input.origin } : {}),
+        ...(entry.input.schedule ? { schedule: entry.input.schedule } : {}),
         ...(entry.input.backgroundShell?.name !== undefined
           ? { shellName: entry.input.backgroundShell.name }
           : {}),
@@ -131,6 +134,7 @@ export class PendingInputs {
 
   /** 追加一条到队尾；调用方决定空闲时是否改走普通提交 */
   add(mode: PendingInputMode, input: PreparedInput, forcePaused = false): string {
+    if (this.assistant) input.origin ??= "user";
     const entry: Entry = {
       id: this.newId(),
       mode,
@@ -248,7 +252,7 @@ export class PendingInputs {
   update(id: string, patch: PendingInputPatch): PendingInputOutcome {
     const entry = this.entries.find((candidate) => candidate.id === id);
     if (entry === undefined) return "consumed";
-    if (entry.input === undefined) return "readonly";
+    if (entry.input === undefined || entry.input.schedule) return "readonly";
     const input = entry.input;
     if (
       entry.mode === "subagent" ||

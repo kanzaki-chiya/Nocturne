@@ -27,6 +27,14 @@ export interface SessionSchedule {
   trigger: ScheduleTrigger;
 }
 
+export type AssistantTaskKind = "briefing" | "check" | "reminder";
+
+/** ADR-0147：仅助理段写入。旧日志未记录来源时按 user 处理。 */
+export interface AssistantInput {
+  origin?: "user" | "schedule" | undefined;
+  schedule?: (SessionSchedule & { kind: AssistantTaskKind }) | undefined;
+}
+
 /** 会话来源：外部 agent（ADR-0074）或另一个顶层会话（ADR-0136）。 */
 export type SessionClient =
   | {
@@ -398,6 +406,7 @@ export type SubjectKind =
   | "mcp"
   | "subagent"
   | "schedule"
+  | "memory"
   | "session"
   | "app"
   | "page";
@@ -854,7 +863,7 @@ export type PendingInputMode =
  * 不写日志；`input.pending` 临时事件与 `session.pendingInputs` 都给出完整列表，
  * 客户端看到的是同一份。
  */
-export interface PendingInputItem {
+export interface PendingInputItem extends AssistantInput {
   shellName?: string | undefined;
   /** Runtime 分配的条目 id（会话内唯一） */
   id: string;

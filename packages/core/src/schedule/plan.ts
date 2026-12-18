@@ -57,15 +57,40 @@ function rejectExtraKeys(raw: Record<string, unknown>, allowed: string[]): void 
     if (!allowed.includes(key)) throw new ScheduleError("schedule", `计划里有未知字段 ${key}`);
 }
 
+function onceInstant(at: string, zone: Zone): number {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at))
+    throw new ScheduleError("schedule", "时间格式为 YYYY-MM-DDTHH:MM");
+  const wall = new Date(at + ":00Z");
+  if (!Number.isFinite(wall.getTime()) || wall.toISOString().slice(0, 16) !== at)
+    throw new ScheduleError("schedule", "时间无效");
+  return zone.toInstant(
+    wall.getUTCFullYear(),
+    wall.getUTCMonth() + 1,
+    wall.getUTCDate(),
+    wall.getUTCHours(),
+    wall.getUTCMinutes(),
+  );
+}
+
 /**
  * 校验并规范化一个计划；非法时抛 `ScheduleError`。
  * `cron` 还要检查相邻两次触发的间隔不小于 30 分钟（以 `ctx` 的时区从 `now` 起向前看 800 天）。
  */
-export function validatePlan(raw: unknown, ctx: { zone: Zone; now: number }): SchedulePlan {
+export function validatePlan(
+  raw: unknown,
+  ctx: { zone: Zone; now: number; loading?: boolean },
+): SchedulePlan {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     throw new ScheduleError("schedule", "计划必须是对象");
   const obj = raw as Record<string, unknown>;
   switch (obj.type) {
+    case "once": {
+      rejectExtraKeys(obj, ["type", "at"]);
+      if (typeof obj.at !== "string") throw new ScheduleError("schedule", "缺少时间");
+      if (onceInstant(obj.at, ctx.zone) <= ctx.now && !ctx.loading)
+        throw new ScheduleError("schedule", "时间必须晚于现在");
+      return { type: "once", at: obj.at };
+    }
     case "interval": {
       rejectExtraKeys(obj, ["type", "minutes"]);
       const minutes = obj.minutes;
@@ -134,7 +159,9 @@ interface CalendarRule {
   times: readonly (readonly [number, number])[];
 }
 
-function calendarRule(plan: Exclude<SchedulePlan, { type: "interval" | "manual" }>): CalendarRule {
+function calendarRule(
+  plan: Exclude<SchedulePlan, { type: "interval" | "manual" | "once" }>,
+): CalendarRule {
   switch (plan.type) {
     case "hourly":
       return {
@@ -173,6 +200,11 @@ function calendarRule(plan: Exclude<SchedulePlan, { type: "interval" | "manual" 
  */
 export function* fires(plan: SchedulePlan, after: number, ctx: PlanContext): Generator<number> {
   if (plan.type === "manual") return;
+  if (plan.type === "once") {
+    const at = onceInstant(plan.at, ctx.zone);
+    if (at > after) yield at;
+    return;
+  }
   if (plan.type === "interval") {
     const step = plan.minutes * MINUTE;
     let k = after < ctx.anchor ? 1 : Math.floor((after - ctx.anchor) / step) + 1;

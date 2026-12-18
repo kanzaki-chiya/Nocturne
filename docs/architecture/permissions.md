@@ -57,6 +57,7 @@ opencode 和 Oh My Pi 自行切换到已映射的模式时，Nocturne 同步会�
 | `mcp`      | `<server>/<tool>`（服务器与工具的**原始名**，不做规范化）                                                                                          | MCP 工具（Phase 5，见 [mcp.md](mcp.md)）                                                                                     |
 | `subagent` | 工具集预设名（`general`/`explore`）、`"custom"`（显式白名单）或 `external:<name>`（外部 agent）                                                    | `task` 工具，见 [subagent.md](subagent.md)；`subagent * → deny` 关闭全部委派                                                 |
 | `page`     | `<sessionId>/<page>`                                                                                                                               | `render_html` 页面调用模型。来源为 `PermissionCaller` 的 `{ kind: "page", page }`                                            |
+| `memory` | `write:范围:名称` 或 `delete:范围:名称` | 仅[助理](assistant.md)定时轮的记忆修改，写入的类型、描述和正文放在 `detail` |
 | `schedule` | `动作:任务名`。`create` 用任务名（如 `create:relay 错误日志巡检`）；`update` / `pause` / `delete` 用任务 id（权限主体是纯函数，那时入参里只有 id） | `schedule` 工具的写入动作；`list` 无主体。见 [tools.md](tools.md) 第 6 节                                                    |
 | `session`  | `read:<sessionId>`、`start:<cwd>`、`send:<sessionId>`、`interrupt:<sessionId>`、`answer:<sessionId>`、`approve:<sessionId>`                        | 内置会话工具；`session_list`、`model_list` 无主体。见 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md) 第 4、5 节 |
 
@@ -321,6 +322,8 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 工作树子会话在策略上下文中携带隔离根目录和 cwd。权限层先于规则、Grant 和 `--yes` 检查 shell 的解析后工作目录，命令文本中的切换目录（`cd`、`chdir`、`pushd`、`Set-Location`、`sl`、`Push-Location` 的副本外目标、无参数 `cd` 与 `cd ~`），以及 `git -C`、`--git-dir`、`--work-tree`、`GIT_DIR`、`GIT_WORK_TREE` 的外部路径；越界一律 deny，说明为 `This subagent is isolated in its own worktree; commands must stay inside it.`。这是命令文本检查，边界与 [ADR-0075 §3](../decisions/ADR-0075-worktree-isolation.md#3-子会话的工作区与权限) 一致。
 
 ## 7. 需要确认时（ask）
+
+[助理段](assistant.md)始终交互。记忆工具在定时轮声明的 `memory` 主体由策略固定为人工确认，即使使用 bypass 也只允许本次批准，不能由 Grant、Hook 放行或模型审查代替。直接编辑助理配置和专属记忆路径沿用敏感数据的预设保护。
 
 ```text
 PermissionGate.check(subjects, signal)

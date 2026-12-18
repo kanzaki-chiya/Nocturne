@@ -138,7 +138,7 @@ execute(call, ctx):
 
 指挥会话另挂载 `ensemble_overview`（[ADR-0131](../decisions/ADR-0131-ensemble-overview-board.md) §1）：指挥显式维护合奏概览（目标、检查点、有序工作线与任务四态）的增量更新工具。输入按 ID upsert 工作线/任务并支持删除与插入位重排；全部校验（负责人在场、帖号引用存在、必填字段、插入位与归属可解析）在控制器内一次收集，失败零写入；通过后追加**单条** `ensemble.overview_updated` 持久事件，控制器与 `SessionView` 归约共用同一个增量应用纯函数。`base` 乐观并发防止基于过期状态的覆盖；规范化输入的 SHA-256 指纹随事件持久化，完全相同的重试在重启前后都被识别为幂等成功、不重复追加事件。`mutates: false`、`concurrencySafe: false`（与其他合奏工具一致：变更经持久事件生效），无权限主体；合奏结束后调用被拒，最后一次接受的快照保持只读。输入与结果契约见 [tool-api.md](../protocols/tool-api.md)。
 
-长期记忆工具组 `memory_read({ scope, name })`、`memory_write({ scope, name, description, type, content })` 与 `memory_delete({ scope, name })`（[ADR-0098](../decisions/ADR-0098-memory.md) §2、§4）按会话元数据由 `core/index` 在会话装配时按需挂载：交互顶层会话、合奏指挥与组曲指挥（含 `suite` 范围）挂载全套读写删；合奏成员、组曲线程（`suite` 范围）、外部 agent 会话（`meta.client.kind === "agent"`）、定时任务会话与非交互运行只挂载 `memory_read`；一次性 `task` 子代理不挂载。三个工具均不接收路径参数，只读写 `<NOCTURNE_HOME>/memory/` 下对应已开启范围的 `<name>.md`；`permissionSubjects` 返回空数组（不触发权限确认），`memory_write`/`memory_delete` 声明 `mutates: true, fileEffects: "none", concurrencySafe: false`（不计入检查点与回退），`memory_read` 声明 `mutates: false, concurrencySafe: true`。`scope` 仅接受当前会话可用且在 `settings.json` 中启用的范围，非法或未启用时输入校验以 `invalid_input` 报错并列出可用范围。
+长期记忆工具组 `memory_read({ scope, name })`、`memory_write({ scope, name, description, type, content })` 与 `memory_delete({ scope, name })`（[ADR-0098](../decisions/ADR-0098-memory.md) §2、§4）按会话元数据由 `core/index` 在会话装配时按需挂载：交互顶层会话、合奏指挥与组曲指挥（含 `suite` 范围）挂载全套读写删；合奏成员、组曲线程（`suite` 范围）、外部 agent 会话（`meta.client.kind === "agent"`）、定时任务会话与非交互运行只挂载 `memory_read`；一次性 `task` 子代理不挂载。三个工具均不接收路径参数，只读写 `<NOCTURNE_HOME>/memory/` 下对应已开启范围的 `<name>.md`；除[助理定时轮](assistant.md)的记忆写删外，`permissionSubjects` 返回空数组，`memory_write`/`memory_delete` 声明 `mutates: true, fileEffects: "none", concurrencySafe: false`（不计入检查点与回退），`memory_read` 声明 `mutates: false, concurrencySafe: true`。`scope` 仅接受当前会话可用且在 `settings.json` 中启用的范围，非法或未启用时输入校验以 `invalid_input` 报错并列出可用范围。
 
 组曲（Suite）指挥会话（[ADR-0097](../decisions/ADR-0097-suites.md) §3.3）在装配工具时按 `traits.editTool !== undefined` 过滤掉文件编辑工具（`edit`/`write`/`apply_patch`），按 `traits.spawnsSubagent === true` 过滤 `task`，保留只读工具、`shell`、后台命令、`apply_subagent_changes`、`todo_write`、`ask_user`、`skill`、MCP 工具与记忆工具组，并额外注册 `thread_start`、`thread_send`、`thread_list`、`thread_read`、`thread_resolve`（均声明 `mutates: true, fileEffects: "none", concurrencySafe: false`，除只读的 `thread_list`/`thread_read` 外；全部无权限主体）。组曲线程不注册 `task`、`thread_*` 与写删记忆工具。
 
@@ -146,9 +146,11 @@ execute(call, ctx):
 
 ### `schedule`
 
+[助理](assistant.md)按本轮来源筛选这个工具，并单独注册 `notify_user`。
+
 契约见 [ADR-0064](../decisions/ADR-0064-scheduled-tasks.md) 第 7 节。动作 `list` / `create` / `update` / `pause` / `delete`，任务字段与存储里的定义一致。`list` 无权限主体；其余动作各声明一个 `schedule` 主体，`target` 为 `动作:任务名`（`create` 用名称，其余用 id），`detail` 为多行纯文本。全部交互式预设（含 `bypass`）默认要确认，规则见 [permissions.md](permissions.md) 第 6 节。
 
-工具说明写明三点：每次运行都在新会话里，看不到当前对话；运行所需的背景要写进 `prompt`；无人值守时需要确认的操作会被拒绝。调度器没在这个进程里运行时，工具照常读写 `schedules.json`，结果里注明「定时任务只在桌面端打开时运行」。
+普通会话的工具说明写明三点：每次运行都在新会话里，看不到当前对话；运行所需的背景要写进 `prompt`；无人值守时需要确认的操作会被拒绝。调度器没在这个进程里运行时，工具照常读写 `schedules.json`，结果里注明「定时任务只在桌面端打开时运行」。
 
 `traits` 为 `mutates: true`、`fileEffects: "none"`（不计入回退与本轮未追踪改动）、`concurrencySafe: false`、`mutatesSchedule: true`。定时任务发起的会话在注册工具时按 `mutatesSchedule` 排除它；子代理的可选池同样按该特性排除（[subagent.md](subagent.md) 第 6 节）。读写经 `ToolContext.schedule` 注入，tools 不依赖 schedule 模块；环境没注入时以 `schedule_unavailable` 结算。字段不合法以 `invalid_input` 结算并带出错字段，不写入。
 

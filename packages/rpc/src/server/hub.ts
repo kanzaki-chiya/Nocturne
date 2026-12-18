@@ -104,6 +104,8 @@ export class Hub {
   /** 本后台已打开会话的活动状态（空闲不在 Map 中） */
   private readonly sessionStatuses = new Map<string, HubSessionStatus>();
   private sessionsChangedTimer: ReturnType<typeof setTimeout> | undefined;
+  private unsubscribeAssistant: (() => void) | undefined;
+  private pinnedAssistant: RuntimeSession | undefined;
   private unsubscribeSchedule: (() => void) | undefined;
   private unsubscribeSessions: (() => void) | undefined;
   private unsubscribeGrants: (() => void) | undefined;
@@ -261,6 +263,29 @@ export class Hub {
       }
     });
     this.unsubscribeSchedule?.();
+    this.unsubscribeAssistant?.();
+    const syncAssistant = (next: RuntimeSession | undefined) => {
+      const previous = this.pinnedAssistant;
+      if (previous === next) return;
+      if (previous) {
+        this.unwatch(previous.id);
+        this.sessions.delete(previous.id);
+        this.references.delete(previous.id);
+      }
+      this.pinnedAssistant = next;
+      if (next) {
+        this.sessions.set(next.id, next);
+        this.watch(next);
+      }
+      this.notifySessionsChanged();
+    };
+    this.unsubscribeAssistant = handle.runtime.onAssistantChanged((session) => {
+      if (this.stopping) return;
+      syncAssistant(session);
+      for (const peer of this.peers)
+        if (peer.initialized)
+          peer.send({ jsonrpc: "2.0", method: "assistant.changed", params: {} });
+    });
     this.unsubscribeSchedule = handle.runtime.onScheduleChanged((payload) => {
       this.notifyScheduleChanged(payload);
     });
@@ -440,7 +465,7 @@ export class Hub {
   private async closeUnused(sessionId: string): Promise<void> {
     if ((this.references.get(sessionId) ?? 0) > 0 || (this.active.get(sessionId) ?? 0) > 0) return;
     const session = this.sessions.get(sessionId);
-    if (!session?.isIdle()) return;
+    if (session === this.pinnedAssistant || !session?.isIdle()) return;
     this.sessions.delete(sessionId);
     this.references.delete(sessionId);
     this.unwatch(sessionId);
@@ -541,6 +566,9 @@ export class Hub {
     this.sessionStatuses.clear();
     this.unsubscribeSchedule?.();
     this.unsubscribeSchedule = undefined;
+    this.unsubscribeAssistant?.();
+    this.unsubscribeAssistant = undefined;
+    this.pinnedAssistant = undefined;
     this.unsubscribeSessions?.();
     this.unsubscribeSessions = undefined;
     this.unsubscribeGrants?.();

@@ -79,6 +79,14 @@ export async function resolveMemoryScopeDir(
     }
     return { scope: "global", dir: globalMemoryDir(platform, nocturneHome) };
   }
+  if (target.scope === "assistant") {
+    if (!isValidMemoryScopeKey(target.key)) throw new Error("助理记忆键无效");
+    return {
+      scope: "assistant",
+      key: target.key,
+      dir: platform.paths.join(memoryBaseDir(platform, nocturneHome), "assistants", target.key),
+    };
+  }
   if (target.scope === "suite") {
     if (!isValidMemoryScopeKey(target.key)) {
       throw new Error("suite 范围需要有效的 key（suiteId）");

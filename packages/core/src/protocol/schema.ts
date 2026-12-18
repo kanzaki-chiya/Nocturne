@@ -61,6 +61,7 @@ export const subjectKindSchema = z.enum([
   "mcp",
   "subagent",
   "schedule",
+  "memory",
   "session",
   "app",
   "page",
@@ -293,6 +294,9 @@ const payloadSchemas = {
     usage: usageSchema.optional(),
   }),
   "session.created": z.object({
+    assistant: z
+      .object({ assistantId: z.string().min(1), part: z.number().int().positive() })
+      .optional(),
     formatVersion: z.number().int(),
     nocturneVersion: z.string(),
     cwd: z.string(),
@@ -379,7 +383,22 @@ const payloadSchemas = {
     signal: z.string().optional(),
   }),
   "turn.started": z.object({ turnIndex: z.number().int() }),
+  "assistant.notified": z.object({ title: z.string(), body: z.string() }),
+  "assistant.approval_expired": z.object({
+    requestId: z.string(),
+    callId: z.string(),
+    targets: z.array(z.string()),
+  }),
   "message.user": z.object({
+    origin: z.enum(["user", "schedule"]).optional(),
+    schedule: z
+      .object({
+        taskId: z.string(),
+        scheduledAt: z.string(),
+        trigger: z.enum(["schedule", "catchup", "manual"]),
+        kind: z.enum(["briefing", "check", "reminder"]),
+      })
+      .optional(),
     messageId: z.string(),
     content: z.array(contentBlockSchema),
     attachments: z.array(imageAttachmentSchema).optional(),
@@ -862,6 +881,8 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("page.comment_resolved", payloadSchemas["page.comment_resolved"]),
   envelope("turn.started", payloadSchemas["turn.started"]),
   envelope("message.user", payloadSchemas["message.user"]),
+  envelope("assistant.notified", payloadSchemas["assistant.notified"]),
+  envelope("assistant.approval_expired", payloadSchemas["assistant.approval_expired"]),
   envelope("message.assistant", payloadSchemas["message.assistant"]),
   envelope("tool.started", payloadSchemas["tool.started"]),
   envelope("permission.requested", payloadSchemas["permission.requested"]),

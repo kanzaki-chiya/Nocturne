@@ -77,6 +77,8 @@ type RuntimeEvent = DurableEvent | EphemeralEvent
 
 ## 3. 事件类型
 
+[助理](../architecture/assistant.md)沿用当前 formatVersion。仅助理段在 `session.created` 加 `assistant?: { assistantId, part }`，在 `message.user`、PreparedInput 和待发快照的输入项加 `origin?: "user" | "schedule"`（缺省 user）。定时输入还带 `schedule: { taskId, kind, scheduledAt, trigger }`，其中 kind 见[任务类别](../architecture/schedule.md)，scheduledAt 是 ISO 8601 计划时刻，trigger 为 schedule、catchup 或 manual。插话保持 steer 标记。
+
 ### 3.1 持久化事件
 
 ADR-0136 的顶层会话派发字段见下表。权限主体类别增加 `session`，并可携带 `elevated`、`ownDispatch` 和 `replyClass: "deny" | "allow" | "persistent"` 事实供权限层判定。
@@ -95,6 +97,8 @@ Code Mode（[ADR-0137](../decisions/ADR-0137-code-mode.md)）：`execute` 代码
 
 | 类型 | turnId | payload |
 |---|---|---|
+| `assistant.notified` | ✓ | `{ title, body }`，请求通知的时间用事件 `time` |
+| `assistant.approval_expired` | — | `{ requestId, callId, targets: string[] }`，记录未获批准的操作，不发起请求 |
 | `session.created` | — | `formatVersion`、`nocturneVersion`、`cwd`、`workspaceRoot`、`model: ModelRef`、`permissionPreset`、`reasoningEffort?`（思考档位，ADR-0018；缺省按 `off` 处理）、`parent?`（`{ sessionId, callId }`，仅子会话存在；Phase 6，[subagent.md](../architecture/subagent.md) 第 5 节）、`schedule?`（`{ taskId, scheduledAt, trigger }`，仅定时任务发起的会话存在；可选字段，旧版本忽略，ADR-0064，见 [schedule.md](../architecture/schedule.md)）、`client?`（`{ kind: "agent", name, deviceId, id? } \| { kind: "session", sessionId }`：agent 来源由 RPC 服务端在 `origin: "agent"` 连接创建会话时填入，session 来源由 Runtime 在顶层会话派发创建时填入，不取自工具入参；旧 agent 形状保持不变，降级恢复限制见本节上文；见 [ADR-0074](../decisions/ADR-0074-mcp-server-for-outside-agents.md) §5）、`suite?`（`{ id, role: "coordinator" | "thread", threadId? }`，仅组曲指挥与组曲线程存在；可选字段，旧版本忽略，不提升 `formatVersion`，见 [ADR-0097](../decisions/ADR-0097-suites.md)） |
 | `session.dispatched` | — | `dispatchId`、`targetSessionId`、`action: "start" \| "send"`（ADR-0136：顶层会话派发关联） |
 | `session.config_changed` | — | 配置或环境状态变化的字段（不只表示用户配置）：`mcp?: Array<{ server: string; available: boolean; reason?: string; autoRetry?: boolean }>`（ADR-0071，折叠为一条 note，每台一句；reason 截到 200 字符），`model?`、`permissionPreset?`、`reasoningEffort?`（思考档位切换，ADR-0018）、`shell?: { kind, path }`（shell 切换，ADR-0022：折叠时在该事件位置留 `note` 历史条目给模型，见 [context.md](../architecture/context.md) 第 3 节）、`goal?: { objective, status: "active" \| "met" \| "blocked" \| "limit" \| "stopped", maxMinutes?, maxRounds?, reason? } | null`（目标模式，[ADR-0076](../decisions/ADR-0076-work-modes.md) §2、§4：新目标写完整对象但不写旧 maxMinutes/maxRounds；取消写 null，旧字段与 limit 可读；不生成 note 与提示；回退到设定目标的那条消息或更早时，Runtime 在 `session.rewound` 之后写 `status: "stopped", reason: "rewound"`）、`plan?: { restorePreset: string } \| null`（计划模式，ADR-0076 §2、§5：进入时与 `permissionPreset: "read-only"` 一起记下原预设，`null` 为退出；同样不生成 note；回退到进入计划的那条消息或更早时，Runtime 在 `session.rewound` 之后写原预设与 `plan: null`） |

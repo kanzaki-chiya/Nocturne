@@ -157,6 +157,47 @@ function setup(
 const history = (s: ReturnType<typeof setup>, id: string): Promise<ScheduleHistoryEntry[]> =>
   s.store.history(id);
 
+describe("助理计划", () => {
+  const target = { assistantId: "a1" };
+  const schedule = { type: "once" as const, at: "2026-10-25T08:31" };
+  it("一次计划仅助理可用，按本地分钟校验，重启补跑后停用", async () => {
+    const first = setup();
+    await expect(first.make({ schedule })).rejects.toMatchObject({ field: "schedule" });
+    for (const time of ["2026-10-25T08:30", "2026-02-30T08:31", "2026-10-25T08:31Z"]) {
+      await expect(
+        first.make({ target, schedule: { type: "once", at: time } }),
+      ).rejects.toMatchObject({ field: "schedule" });
+    }
+    const t = await first.make({ target, schedule });
+    const s = setup({ home: first.home, start: "2026-10-25T00:35:00Z" });
+    await s.scheduler.start();
+    await waitFor(() => s.calls.length === 1);
+    expect(s.calls[0]?.ctx).toMatchObject({
+      trigger: "catchup",
+      scheduledAt: at("2026-10-25T00:31:00Z"),
+    });
+    expect(await s.store.get(t.id)).toMatchObject({ enabled: false });
+    s.calls[0]?.finish();
+    await waitFor(async () => (await history(s, t.id))[0]?.result === "done");
+    await s.scheduler.tick();
+    expect(s.calls).toHaveLength(1);
+  });
+  it("到点立即停用，不占普通任务的两个名额，不按分钟中断", async () => {
+    const s = setup();
+    const t = await s.make({ target, schedule, maxDurationMinutes: 1 });
+    await s.scheduler.start();
+    s.clock.jumpTo(at("2026-10-25T00:31:00Z"));
+    await s.scheduler.tick();
+    await waitFor(() => s.calls.length === 1);
+    expect((await s.store.get(t.id))?.enabled).toBe(false);
+    for (let i = 0; i < 2; i++)
+      expect((await s.scheduler.runNow((await s.make()).id)).started).toBe(true);
+    await s.clock.advanceTo(at("2026-10-25T00:35:00Z"));
+    expect(s.calls[0]?.ctx.signal.aborted).toBe(false);
+    expect(s.calls).toHaveLength(3);
+  });
+});
+
 describe("到点触发", () => {
   it("到点前不触发；到点后触发一次，同一计划时间不会再触发", async () => {
     const s = setup();

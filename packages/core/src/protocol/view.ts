@@ -1,3 +1,5 @@
+import type { AssistantPart } from "./assistant.js";
+import type { AssistantInput } from "./types.js";
 import { formatQuestionAnswers } from "./question.js";
 import { externalRecord, externalSessionTitle, normalizeExternalPath } from "./external-update.js";
 import { visibleSessionTitle } from "./session-title.js";
@@ -98,6 +100,10 @@ import type {
 /** 会话标题与恢复列表使用 firstUserText 派生首条用户消息的摘要。 */
 
 export interface SessionView {
+  assistantRecords?:
+    | Extract<DurableEvent, { type: "assistant.notified" | "assistant.approval_expired" }>[]
+    | undefined;
+  turnOrigins?: Record<string, NonNullable<AssistantInput["origin"]>> | undefined;
   /** 尚未收到最终回报的顶层会话派发（ADR-0136 §3）。 */
   dispatches: SessionDispatch[];
   backgroundShells: BackgroundShellTask[];
@@ -122,6 +128,7 @@ export interface SessionView {
         workspaceRoot: string;
         formatVersion: number;
         nocturneVersion: string;
+        assistant?: AssistantPart | undefined;
         agent?: SessionAgentMeta | undefined;
       }
     | undefined;
@@ -191,7 +198,7 @@ export interface McpServerViewState {
 
 export type ViewEntry = UserEntry | AssistantEntry | ToolEntry | NoticeEntry;
 
-export interface UserEntry {
+export interface UserEntry extends AssistantInput {
   dispatch?: SessionDispatchSource | undefined;
   sessionReport?: SessionReportDelivery | undefined;
   kind: "user";
@@ -668,6 +675,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
           if (ensemble !== rebuilt.ensemble) rebuilt.ensemble = ensemble;
         }
         view.entries = rebuilt.entries;
+        if (view.meta?.assistant) {
+          view.turnOrigins = rebuilt.turnOrigins;
+          view.assistantRecords = rebuilt.assistantRecords;
+        }
         view.dispatches = rebuilt.dispatches;
         view.backgroundShells = rebuilt.backgroundShells;
         view.currentCwd = rebuilt.currentCwd;
@@ -714,6 +725,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         workspaceRoot: p.workspaceRoot,
         formatVersion: p.formatVersion,
         nocturneVersion: p.nocturneVersion,
+        ...(p.assistant ? { assistant: p.assistant } : {}),
         ...(p.agent !== undefined ? { agent: p.agent } : {}),
       };
       view.config = {
@@ -751,7 +763,21 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       view.turnCount = Math.max(view.turnCount, event.payload.turnIndex);
       break;
     }
+    case "assistant.notified":
+    case "assistant.approval_expired":
+      (view.assistantRecords ??= []).push(event);
+      if (event.type === "assistant.approval_expired")
+        pushNotice(
+          view,
+          event.seq,
+          "permission",
+          `未获批准：${event.payload.targets.join("、")}`,
+          event.payload,
+        );
+      break;
     case "message.user": {
+      if (turnId && !event.payload.steer && event.payload.origin)
+        (view.turnOrigins ??= {})[turnId] = event.payload.origin;
       if (event.payload.steer === true && b.externalAssistant !== undefined) {
         finishExternalReply(b.externalAssistant);
         b.externalAssistant.finishReason = "stop";
@@ -778,6 +804,8 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const userFiles = stripInlineFromFiles(event.payload.files);
       view.entries.push({
         kind: "user",
+        ...(event.payload.origin ? { origin: event.payload.origin } : {}),
+        ...(event.payload.schedule ? { schedule: event.payload.schedule } : {}),
         key: `u:${event.payload.messageId}`,
         seq: event.seq,
         turnId: turnId ?? "",

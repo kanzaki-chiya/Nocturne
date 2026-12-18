@@ -106,6 +106,7 @@ interface Draft {
   effort: string;
   preset: string;
   planType: SchedulePlanType;
+  at?: string | undefined;
   minutes: string;
   time: string;
   day: ScheduleDay;
@@ -138,6 +139,7 @@ function draftFrom(task: ScheduleTaskOverview): Draft {
     effort: task.reasoningEffort ?? "",
     preset: task.permissionPreset ?? "",
     planType: plan.type,
+    ...(plan.type === "once" ? { at: plan.at } : {}),
     minutes: plan.type === "interval" ? String(plan.minutes) : "30",
     time: "time" in plan ? plan.time : "09:00",
     day: plan.type === "weekly" ? plan.day : "mon",
@@ -148,6 +150,8 @@ function draftFrom(task: ScheduleTaskOverview): Draft {
 
 function planFrom(draft: Draft): SchedulePlan {
   switch (draft.planType) {
+    case "once":
+      return { type: "once", at: draft.at ?? "" };
     case "interval":
       return { type: "interval", minutes: Number(draft.minutes) };
     case "hourly":

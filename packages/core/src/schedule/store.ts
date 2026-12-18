@@ -153,10 +153,31 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
         );
       maxDurationMinutes = m;
     }
-    const schedule = validatePlan(raw.schedule, { zone, now: clock() });
+    const schedule = validatePlan(raw.schedule, {
+      zone,
+      now: clock(),
+      loading: !options.checkWorkspace,
+    });
+    let target: ScheduledTask["target"];
+    let kind: ScheduledTask["kind"];
+    if (raw.target !== undefined) {
+      if (
+        !isPlainObject(raw.target) ||
+        typeof raw.target.assistantId !== "string" ||
+        !/^[a-z0-9-]+$/.test(raw.target.assistantId)
+      )
+        throw new ScheduleError("target", "助理无效");
+      target = { assistantId: raw.target.assistantId };
+      const value = raw.kind ?? "reminder";
+      if (value !== "briefing" && value !== "check" && value !== "reminder")
+        throw new ScheduleError("kind", "任务类别无效");
+      kind = value;
+    } else if (schedule.type === "once" || raw.kind !== undefined)
+      throw new ScheduleError("schedule", "仅助理任务可用");
     return {
       id,
       name,
+      ...(target ? { target, kind } : {}),
       prompt,
       workspace,
       ...(model !== undefined ? { model } : {}),
@@ -328,6 +349,19 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
       return task === undefined ? undefined : { ...task };
     },
 
+    /** 仅停用这一版计划，不覆盖并发修改。 */
+    disable(task: StoredTask): Promise<void> {
+      return enqueue(async () => {
+        await ensureLoaded();
+        const current = tasks.find((t) => t.id === task.id);
+        if (
+          current?.enabled &&
+          current.anchorAt === task.anchorAt &&
+          samePlan(current.schedule, task.schedule)
+        )
+          await writeTasks(tasks.map((t) => (t === current ? { ...t, enabled: false } : t)));
+      });
+    },
     /** 新建（不带 id）或整体替换（带 id）；返回保存后的任务 */
     save(input: ScheduleSaveInput): Promise<StoredTask> {
       return enqueue(async () => {
@@ -343,6 +377,8 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
         const task = await normalize(input, id, {
           checkWorkspace: true,
         });
+        if (existing && existing.target?.assistantId !== task.target?.assistantId)
+          throw new ScheduleError("target", "不能更换任务目标");
         const restarted =
           existing === undefined ||
           !samePlan(existing.schedule, task.schedule) ||

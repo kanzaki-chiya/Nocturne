@@ -6,6 +6,7 @@ export function createExecutionScope(
   call: TurnCallScope,
 ): ExecutionScope {
   return {
+    ...(env.assistantOrigin ? { origin: env.assistantOrigin() } : {}),
     cwd: call.cwd,
     workspaceRoot: call.workspaceRoot,
     paths: env.platform.paths,

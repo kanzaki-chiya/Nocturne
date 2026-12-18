@@ -126,6 +126,7 @@ ADR-0081：装配层可以注入 `ExecutionEnvironment.currentDirectory(): { cwd
 ```ts
 /** 求值权限主体时可用的最少信息 */
 interface ToolScope {
+  origin?: "user" | "schedule" // 助理段本轮的开轮来源，插话不改变它
   cwd: string              // 会话工作目录（绝对路径）
   workspaceRoot: string
   paths: PathOps           // 来自 platform：词法路径规范化与包含判断；大小写敏感性由 platform 决定
@@ -236,6 +237,8 @@ type RawImageAttachment = {
 图片复用 `image_too_large` 与 `image_corrupt`，经既有附件通道返回，source 为 `read`。
 
 ## 4. 注册表与执行器
+
+[助理工具](../architecture/assistant.md)按开轮来源过滤 `mutatesSchedule`，通过 `permissionSubjects` 为定时轮的记忆修改声明 `memory` 主体。`notify_user({ title, body })` 接受两个非空字符串，只在助理段注册。
 
 ```ts
 interface ToolRegistry {
