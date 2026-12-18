@@ -155,6 +155,8 @@ Code Mode 实验开关（`experimental.codeMode`、`execute` 工具与 QuickJS w
 
 插件市场与 Claude Code 插件兼容扩展见 [ADR-0145](decisions/ADR-0145-plugin-marketplace.md)。
 
+助理（常驻对话、定时检查与主动提醒）见 [ADR-0147](decisions/ADR-0147-assistant.md)。
+
 ## Roadmap
 子代理档位（按任务选择执行者）见 [ADR-0058](decisions/ADR-0058-subagent-profiles.md)，插件定义子代理见 [ADR-0105](decisions/ADR-0105-plugin-subagents.md)，项目级子代理定义（`.nocturne/agents`、`.claude/agents`）见 [ADR-0108](decisions/ADR-0108-project-subagents.md)，主文档是 [subagent.md](architecture/subagent.md)。
 
