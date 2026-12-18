@@ -670,4 +670,83 @@ describe("decideSubagentPermissionNotification（子代理转发权限提醒）"
     ).toBeNull();
     expect([...off]).toEqual(["r2"]);
   });
+
+  it("助理段的子代理请求标题用助理名称", () => {
+    expect(
+      decideSubagentPermissionNotification(
+        subagentInput({
+          event: subagentPermissionsEvent([{ requestId: "ra" }], 1),
+          seenRequestIds: new Set<string>(),
+          assistant: { name: "小夜" },
+        }),
+      )?.title,
+    ).toBe("小夜");
+  });
+});
+
+describe("decideNotification · 助理段（ADR-0147、ADR-0056 修订）", () => {
+  const assistant = { name: "小夜" } as const;
+  const notified: RuntimeEvent = {
+    type: "assistant.notified",
+    sessionId: "s1",
+    seq: 12,
+    time: "2026-10-12T10:00:30.000Z",
+    payload: { title: "周报提醒", body: "今天下午把周报发给老板。" },
+  };
+
+  it("实时的 assistant.notified：标题和正文取事件里的", () => {
+    expect(decideNotification(input({ event: notified, assistant }))).toEqual({
+      kind: "assistant",
+      title: "周报提醒",
+      body: "今天下午把周报发给老板。",
+    });
+  });
+
+  it("assistant.notified 只受总开关控制", () => {
+    const allOff = { ...NOTIFY_DEFAULTS, attention: false, error: false, done: false };
+    expect(decideNotification(input({ event: notified, assistant, prefs: allOff }))?.kind).toBe(
+      "assistant",
+    );
+    expect(decideNotification(input({ event: notified, assistant, prefs: OFF }))).toBeNull();
+  });
+
+  it("assistant.notified 在看或回放时不提醒", () => {
+    expect(decideNotification(input({ event: notified, assistant, watching: true }))).toBeNull();
+    expect(decideNotification(input({ event: notified, assistant, live: false }))).toBeNull();
+  });
+
+  it("普通会话的 assistant.notified 不提醒", () => {
+    expect(decideNotification(input({ event: notified }))).toBeNull();
+  });
+
+  it("权限请求与提问沿用原正文，标题用助理名称", () => {
+    expect(decideNotification(input({ event: permission(), assistant }))).toEqual({
+      kind: "attention",
+      title: "小夜",
+      body: "需要确认：执行命令 git push origin main",
+    });
+    expect(
+      decideNotification(input({ event: question([{ question: "发吗？" }]), assistant }))?.title,
+    ).toBe("小夜");
+  });
+
+  it("出错停止照常提醒，定时触发的轮次也提醒", () => {
+    const event = completed({ reason: "error", seconds: 3, error: { code: "x", message: "boom" } });
+    expect(
+      decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "schedule" } })),
+    ).toEqual({ kind: "error", title: "小夜", body: "出错停止，用时 3 秒：boom" });
+  });
+
+  it("用户发起的轮次完成沿用阈值规则；schedule 来源的轮次完成不提醒", () => {
+    const event = completed({ reason: "done", seconds: 90 });
+    expect(
+      decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "user" } })),
+    ).toEqual({ kind: "done", title: "小夜", body: "已完成，用时 1 分钟，54 步" });
+    expect(
+      decideNotification(input({ event: completed({ reason: "done", seconds: 10 }), assistant })),
+    ).toBeNull();
+    expect(
+      decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "schedule" } })),
+    ).toBeNull();
+  });
 });

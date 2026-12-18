@@ -409,6 +409,11 @@ export class Conversations {
    * 否则关会话会撤销绑定、连带关掉 agent 标签，切回来标签就没了。
    */
   private agentSessions: ReadonlySet<string> = new Set();
+  /**
+   * 常开会话（助理当前段，ADR-0147）：从启动起一直订阅，用于通知与侧栏的「待确认」；
+   * 空闲且没被选中也不关。换段后旧段移出，按原规则关闭。
+   */
+  private pinned: ReadonlySet<string> = new Set();
 
   /** 桌面手动 `/compact` 反馈与耗时（ADR-0123），按会话 id 归属并在空闲关闭后保留 */
   readonly compaction: CompactionFeedbackStore;
@@ -1707,6 +1712,44 @@ export class Conversations {
     }
   }
 
+  /** 更新常开会话。移出的会话按原规则处理：空闲且没被选中就关闭。 */
+  setPinned(ids: ReadonlySet<string>): void {
+    const released = [...this.pinned].filter((id) => !ids.has(id));
+    this.pinned = ids;
+    for (const id of released) {
+      const entry = this.opened.get(id);
+      if (entry !== undefined) this.checkIdle(entry);
+    }
+  }
+
+  /**
+   * 在后台打开并订阅会话，不改变选中（助理当前段常开订阅）。已打开（含等待恢复的
+   * dead 条目，由「重启后台」恢复）时不重复打开；正在关闭的等关闭结束后重新打开。
+   */
+  ensureOpen(id: string, workspace: string): Promise<void> {
+    return this.sessionOperation(id, async () => {
+      await this.waitForClose(id);
+      await this.serial(async () => {
+        const existing = this.opened.get(id);
+        if (existing !== undefined && existing.unsubscribed !== true) return;
+        if (existing !== undefined) {
+          await this.attach(
+            existing.client,
+            existing.workspace,
+            { session: existing.session, opened: { warnings: existing.warnings } },
+            { view: existing.view, afterSeq: existing.view.lastSeq },
+            existing,
+          );
+          return;
+        }
+        const client = await this.pool.ensure();
+        const opened = await client.runtime.resumeSession(id);
+        await this.attach(client, opened.opened.meta.workspaceRoot || workspace, opened);
+        this.changed();
+      });
+    });
+  }
+
   private closeIfIdle(entry: OpenConversation): Promise<void> {
     const id = entry.session.id;
     const pending = this.closing.get(id);
@@ -1715,6 +1758,7 @@ export class Conversations {
       id === this.selectedId ||
       this.mutating.has(id) ||
       this.agentSessions.has(id) ||
+      this.pinned.has(id) ||
       (this.resumeSends.get(id)?.items.length ?? 0) > 0 ||
       entry.dead === true ||
       entry.replaying === true ||

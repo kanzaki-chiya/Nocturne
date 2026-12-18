@@ -26,7 +26,7 @@ import type { SettingItem } from "./rpc-types";
 import type { RemoteStatus, RpcClient } from "@nocturne/rpc/client";
 import type { SessionMark } from "./session-tree";
 
-export type NotifyKind = "attention" | "error" | "done";
+export type NotifyKind = "attention" | "error" | "done" | "assistant";
 
 /** 仅在已有桌面通知判定通过的分支调用，不另起提醒规则。 */
 export async function pushRemoteNotification(
@@ -85,8 +85,19 @@ export interface NotifySession {
   firstText?: string | undefined;
 }
 
+/**
+ * 助理段（ADR-0147、ADR-0056 修订）：标题用助理名称；`turnOrigin` 取视图的
+ * `turnOrigins[turnId]`，为 schedule 的轮次完成不提醒（出错照常提醒）。
+ */
+export interface NotifyAssistant {
+  name: string;
+  turnOrigin?: "user" | "schedule" | undefined;
+}
+
 export interface NotifyInput {
   event: RuntimeEvent;
+  /** 该会话是助理段时传入 */
+  assistant?: NotifyAssistant | undefined;
   prefs: NotifyPrefs;
   /** 本次运行中实时到达的事件；重放、恢复、读历史都是 false */
   live: boolean;
@@ -223,14 +234,19 @@ function attentionBody(event: RuntimeEvent): string | undefined {
 export function decideNotification(input: NotifyInput): NotifyDecision | null {
   const { event, prefs } = input;
   if (!prefs.enabled || !input.live || input.watching) return null;
+  const title = input.assistant?.name ?? sessionTitle(input.session);
+
+  // 助理请求的提醒：标题和正文取事件里的，只受总开关控制
+  if (event.type === "assistant.notified") {
+    if (input.assistant === undefined) return null;
+    return { kind: "assistant", title: event.payload.title, body: event.payload.body };
+  }
 
   if (event.type === "permission.requested" || event.type === "question.requested") {
     if (event.type === "question.requested" && event.eseq === 0) return null;
     if (!prefs.attention) return null;
     const body = attentionBody(event);
-    return body === undefined
-      ? null
-      : { kind: "attention", title: sessionTitle(input.session), body };
+    return body === undefined ? null : { kind: "attention", title, body };
   }
 
   if (event.type === "external.turn_completed") {
@@ -274,16 +290,18 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
     const spent = durationMs === undefined ? "" : `，用时 ${formatDuration(durationMs)}`;
     return {
       kind: "error",
-      title: sessionTitle(input.session),
+      title,
       body: `出错停止${spent}：${errorSummary(payload.error)}`,
     };
   }
 
+  // 助理的定时轮次（简报、检查、提醒）完成不提醒，需要告诉用户的由 notify_user 发
+  if (input.assistant?.turnOrigin === "schedule") return null;
   if (!prefs.done) return null;
   if (durationMs === undefined || durationMs < prefs.doneAfterSeconds * 1000) return null;
   return {
     kind: "done",
-    title: sessionTitle(input.session),
+    title,
     body: `已完成，用时 ${formatDuration(durationMs)}，${payload.steps} 步`,
   };
 }
@@ -307,6 +325,8 @@ export interface EnsemblePermissionNotifyInput {
   watching: boolean;
   /** 指挥会话（通知标题来源） */
   session: NotifySession;
+  /** 助理段：标题用助理名称 */
+  assistant?: Pick<NotifyAssistant, "name"> | undefined;
   /** 已见过的成员权限 requestId；由调用方跨事件保存 */
   seenRequestIds: Set<string>;
 }
@@ -384,7 +404,7 @@ export function decideSubagentPermissionNotification(
   if (!prefs.enabled || !prefs.attention || input.watching) return null;
   return {
     kind: "attention",
-    title: sessionTitle(input.session),
+    title: input.assistant?.name ?? sessionTitle(input.session),
     body: permissionBody(firstNew.subjects),
     childSessionId: firstNew.childSessionId,
     requestId: firstNew.requestId,
