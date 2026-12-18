@@ -8918,7 +8918,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     currentAssistantSession: assistants.session,
     onAssistantChanged(listener) {
       listener(assistants.session());
-      return assistants.subscribe(() => listener(assistants.session()));
+      return assistants.subscribe(() => {
+        listener(assistants.session());
+      });
     },
     listSchedules: () => scheduleAccess.list(),
     saveSchedule: (input) => scheduleAccess.save(input),
