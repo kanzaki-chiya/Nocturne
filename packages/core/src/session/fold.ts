@@ -241,6 +241,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
           seq: event.seq,
           turnId: turnId ?? "",
           messageId: p.messageId,
+          ...(p.localTimeContext ? { localTimeContext: p.localTimeContext } : {}),
           content: p.content,
           ...(p.fileRefs !== undefined ? { fileRefs: p.fileRefs } : {}),
           ...(p.skill !== undefined ? { skill: p.skill } : {}),

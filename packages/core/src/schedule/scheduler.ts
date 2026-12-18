@@ -89,7 +89,7 @@ export interface SchedulerOptions {
   home: string;
   store: ScheduleStore;
   runner: ScheduleRunner;
-  onStart?: () => Promise<void>;
+  beforeTick?: () => Promise<void>;
   awaitingApproval?: (assistantId: string) => boolean;
   /** 是否在本进程里调度（`RuntimeOptions.scheduler`）；false 时只能管理任务 */
   enabled: boolean;
@@ -144,7 +144,16 @@ export function createScheduler(options: SchedulerOptions) {
     if (cached !== undefined) return cached;
     let cursor = Date.parse(task.anchorAt);
     for (const entry of await store.history(task.id))
-      if (entry.trigger !== "manual") cursor = Math.max(cursor, Date.parse(entry.scheduledAt));
+      if (
+        entry.trigger !== "manual" &&
+        !(
+          task.schedule.type === "once" &&
+          task.kind === "reminder" &&
+          !entry.sessionId &&
+          entry.result !== "skipped"
+        )
+      )
+        cursor = Math.max(cursor, Date.parse(entry.scheduledAt));
     cursors.set(task.id, cursor);
     return cursor;
   }
@@ -182,9 +191,10 @@ export function createScheduler(options: SchedulerOptions) {
     scheduledAt: number,
     trigger: ScheduleTrigger,
   ): ActiveRun | Exclude<ScheduleSkipReason, "missed"> {
-    if (task.target && options.awaitingApproval?.(task.target.assistantId))
+    const reminder = task.target && task.kind === "reminder";
+    if (!reminder && task.target && options.awaitingApproval?.(task.target.assistantId))
       return "awaiting_approval";
-    if (runs.has(task.id)) return "previous_running";
+    if (!reminder && runs.has(task.id)) return "previous_running";
     if (
       !task.target &&
       [...runs.values()].filter((r) => !r.assistant).length >= SCHEDULE_MAX_CONCURRENT
@@ -205,7 +215,9 @@ export function createScheduler(options: SchedulerOptions) {
       sessionReady,
       done: Promise.resolve(),
     };
-    runs.set(task.id, run);
+    // 上一次提醒的模型轮还没结束，新到点的提醒仍可直接通知。
+    const runKey = runs.has(task.id) ? entryId : task.id;
+    runs.set(runKey, run);
     run.done = (async () => {
       const base = {
         id: entryId,
@@ -258,7 +270,7 @@ export function createScheduler(options: SchedulerOptions) {
         const endedAt = clock.now();
         await sessionRow;
         cancelTimer();
-        runs.delete(task.id);
+        runs.delete(runKey);
         await record(task.id, {
           ...base,
           result,
@@ -276,7 +288,7 @@ export function createScheduler(options: SchedulerOptions) {
       } finally {
         cancelTimer();
         resolveSession(sessionId);
-        if (runs.get(task.id) === run) runs.delete(task.id);
+        if (runs.get(runKey) === run) runs.delete(runKey);
         emit(task.id);
       }
     })();
@@ -287,20 +299,31 @@ export function createScheduler(options: SchedulerOptions) {
   async function checkTask(task: StoredTask, now: number): Promise<void> {
     if (!task.enabled || task.schedule.type === "manual") return;
     const cursor = await cursorOf(task);
-    const planned = firesBetween(
-      task.schedule,
-      Math.max(cursor, now - SCHEDULE_CATCHUP_DAYS * DAY),
-      now,
-      planContext(task),
-    );
+    const cutoff = now - SCHEDULE_CATCHUP_DAYS * DAY;
+    if (task.schedule.type === "once") {
+      const at = nextFire(task.schedule, Date.parse(task.anchorAt), planContext(task));
+      if (at !== undefined && (at <= cursor || at <= cutoff)) {
+        if (at > cursor) await skip(task, at, "schedule", "missed");
+        await store.disable(task);
+        emit(task.id);
+        return;
+      }
+    }
+    const planned = firesBetween(task.schedule, Math.max(cursor, cutoff), now, planContext(task));
     const latest = planned.at(-1);
     if (latest === undefined) return;
-    cursors.set(task.id, latest);
     for (const missed of planned.slice(0, -1).slice(-MAX_MISSED_ROWS))
       await skip(task, missed, "schedule", "missed");
     const trigger: ScheduleTrigger = now - latest > CATCHUP_GRACE_MS ? "catchup" : "schedule";
     const result = launch(task, latest, trigger);
     if (typeof result === "string") await skip(task, latest, trigger, result);
+    else if (
+      task.schedule.type === "once" &&
+      task.kind === "reminder" &&
+      !(await result.sessionReady)
+    )
+      return;
+    cursors.set(task.id, latest);
     if (task.schedule.type === "once") {
       await store.disable(task);
       emit(task.id);
@@ -313,6 +336,8 @@ export function createScheduler(options: SchedulerOptions) {
     try {
       // 每次检查都评估 (游标, 此刻]：启动、睡眠恢复后的第一次检查自然就是补跑检查，
       // 不需要单独检测墙钟跳变（schedule.md 第 5 节）
+      await options.beforeTick?.();
+      if (!active()) return;
       const now = clock.now();
       for (const task of await store.list()) {
         try {
@@ -360,7 +385,6 @@ export function createScheduler(options: SchedulerOptions) {
       return status();
     }
     lockedByOther = false;
-    await options.onStart?.();
     await recoverStaleRuns();
     // 启动时先检查一次（补跑），再按固定间隔检查
     await tick();
@@ -480,14 +504,14 @@ export function createScheduler(options: SchedulerOptions) {
         await skip(task, now, "manual", result);
         return { started: false, reason: result };
       }
-      if (task.schedule.type === "once") {
-        await store.disable(task);
-        emit(task.id);
-      }
       const sessionId = await result.sessionReady;
       if (sessionId === undefined) {
         const failed = (await store.history(task.id)).find((e) => e.id === result.entryId);
         throw new ScheduleError("run", `运行没有开始：${failed?.error ?? "未能创建会话"}`);
+      }
+      if (task.schedule.type === "once") {
+        await store.disable(task);
+        emit(task.id);
       }
       return { started: true, sessionId };
     },

@@ -306,6 +306,8 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
 | `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
 
+助理命令拒绝通过 `error.data.code` 区分 `assistant_busy`、`assistant_not_found`、`assistant_exists` 和 `assistant_unavailable`。配置校验失败返回 `invalid_field`，`error.data.field` 给出配置字段名。
+
 `assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get` 和 `assistant.listParts` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
 
 ### 3.11 `grants.*` 与会话授权（ADR-0068、ADR-0106）

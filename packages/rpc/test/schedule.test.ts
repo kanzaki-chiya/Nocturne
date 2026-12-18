@@ -31,7 +31,20 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
     instructions: "",
   };
   await expect(other.createAssistant(config)).rejects.toMatchObject({ code: "remote_not_allowed" });
+  await expect(api.createAssistant({ ...config, name: " " })).rejects.toMatchObject({
+    code: "invalid_field",
+    data: { field: "name" },
+    message: "助理设置无效",
+  });
+  await expect(api.newAssistantPart("absent")).rejects.toMatchObject({
+    code: "assistant_not_found",
+  });
   const { id } = await api.createAssistant(config);
+  await expect(api.createAssistant(config)).rejects.toMatchObject({ code: "assistant_exists" });
+  await expect(api.updateAssistant({ id, workspaces: ["relative"] })).rejects.toMatchObject({
+    code: "invalid_field",
+    data: { field: "workspaces" },
+  });
   await vi.waitFor(() => expect(changed).toHaveBeenCalled());
   const first = await other.getAssistant(id);
   expect(first).toMatchObject({

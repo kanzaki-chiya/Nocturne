@@ -213,7 +213,7 @@ function makeScheduleTool(
       "管理定时任务：按计划自动运行一段指令。动作：list（列出全部任务及 id）、create（新建）、update（按 id 修改，只传要改的字段；用 enabled: true 恢复）、pause（按 id 暂停）、delete（按 id 删除，运行历史一并删除）。update、pause、delete 前先 list 取得 id。",
       ...(assistant
         ? [
-            '任务进入当前助理对话。创建提醒用 prompt 写提醒内容，一次性提醒用 {type:"once",at:"YYYY-MM-DDTHH:MM"}（本地时间）。',
+            '任务进入当前助理对话。提醒的 prompt 写成能直接给用户看的一句话。一次性提醒用 {type:"once",at:"YYYY-MM-DDTHH:MM"}（本地时间）。',
           ]
         : [
             "重要：每次运行都在一个全新的会话里进行，看不到当前这段对话。运行所需的全部背景（关注的目录或仓库、输出格式、判断标准、写到哪里）都必须写进 prompt，不要写「按刚才说的做」。",

@@ -64,7 +64,7 @@ MVP 不做快照；若将来出现加载瓶颈，再追加 `session.snapshot` �
 | `create` | 生成时间有序的会话 ID → 以排他方式创建锁文件 → 写入 `session.created`（`seq = 1`）→ 生成 `runId` → 开放 |
 | `resume` | 按第 4 节打开 |
 | `submit` | 仅在 `idle` 时接受，启动一个 Turn；运行中的追加消息走 `enqueueInput`（[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md)） |
-| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停 |
+| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停，[助理计划触发](assistant.md#4-定时投递)除外 |
 | `close` | 先拒绝新操作；取消后台标题请求；若 Turn 已被接受（包括尚在提交准备阶段）或正在压缩，先发出中断并等待全部请求收束，再清理资源、释放锁。Turn 按中断语义写入 `turn.completed(reason="aborted")`（`failed` 状态下不再写入）。日志保留，可随时恢复。**待发输入不阻止关闭**：它是内存状态，关闭即丢弃，提醒由客户端负责（桌面在关窗口前确认） |
 
 RPC 宿主的远程客户端离开不算父会话关闭：引用归零后仍保留正在运行或交付结果的后台子代理、后台命令，以及交付引起的接续 Turn；全部收束后再检查引用数，仍为零才关闭，其间重连直接复用原实例，不设保留时长上限。本机连接断开和宿主退出仍立即发起中断与丢弃。精确宿主规则与 Core 空闲接口见 [rpc.md §6](../protocols/rpc.md#6-生命周期)。

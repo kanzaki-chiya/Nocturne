@@ -1,4 +1,10 @@
-import { createAssistantController } from "./assistant/controller.js";
+import {
+  approvalRecord,
+  createAssistantController,
+  expiredApprovals,
+} from "./assistant/controller.js";
+import { inheritedOrigin } from "./assistant/origin.js";
+export { AssistantError } from "./assistant/store.js";
 import { createAssistantStore } from "./assistant/store.js";
 import { assistantPrompt } from "./assistant/prompts.js";
 import type {
@@ -864,7 +870,7 @@ export interface RuntimeSession {
    */
   pendingInputs(): PendingInputsSnapshot;
   /** 中断运行中的 Turn；无运行中 Turn 时无操作 */
-  interrupt(): void;
+  interrupt(reason?: "shutdown"): void;
   /**
    * 回复 permission.requested（events.md 第 7 节）。
    * 没有匹配的等待中请求时以 unknown_request 拒绝；回复选项或模式校验失败以 invalid_reply
@@ -2354,7 +2360,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const assistantId = meta.assistant?.assistantId;
     let turnOrigin: PreparedInput["origin"];
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
-      ? () => turnOrigin ?? "user"
+      ? () => turnOrigin ?? "schedule"
       : undefined;
     const suiteId = meta.suite?.id;
     const residentKind = residentKindOf(meta.parent?.callId);
@@ -4080,12 +4086,30 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       cancel: () => void;
     }
     const forwardedByRequestId = new Map<string, ForwardedPermissionEntry>();
+    let assistantStopping = false;
+    function recordWaiting(pending: AssistantApprovalExpired[]) {
+      void session.emit("assistant.approval_snapshot", { pending }).catch((error: unknown) => {
+        session.emitEphemeral("runtime.warning", {
+          code: "assistant_snapshot_failed",
+          message: String(error),
+        });
+      });
+    }
+    function prepareShutdown() {
+      if (!assistantId || assistantStopping) return;
+      assistantStopping = true;
+      if (controller?.signal.aborted) return;
+      const direct = expiredApprovals(session.durableEvents(), false);
+      if (direct.length)
+        recordWaiting([...direct, ...forwardedPermissions.snapshots().map(approvalRecord)]);
+    }
     let forwardedOrderSeq = 0;
     const emitSubagentPermissions = () => {
       if (session.health !== "ok") return;
       const pending = [...forwardedByRequestId.values()]
         .map((entry) => ({ ...entry.snapshot }))
         .sort((a, b) => a.order - b.order);
+      if (assistantId && !assistantStopping) recordWaiting(pending.map(approvalRecord));
       session.emitEphemeral("subagent.permissions", { pending });
     };
     const forwardedPermissions = {
@@ -5061,10 +5085,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       scheduledInputs.delete(input);
       if (consuming === input) consuming = undefined;
     }
+    const originFor = (input: PreparedInput) =>
+      input.origin ?? inheritedOrigin(session.durableEvents(), input);
     const pendingInputStore = new PendingInputs(
       (snapshot) => session.emitEphemeral("input.pending", snapshot),
       undefined,
-      assistantId !== undefined,
+      assistantId ? originFor : undefined,
     );
     /** 子会话不参与待发输入（ADR-0070 §5）；活动 Ensemble 常驻成员除外（ADR-0089 §6、§10） */
     const assertMainSession = () => {
@@ -5175,6 +5201,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const prepareInput = async (
       input: SubmitInput,
       signal: AbortSignal,
+      origin: "user" | "schedule",
     ): Promise<PreparedInput> => {
       if (externalAgentController !== undefined) {
         if (input.workMode !== undefined) {
@@ -5413,7 +5440,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
       }
       const prepared: PreparedInput = {
-        ...(assistantId ? { origin: "user" as const } : {}),
+        ...(assistantId ? { origin: input.openArtifactWake ? "schedule" : origin } : {}),
         ...(prepended !== undefined ? { prepended } : {}),
         content,
         appended,
@@ -5502,11 +5529,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         tools.register(updateGoalTool);
       }
     };
-    const goalInput = (body: string): PreparedInput => ({
-      content: [],
-      appended: [{ type: "text", text: workModeBlock("goal", body) }],
-      workMode: { name: "goal", body, source: "runtime" },
-    });
+    const goalInput = (body: string): PreparedInput => {
+      const input: PreparedInput = {
+        content: [],
+        appended: [{ type: "text", text: workModeBlock("goal", body) }],
+        workMode: { name: "goal", body, source: "runtime" },
+      };
+      if (assistantId) input.origin = turnOrigin ?? originFor(input);
+      return input;
+    };
     // ── 计划模式（ADR-0076 §5）：预设与 plan 写在同一条 config_changed ──
     const writePlanPreset = async (preset: string, plan: PlanConfig | null): Promise<void> => {
       const name = isPermissionPresetName(preset) ? preset : "default";
@@ -6178,7 +6209,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             if (restored) notifySessionsChanged();
           }
           const prepared = await prepare();
-          turnOrigin = assistantId ? (prepared.origin ?? "user") : undefined;
+          turnOrigin = assistantId ? originFor(prepared) : undefined;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
           if (externalAgentController !== undefined) {
@@ -6590,10 +6621,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
       }
       if (
-        resume !== undefined ||
+        (resume !== undefined && !assistantId) ||
         meta.parent !== undefined ||
         session.state().meta.agent !== undefined ||
         event.type !== "message.user" ||
+        event.payload.origin === "schedule" ||
+        (assistantId &&
+          session
+            .durableEvents()
+            .some(
+              (e) => e.type === "message.user" && e.seq < event.seq && e.payload.origin === "user",
+            )) ||
         event.payload.ensembleQuietReminder === true ||
         event.payload.suiteReport !== undefined ||
         titleSettled !== undefined ||
@@ -7146,7 +7184,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const root = await fs.realpath(currentRoot).catch(() => currentRoot);
         return Promise.all(inputs.map((input) => resolveFileRef(fs, paths, root, input)));
       },
-      interrupt() {
+      interrupt(reason) {
+        if (reason === "shutdown") prepareShutdown();
         const wasBusy = busy();
         controller?.abort();
         // 压缩是 Turn 之外的会话级活动，interrupt 同样中止它
@@ -7213,7 +7252,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // ADR-0089 §5、§10：用户直接向暂停中的常驻子会话发消息时恢复运行
         if (residentChild !== undefined && pendingInputStore.snapshot().paused) {
-          const prepared = await prepareInput(input, new AbortController().signal);
+          const prepared = await prepareInput(input, new AbortController().signal, "user");
           pendingInputStore.add("queue", prepared);
           pendingInputStore.resume();
           const head = pendingInputStore.takeQueueHead();
@@ -7223,7 +7262,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // controller 必须同步置位：之后的 interrupt 一定落在这一轮上。
         const ac = new AbortController();
-        return await startTurns(ac, () => prepareInput(input, ac.signal));
+        return await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
       },
       async enqueueInput(mode, input) {
         assertUsable();
@@ -7236,7 +7275,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         // 暂停中提交 = 追加到队尾并恢复（ADR-0070 §4）。没有进行中的 Turn 可以
         // 插话，因此一律作为排队追加，避免越过队首抢在暂停队列之前
         if (pendingInputStore.snapshot().paused) {
-          const prepared = await prepareInput(input, new AbortController().signal);
+          const prepared = await prepareInput(input, new AbortController().signal, "user");
           const id = pendingInputStore.add("queue", prepared);
           pendingInputStore.resume();
           void pumpQueue().catch((cause: unknown) => {
@@ -7249,7 +7288,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // Turn 进行中：进入待发列表，由安全点（插话）或 Turn 结束（排队）消费
         if (busy()) {
-          const prepared = await prepareInput(input, new AbortController().signal);
+          const prepared = await prepareInput(input, new AbortController().signal, "user");
           assertUsable();
           if (busy()) {
             const id = pendingInputStore.add(mode, prepared);
@@ -7273,7 +7312,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await compactSettled;
           assertUsable();
           if (busy() || compacting()) {
-            const prepared = await prepareInput(input, new AbortController().signal);
+            const prepared = await prepareInput(input, new AbortController().signal, "user");
             const id = pendingInputStore.add(mode, prepared);
             if (mode === "steer") externalAgentController?.deliverSteers();
             return { id, queued: true };
@@ -7281,7 +7320,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // 空闲：按普通提交立即开始。返回的 id 只是对齐用的标记，不会出现在待发列表里
         const ac = new AbortController();
-        await startTurns(ac, () => prepareInput(input, ac.signal));
+        await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
         return { id: pendingInputStore.nextId(), queued: false };
       },
       updateInput: (id, patch) =>
@@ -8206,6 +8245,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 只有调度器能投递定时输入，普通提交与 RPC 均不能指定来源。
     if (assistantId)
       assistantControls.set(runtimeSession, {
+        prepareShutdown,
+        usable: () => !closing && session.health === "ok",
+        busy: () => busy() || compacting(),
+        async notify(title, body) {
+          await session.emit("assistant.notified", { title, body });
+        },
         instructions: applyAssistantInstructions,
         deliver(input, signal) {
           assertUsable();
@@ -8216,7 +8261,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               else pendingInputStore.cancel(id);
               finishScheduled(input, { result: "aborted" });
             };
-            const id = pendingInputStore.add("queue", input, pendingInputStore.snapshot().paused);
+            const id = pendingInputStore.add("queue", input);
             scheduledInputs.set(input, {
               id,
               finish(outcome) {
@@ -8244,14 +8289,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         cwd: currentCwd,
         client: () => meta.client,
         record: async (dispatch) => {
-          await session.emit("session.dispatched", dispatch);
+          await session.emit(
+            "session.dispatched",
+            dispatch,
+            assistantId ? { turnId: session.state().openTurn?.turnId } : {},
+          );
         },
         deliver: async (prompt, source) => {
           assertUsable();
-          const prepared = await prepareInput({ text: prompt }, new AbortController().signal);
+          const prepared = await prepareInput(
+            { text: prompt },
+            new AbortController().signal,
+            "schedule",
+          );
           prepared.dispatch = source;
           pendingInputStore.add("queue", prepared);
-          pendingInputStore.resume();
+          if (!assistantId) pendingInputStore.resume();
           void pumpQueue().catch((error: unknown) => {
             pendingInputStore.pauseAll();
             runtimeHooks.applyFailed("dispatch", error);
@@ -8531,6 +8584,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const assistantControls = new WeakMap<
     RuntimeSession,
     {
+      prepareShutdown(): void;
+      usable(): boolean;
+      busy(): boolean;
+      notify(title: string, body: string): Promise<void>;
       instructions(config: AssistantConfig): void;
       deliver(input: PreparedInput, signal: AbortSignal): Promise<RunOutcome>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
@@ -8544,6 +8601,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const assistants = createAssistantController<RuntimeSession>({
     store: assistantStore,
     enabled: (): boolean => scheduler.status().running,
+    usable: (session) => controlsFor(session).usable(),
     async parts(id) {
       return (await store.list({ includeArchived: true }))
         .flatMap((s) =>
@@ -8555,7 +8613,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     open: (config, part, id) =>
       id
-        ? runtime.resumeSession(id, { model: config.model })
+        ? runtime.resumeSession(id, {
+            model: config.model,
+            validate(state) {
+              if (
+                state.meta.assistant?.assistantId !== config.id ||
+                state.meta.assistant.part !== part
+              )
+                throw new RuntimeCommandError("invalid_command", "助理段不匹配");
+            },
+          })
         : runtime.createSession({
             model: config.model,
             permissionPreset: config.permissionPreset,
@@ -8609,8 +8676,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const session = assistants.session();
       if (!session || session.state().meta.assistant?.assistantId !== task.target.assistantId)
         throw new Error("assistant_unavailable");
+      const controls = controlsFor(session);
+      if (!controls.usable()) throw new Error("assistant_unavailable");
+      if (
+        task.kind === "reminder" &&
+        (controls.busy() || assistants.awaitingApproval(task.target.assistantId))
+      ) {
+        await controls.notify(task.name, task.prompt);
+        ctx.onSession(session.id);
+        return { result: "done" };
+      }
       ctx.onSession(session.id);
-      return controlsFor(session).deliver(
+      return controls.deliver(
         {
           origin: "schedule",
           schedule: {
@@ -8688,16 +8765,26 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
   }
 
+  let reportedAssistantFailure = false;
   const scheduler = createScheduler({
     platform,
     home: nocturneHome,
     store: scheduleStore,
     enabled: options.scheduler === true,
     runner: { run: runScheduledTask },
-    onStart: () =>
-      assistants.start().catch((error: unknown) => {
-        sinkWarnings.push({ code: "assistant_start_failed", message: String(error) });
-      }),
+    beforeTick: async () => {
+      try {
+        await assistants.ensure();
+        reportedAssistantFailure = false;
+      } catch (error) {
+        if (!reportedAssistantFailure) {
+          const warning = { code: "assistant_start_failed", message: String(error) };
+          sinkWarnings.push(warning);
+          diagnostics.record("schedule.warning", warning);
+          reportedAssistantFailure = true;
+        }
+      }
+    },
     awaitingApproval: (id) => assistants.awaitingApproval(id),
     onChanged: (payload) => {
       for (const listener of scheduleListeners) {
@@ -8934,10 +9021,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
     },
     stopScheduler: async () => {
+      const session = assistants.session();
+      if (session) controlsFor(session).prepareShutdown();
       await scheduler.stop();
       await assistants.stop();
     },
     close: async () => {
+      const current = assistants.session();
+      if (current) controlsFor(current).prepareShutdown();
       runtimeCloseController.abort();
       await dispatchManager.shutdown();
       const wakeSessions = [...wakeOpenedSessions.values()];
@@ -10318,7 +10409,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     },
     async resumeSession(id, resumeOpts) {
-      const pinned = assistants.session();
+      let pinned = assistants.session();
+      if (
+        !resumeOpts?.validate &&
+        scheduler.status().running &&
+        (!pinned || !controlsFor(pinned).usable())
+      )
+        pinned = await assistants.ensure(id);
       if (pinned?.id === id && !resumeOpts?.validate) return pinned;
       const dispatchOpened = dispatchSessions.get(id);
       if (

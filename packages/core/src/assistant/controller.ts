@@ -4,10 +4,11 @@ import type {
   AssistantOverview,
   AssistantPartSummary,
   DurableEvent,
+  PermissionRequestedPayload,
   RuntimeEvent,
   ScheduleTaskOverview,
 } from "../protocol/index.js";
-import type { createAssistantStore } from "./store.js";
+import { AssistantError, type createAssistantStore } from "./store.js";
 
 interface Handle {
   id: string;
@@ -20,6 +21,7 @@ interface Handle {
 interface Dependencies<T extends Handle> {
   store: ReturnType<typeof createAssistantStore>;
   enabled(): boolean;
+  usable(session: T): boolean;
   parts(id: string): Promise<AssistantPartSummary[]>;
   open(config: AssistantConfig, part: number, sessionId?: string): Promise<T>;
   apply(session: T, config: AssistantConfig): Promise<void>;
@@ -29,25 +31,43 @@ interface Dependencies<T extends Handle> {
   pause(task: ScheduleTaskOverview): Promise<void>;
 }
 
-/** 修复工具与 Turn 不会补 permission.resolved。正常关窗则可能已记 cancelled。 */
-export function expiredApprovals(events: readonly DurableEvent[]): AssistantApprovalExpired[] {
+export function approvalRecord({
+  requestId,
+  callId,
+  subjects,
+}: Pick<
+  PermissionRequestedPayload,
+  "requestId" | "callId" | "subjects"
+>): AssistantApprovalExpired {
+  return { requestId, callId, targets: subjects.map((s) => `${s.kind} ${s.target}`) };
+}
+
+/** 崩溃留下未结算请求，正常停机在取消之前留下快照。用户中断已结算，不重放。 */
+export function expiredApprovals(
+  events: readonly DurableEvent[],
+  includeSnapshot = true,
+): AssistantApprovalExpired[] {
   const requests = new Map<string, AssistantApprovalExpired>();
+  const snapshot = new Map<string, AssistantApprovalExpired>();
   for (const event of events) {
     if (event.type === "permission.requested") {
-      const { requestId, callId, subjects } = event.payload;
-      requests.set(requestId, {
-        requestId,
-        callId,
-        targets: subjects.map((s) => `${s.kind} ${s.target}`),
-      });
-    } else if (event.type === "permission.resolved" && event.payload.source !== "cancelled") {
+      requests.set(event.payload.requestId, approvalRecord(event.payload));
+    } else if (event.type === "assistant.approval_snapshot") {
+      snapshot.clear();
+      for (const item of event.payload.pending) snapshot.set(item.requestId, item);
+    } else if (event.type === "permission.resolved") {
+      if (event.payload.requestId && event.payload.source !== "cancelled")
+        snapshot.delete(event.payload.requestId);
       if (event.payload.requestId) requests.delete(event.payload.requestId);
       else
         for (const [id, request] of requests)
           if (request.callId === event.payload.callId) requests.delete(id);
-    } else if (event.type === "assistant.approval_expired")
+    } else if (event.type === "assistant.approval_expired") {
       requests.delete(event.payload.requestId);
+      snapshot.delete(event.payload.requestId);
+    }
   }
+  if (includeSnapshot) for (const [id, item] of snapshot) requests.set(id, item);
   return [...requests.values()];
 }
 
@@ -96,7 +116,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     const created = session.durableEvents()[0];
     if (!created) {
       await session.close();
-      throw new Error("助理段缺少创建记录");
+      throw new AssistantError("assistant_unavailable", "助理段缺少创建记录");
     }
     const summary = {
       sessionId: session.id,
@@ -144,8 +164,26 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       tasks,
     };
   }
+  // 调度检查和客户端打开共用串行队列。取锁失败时保留原段，不另开一段。
+  function ensure(sessionId?: string) {
+    return serial(async () => {
+      if (!deps.enabled()) return undefined;
+      if (held && !deps.usable(held)) {
+        await release();
+        changed();
+      }
+      if (held) return held;
+      const config = await deps.store.get();
+      if (!config) return undefined;
+      if (sessionId && (await deps.parts(config.id)).at(-1)?.sessionId !== sessionId)
+        return undefined;
+      await activate(config, false);
+      return held;
+    });
+  }
   return {
     get,
+    ensure,
     changed,
     awaitingApproval,
     session: () => held,
@@ -155,11 +193,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         listeners.delete(listener);
       };
     },
-    start: () =>
-      serial(async () => {
-        const config = await deps.store.get();
-        if (config) await activate(config, false);
-      }),
     stop: () =>
       serial(async () => {
         await release();
@@ -168,10 +201,10 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     save: (input: Omit<AssistantConfig, "id"> | (Partial<AssistantConfig> & { id: string })) =>
       serial(async () => {
         const id = "id" in input ? input.id : undefined;
-        if (held && !held.isIdle()) throw new Error("助理正忙");
+        if (held && !held.isIdle()) throw new AssistantError("assistant_busy", "助理正忙");
         const before = await deps.store.get(id);
         const config = await deps.store.change(id, input);
-        if (!config) throw new Error("助理不存在");
+        if (!config) throw new AssistantError("assistant_not_found", "助理不存在");
         try {
           if (held) await deps.apply(held, config);
           else if (!id || deps.enabled()) await activate(config, false);
@@ -185,7 +218,8 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       }),
     remove: (id: string) =>
       serial(async () => {
-        if (!(await deps.store.get(id))) throw new Error("助理不存在");
+        if (!(await deps.store.get(id)))
+          throw new AssistantError("assistant_not_found", "助理不存在");
         for (const task of await deps.tasks(id)) if (task.enabled) await deps.pause(task);
         await deps.store.change(id);
         await release();
@@ -194,8 +228,8 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     newPart: (id: string) =>
       serial(async () => {
         const config = await deps.store.get(id);
-        if (!config) throw new Error("助理不存在");
-        if (held && !held.isIdle()) throw new Error("助理正忙");
+        if (!config) throw new AssistantError("assistant_not_found", "助理不存在");
+        if (held && !held.isIdle()) throw new AssistantError("assistant_busy", "助理正忙");
         return activate(config, true);
       }),
     parts: (id: string) => deps.parts(id),

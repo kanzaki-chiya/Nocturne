@@ -73,7 +73,12 @@ export function summarizeLogEvent(summary: SessionLogSummary, ev: DurableEvent):
           ? { ...summary.agent, externalSessionId: ev.payload.agent.externalSessionId }
           : summary.agent;
   }
-  if (ev.type === "message.user" && !summary.sawUser && ev.payload.ensembleQuietReminder !== true) {
+  if (
+    ev.type === "message.user" &&
+    ev.payload.origin !== "schedule" &&
+    !summary.sawUser &&
+    ev.payload.ensembleQuietReminder !== true
+  ) {
     summary.sawUser = true;
     summary.firstText = firstUserText(ev.payload);
   }

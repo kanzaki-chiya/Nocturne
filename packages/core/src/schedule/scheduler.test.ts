@@ -158,6 +158,38 @@ const history = (s: ReturnType<typeof setup>, id: string): Promise<ScheduleHisto
   s.store.history(id);
 
 describe("助理计划", () => {
+  it("七天外的单次提醒记 missed 并停用，重开不重复", async () => {
+    const first = setup();
+    const task = await first.make({ target, schedule });
+    const later = setup({ home: first.home, start: "2026-11-03T00:31:00Z" });
+    await later.scheduler.start();
+    await later.scheduler.tick();
+    expect(later.calls).toHaveLength(0);
+    expect(await history(later, task.id)).toMatchObject([
+      { result: "skipped", reason: "missed", scheduledAt: "2026-10-25T00:31:00.000Z" },
+    ]);
+    expect((await later.store.get(task.id))?.enabled).toBe(false);
+  });
+  it("提醒写入失败不推进 once 游标，重启后补发", async () => {
+    const first = setup({
+      runner: {
+        async run() {
+          throw new Error("session_failed");
+        },
+      },
+    });
+    const task = await first.make({ target, schedule });
+    await first.scheduler.start();
+    first.clock.jumpTo(at("2026-10-25T00:31:00Z"));
+    await first.scheduler.tick();
+    expect((await first.store.get(task.id))?.enabled).toBe(true);
+    expect((await history(first, task.id))[0]?.result).toBe("error");
+    await first.scheduler.stop();
+    const next = setup({ home: first.home, start: "2026-10-25T00:34:00Z" });
+    await next.scheduler.start();
+    expect(next.calls).toHaveLength(1);
+    expect((await next.store.get(task.id))?.enabled).toBe(false);
+  });
   const target = { assistantId: "a1" };
   const schedule = { type: "once" as const, at: "2026-10-25T08:31" };
   it("一次计划仅助理可用，按本地分钟校验，重启补跑后停用", async () => {

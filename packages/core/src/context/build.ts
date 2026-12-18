@@ -1059,7 +1059,10 @@ function historyToMessages(
       case "user": {
         // ADR-0023：附件按能力投影——images / 占位 text 块 / 估算计数
         const atts = resolveAttachments(entry.attachments, imgOpts, "user");
-        const blocks: ContentBlock[] = mergeUserBlocks(entry.content, atts.texts);
+        const merged = mergeUserBlocks(entry.content, atts.texts);
+        const blocks: ContentBlock[] = entry.localTimeContext
+          ? [...merged, { type: "text", text: entry.localTimeContext }]
+          : merged;
         byChars.user += blockChars(blocks);
         // r1126n-fix2：占位/说明文本插入使 textParts 索引膨胀，图片 afterBlock 同步
         // 重映射到膨胀后索引，避免适配器按原索引把图片错位到相邻文本块之前。

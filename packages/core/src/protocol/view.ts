@@ -103,6 +103,7 @@ export interface SessionView {
   assistantRecords?:
     | Extract<DurableEvent, { type: "assistant.notified" | "assistant.approval_expired" }>[]
     | undefined;
+  /** 轮次权限来源。是否显示计划触发行只看 UserEntry.schedule。 */
   turnOrigins?: Record<string, NonNullable<AssistantInput["origin"]>> | undefined;
   /** 尚未收到最终回报的顶层会话派发（ADR-0136 §3）。 */
   dispatches: SessionDispatch[];
@@ -798,7 +799,11 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         view.todos = [];
       // ADR-0089 修订：Runtime 安静提醒写进指挥日志供模型唤醒与重放，不在对话视图显示
       if (event.payload.ensembleQuietReminder === true) break;
-      if (view.firstTitle === undefined && !view.entries.some((entry) => entry.kind === "user"))
+      if (
+        event.payload.origin !== "schedule" &&
+        view.firstTitle === undefined &&
+        !view.entries.some((entry) => entry.kind === "user" && entry.origin !== "schedule")
+      )
         view.firstTitle = firstUserText(event.payload);
       view.title = visibleTitle(view);
       const userFiles = stripInlineFromFiles(event.payload.files);

@@ -4,6 +4,7 @@ import {
   McpSettingsError,
   ExternalAgentSettingsError,
   RuntimeCommandError,
+  AssistantError,
   ScheduleError,
   SessionError,
   SkillImportError,
@@ -76,6 +77,12 @@ export function toRpcError(error: unknown): RpcErrorObject {
     ...(name !== undefined ? { name } : {}),
     ...(bytes !== undefined ? { bytes } : {}),
   };
+  if (error instanceof AssistantError)
+    return {
+      code: error.field ? RPC_ERROR.providerSetupError : RPC_ERROR.commandRejected,
+      message,
+      data: { ...data, ...(error.field ? { field: error.field } : {}) },
+    };
   if (error instanceof RuntimeCommandError) {
     // detail（ADR-0054）：invalid_model 的 disabled + 模型引用随 error.data 返回
     return {

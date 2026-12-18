@@ -89,8 +89,11 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
     const name = typeof raw.name === "string" ? raw.name.trim() : "";
     if (name === "" || Array.from(name).length > MAX_NAME_CHARS || /[\u0000-\u001f]/.test(name))
       throw new ScheduleError("name", `名称必填，不超过 ${MAX_NAME_CHARS} 个字符，不含换行`);
-    const prompt = typeof raw.prompt === "string" ? raw.prompt.trim() : "";
-    if (prompt === "") throw new ScheduleError("prompt", "指令必填");
+    const reminder =
+      raw.target !== undefined && (raw.kind === undefined || raw.kind === "reminder");
+    const prompt =
+      typeof raw.prompt === "string" ? (reminder ? raw.prompt : raw.prompt.trim()) : "";
+    if (prompt.trim() === "") throw new ScheduleError("prompt", "指令必填");
     if (Array.from(prompt).length > MAX_PROMPT_CHARS)
       throw new ScheduleError("prompt", `指令不超过 ${MAX_PROMPT_CHARS} 个字符`);
 

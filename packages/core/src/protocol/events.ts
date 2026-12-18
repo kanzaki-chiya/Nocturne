@@ -166,6 +166,8 @@ export interface BackgroundShellResult {
 }
 
 export interface MessageUserPayload extends AssistantInput {
+  /** 助理输入落盘时的本地时间说明。仅投影给模型，客户端正文不包含它。 */
+  localTimeContext?: string | undefined;
   /** 派发消息的发起方与关联 id（ADR-0136 §3）。 */
   dispatch?: SessionDispatchSource | undefined;
   /** 顶层会话自动回报；旧只读客户端按普通用户消息显示。 */
@@ -606,6 +608,8 @@ export interface DurablePayloadMap {
   "page.comment_resolved": { page: string; comment: string };
   "turn.started": TurnStartedPayload;
   "assistant.notified": AssistantNotification;
+  /** 转发等待变化，或后台退出前的未决操作。仅供恢复，不代表可答复的请求。 */
+  "assistant.approval_snapshot": { pending: AssistantApprovalExpired[] };
   "assistant.approval_expired": AssistantApprovalExpired;
   "message.user": MessageUserPayload;
   "attachment.described": AttachmentDescribedPayload;
@@ -742,6 +746,7 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "message.assistant",
   "tool.started",
   "assistant.notified",
+  "assistant.approval_snapshot",
   "assistant.approval_expired",
   "permission.requested",
   "permission.resolved",

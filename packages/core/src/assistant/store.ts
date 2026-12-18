@@ -8,6 +8,22 @@ import {
   type AssistantConfig,
 } from "../protocol/index.js";
 
+export class AssistantError extends Error {
+  constructor(
+    readonly code:
+      | "assistant_busy"
+      | "assistant_not_found"
+      | "assistant_exists"
+      | "invalid_field"
+      | "assistant_unavailable",
+    message: string,
+    readonly field?: string,
+  ) {
+    super(message);
+    this.name = "AssistantError";
+  }
+}
+
 export function createAssistantStore(platform: Platform, home: string) {
   const { fs, paths } = platform;
   const file = paths.join(home, "assistants.json");
@@ -49,17 +65,26 @@ export function createAssistantStore(platform: Platform, home: string) {
     change(id: string | undefined, input?: Partial<AssistantConfig>) {
       return enqueueConfigWrite(fs, async () => {
         const { entries, corrupt } = await read();
-        if (id === undefined && entries.size) throw new Error("助理已存在");
-        if (id !== undefined && !entries.has(id)) throw new Error("助理不存在");
+        if (id === undefined && entries.size)
+          throw new AssistantError("assistant_exists", "助理已存在");
+        if (id !== undefined && !entries.has(id))
+          throw new AssistantError("assistant_not_found", "助理不存在");
         const key = id ?? randomUUID();
-        const next =
+        const parsed =
           input === undefined
             ? undefined
-            : schema.parse({ ...entries.get(key), ...input, id: key });
+            : schema.safeParse({ ...entries.get(key), ...input, id: key });
+        if (parsed && !parsed.success)
+          throw new AssistantError(
+            "invalid_field",
+            "助理设置无效",
+            String(parsed.error.issues[0]?.path[0] ?? "assistant"),
+          );
+        const next = parsed?.data;
         if (next) {
           for (const dir of next.workspaces) {
             if ((await fs.stat(dir).catch(() => undefined))?.type !== "directory")
-              throw new Error("工作目录不存在");
+              throw new AssistantError("invalid_field", "工作目录不存在", "workspaces");
           }
           entries.set(key, next);
         } else entries.delete(key);

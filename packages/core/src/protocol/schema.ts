@@ -219,6 +219,12 @@ const externalPermissionOptionSchema = z.object({
   kind: z.string().optional(),
 });
 
+const assistantApprovalSchema = z.object({
+  requestId: z.string(),
+  callId: z.string(),
+  targets: z.array(z.string()),
+});
+
 const messageQuoteSchema = z.object({
   text: z.string(),
   seq: z.number().int().positive().optional(),
@@ -384,12 +390,10 @@ const payloadSchemas = {
   }),
   "turn.started": z.object({ turnIndex: z.number().int() }),
   "assistant.notified": z.object({ title: z.string(), body: z.string() }),
-  "assistant.approval_expired": z.object({
-    requestId: z.string(),
-    callId: z.string(),
-    targets: z.array(z.string()),
-  }),
+  "assistant.approval_snapshot": z.object({ pending: z.array(assistantApprovalSchema) }),
+  "assistant.approval_expired": assistantApprovalSchema,
   "message.user": z.object({
+    localTimeContext: z.string().optional(),
     origin: z.enum(["user", "schedule"]).optional(),
     schedule: z
       .object({
@@ -883,6 +887,7 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("message.user", payloadSchemas["message.user"]),
   envelope("assistant.notified", payloadSchemas["assistant.notified"]),
   envelope("assistant.approval_expired", payloadSchemas["assistant.approval_expired"]),
+  envelope("assistant.approval_snapshot", payloadSchemas["assistant.approval_snapshot"]),
   envelope("message.assistant", payloadSchemas["message.assistant"]),
   envelope("tool.started", payloadSchemas["tool.started"]),
   envelope("permission.requested", payloadSchemas["permission.requested"]),

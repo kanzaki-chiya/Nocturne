@@ -548,7 +548,7 @@ export class Hub {
   }
 
   interruptAll(): void {
-    for (const session of this.sessions.values()) session.interrupt();
+    for (const session of this.sessions.values()) session.interrupt("shutdown");
   }
 
   // ── 收尾 ─────────────────────────────────────────────────
@@ -583,7 +583,7 @@ export class Hub {
     this.unsubscribeOpenArtifact = undefined;
     clearTimeout(this.sessionsChangedTimer);
     this.sessionsChangedTimer = undefined;
-    for (const session of sessions) session.interrupt();
+    for (const session of sessions) session.interrupt("shutdown");
     await Promise.allSettled(sessions.map((session) => session.close()));
     await Promise.allSettled([...this.closing.values()]);
     this.references.clear();

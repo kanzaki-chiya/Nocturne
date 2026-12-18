@@ -246,11 +246,32 @@ export class SessionImpl implements Session {
       if (thread === undefined || thread.resolved)
         throw new SessionError("invalid_command", "评论不存在或已解决");
     }
+    const now = new Date();
+    if (
+      type === "message.user" &&
+      this.events[0]?.type === "session.created" &&
+      this.events[0].payload.assistant
+    ) {
+      const user = payload as DurablePayload<"message.user">;
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const format = (date: Date) => {
+        const pad = (n: number) => String(n).padStart(2, "0");
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${date.toLocaleDateString("en-US", { weekday: "long" })} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${zone} ${date.toTimeString().split(" ")[1]}`;
+      };
+      const planned =
+        user.schedule?.trigger === "catchup"
+          ? ` Originally scheduled for ${format(new Date(user.schedule.scheduledAt))}.`
+          : "";
+      payload = {
+        ...user,
+        localTimeContext: `[Local time at input: ${format(now)}.${planned}]`,
+      } as DurablePayload<T>;
+    }
     const event = {
       type,
       sessionId: this.id,
       seq: this.nextSeq,
-      time: new Date().toISOString(),
+      time: now.toISOString(),
       ...(options.turnId !== undefined ? { turnId: options.turnId } : {}),
       payload,
     } as DurableEvent<T>;

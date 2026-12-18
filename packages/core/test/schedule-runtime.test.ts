@@ -18,10 +18,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createRuntime, replaySessionView, ScheduleError, type Runtime } from "../src/index.js";
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
+import { createRulePolicy } from "../src/permission/index.js";
 
 const roots: string[] = [];
 const runtimes: Runtime[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const r of runtimes.splice(0)) await r.stopScheduler().catch(() => undefined);
   vi.unstubAllEnvs();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -32,7 +34,7 @@ const tmp = (prefix: string): string => {
   return d;
 };
 
-async function setup(scripts: FakeScript[] | FakeProvider, scheduler = true) {
+async function setup(scripts: FakeScript[] | FakeProvider, scheduler = true, background = false) {
   const home = tmp("nct-sr-home-");
   const ws = tmp("nct-sr-ws-");
   vi.stubEnv("NOCTURNE_HOME", home);
@@ -42,6 +44,7 @@ async function setup(scripts: FakeScript[] | FakeProvider, scheduler = true) {
     sessionsDir: path.join(home, "sessions"),
     providers: [provider],
     interactive: true,
+    ...(background ? { shell: { background: true } } : {}),
     scheduler,
   });
   runtimes.push(runtime);
@@ -104,6 +107,280 @@ describe("助理", () => {
     name: "check",
     prompt: "review",
     schedule: { type: "manual" as const },
+  });
+
+  it("检查轮的后台命令结果继承来源并等待记忆确认", async () => {
+    const { runtime, provider, home } = await setup(
+      [
+        call("shell", { command: "echo result", background: true, name: "review" }),
+        done,
+        call("memory_write", memory),
+        done,
+      ],
+      true,
+      true,
+    );
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    await runtime.runSchedule(await runtime.saveSchedule(check(id)));
+    await vi.waitFor(
+      () =>
+        expect(
+          session
+            .durableEvents()
+            .some(
+              (e) =>
+                e.type === "permission.requested" ||
+                (e.type === "tool.completed" && e.payload.name === "memory_write"),
+            ),
+        ).toBe(true),
+      { timeout: 12000 },
+    );
+    const result = session
+      .durableEvents()
+      .filter((e) => e.type === "message.user")
+      .find((e) => e.payload.backgroundShell);
+    expect(result?.payload.origin).toBe("schedule");
+    expect(result?.payload.schedule).toBeUndefined();
+    expect(provider.requests[2]?.tools.some((t) => t.name === "schedule")).toBe(false);
+    expect((await runtime.getAssistant())?.awaitingApproval).toBe(true);
+    expect(existsSync(path.join(home, "memory", "assistants", id, "dates.md"))).toBe(false);
+    session.interrupt();
+  }, 20000);
+
+  it("失败后已排队和新到点的定时输入继续，用户输入保持暂停", async () => {
+    const gate = Promise.withResolvers<undefined>();
+    const { runtime } = await setup(
+      new FakeProvider({
+        handler: async (_, index) => {
+          if (index !== 0) return done;
+          await gate.promise;
+          return [{ type: "throw", error: new Error("simulated failure") }];
+        },
+      }),
+    );
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const a = await runtime.saveSchedule(check(id));
+    const b = await runtime.saveSchedule(check(id));
+    const c = await runtime.saveSchedule(check(id));
+    await runtime.runSchedule(a);
+    await session.enqueueInput("queue", { text: "later" });
+    await runtime.runSchedule(b);
+    gate.resolve(undefined);
+    await waitForHistory(runtime, a.id, "error");
+    await runtime.runSchedule(c);
+    await vi.waitFor(async () =>
+      expect(
+        await Promise.all(
+          [b, c].map(async (task) => (await runtime.scheduleHistory(task))[0]?.result),
+        ),
+      ).toEqual(["done", "done"]),
+    );
+    expect(session.pendingInputs().items).toMatchObject([{ origin: "user", paused: true }]);
+  });
+
+  it("用户停止审批后重启不产生失效记录", async () => {
+    const { runtime, ws, home } = await setup([
+      call("memory_delete", { scope: "assistant", name: "dates" }),
+    ]);
+    const { id } = await runtime.createAssistant(config);
+    await runtime.runSchedule(await runtime.saveSchedule(check(id)));
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+    );
+    const session = required(runtime.currentAssistantSession());
+    session.interrupt();
+    await vi.waitFor(() => expect(session.isIdle()).toBe(true));
+    await runtime.close();
+    const next = await createRuntime({
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      providers: [new FakeProvider({ scripts: [] })],
+      scheduler: true,
+    });
+    runtimes.push(next);
+    expect(
+      required(next.currentAssistantSession())
+        .durableEvents()
+        .filter((e) => e.type === "assistant.approval_expired").length,
+    ).toBe(0);
+  });
+
+  it("中断后定时输入越过暂停条目，用户手动恢复前保持原顺序", async () => {
+    const { runtime, provider } = await setup([[{ type: "wait" }], done, done, done]);
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const running = session.submit({ text: "work" });
+    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
+    await session.enqueueInput("queue", { text: "queued" });
+    const task = await runtime.saveSchedule(check(id));
+    await runtime.runSchedule(task);
+    session.interrupt();
+    await running;
+    await waitForHistory(runtime, task.id, "done");
+    expect(session.pendingInputs()).toMatchObject({
+      paused: true,
+      items: [{ origin: "user", paused: true }],
+    });
+    expect(provider.requests).toHaveLength(2);
+    await session.resumeInputs();
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
+    expect(provider.requests.at(-1)?.tools.some((t) => t.name === "schedule")).toBe(true);
+  });
+
+  it.each(["approval", "executing"])("忙时提醒直接落事件，不扰动原轮 %s", async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date(2026, 10, 4, 8, 59));
+    const { runtime, provider } = await setup(
+      mode === "approval" ? [call("memory_write", memory)] : [[{ type: "wait" }]],
+    );
+    const { id } = await runtime.createAssistant(config);
+    const session = required(runtime.currentAssistantSession());
+    const running =
+      mode === "approval"
+        ? runtime.runSchedule(await runtime.saveSchedule(check(id)))
+        : session.submit({ text: "work" });
+    await vi.waitFor(async () =>
+      expect(
+        mode === "approval"
+          ? (await runtime.getAssistant())?.awaitingApproval
+          : provider.waitState.waiting === 1,
+      ).toBe(true),
+    );
+    await expect(runtime.newAssistantPart(id)).rejects.toMatchObject({ code: "assistant_busy" });
+    const before = replaySessionView(session.durableEvents());
+    const task = await runtime.saveSchedule({
+      ...check(id),
+      name: "time",
+      kind: "reminder",
+      prompt: "  notify now  ",
+      schedule:
+        mode === "approval"
+          ? { type: "once", at: "2026-11-04T09:00" }
+          : { type: "daily", time: "09:00" },
+    });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(await waitForHistory(runtime, task.id, "done")).toMatchObject({
+      sessionId: session.id,
+      trigger: "schedule",
+    });
+    const event = required(session.durableEvents().find((e) => e.type === "assistant.notified"));
+    expect(event.turnId).toBeUndefined();
+    expect(event.payload).toEqual({ title: "time", body: "  notify now  " });
+    expect(session.pendingInputs().items).toEqual([]);
+    expect(provider.requests).toHaveLength(1);
+    const after = replaySessionView(session.durableEvents());
+    expect(after.pendingPermission).toEqual(before.pendingPermission);
+    expect(after.turnOrigins).toEqual(before.turnOrigins);
+    expect(session.state().history.filter((e) => e.kind === "user")).toHaveLength(1);
+    expect((await runtime.getAssistant())?.awaitingApproval).toBe(mode === "approval");
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.tasks.find((t) => t.id === task.id)?.enabled).toBe(
+        mode !== "approval",
+      ),
+    );
+    session.interrupt();
+    await running;
+  });
+
+  it("后台退出保留子代理转发的待批准项，不恢复审批", async () => {
+    const home = tmp("nct-fwd-home-");
+    const ws = tmp("nct-fwd-ws-");
+    vi.stubEnv("NOCTURNE_HOME", home);
+    const provider = new FakeProvider({
+      handler: (req) =>
+        req.tools.some((t) => t.name === "finish")
+          ? call("write", { path: path.join(home, "outside.txt"), content: "x" })
+          : call("task", { task: "edit" }),
+    });
+    const options = {
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      providers: [provider],
+      interactive: true,
+      scheduler: true,
+      policy: createRulePolicy({
+        workspaceRoot: ws,
+        caseSensitive: true,
+        preset: "default",
+        rules: [{ rule: { kind: "subagent", pattern: "*", action: "allow" }, origin: "user" }],
+      }),
+    };
+    const runtime = await createRuntime(options);
+    runtimes.push(runtime);
+    await runtime.createAssistant({ ...config, permissionPreset: "default" });
+    const session = required(runtime.currentAssistantSession());
+    const run = session.submit({ text: "delegate" });
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+    );
+    expect(session.durableEvents().some((e) => e.type === "permission.requested")).toBe(false);
+    await runtime.close();
+    await run;
+    const next = await createRuntime(options);
+    runtimes.push(next);
+    const records = required(next.currentAssistantSession())
+      .durableEvents()
+      .filter((e) => e.type === "assistant.approval_expired");
+    expect(records).toHaveLength(1);
+    expect(records[0]?.payload.targets[0]).toContain("outside.txt");
+    expect((await next.getAssistant())?.awaitingApproval).toBe(false);
+  });
+
+  it.each(["tick", "client"])("锁释放后恢复原段并补发提醒 %s", async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date(2026, 10, 4, 8, 0));
+    const { runtime, home, ws } = await setup([], false);
+    const { id } = await runtime.createAssistant(config);
+    const part = required((await runtime.getAssistant())?.current);
+    const lock = await runtime.resumeSession(part.sessionId);
+    const reminder = await runtime.saveSchedule({
+      ...check(id),
+      kind: "reminder",
+      schedule: { type: "once", at: "2026-11-04T08:01" },
+    });
+    vi.setSystemTime(new Date(2026, 10, 4, 8, 15));
+    const provider = new FakeProvider({ scripts: [done, done] });
+    const next = await createRuntime({
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      providers: [provider],
+      scheduler: true,
+    });
+    runtimes.push(next);
+    expect(next.currentAssistantSession()).toBeUndefined();
+    expect((await next.getAssistant())?.tasks[0]?.enabled).toBe(true);
+    await lock.close();
+    if (mode === "client") {
+      const opened = await next.resumeSession(part.sessionId);
+      expect(opened).toBe(next.currentAssistantSession());
+    }
+    await vi.advanceTimersByTimeAsync(60000);
+    await waitForHistory(next, reminder.id, "done");
+    const current = required(next.currentAssistantSession());
+    expect(current.id).toBe(part.sessionId);
+    expect((await next.getAssistant())?.tasks[0]?.enabled).toBe(false);
+    expect(provider.roleRequests).toHaveLength(0);
+    expect(
+      (await next.listSessions()).find((s) => s.id === part.sessionId)?.firstText,
+    ).toBeUndefined();
+    expect(replaySessionView(current.durableEvents()).firstTitle).toBeUndefined();
+    const original = JSON.stringify(provider.requests[0]?.messages.at(-1));
+    expect(original).toContain("2026-11-04 Wednesday 08:16");
+    expect(original).toContain("Originally scheduled for 2026-11-04 Wednesday 08:01");
+    expect(original).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(JSON.stringify(provider.requests[0]?.system)).not.toContain("Local time at input");
+    vi.setSystemTime(new Date(2026, 10, 5, 9, 14));
+    await current.submit({ text: "first user title" });
+    const view = replaySessionView(current.durableEvents());
+    expect(view.firstTitle).toBe("first user title");
+    expect(provider.roleRequests.filter((r) => r.purpose === "title")).toHaveLength(1);
+    expect(JSON.stringify(view.entries)).not.toContain("Local time at input");
+    expect(provider.requests.at(-1)?.messages.map((m) => JSON.stringify(m))).toContain(original);
+    expect(JSON.stringify(provider.requests.at(-1)?.messages.at(-1))).toContain(
+      "2026-11-05 Thursday 09:14",
+    );
   });
 
   it("无调度器时只存配置和首段，调度后台恢复同一段并使用新配置", async () => {

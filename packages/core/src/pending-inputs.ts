@@ -60,7 +60,7 @@ export class PendingInputs {
   constructor(
     private readonly emit: (snapshot: PendingInputsSnapshot) => void,
     private readonly newId: () => string = () => randomUUID(),
-    private readonly assistant = false,
+    private readonly assistantOrigin?: (input: PreparedInput) => "user" | "schedule",
   ) {}
 
   get size(): number {
@@ -134,22 +134,23 @@ export class PendingInputs {
 
   /** 追加一条到队尾；调用方决定空闲时是否改走普通提交 */
   add(mode: PendingInputMode, input: PreparedInput, forcePaused = false): string {
-    if (this.assistant) input.origin ??= "user";
+    if (this.assistantOrigin) input.origin ??= this.assistantOrigin(input);
     const entry: Entry = {
       id: this.newId(),
       mode,
       input,
       paused:
-        forcePaused ||
-        ((mode === "subagent" ||
-          mode === "shell" ||
-          mode === "ensemble" ||
-          mode === "suite" ||
-          mode === "session") &&
-          this.paused),
+        !input.schedule &&
+        (forcePaused ||
+          ((mode === "subagent" ||
+            mode === "shell" ||
+            mode === "ensemble" ||
+            mode === "suite" ||
+            mode === "session") &&
+            this.paused)),
       createdAt: new Date().toISOString(),
     };
-    if (forcePaused) this.paused = true;
+    if (forcePaused && !input.schedule) this.paused = true;
     this.entries.push(entry);
     this.publish();
     return entry.id;
@@ -294,11 +295,12 @@ export class PendingInputs {
     return this.entries.find((candidate) => candidate.id === id)?.mode;
   }
 
-  /** 非 done 结束（ADR-0070 §4）：剩余条目全部转为排队并暂停，不自动发送；压缩条目保持原样 */
+  /** 非 done 结束时暂停剩余条目。助理的计划触发不暂停，压缩保留原模式。 */
   pauseAll(): void {
     this.paused = true;
     if (this.entries.length === 0) return;
     for (const entry of this.entries) {
+      if (entry.input?.schedule) continue;
       if (
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&
@@ -359,7 +361,7 @@ export class PendingInputs {
 
   /** Turn 以 done 结束：之后收束的子代理结果不再按暂停追加（ADR-0073 §3） */
   turnDone(): void {
-    this.paused = false;
+    this.paused = this.assistantOrigin !== undefined && this.entries.some((entry) => entry.paused);
   }
 
   /** 解除暂停（ADR-0070 §4） */

@@ -29,9 +29,10 @@ export interface SessionSchedule {
 
 export type AssistantTaskKind = "briefing" | "check" | "reminder";
 
-/** ADR-0147：仅助理段写入。旧日志未记录来源时按 user 处理。 */
+/** ADR-0147：仅助理段写入。旧日志缺来源按 user 显示，新程序输入查不到启动轮按 schedule 执行。 */
 export interface AssistantInput {
   origin?: "user" | "schedule" | undefined;
+  /** 仅到点投递有触发行。继承 schedule 权限的回报、派发和唤醒没有这个字段。 */
   schedule?: (SessionSchedule & { kind: AssistantTaskKind }) | undefined;
 }
 
@@ -658,6 +659,7 @@ export type ToolCallStatus =
 export type HistoryEntry =
   | {
       kind: "user";
+      localTimeContext?: string | undefined;
       seq: number;
       turnId: string;
       messageId: string;
