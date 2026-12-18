@@ -657,6 +657,85 @@ describe("助理", () => {
       }
     },
   );
+
+  it.each(["question", "compaction", "idle"] as const)(
+    "提醒到点只投递一次，结束原操作后不补发 %s",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      vi.setSystemTime(new Date(2026, 10, 4, 8, 59));
+      const summary = Promise.withResolvers<FakeScript>();
+      const { runtime, provider } = await setup(
+        new FakeProvider({
+          handler: (_, index) => {
+            if (mode === "compaction") return index === 1 ? summary.promise : done;
+            if (index > 0) return done;
+            return mode === "question"
+              ? call("ask_user", { questions: [{ question: "Which day?" }] })
+              : call("notify_user", { title: "from model", body: "due now" });
+          },
+        }),
+      );
+      const { id } = await runtime.createAssistant(config);
+      const session = required(runtime.currentAssistantSession());
+      const reminder = await runtime.saveSchedule({
+        ...check(id),
+        kind: "reminder",
+        name: "once",
+        prompt: "  due now  ",
+        schedule: { type: "once", at: "2026-11-04T09:00" },
+      });
+      let requestId: string | undefined;
+      let running: Promise<unknown> | undefined;
+      session.subscribe((event) => {
+        if (event.type === "question.requested") requestId = event.payload.requestId;
+      });
+      if (mode === "question") {
+        running = session.submit({ text: "ask" });
+        await vi.waitFor(() => expect(requestId).toBeDefined());
+      } else if (mode === "compaction") {
+        await session.submit({ text: "seed" });
+        running = session.compact();
+      }
+      try {
+        if (mode === "compaction")
+          await vi.waitFor(() => expect(provider.requests).toHaveLength(2));
+        const before = provider.requests.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await waitForHistory(runtime, reminder.id, "done")).toMatchObject({
+          sessionId: session.id,
+          trigger: "schedule",
+        });
+        const event = required(
+          session.durableEvents().find((e) => e.type === "assistant.notified"),
+        );
+        expect(session.pendingInputs().items).toEqual([]);
+        if (mode === "idle") {
+          expect(event.turnId).toBeDefined();
+          expect(event.payload).toEqual({ title: "from model", body: "due now" });
+          expect(provider.requests).toHaveLength(2);
+        } else {
+          expect(event.turnId).toBeUndefined();
+          expect(event.payload).toEqual({ title: reminder.name, body: "  due now  " });
+          expect(provider.requests).toHaveLength(before);
+        }
+        if (mode === "question") {
+          await session.respondQuestion(required(requestId), {
+            answers: [{ selected: [], text: "Monday" }],
+          });
+        }
+      } finally {
+        summary.resolve(done);
+      }
+      await running;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(provider.requests).toHaveLength(2);
+      expect(session.durableEvents().filter((e) => e.type === "assistant.notified")).toHaveLength(
+        1,
+      );
+      expect(await runtime.scheduleHistory(reminder)).toHaveLength(1);
+      expect((await runtime.getAssistant())?.tasks[0]?.enabled).toBe(false);
+    },
+  );
 });
 
 describe("Runtime 定时任务", () => {
