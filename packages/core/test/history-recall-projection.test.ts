@@ -135,6 +135,36 @@ it("大小写无关的历史搜索按 seq 降序分页，包含历次摘要和�
   });
 });
 
+it("模型的历史搜索与回读照常包含带 schedule 的定时输入", () => {
+  const scheduled = [
+    event(2, "message.user", {
+      messageId: "u",
+      origin: "schedule",
+      schedule: {
+        taskId: "briefing",
+        kind: "briefing",
+        trigger: "schedule",
+        scheduledAt: "2026-11-30T00:00:00.000Z",
+      },
+      content: [{ type: "text", text: "Compose the morning digest" }],
+    }),
+  ];
+  expect(searchHistory(scheduled, { query: "morning digest" })).toEqual({
+    hits: [
+      {
+        seq: 2,
+        kind: "user",
+        snippet: "Compose the morning digest",
+        ranges: [{ start: 12, end: 26 }],
+      },
+    ],
+    hasMore: false,
+  });
+  expect(readHistory(scheduled, foldEvents(scheduled).history, { fromSeq: 2 })).toEqual({
+    text: "[seq 2] [user]\nCompose the morning digest",
+  });
+});
+
 it("搜索最多返回指定的 50 条，默认返回 20 条", () => {
   const many = Array.from({ length: 51 }, (_, i) =>
     event(i + 1, "message.user", {

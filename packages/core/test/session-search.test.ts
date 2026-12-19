@@ -477,6 +477,61 @@ describe("跨会话全文搜索", () => {
     expect(results[0]?.seq).toBe(3);
   });
 
+  it("助理段的定时输入不进正文索引，用户消息、助手回复和工具结果照常命中，回退照常裁剪", async () => {
+    const { dir, search } = fixture();
+    const id = "assistant-part";
+    writeLog(dir, id, [
+      created(id, { assistant: { assistantId: "a", part: 1 } }),
+      event(id, 2, "message.user", {
+        messageId: "user-2",
+        origin: "schedule",
+        schedule: {
+          taskId: "briefing",
+          kind: "briefing",
+          trigger: "schedule",
+          scheduledAt: "2026-10-01T00:00:00.000Z",
+        },
+        content: [{ type: "text", text: "Compose the morning digest for the owner. 任务正文" }],
+      }),
+      user(id, 3, "帮我记下域名续费"),
+      assistant(id, 4, [{ type: "text", text: "已经写进待办清单" }]),
+      tool(id, 5, "todo.md 里有报税截止日"),
+    ]);
+    expect(await search("morning digest")).toEqual([]);
+    expect(await search("任务正文")).toEqual([]);
+    expect(await search("域名续费")).toEqual([
+      expect.objectContaining({ sessionId: id, seq: 3, snippet: "帮我记下域名续费" }),
+    ]);
+    expect(await search("待办清单")).toEqual([
+      expect.objectContaining({ sessionId: id, seq: 4, snippet: "已经写进待办清单" }),
+    ]);
+    expect(await search("报税截止日")).toEqual([
+      expect.objectContaining({ sessionId: id, seq: 5, snippet: "todo.md 里有报税截止日" }),
+    ]);
+    appendFileSync(
+      path.join(dir, `${id}.jsonl`),
+      `${event(id, 6, "session.rewound", { targetSeq: 4, mode: "conversation", files: [] })}\n`,
+    );
+    expect(await search("待办清单")).toEqual([]);
+    expect(await search("域名续费")).toEqual([expect.objectContaining({ sessionId: id, seq: 3 })]);
+  });
+
+  it("只有 origin 为 schedule、没有 schedule 字段的消息仍按正文搜索", async () => {
+    const { dir, search } = fixture();
+    const id = "report";
+    writeLog(dir, id, [
+      created(id, { assistant: { assistantId: "a", part: 1 } }),
+      event(id, 2, "message.user", {
+        messageId: "user-2",
+        origin: "schedule",
+        content: [{ type: "text", text: "后台任务回报：备份已完成" }],
+      }),
+    ]);
+    expect(await search("备份已完成")).toEqual([
+      expect.objectContaining({ sessionId: id, seq: 2, snippet: "后台任务回报：备份已完成" }),
+    ]);
+  });
+
   it("最早的命中被回退后取回退之后的命中，未被裁掉的最早命中不受后续回退影响", async () => {
     const { dir, search } = fixture();
     const rewound = (id: string, seq: number, targetSeq: number) =>

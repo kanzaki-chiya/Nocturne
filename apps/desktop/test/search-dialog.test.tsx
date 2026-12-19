@@ -104,7 +104,7 @@ import { ArchivePage } from "../src/ArchivePage";
 import { buildSessionTree } from "../src/session-tree";
 import { isAssistantSession } from "../src/assistant-ui";
 describe("SearchDialog 组件", () => {
-  it("助理段不进入普通分组和最近使用，归档搜索能按段和序号打开，片段不露内置指令", () => {
+  it("助理段不进入普通分组和最近使用，归档搜索能按段和序号打开，命中显示片段和高亮", () => {
     const assistant = { assistantId: "a", part: 1 };
     const rows = [
       makeSession("part", "Z:/only", 1, "第一段", { assistant }),
@@ -157,7 +157,15 @@ describe("SearchDialog 组件", () => {
         settled={{
           query,
           matches: query
-            ? [{ sessionId: "old", seq: 12, mtimeMs: 2, snippet: "private instructions" }]
+            ? [
+                {
+                  sessionId: "old",
+                  seq: 12,
+                  mtimeMs: 2,
+                  snippet: "帮我记下域名续费",
+                  ranges: [{ start: 4, end: 6 }],
+                },
+              ]
             : [],
         }}
         onQueryChange={vi.fn()}
@@ -169,9 +177,12 @@ describe("SearchDialog 组件", () => {
     const ui = render(dialog(""));
     expect(ui.container.textContent).not.toContain("第一段");
     expect(ui.container.textContent).toContain("普通对话");
-    ui.rerender(dialog("第二"));
-    expect(ui.container.textContent).not.toContain("private instructions");
-    expect(ui.container.textContent).toContain("助理 ·");
+    ui.rerender(dialog("域名"));
+    const row = screen.getByRole("option", { name: /第二段/ });
+    expect(row.querySelector(".search-row-snippet")?.textContent).toBe("帮我记下域名续费");
+    expect(row.querySelector(".search-row-snippet mark")?.textContent).toBe("域名");
+    expect(row.textContent).toContain("助理 ·");
+    expect(ui.container.textContent).not.toMatch(/Compose|briefing|digest/i);
     fireEvent.click(screen.getByRole("option", { name: /第二段/ }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "old", seq: 12 }));
   });

@@ -315,7 +315,7 @@ export function SearchDialog({
                   ? (session.firstText ?? "助理")
                   : (session.firstText ?? session.id),
                 info: sessionInfo(session),
-                ...(!session.assistant && match.snippet !== undefined
+                ...(match.snippet !== undefined
                   ? { snippet: match.snippet, ranges: match.ranges }
                   : {}),
                 ...(match.seq !== undefined ? { seq: match.seq } : {}),

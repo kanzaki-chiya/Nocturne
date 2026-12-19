@@ -276,7 +276,11 @@ export function createSessionSearch(
         cutoff = Math.min(cutoff, target);
         if (tailMatch !== undefined && tailMatch.seq >= target) tailMatch = undefined;
       } else {
-        const bodyText = historySearchText(event);
+        // ADR-0147：到点投递的助理输入正文是内置指令，界面以触发行代替，不进正文索引。
+        const bodyText =
+          event.type === "message.user" && event.payload.schedule !== undefined
+            ? undefined
+            : historySearchText(event);
         if (bodyText) {
           // V8 may otherwise keep the entire JSON line alive through a sliced string.
           log.body.push({

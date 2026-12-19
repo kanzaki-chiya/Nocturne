@@ -151,7 +151,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0141](ADR-0141-settings-cards-accent.md) | 设置页分组卡片、工作台强调色与控件约束 | 已接受 |
 | [ADR-0142](ADR-0142-desktop-session-switch.md) | 桌面会话切换与历史视图缓存 | 已接受 |
 | [ADR-0143](ADR-0143-desktop-conversation-entry-rendering.md) | 桌面主对话复用条目渲染 | 已接受 |
-| [ADR-0144](ADR-0144-session-search-cache.md) | 会话搜索 worker、正文缓存与两批结果，修订 ADR-0077 | 已接受 |
+| [ADR-0144](ADR-0144-session-search-cache.md) | 会话搜索 worker、正文缓存与两批结果，修订 ADR-0077（2026-12-19 修订：助理到点输入不进正文） | 已接受 |
 | [ADR-0145](ADR-0145-plugin-marketplace.md) | 插件市场与 Claude Code 插件兼容扩展（http MCP、MCP OAuth、命令、子代理、工具 Hook），修订 ADR-0047、ADR-0100、ADR-0105 | 已接受 |
 | [ADR-0147](ADR-0147-assistant.md) | 助理：常驻对话、按本轮来源判定交互与记忆写入、定时检查、提醒与主动通知 | 已接受 |
 
