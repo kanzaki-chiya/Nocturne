@@ -1664,41 +1664,56 @@ export class Conversations {
       const client = await this.pool.ensure();
       const failed: { id: string; message: string; code?: string }[] = [];
       for (const entry of dead) {
-        const id = entry.session.id;
-        let mutation = this.mutating.get(id);
-        while (mutation !== undefined) {
-          await mutation.catch(() => undefined);
-          mutation = this.mutating.get(id);
-        }
-        const reattached = completionSignal();
-        this.reattaching.set(id, reattached.promise);
         try {
-          await this.attach(client, entry.workspace, await client.runtime.resumeSession(id), {
-            view: entry.view,
-            afterSeq: entry.view.lastSeq,
-            restoringDead: true,
-            ...(entry.ruleEligibleCalls !== undefined
-              ? { ruleEligibleCalls: entry.ruleEligibleCalls }
-              : {}),
-          });
+          await this.reattachDead(client, entry);
         } catch (error) {
-          // attach 抛错时已删掉新条目：把死条目放回去，会话仍可再次尝试
-          this.opened.set(id, entry);
           const record = openError(error, entry.workspace);
-          if (record.code === "invalid_model") this.openErrors.set(id, record);
           failed.push({
-            id,
+            id: entry.session.id,
             message: record.message,
             ...(record.code !== undefined ? { code: record.code } : {}),
           });
-        } finally {
-          this.reattaching.delete(id);
-          reattached.resolve();
         }
       }
       this.changed();
       return { failed };
     });
+  }
+
+  /**
+   * 在新后台上按崩溃前的 view.lastSeq 续接一个 dead 会话（attach 的 continuity 路径）。
+   * 失败时把死条目放回原位并抛错；模型已不可用（invalid_model）另记进 openErrors。
+   * 只在 serial 队列里调用：「重启后台」与常开会话的自动恢复因此不会重复续接。
+   */
+  private async reattachDead(client: RpcClient, entry: OpenConversation): Promise<void> {
+    const id = entry.session.id;
+    let mutation = this.mutating.get(id);
+    while (mutation !== undefined) {
+      await mutation.catch(() => undefined);
+      mutation = this.mutating.get(id);
+    }
+    const reattached = completionSignal();
+    this.reattaching.set(id, reattached.promise);
+    try {
+      await this.attach(client, entry.workspace, await client.runtime.resumeSession(id), {
+        view: entry.view,
+        afterSeq: entry.view.lastSeq,
+        restoringDead: true,
+        ...(entry.ruleEligibleCalls !== undefined
+          ? { ruleEligibleCalls: entry.ruleEligibleCalls }
+          : {}),
+      });
+      this.openErrors.delete(id);
+    } catch (error) {
+      // attach 抛错时已删掉新条目：把死条目放回去，会话仍可再次尝试
+      this.opened.set(id, entry);
+      const record = openError(error, entry.workspace);
+      if (record.code === "invalid_model") this.openErrors.set(id, record);
+      throw error;
+    } finally {
+      this.reattaching.delete(id);
+      reattached.resolve();
+    }
   }
 
   /**
@@ -1724,15 +1739,29 @@ export class Conversations {
   }
 
   /**
-   * 在后台打开并订阅会话，不改变选中（助理当前段常开订阅）。已打开（含等待恢复的
-   * dead 条目，由「重启后台」恢复）时不重复打开；正在关闭的等关闭结束后重新打开。
+   * 在后台打开并订阅会话，不改变选中（助理当前段常开订阅）。已打开时不重复打开，
+   * 只清掉上次的打开错误；正在关闭的等关闭结束后重新打开。dead 条目在新后台已经
+   * 可用时从断点续接；后台没在运行时保持原样，不为它拉起后台。
    */
   ensureOpen(id: string, workspace: string): Promise<void> {
     return this.sessionOperation(id, async () => {
       await this.waitForClose(id);
       await this.serial(async () => {
         const existing = this.opened.get(id);
-        if (existing !== undefined && existing.unsubscribed !== true) return;
+        if (existing?.dead === true) {
+          const client = this.pool.get();
+          if (client === undefined || client === existing.client) return;
+          try {
+            await this.reattachDead(client, existing);
+          } finally {
+            this.changed();
+          }
+          return;
+        }
+        if (existing !== undefined && existing.unsubscribed !== true) {
+          if (this.openErrors.delete(id)) this.changed();
+          return;
+        }
         if (existing !== undefined) {
           await this.attach(
             existing.client,
@@ -1746,6 +1775,7 @@ export class Conversations {
         const client = await this.pool.ensure();
         const opened = await client.runtime.resumeSession(id);
         await this.attach(client, opened.opened.meta.workspaceRoot || workspace, opened);
+        this.openErrors.delete(id);
         this.changed();
       });
     });

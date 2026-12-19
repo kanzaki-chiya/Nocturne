@@ -492,6 +492,39 @@ it("助理在启动时订阅且不抢选中，切走仍收实时通知，换段�
   f.controller.setPinned(new Set(["next"]));
   await vi.waitFor(() => expect(f.controller.opened.has("part")).toBe(false));
 });
+it("后台退出后常开段等新后台：没有后台时不拉起，新后台可用后从断点恢复一次，之后的实时事件照常送达", async () => {
+  const callback = vi.fn();
+  const f = fixture(undefined, false, undefined, undefined, undefined, callback);
+  f.controller.setPinned(new Set(["part"]));
+  await f.controller.ensureOpen("part", "project");
+  const before = f.event("part", "message.user", { content: [{ type: "text", text: "崩溃前" }] });
+  await vi.waitFor(() => expect(f.controller.opened.get("part")?.view.lastSeq).toBe(before.seq));
+  f.crash();
+  f.controller.backendExited();
+  const launches = f.pool.ensure.mock.calls.length;
+  await f.controller.ensureOpen("part", "project");
+  expect(f.pool.ensure.mock.calls.length).toBe(launches);
+  expect(f.controller.opened.get("part")?.dead).toBe(true);
+  await f.controller.open("normal", "project");
+  const mark = f.calls.length;
+  await f.controller.ensureOpen("part", "project");
+  expect(f.controller.opened.get("part")?.dead).not.toBe(true);
+  expect(await f.controller.resumeBackend()).toEqual({ failed: [] });
+  const subscribes = f.calls
+    .slice(mark)
+    .filter((call) => call.method === "session.subscribe" && call.params.sessionId === "part");
+  expect(subscribes.map((call) => call.params.afterSeq)).toEqual([before.seq]);
+  callback.mockClear();
+  f.event("part", "assistant.notified", { title: "通知", body: "测试" });
+  await vi.waitFor(() =>
+    expect(callback).toHaveBeenCalledWith(
+      "part",
+      expect.objectContaining({ type: "assistant.notified" }),
+      true,
+    ),
+  );
+  expect(callback).toHaveBeenCalledTimes(1);
+});
 it("纯正文分片只在首次进入等待状态时通知界面，完成事件正常刷新", async () => {
   const f = fixture();
   await f.controller.open("a", "project");

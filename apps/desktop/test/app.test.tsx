@@ -4460,3 +4460,197 @@ it("打开设置与同类覆盖页时关闭轮次列表并隐藏刻度，返回�
     expect(stream.scrollTop).toBe(140);
   }
 });
+
+describe("助理段的恢复与打不开（r1218b 返工一）", () => {
+  const createdAt = "2026-10-04T00:00:00Z";
+  const part = { assistantId: "a", part: 1, sessionId: "part", createdAt };
+  /** 带一个助理的假后台：当前段 part 的回放只有一条用户消息 */
+  function assistantHost(
+    options: {
+      failResume?: () => boolean;
+      deferResume?: () => boolean;
+    } = {},
+  ) {
+    const state = { model: "test/cheap", updates: [] as Record<string, unknown>[] };
+    const overview = () => ({
+      id: "a",
+      name: "小助理",
+      model: state.model,
+      permissionPreset: "default",
+      instructions: "",
+      workspaces: [],
+      current: part,
+      awaitingApproval: false,
+      memoryCount: 0,
+      tasks: [],
+    });
+    const host = replayHost(
+      [],
+      undefined,
+      ({ method, params }) =>
+        method === "runtime.resumeSession" &&
+        params.sessionId === "part" &&
+        options.deferResume?.() === true,
+      ({ method, params }) =>
+        method === "runtime.resumeSession" &&
+        params.sessionId === "part" &&
+        options.failResume?.() === true
+          ? { code: "invalid_model", message: "模型 test/gone 已停用" }
+          : undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      ({ method, params }) => {
+        if (method === "assistant.get") return { result: overview() };
+        if (method === "assistant.listParts") return { result: [part] };
+        if (method === "assistant.update") {
+          state.updates.push(params);
+          if (typeof params.model === "string") state.model = params.model;
+          const backend = [...host.workspaces.keys()][0];
+          if (backend !== undefined) host.providerNotify(backend, "assistant.changed");
+          return { result: overview() };
+        }
+        return undefined;
+      },
+    );
+    return Object.assign(host, { state });
+  }
+  const partCalls = (host: ReturnType<typeof assistantHost>, method: string, from = 0) =>
+    host.calls.slice(from).filter((c) => c.method === method && c.params.sessionId === "part");
+  const backendOf = async (host: ReturnType<typeof assistantHost>) =>
+    waitFor(() => {
+      const id = [...host.workspaces.keys()][0];
+      expect(id).toBeDefined();
+      return id as number;
+    });
+  const openAssistant = () => {
+    fireEvent.click(screen.getByRole("button", { name: /^助理/ }));
+  };
+  async function crashAfterSubscribed(host: ReturnType<typeof assistantHost>) {
+    await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
+    const backend = await backendOf(host);
+    await act(async () => {
+      host.close(backend, 1);
+    });
+    await screen.findByText(/后台已退出（退出码 1）/);
+    return host.calls.length;
+  }
+  async function expectLiveNotification(host: ReturnType<typeof assistantHost>) {
+    const backend = await backendOf(host);
+    act(() => {
+      fireEvent(window, new Event("blur"));
+      host.emitEvent(backend, "part", {
+        type: "assistant.notified",
+        payload: { title: "到期提醒", body: "续费 NAS 域名" },
+      });
+    });
+    await waitFor(() =>
+      expect(host.notifications).toContainEqual(
+        expect.objectContaining({ sessionId: "part", title: "到期提醒", body: "续费 NAS 域名" }),
+      ),
+    );
+  }
+
+  it("点「重启后台」：助理当前段只恢复一次，横幅收起，之后的实时通知照常发出", async () => {
+    const host = assistantHost();
+    render(<App host={host} />);
+    const mark = await crashAfterSubscribed(host);
+    fireEvent.click(screen.getByRole("button", { name: "重启后台" }));
+    await waitFor(() => expect(screen.queryByText(/后台已退出/)).toBeNull());
+    await waitFor(() => expect(partCalls(host, "session.subscribe", mark)).toHaveLength(1));
+    await act(async () => {
+      // 反向断言：留出一段时间，确认常开段的自动恢复没有在「重启后台」之后再续接一次
+      // eslint-disable-next-line no-restricted-syntax
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(partCalls(host, "runtime.resumeSession", mark)).toHaveLength(1);
+    expect(partCalls(host, "session.subscribe", mark)).toHaveLength(1);
+    await expectLiveNotification(host);
+    expect(host.notifications).toHaveLength(1);
+  });
+
+  it("打开其他会话拉起新后台：助理当前段随后自动恢复，横幅收起，能收到实时通知", async () => {
+    const host = assistantHost();
+    render(<App host={host} />);
+    const mark = await crashAfterSubscribed(host);
+    fireEvent.click(screen.getByRole("button", { name: /^alpha (?:会话|正文)/ }));
+    await waitFor(() => expect(partCalls(host, "session.subscribe", mark)).toHaveLength(1));
+    expect(partCalls(host, "runtime.resumeSession", mark)).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByText(/后台已退出/)).toBeNull());
+    await expectLiveNotification(host);
+    openAssistant();
+    expect(
+      await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文"),
+    ).toBeTruthy();
+  });
+
+  it("后台没在运行时点「助理」显示已有内容，不是空白页", async () => {
+    const host = assistantHost();
+    render(<App host={host} />);
+    await crashAfterSubscribed(host);
+    openAssistant();
+    expect(
+      await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文"),
+    ).toBeTruthy();
+    expect(screen.getByText("小助理")).toBeTruthy();
+  });
+
+  it("助理页输入框占位与普通会话一致，为「输入消息」", async () => {
+    const host = assistantHost();
+    render(<App host={host} />);
+    await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
+    openAssistant();
+    await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文");
+    expect(screen.getByLabelText("消息输入").getAttribute("placeholder")).toBe("输入消息");
+  });
+
+  it("当前段正在打开时显示标题栏和「正在打开…」，打开后显示内容", async () => {
+    let defer = true;
+    const host = assistantHost({ deferResume: () => defer });
+    render(<App host={host} />);
+    await waitFor(() => expect(host.deferred).toHaveLength(1));
+    openAssistant();
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "正在打开…");
+    expect(screen.getByRole("button", { name: "更多" })).toBeTruthy();
+    defer = false;
+    await act(async () =>
+      host.deferred[0]?.respond({
+        sessionId: "part",
+        meta: { id: "part", cwd: "Z:/qa-part" },
+        config: { model: { provider: "test", model: "cheap" }, permissionPreset: "default" },
+        warnings: [],
+        lastSeq: 4,
+      }),
+    );
+    expect(
+      await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文"),
+    ).toBeTruthy();
+  });
+
+  it("当前段因模型不可用打不开：标题栏和「更多」仍在，进设置换模型后自动重新打开", async () => {
+    let broken = true;
+    const host = assistantHost({ failResume: () => broken });
+    render(<App host={host} />);
+    await waitFor(() => expect(partCalls(host, "runtime.resumeSession")).toHaveLength(1));
+    openAssistant();
+    expect(await screen.findByText("模型 test/gone 已停用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "助理设置" }));
+    await screen.findByRole("heading", { name: /助理设置/ });
+    broken = false;
+    fireEvent.click(await screen.findByRole("combobox", { name: "模型" }));
+    fireEvent.click(await screen.findByRole("option", { name: "fancy" }));
+    await waitFor(() =>
+      expect(host.state.updates).toContainEqual(expect.objectContaining({ model: "test/fancy" })),
+    );
+    await waitFor(() => expect(partCalls(host, "runtime.resumeSession")).toHaveLength(2));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文"),
+    ).toBeTruthy();
+    expect(screen.queryByText("模型 test/gone 已停用")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+});

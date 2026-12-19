@@ -557,6 +557,32 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/**
+ * 带复制和时间的回复：每个用户输入之后最后一条有文字的回复。正在进行的轮次不带（当前段和
+ * 助理旧段共用这一条规则）。
+ */
+export function replyActionKeysOf(
+  entries: readonly ViewEntry[],
+  currentTurn: SessionView["currentTurn"],
+): Set<string> {
+  const replies = new Map<string, string>();
+  const lastSeq = entries.findLast((entry) => entry.kind === "user")?.seq;
+  let userSeq: number | undefined;
+  for (const entry of entries) {
+    if (entry.kind === "user") userSeq = entry.seq;
+    if (
+      entry.kind !== "assistant" ||
+      entry.text.trim() === "" ||
+      entry.turnId === currentTurn?.turnId ||
+      (userSeq !== undefined && userSeq === lastSeq && currentTurn !== undefined)
+    )
+      continue;
+    const key = userSeq === undefined ? entry.turnId : String(userSeq);
+    replies.set(key, entry.key);
+  }
+  return new Set(replies.values());
+}
+
 function replyTime(time: string): string {
   const date = new Date(time);
   if (Number.isNaN(date.getTime())) return "";
@@ -6314,6 +6340,7 @@ function ConversationContent({
     const rows = history?.parts.map((snapshot) => {
       const { part, view: old, session: source, times } = snapshot;
       const line = partTimeline(part, old, times, previous);
+      const replyKeys = replyActionKeysOf(old.entries, old.currentTurn);
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
       return (
@@ -6344,7 +6371,7 @@ function ConversationContent({
                         onResubmit={undefined}
                         repliesAfter={0}
                         fileLinks={fileLinks}
-                        showReplyActions={entry.kind === "assistant"}
+                        showReplyActions={replyKeys.has(entry.key)}
                         searchHit={found}
                         searchExpand={found}
                       />
@@ -6470,23 +6497,9 @@ function ConversationContent({
     [onRewindFiles, lastSeq, busy, cwd, session, loadChangeDiff, onViewChanges],
   );
   const { replyActionKeys, latestReplyKey } = useMemo(() => {
-    const replies = new Map<string, string>();
-    let userSeq: number | undefined;
-    for (const entry of view.entries) {
-      if (entry.kind === "user") userSeq = entry.seq;
-      if (
-        entry.kind !== "assistant" ||
-        entry.text.trim() === "" ||
-        entry.turnId === view.currentTurn?.turnId ||
-        (userSeq !== undefined && userSeq === lastSeq && view.currentTurn !== undefined)
-      )
-        continue;
-      const key = userSeq === undefined ? entry.turnId : String(userSeq);
-      replies.set(key, entry.key);
-    }
-    const keys = new Set(replies.values());
+    const keys = replyActionKeysOf(view.entries, view.currentTurn);
     return { replyActionKeys: keys, latestReplyKey: [...keys].at(-1) };
-  }, [view.entries, view.currentTurn, lastSeq, entriesVersion]);
+  }, [view.entries, view.currentTurn, entriesVersion]);
   const canApprovePlan = view.plan !== undefined && !busy && onApprovePlan !== undefined;
   const entryKeys = useMemo(
     () => new Set(view.entries.map((entry) => entry.key)),

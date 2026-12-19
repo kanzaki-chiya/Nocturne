@@ -608,14 +608,26 @@ export function App({ host }: { host: DesktopHost }) {
   const assistantBusy = waiting || assistantStatus === "running";
   const assistantVisible =
     assistantOpen && !schedulesOpen && !suitesOpen && !pagesOpen && page === null;
+  // 当前段已选中、视图可显示、没有打开错误时才由会话区显示；其余情况（设置、创建、
+  // 正在打开、打不开）都由覆盖层显示，标题栏和「更多」始终在
+  const currentPartId = current?.sessionId;
+  const assistantReady =
+    currentPartId !== undefined &&
+    selectedId === currentPartId &&
+    conversations.selected?.session.id === currentPartId &&
+    !conversations.openErrors.has(currentPartId);
   const assistantCovered =
     assistantVisible &&
     (assistantSettings ||
       creatingAssistant ||
-      !current ||
+      !assistantReady ||
       !!assistant.openError ||
-      !!assistant.error ||
-      selectedId !== current.sessionId);
+      !!assistant.error);
+  const assistantProblem =
+    assistant.error ??
+    assistant.openError ??
+    (current ? conversations.openErrors.get(current.sessionId)?.message : undefined) ??
+    (overview && !current ? "助理不可用" : undefined);
   const history = useAssistantHistory(pool.get()?.runtime, overview, assistantOpen, assistantHit);
   const assistantTimes = useRef(new Map<string, Map<number, string>>());
   const assistantState = useRef({ overview, assistantVisible, assistantCovered, searchOpen });
@@ -1449,7 +1461,6 @@ export function App({ host }: { host: DesktopHost }) {
       current &&
       listed &&
       assistantEntry &&
-      !assistantEntry.dead &&
       selectedId !== current.sessionId
     )
       void selectSessionRef.current?.(current.sessionId, assistantEntry.workspace);
@@ -2874,28 +2885,9 @@ export function App({ host }: { host: DesktopHost }) {
             {assistantCovered && (
               <div className="settings-over">
                 <PaneErrorBoundary key="assistant-settings">
-                  {assistant.error ||
-                  assistant.openError ||
-                  (overview && !current && !assistantSettings) ? (
-                    <div className="center">
-                      <div className="nodecard">
-                        <div className="errt">
-                          {assistant.scheduler?.reason === "locked"
-                            ? "另一个 Nocturne 正在调度，这个窗口不会触发。"
-                            : (assistant.error ?? assistant.openError ?? "助理不可用")}
-                        </div>
-                        <Button
-                          onClick={() => {
-                            assistant.retryOpen();
-                          }}
-                        >
-                          重试
-                        </Button>
-                      </div>
-                    </div>
-                  ) : pageClient &&
-                    overview !== undefined &&
-                    (assistantSettings || creatingAssistant || !overview) ? (
+                  {pageClient &&
+                  overview !== undefined &&
+                  (assistantSettings || creatingAssistant || !overview) ? (
                     <AssistantSettings
                       api={pageClient.runtime}
                       overview={creatingAssistant ? null : overview}
@@ -2917,7 +2909,43 @@ export function App({ host }: { host: DesktopHost }) {
                         void assistant.reload();
                       }}
                     />
-                  ) : null}
+                  ) : (
+                    <>
+                      {overview && (
+                        <AssistantHeader
+                          api={pageClient?.runtime}
+                          overview={overview}
+                          busy={assistantBusy}
+                          settings={() => {
+                            setAssistantSettings(true);
+                          }}
+                        />
+                      )}
+                      <div className="center assistant-status">
+                        {assistantProblem !== undefined ? (
+                          <div className="nodecard">
+                            <div className="errt">
+                              {assistant.scheduler?.reason === "locked"
+                                ? "另一个 Nocturne 正在调度，这个窗口不会触发。"
+                                : assistantProblem}
+                            </div>
+                            <Button
+                              onClick={() => {
+                                assistant.retryOpen();
+                              }}
+                            >
+                              重试
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="opening" role="status">
+                            <span className="spin" aria-hidden="true" />
+                            正在打开…
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </PaneErrorBoundary>
               </div>
             )}
@@ -4317,7 +4345,6 @@ function SessionComposer({
         </div>
       ) : null}
       <Composer
-        {...(assistant ? { placeholder: "" } : {})}
         sessionOpening={session === undefined}
         hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}

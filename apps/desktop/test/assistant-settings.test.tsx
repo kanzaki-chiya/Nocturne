@@ -42,6 +42,7 @@ function fixture(overview: AssistantOverview | null = base) {
     updateAssistant = vi.fn(),
     createAssistant = vi.fn(async () => ({ id: "a" })),
     onCreated = vi.fn(),
+    onBack = vi.fn(),
     reload = vi.fn();
   const deleteSchedule = vi.fn();
   const deleteMemory = vi.fn();
@@ -74,7 +75,7 @@ function fixture(overview: AssistantOverview | null = base) {
       locked={false}
       pick={async () => "/work"}
       openUrl={vi.fn()}
-      onBack={vi.fn()}
+      onBack={onBack}
       reload={reload}
       error={undefined}
       onCreated={onCreated}
@@ -85,6 +86,7 @@ function fixture(overview: AssistantOverview | null = base) {
     updateAssistant,
     createAssistant,
     onCreated,
+    onBack,
     reload,
     deleteSchedule,
     deleteMemory,
@@ -302,6 +304,94 @@ it("后台握手、换段、重连都绑定正确的段，旧连接后到的结�
   });
   expect(first.changed.size).toBe(0);
   expect(setPinned).toHaveBeenLastCalledWith(new Set(["three"]));
+});
+it("按 Esc 先提交正在编辑的输入框；组字中的 Esc 不处理；保存失败留在设置页保留文字", async () => {
+  const f = fixture();
+  const name = screen.getByRole("textbox", { name: "名称" });
+  fireEvent.change(name, { target: { value: "新名字" } });
+  fireEvent.keyDown(name, { key: "Escape", isComposing: true });
+  expect(f.updateAssistant).not.toHaveBeenCalled();
+  expect(f.onBack).not.toHaveBeenCalled();
+  fireEvent.keyDown(name, { key: "Escape" });
+  await waitFor(() => expect(f.onBack).toHaveBeenCalledOnce());
+  expect(f.updateAssistant).toHaveBeenCalledWith({ id: "a", name: "新名字" });
+  expect(f.updateAssistant.mock.invocationCallOrder[0]).toBeLessThan(
+    f.onBack.mock.invocationCallOrder[0] ?? 0,
+  );
+  cleanup();
+  const g = fixture();
+  g.updateAssistant.mockRejectedValueOnce(new Error("写入失败"));
+  const notes = screen.getByRole("textbox", { name: "附加指令" });
+  fireEvent.change(notes, { target: { value: "每天提醒我" } });
+  fireEvent.keyDown(notes, { key: "Escape" });
+  await screen.findByText("写入失败");
+  expect(g.onBack).not.toHaveBeenCalled();
+  expect((screen.getByRole("textbox", { name: "附加指令" }) as HTMLTextAreaElement).value).toBe(
+    "每天提醒我",
+  );
+});
+it("保存进行中再次修改并失焦，上一次结束后提交最新值", async () => {
+  const f = fixture();
+  let finish: () => void = () => undefined;
+  f.updateAssistant.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const name = screen.getByRole("textbox", { name: "名称" });
+  fireEvent.change(name, { target: { value: "一" } });
+  fireEvent.blur(name);
+  await waitFor(() => expect(f.updateAssistant).toHaveBeenCalledTimes(1));
+  fireEvent.change(name, { target: { value: "二" } });
+  fireEvent.blur(name);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(f.updateAssistant).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    finish();
+  });
+  await waitFor(() => expect(f.updateAssistant).toHaveBeenCalledTimes(2));
+  expect(f.updateAssistant).toHaveBeenLastCalledWith({ id: "a", name: "二" });
+  expect((name as HTMLInputElement).value).toBe("二");
+});
+it("向上加载进行中从搜索打开更早的段，当前加载结束后继续加载到目标段", async () => {
+  const first = { ...current, sessionId: "first", part: 1 };
+  const middle = { ...current, sessionId: "middle", part: 2 };
+  const latest = { ...current, sessionId: "latest", part: 3 };
+  const releases = new Map<string, () => void>();
+  const observeSession = vi.fn(
+    ({ sessionId }: { sessionId: string }) =>
+      new Promise<void>((resolve) => {
+        releases.set(sessionId, resolve);
+      }),
+  );
+  const api = {
+    observeSession,
+    readSessionAttachment: vi.fn(),
+    listAssistantParts: async () => [first, middle, latest],
+  } as unknown as RpcRuntime;
+  const overview = { ...base, current: latest };
+  const h = renderHook(
+    ({ hit }: { hit: { sessionId: string; seq?: number; nonce: number } | null }) =>
+      useAssistantHistory(api, overview, true, hit),
+    { initialProps: { hit: null as { sessionId: string; seq?: number; nonce: number } | null } },
+  );
+  void h.result.current.load();
+  await waitFor(() => expect(releases.has("middle")).toBe(true));
+  h.rerender({ hit: { sessionId: "first", seq: 3, nonce: 1 } });
+  await act(async () => {
+    releases.get("middle")?.();
+  });
+  await waitFor(() => expect(releases.has("first")).toBe(true));
+  await act(async () => {
+    releases.get("first")?.();
+  });
+  await waitFor(() =>
+    expect(h.result.current.parts.map((p) => p.part.sessionId)).toEqual(["first", "middle"]),
+  );
+  expect(h.result.current.hit).toMatchObject({ sessionId: "first", seq: 3 });
 });
 it("待发定时项只允许撤回", () => {
   const cancel = vi.fn();

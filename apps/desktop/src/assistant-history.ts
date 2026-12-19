@@ -64,20 +64,32 @@ export function useAssistantHistory(
   visible: boolean,
   hit: Hit | null,
 ) {
-  const [parts, setParts] = useState<PartSnapshot[]>([]);
+  const [parts, setPartsState] = useState<PartSnapshot[]>([]);
+  // 加载在 await 之后接着排队加载下一段，要读到最新的段列表
+  const partsRef = useRef<PartSnapshot[]>([]);
+  const setParts = (update: (prev: PartSnapshot[]) => PartSnapshot[]) => {
+    partsRef.current = update(partsRef.current);
+    setPartsState(partsRef.current);
+  };
+  /** 加载进行中又要求加载的目标段（搜索命中）：当前加载结束后继续 */
+  const queuedTarget = useRef<string | undefined>(undefined);
   const [error, setError] = useState<string>();
   const current = overview?.current;
   const id = overview?.id;
   const generation = useRef(0);
   const pending = useRef(false);
   const previous = useRef<AssistantPartSummary | undefined>(undefined);
-  const load = async (target?: string) => {
-    if (!api || !id || !current || pending.current) return;
+  const load = async (target?: string): Promise<void> => {
+    if (!api || !id || !current) return;
+    if (pending.current) {
+      if (target !== undefined) queuedTarget.current = target;
+      return;
+    }
     const version = generation.current;
     pending.current = true;
     setError(undefined);
     try {
-      const first = parts[0]?.part ?? current;
+      const first = partsRef.current[0]?.part ?? current;
       const older = (await api.listAssistantParts(id))
         .filter((p) => p.part < first.part)
         .sort((a, b) => b.part - a.part);
@@ -93,14 +105,20 @@ export function useAssistantHistory(
     } finally {
       if (version === generation.current) pending.current = false;
     }
+    const next = queuedTarget.current;
+    if (version === generation.current && next !== undefined) {
+      queuedTarget.current = undefined;
+      if (!partsRef.current.some((p) => p.part.sessionId === next)) await load(next);
+    }
   };
   useEffect(() => {
     const old = previous.current;
     previous.current = visible ? current : undefined;
     generation.current++;
     pending.current = false;
+    queuedTarget.current = undefined;
     if (!visible || !current) {
-      setParts([]);
+      setParts(() => []);
       setError(undefined);
       return;
     }
@@ -117,7 +135,12 @@ export function useAssistantHistory(
           },
         )
         .finally(() => {
-          if (version === generation.current) pending.current = false;
+          if (version !== generation.current) return;
+          pending.current = false;
+          const next = queuedTarget.current;
+          queuedTarget.current = undefined;
+          if (next !== undefined && !partsRef.current.some((p) => p.part.sessionId === next))
+            void load(next);
         });
     }
     return () => {

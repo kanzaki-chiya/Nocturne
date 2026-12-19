@@ -1,7 +1,7 @@
 /**
  * 助理的全局状态（ADR-0147、docs/apps/desktop.md「助理」）：从后台握手起读取 `assistant.get`，
  * 收到 `assistant.changed`、`schedule.changed` 后重读；当前段作为常开会话一直订阅，
- * 换段、后台重启、重连后重新订阅到新的当前段。
+ * 换段、后台重启、重连、换模型后重新订阅到当前段。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantOverview, ScheduleSchedulerStatus } from "@nocturne/core/protocol";
@@ -81,6 +81,8 @@ export function useAssistant(pool: BackendPool, conversations: Conversations): A
   }, [client, load]);
 
   const currentId = state.overview?.current?.sessionId;
+  // 换模型后 Core 用新模型重新打开这一段（assistant.update）：打不开的段随之重新订阅
+  const model = state.overview?.model;
   // 当前段常开：切走不关，侧栏「待确认」与通知都靠它
   useEffect(() => {
     conversations.setPinned(new Set(currentId === undefined ? [] : [currentId]));
@@ -98,7 +100,7 @@ export function useAssistant(pool: BackendPool, conversations: Conversations): A
     return () => {
       alive = false;
     };
-  }, [conversations, currentId, client, openNonce]);
+  }, [conversations, currentId, client, openNonce, model]);
 
   return {
     ...state,

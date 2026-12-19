@@ -102,6 +102,70 @@ it("助理将定时消息和无轮次提醒放在正确位置，旧段只读且�
   expect(load).toHaveBeenCalledOnce();
 });
 
+it("助理旧段与当前段同一规则：每个用户输入之后只有最后一条有文字的回复带复制和时间", () => {
+  const time = new Date(2026, 11, 18, 8).toISOString();
+  const reply = (key: string, seq: number, text: string): AssistantEntry => ({
+    kind: "assistant",
+    key,
+    turnId: "t",
+    messageId: key,
+    seq,
+    time,
+    text,
+    reasoning: "",
+    toolCalls: [],
+    model: { provider: "test", model: "cheap" },
+    usage: undefined,
+    finishReason: text === "" ? "tool_calls" : "stop",
+  });
+  const user: UserEntry = {
+    kind: "user",
+    key: "u",
+    turnId: "t",
+    seq: 1,
+    content: [{ type: "text", text: "查一下" }],
+  };
+  const entries = [
+    user,
+    reply("a1", 2, ""),
+    reply("a2", 4, "中间说明"),
+    reply("a3", 6, "最终回复"),
+  ];
+  const old = createSessionView();
+  old.entries.push(...entries);
+  const view = createSessionView();
+  view.entries.push(...entries.map((entry) => ({ ...entry, key: "c-" + entry.key })));
+  const current = { assistantId: "a", sessionId: "a", part: 2, createdAt: time };
+  const { container } = mount(view, {
+    onResubmit: vi.fn(),
+    assistantHistory: {
+      current,
+      load: vi.fn(async () => undefined),
+      error: undefined,
+      hit: null,
+      times: undefined,
+      parts: [
+        {
+          part: { ...current, sessionId: "old", part: 1 },
+          times: new Map(),
+          session: { readOnly: true, id: "old", readAttachment: vi.fn() },
+          view: old,
+        },
+      ],
+    },
+  });
+  const part = container.querySelector(".assistant-part");
+  if (!(part instanceof HTMLElement)) throw new Error("缺少旧段");
+  const groups = within(part).getAllByRole("group", { name: "回复操作" });
+  expect(groups).toHaveLength(1);
+  expect(groups[0]?.closest("article")?.textContent).toContain("最终回复");
+  const all = screen.getAllByRole("group", { name: "回复操作" });
+  expect(all).toHaveLength(2);
+  expect(
+    all.filter((group) => !part.contains(group))[0]?.closest("article")?.textContent,
+  ).toContain("最终回复");
+});
+
 it("桌面与手机共用工具行：子代理准入拒绝收起为未启动，展开保留原因", () => {
   const view = createSessionView();
   view.entries = [

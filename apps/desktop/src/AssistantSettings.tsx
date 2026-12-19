@@ -204,6 +204,15 @@ export function AssistantSettings({
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [saving, setSaving] = useState<string[]>([]);
   const locks = useRef(new Set<string>());
+  /** 字段保存进行中又来的输入框提交：上一次结束后只提交最新的一次 */
+  const queued = useRef(
+    new Map<string, { action: () => Promise<void>; done: ((ok: boolean) => void)[] }>(),
+  );
+  /** 正在提交的输入框值：失焦和 Esc 先后提交同一个值时只发一次 */
+  const submitted = useRef(new Map<string, { value: string; promise: Promise<boolean> }>());
+  /** 本次渲染里有改动的输入框及其提交函数，Esc 离开前逐个提交 */
+  const dirty = useRef(new Map<string, () => Promise<boolean>>());
+  dirty.current = new Map();
   const [confirm, setConfirm] = useState<string>();
   const [memory, setMemory] = useState<MemoryScopeOverview>();
   const [selected, setSelected] = useState<string>();
@@ -237,17 +246,27 @@ export function AssistantSettings({
       alive = false;
     };
   }, [api, workspace]);
-  const back = () => {
+  const leaving = useRef(false);
+  const back = async () => {
     if (deleting) setDeleting(false);
     else if (selected) setSelected(undefined);
     else if (memory) setMemory(undefined);
-    else if (overview) onBack();
+    else if (overview && !leaving.current) {
+      // 先提交正在编辑的输入框；有一个失败就留在设置页显示错误，文字保留
+      leaving.current = true;
+      try {
+        const results = await Promise.all([...dirty.current.values()].map((commit) => commit()));
+        if (results.every(Boolean)) onBack();
+      } finally {
+        leaving.current = false;
+      }
+    }
   };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !deleting) {
         e.preventDefault();
-        back();
+        void back();
       }
     };
     window.addEventListener("keydown", key);
@@ -255,14 +274,26 @@ export function AssistantSettings({
       window.removeEventListener("keydown", key);
     };
   });
-  async function save(field: string, action: () => Promise<void>) {
-    if (locks.current.has(field)) return;
+  /**
+   * 同一字段同时只保存一次。开关、下拉在保存中再点直接忽略（连点不会建出两个任务）；
+   * 输入框（queue）在保存中再提交时排队，上一次结束后提交最新的值。返回是否保存成功。
+   */
+  async function save(field: string, action: () => Promise<void>, queue = false): Promise<boolean> {
+    if (locks.current.has(field)) {
+      if (!queue) return false;
+      const waiting = queued.current.get(field);
+      return new Promise<boolean>((resolve) => {
+        queued.current.set(field, { action, done: [...(waiting?.done ?? []), resolve] });
+      });
+    }
     locks.current.add(field);
     setSaving([...locks.current]);
     setErrors((prev) => ({ ...prev, [field]: undefined, general: undefined }));
+    let ok = true;
     try {
       await action();
     } catch (e) {
+      ok = false;
       const problem = failure(e, field);
       setErrors((prev) => ({
         ...prev,
@@ -272,31 +303,53 @@ export function AssistantSettings({
       locks.current.delete(field);
       setSaving([...locks.current]);
     }
+    const next = queued.current.get(field);
+    if (next !== undefined) {
+      queued.current.delete(field);
+      const result = await save(field, next.action, true);
+      for (const done of next.done) done(result);
+    }
+    return ok;
   }
-  const patch = (field: string, change: Patch) =>
-    save(field, async () => {
-      if (!overview) {
-        setDraft((prev) => ({
-          ...prev,
-          ...change,
-          reasoningEffort:
-            change.reasoningEffort === null
-              ? undefined
-              : (change.reasoningEffort ?? prev.reasoningEffort),
-        }));
-        return;
-      }
-      await api.updateAssistant({ id: overview.id, ...change });
-      await reload();
-    });
+  const patch = (field: string, change: Patch, queue = false) =>
+    save(
+      field,
+      async () => {
+        if (!overview) {
+          setDraft((prev) => ({
+            ...prev,
+            ...change,
+            reasoningEffort:
+              change.reasoningEffort === null
+                ? undefined
+                : (change.reasoningEffort ?? prev.reasoningEffort),
+          }));
+          return;
+        }
+        await api.updateAssistant({ id: overview.id, ...change });
+        await reload();
+      },
+      queue,
+    );
   const input = (
     field: string,
     label: string,
     value: string,
-    commit: (value: string) => Promise<void>,
+    commit: (value: string) => Promise<boolean | undefined>,
     multi = false,
   ) => {
     const shown = text[field] ?? value;
+    const submit = () => {
+      const running = submitted.current.get(field);
+      if (running?.value === shown) return running.promise;
+      const promise = commit(shown).then((ok) => ok !== false);
+      submitted.current.set(field, { value: shown, promise });
+      void promise.finally(() => {
+        if (submitted.current.get(field)?.promise === promise) submitted.current.delete(field);
+      });
+      return promise;
+    };
+    if (shown !== value) dirty.current.set(field, submit);
     const props = {
       "aria-label": label,
       className: "input",
@@ -306,7 +359,7 @@ export function AssistantSettings({
         setText((prev) => ({ ...prev, [field]: next }));
       },
       onBlur: () => {
-        if (shown !== value) void commit(shown);
+        if (shown !== value) void submit();
       },
       onKeyDown: (e: React.KeyboardEvent) => {
         if (!multi && e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -358,17 +411,21 @@ export function AssistantSettings({
     const on = task?.enabled ?? (!overview && enabled[kind]);
     const title = assistantKindLabel(kind);
     const pending = saving.includes(kind);
-    const change = async (next: SchedulePlan, checked: boolean) => {
+    const change = async (next: SchedulePlan, checked: boolean, queue = false) => {
       if (!overview || (!task && !checked)) {
         setPlans((prev) => ({ ...prev, [kind]: next }));
         setEnabled((prev) => ({ ...prev, [kind]: checked }));
-        return;
+        return true;
       }
-      return save(kind, async () => {
-        await api.saveSchedule(taskInput(overview.id, kind, next, checked, task));
-        setPlans((prev) => ({ ...prev, [kind]: next }));
-        await reload();
-      });
+      return save(
+        kind,
+        async () => {
+          await api.saveSchedule(taskInput(overview.id, kind, next, checked, task));
+          setPlans((prev) => ({ ...prev, [kind]: next }));
+          await reload();
+        },
+        queue,
+      );
     };
     const when = [
       task?.lastRun &&
@@ -380,7 +437,7 @@ export function AssistantSettings({
     return (
       <SettingsRow key={kind} label={title} desc={when} error={errors[kind]}>
         {kind === "briefing" && plan.type === "daily" ? (
-          input(kind, "时间", plan.time, (time) => change({ type: "daily", time }, on))
+          input(kind, "时间", plan.time, (time) => change({ type: "daily", time }, on, true))
         ) : kind === "check" && plan.type === "interval" ? (
           <Dropdown
             label="间隔"
@@ -437,7 +494,12 @@ export function AssistantSettings({
       title={
         <span className="assistant-heading">
           {overview && (
-            <IconButton aria-label="返回" onClick={back}>
+            <IconButton
+              aria-label="返回"
+              onClick={() => {
+                void back();
+              }}
+            >
               <Icon name="arrow_left" />
             </IconButton>
           )}
@@ -456,7 +518,9 @@ export function AssistantSettings({
           detail={detail}
           error={errors.memory}
           crumbParent="助理记忆"
-          onBack={back}
+          onBack={() => {
+            void back();
+          }}
           onRequestDelete={() => {
             setDeleting(true);
           }}
@@ -502,7 +566,7 @@ export function AssistantSettings({
           )}
           <SettingsGroup>
             <SettingsRow label="名称" error={errors.name}>
-              {input("name", "名称", config.name, (name) => patch("name", { name }))}
+              {input("name", "名称", config.name, (name) => patch("name", { name }, true))}
             </SettingsRow>
             {choices(
               "model",
@@ -575,7 +639,7 @@ export function AssistantSettings({
                 "instructions",
                 "附加指令",
                 config.instructions,
-                (instructions) => patch("instructions", { instructions }),
+                (instructions) => patch("instructions", { instructions }, true),
                 true,
               )}
             </SettingsRow>
