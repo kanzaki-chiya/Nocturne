@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   externalAgentAllowedPresets,
   externalAgentSessionRecipe,
+  externalWorkModeCommands,
   type ExternalAgentSessionGroup,
   type ExternalAvailableCommand,
   type ModelRef,
   type SessionView,
+  type WorkModeName,
 } from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
@@ -223,6 +225,16 @@ function useExternalModelGroups(
   };
 }
 
+/** 外部 agent 会话所属分组（ADR-0138 2026-12-22 修订 §1：分叉入口看其中 agent 声明的 fork）。 */
+export function useExternalSessionGroup(
+  runtime: RpcRuntime | undefined,
+  recipe: string | undefined,
+  providersVersion: number,
+): ExternalAgentSessionGroup | undefined {
+  const { groups } = useExternalModelGroups(runtime, recipe !== undefined, providersVersion);
+  return recipe === undefined ? undefined : groups.find((group) => group.recipe === recipe);
+}
+
 // 续接时菜单选项可能尚未返回，控件是否可用由配方声明决定。
 function sessionControlOptions(recipe: string | undefined) {
   const session = recipe === undefined ? undefined : externalAgentSessionRecipe(recipe)?.session;
@@ -238,6 +250,8 @@ function sessionControlOptions(recipe: string | undefined) {
 export interface SessionControls {
   controls: ComposerControls;
   externalModelName: string | undefined;
+  /** 外部 agent 会话所属的模型分组（含 agent 声明的 fork 能力与探测到的命令）；普通会话缺省 */
+  externalGroup?: ExternalAgentSessionGroup | undefined;
   /** 状态栏 Shell 菜单数据（打开时先调 loadShells 探测） */
   shellControl: ChoiceControl;
   shell: ShellInfo | undefined;
@@ -648,9 +662,14 @@ export function useSessionControls(
     return `当前模型 ${currentModel === undefined ? "—" : `${currentModel.provider}/${currentModel.model}`} 未声明支持图片输入，图片不会发给模型`;
   }, [session, view.config.model]);
 
+  const externalGroup =
+    externalRecipe === undefined
+      ? undefined
+      : externalGroups.find((group) => group.recipe === externalRecipe);
   return {
     controls,
     externalModelName,
+    ...(externalGroup !== undefined ? { externalGroup } : {}),
     shellControl,
     shell,
     shells,
@@ -671,6 +690,8 @@ export interface DraftCreateOptions {
 export interface DraftControls {
   controls: ComposerControls;
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
+  /** 选中外部 agent 时可用的执行方式（ADR-0138 2026-12-22 修订 §3） */
+  externalWorkModes?: readonly WorkModeName[] | undefined;
   /** 第一条消息建会话用的选项；未触碰的预设/档位省略，让 Core 解析项目默认 */
   createOptions(): DraftCreateOptions;
   /** 模型列表与默认模型尚未读到 */
@@ -928,6 +949,15 @@ export function useDraftControls(
     controls,
     createOptions,
     externalCommands: externalGroup === undefined ? undefined : (externalGroup.commands ?? []),
+    externalWorkModes:
+      externalGroup === undefined
+        ? undefined
+        : (Object.keys(
+            externalWorkModeCommands(
+              externalAgentSessionRecipe(externalGroup.recipe)?.session,
+              externalGroup.commands,
+            ),
+          ) as WorkModeName[]),
     loading: (data === null || waitingExternalDefault) && error === undefined,
     ...(error !== undefined ? { error } : {}),
   };

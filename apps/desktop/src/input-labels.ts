@@ -82,16 +82,19 @@ const ACTION_WORDS: Partial<Record<WorkModeName, readonly string[]>> = {
   ensemble: ["board", "end"],
 };
 
+/** allowedWorkModes：外部 agent 会话只认已映射到 agent 命令的执行方式（ADR-0138 2026-12-22 修订 §3） */
 export function draftLabel(
   text: string,
   skills: readonly SkillOverview[],
   allowWorkMode: boolean,
+  allowedWorkModes?: readonly WorkModeName[],
 ): DraftLabel {
   const prefix = /^\s*\/\S+[ \t]/.exec(text)?.[0];
   if (!prefix) return { prefix: "" };
   const work = allowWorkMode ? parseWorkModeSlash(text) : undefined;
   if (
     work?.kind === "submit" &&
+    (allowedWorkModes === undefined || allowedWorkModes.includes(work.workMode)) &&
     !ACTION_WORDS[work.workMode]?.some(
       (word) => word.startsWith(work.text.toLowerCase()) && !/\s$/.test(text),
     )

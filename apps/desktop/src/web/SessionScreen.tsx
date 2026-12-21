@@ -5,12 +5,15 @@ import { createPortal } from "react-dom";
 import {
   allPendingPermissions,
   buildReviewPrompt,
+  externalAgentSessionRecipe,
+  externalWorkModeCommands,
   goalStatusLines,
   parseWorkModeSlash,
   type EnsembleMemberView,
   type ExternalAgentOverview,
   type SkillOverview,
   type SuiteThreadView,
+  type WorkModeName,
 } from "@nocturne/core/protocol";
 import { RpcError, type RpcRuntime } from "@nocturne/rpc/client";
 
@@ -203,6 +206,24 @@ export function SessionScreen({
     entry.replaying,
     observed,
     false,
+  );
+  const externalRecipe = view.meta?.agent?.recipe;
+  // 会话还没报告命令时用探测缓存里同一 agent 的命令，与 Core 的判断一致
+  const externalCommands =
+    externalRecipe === undefined
+      ? undefined
+      : (view.externalCommands ?? controls.externalGroup?.commands ?? []);
+  const externalWorkModes = useMemo(
+    () =>
+      Object.keys(
+        externalWorkModeCommands(
+          externalRecipe === undefined
+            ? undefined
+            : externalAgentSessionRecipe(externalRecipe)?.session,
+          externalCommands,
+        ),
+      ) as WorkModeName[],
+    [externalRecipe, externalCommands],
   );
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [agents, setAgents] = useState<ExternalAgentOverview[]>([]);
@@ -600,12 +621,21 @@ export function SessionScreen({
                 });
               },
               onApprovePlan: approvePlan,
-              ...(!assistantHistory && onForked && view.suite === undefined
+            }
+          : {})}
+        {...(ensembleMember === undefined && suiteThread === undefined
+          ? {
+              // ADR-0138 2026-12-22 修订 §1、§5：外部会话也有分叉（agent 声明 fork 时）、每轮改动与只还原文件
+              ...(!assistantHistory &&
+              onForked &&
+              view.suite === undefined &&
+              (view.meta?.agent === undefined || controls.externalGroup?.fork === true)
                 ? {
                     onFork: async (targetSeq: number) => {
                       const forked = await sessions.fork(entry, targetSeq);
                       onForked(forked.session.id);
                     },
+                    forkLatestOnly: view.meta?.agent !== undefined,
                   }
                 : {}),
               turnChanges: entry.turnChanges,
@@ -673,9 +703,8 @@ export function SessionScreen({
         disabled={connected && !entry.dead ? undefined : "电脑尚未连接"}
         skills={skills}
         externalAgents={agents}
-        externalCommands={
-          view.meta?.agent === undefined ? undefined : (view.externalCommands ?? [])
-        }
+        externalCommands={externalCommands}
+        externalWorkModes={externalWorkModes}
         onSubmit={submit}
         onInterrupt={() => {
           session.interrupt();
@@ -813,6 +842,7 @@ export function DraftComposer({
       variant="draft"
       skills={skills}
       externalCommands={draft.externalCommands}
+      externalWorkModes={draft.externalWorkModes}
       controls={draft.controls}
       running={false}
       disabled={!connected ? "电脑尚未连接" : draft.loading ? "正在读取电脑上的模型…" : undefined}

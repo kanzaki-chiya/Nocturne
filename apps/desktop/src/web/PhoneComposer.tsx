@@ -18,7 +18,14 @@ import {
   type SkillOverview,
 } from "@nocturne/core/protocol";
 
-import { completeExternalSlash, completeSlash, parseSlash, type ParsedSlash } from "../commands";
+import {
+  completeExternalSlash,
+  completeSlash,
+  externalSessionSkills,
+  parseExternalSlash,
+  parseSlash,
+  type ParsedSlash,
+} from "../commands";
 import type { ChoiceControl, ComposerControls, ComposerSubmit, FileRefSource } from "../Composer";
 import { PendingInputs } from "../PendingInputs";
 import {
@@ -95,6 +102,8 @@ export interface PhoneComposerProps {
   skills?: readonly SkillOverview[];
   externalAgents?: readonly ExternalAgentOverview[];
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
+  /** 外部 agent 会话里可用的执行方式（ADR-0138 2026-12-22 修订 §3）；普通会话忽略 */
+  externalWorkModes?: readonly WorkModeName[] | undefined;
   /**
    * 发送（ADR-0070 修订 2026-11-01）：Turn 运行中第二参数传 queue（排队），
    * 空闲时不传；待发列表的「立即发送」通过 onUpdatePending 转为 steer（插话）。
@@ -163,9 +172,10 @@ export function PhoneComposer({
   running,
   disabled,
   placeholder,
-  skills = [],
+  skills: allSkills = [],
   externalAgents = [],
   externalCommands,
+  externalWorkModes,
   onSubmit,
   onInterrupt,
   pendingInputs,
@@ -207,9 +217,17 @@ export function PhoneComposer({
   const card = useRef<HTMLDivElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const external = externalCommands !== undefined;
-  const presentation = external
-    ? { prefix: "", skill: undefined, workMode: undefined }
-    : draftLabel(draft, skills, allowWorkMode && showTypedWorkMode);
+  // ADR-0138 2026-12-22 修订 §2：同名只列 agent 的命令
+  const skills = useMemo(
+    () =>
+      externalCommands === undefined
+        ? allSkills
+        : externalSessionSkills(allSkills, externalCommands),
+    [allSkills, externalCommands],
+  );
+  const externalModes = useMemo(() => externalWorkModes ?? [], [externalWorkModes]);
+  const allowedModes = external ? externalModes : undefined;
+  const presentation = draftLabel(draft, skills, allowWorkMode && showTypedWorkMode, allowedModes);
   const lastPresentation = useRef(presentation);
   if (!composing) lastPresentation.current = presentation;
   const {
@@ -340,7 +358,8 @@ export function PhoneComposer({
 
   const slashGroups = useMemo(() => {
     if (dismissed || composing) return [];
-    if (externalCommands !== undefined) return completeExternalSlash(draft, externalCommands);
+    if (externalCommands !== undefined)
+      return completeExternalSlash(draft, externalCommands, skills);
     const groups = completeSlash(draft, skills, externalAgents);
     if (allowWorkMode) return groups;
     return groups.flatMap((group) => {
@@ -350,14 +369,15 @@ export function PhoneComposer({
     });
   }, [draft, dismissed, composing, skills, externalAgents, allowWorkMode, externalCommands]);
   const parsed = useMemo(() => {
-    if (external) return null;
-    const result = parseSlash(draft, variant, skills, externalAgents);
+    const result = external
+      ? parseExternalSlash(draft, skills, allowWorkMode ? externalModes : [])
+      : parseSlash(draft, variant, skills, externalAgents);
     if (!allowWorkMode && result?.kind === "work") return null;
     if (!allowWorkMode && result?.kind === "command" && WORK_MODE_NAMES.has(result.name)) {
       return null;
     }
     return result;
-  }, [draft, variant, skills, externalAgents, allowWorkMode, external]);
+  }, [draft, variant, skills, externalAgents, allowWorkMode, external, externalModes]);
   const slashHint = (value: ParsedSlash) =>
     assistantDraft && value.kind === "redirect" ? undefined : phoneSlashHint(value);
   const redirect = parsed?.kind === "redirect" ? slashHint(parsed) : undefined;
@@ -480,7 +500,9 @@ export function PhoneComposer({
     if (selectedMode && text.trim() === "") return;
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
     if (tooLarge) return;
-    const rawSlash = external ? null : parseSlash(text, variant, skills, externalAgents);
+    const rawSlash = external
+      ? parseExternalSlash(text, skills, externalModes)
+      : parseSlash(text, variant, skills, externalAgents);
     const slash =
       !allowWorkMode &&
       (rawSlash?.kind === "work" ||
@@ -855,7 +877,7 @@ export function PhoneComposer({
               setShowTypedWorkMode(true);
               const next = prefix + event.target.value;
               const position = event.target.selectionStart + offset;
-              if (draftLabel(next, skills, allowWorkMode).prefix !== prefix)
+              if (draftLabel(next, skills, allowWorkMode, allowedModes).prefix !== prefix)
                 pendingCaret.current = position;
               update(next, position);
             }}
@@ -1037,7 +1059,9 @@ export function PhoneComposer({
           {open === "plus" ? (
             <>
               {allowWorkMode &&
-                WORK_MODE_ITEMS.map((item) => (
+                WORK_MODE_ITEMS.filter(
+                  (item) => allowedModes === undefined || allowedModes.includes(item.name),
+                ).map((item) => (
                   <PopoverOption
                     key={item.name}
                     label={item.label}

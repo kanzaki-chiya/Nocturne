@@ -737,7 +737,8 @@ export class PhoneSessions {
             for (const listener of entry.listeners) listener();
             this.changed();
           }
-          if (live && event.type === "turn.completed") void this.refreshTurnChanges(entry);
+          if (live && (event.type === "turn.completed" || event.type === "external.turn_completed"))
+            void this.refreshTurnChanges(entry);
           if (subscribed) void this.closeIfIdle(entry).catch(() => undefined);
         },
         {
@@ -999,11 +1000,12 @@ export class PhoneSessions {
   /**
    * 从 targetSeq 那条用户消息之前分叉（runtime.forkSession）：新会话复制日志并只回退
    * 对话，工作区文件不动。返回新会话 id，随即打开；原消息在打开前记进 forkDrafts，
-   * 由新会话页取用一次（同桌面）。
+   * 由新会话页取用一次（同桌面）。外部 agent 会话整段分叉，不回填（ADR-0138 2026-12-22 修订 §1）。
    */
   async fork(entry: PhoneSession, targetSeq: number): Promise<PhoneSession> {
     const client = this.requireClient();
-    const text = await forkDraftText(entry.session, targetSeq);
+    const text =
+      entry.view.meta?.agent === undefined ? await forkDraftText(entry.session, targetSeq) : "";
     const id = await client.runtime.forkSession(entry.session.id, { targetSeq });
     if (text !== "") this.forkDrafts.set(id, text);
     try {

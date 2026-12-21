@@ -359,6 +359,8 @@ export interface ConversationProps {
    * 缺省时不显示「分叉」。
    */
   onFork?: ((targetSeq: number) => Promise<void>) | undefined;
+  /** 只在最后一条用户消息上显示「分叉」（外部 agent 会话只能整段分叉，ADR-0138 2026-12-22 修订 §1） */
+  forkLatestOnly?: boolean | undefined;
   /** 远程会话的页面使用手机全屏确认。 */
   remote?: boolean;
   /** 手机端隐藏持久授权选项；缺省保留桌面行为。 */
@@ -6302,6 +6304,7 @@ function ConversationContent({
   onQuote,
   onApprovePlan,
   onFork,
+  forkLatestOnly,
   fileLinks,
   turnChanges,
   onRewindFiles,
@@ -6483,6 +6486,7 @@ function ConversationContent({
   );
   const lastSeq = users.at(-1)?.seq;
   const firstUserSeq = users[0]?.seq;
+  const latestForkSeq = users.findLast((entry) => entry.steer !== true)?.seq;
   /** 只读视图里的用户消息是任务/催促，不是可编辑的气泡；Ensemble 成员会话里的私信保留用户消息气泡 */
   const roleOf = (entry: ViewEntry): "task" | "nudge" | undefined =>
     readOnly === undefined ||
@@ -7747,7 +7751,12 @@ function ConversationContent({
                         }
                         onResubmit={user === undefined ? undefined : onResubmit}
                         pickImages={user === undefined ? undefined : pickImages}
-                        onFork={user === undefined ? undefined : onFork}
+                        onFork={
+                          user === undefined ||
+                          (forkLatestOnly === true && entry.seq !== latestForkSeq)
+                            ? undefined
+                            : onFork
+                        }
                         fileLinks={fileLinks}
                         quoteFlash={quoteFlash?.seq === entry.seq}
                         quoteFlashMode={quoteFlash?.seq === entry.seq ? quoteFlash.mode : undefined}

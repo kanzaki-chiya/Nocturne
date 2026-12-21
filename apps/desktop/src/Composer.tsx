@@ -35,6 +35,8 @@ import { isValidGitBranchName, useBranchMenu } from "./BranchMenu";
 import {
   completeExternalSlash,
   completeSlash,
+  externalSessionSkills,
+  parseExternalSlash,
   parseSlash,
   type SlashCommandName,
   type SlashGroup,
@@ -187,6 +189,8 @@ export interface ComposerProps {
   skills?: readonly SkillOverview[];
   externalAgents?: readonly ExternalAgentOverview[];
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
+  /** 外部 agent 会话里可用的执行方式（配方映射且 agent 报告了这条命令）；普通会话忽略 */
+  externalWorkModes?: readonly WorkModeName[] | undefined;
   running: boolean;
   disabled?: boolean;
   /**
@@ -371,9 +375,10 @@ export function Composer({
   onManageSkills,
   onManagePlugins,
   placeholder,
-  skills = [],
+  skills: allSkills = [],
   externalAgents = [],
   externalCommands,
+  externalWorkModes,
   todos = [],
   goal,
   goalActions,
@@ -381,6 +386,15 @@ export function Composer({
   prefs,
 }: ComposerProps) {
   const isSession = variant === "session";
+  // ADR-0138 2026-12-22 修订 §2：外部会话同时列 agent 命令和 Nocturne 技能，同名只列 agent 的命令
+  const skills = useMemo(
+    () =>
+      externalCommands === undefined
+        ? allSkills
+        : externalSessionSkills(allSkills, externalCommands),
+    [allSkills, externalCommands],
+  );
+  const externalModes = useMemo(() => externalWorkModes ?? [], [externalWorkModes]);
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [showTypedWorkMode, setShowTypedWorkMode] = useState(false);
   const [workMode, setWorkMode] = useState<WorkModeName | null>(initialWorkMode ?? null);
@@ -426,7 +440,7 @@ export function Composer({
   const draftRef = useRef(draft);
   const external = externalCommands !== undefined;
   const draftPresentation = external
-    ? { prefix: "", skill: undefined, workMode: undefined }
+    ? draftLabel(draft, skills, showTypedWorkMode, externalModes)
     : draftLabel(draft, skills, showTypedWorkMode);
   const lastPresentation = useRef(draftPresentation);
   if (!composing) lastPresentation.current = draftPresentation;
@@ -791,7 +805,7 @@ export function Composer({
     )
       return [];
     if (externalCommands === undefined) return completeSlash(draft, skills, externalAgents);
-    return completeExternalSlash(draft, externalCommands);
+    return completeExternalSlash(draft, externalCommands, skills);
   }, [
     sessionOpening,
     focused,
@@ -861,7 +875,7 @@ export function Composer({
   }, [showRefPopup, ensureFileIndex]);
 
   const fillHistoryDraft = (text: string, fromHistory: boolean) => {
-    const nextOffset = external ? 0 : draftLabel(text, skills, false).prefix.length;
+    const nextOffset = draftLabel(text, skills, false).prefix.length;
     setShowTypedWorkMode(false);
     if (text === draftRef.current && nextOffset === offsetRef.current) {
       pendingCaret.current = null;
@@ -968,7 +982,10 @@ export function Composer({
     const text = draftRef.current;
     // Turn 运行中也允许发送（ADR-0070）：mode 由 Enter / Alt+Enter 决定
     if (disabled || composingRef.current) return;
-    const selectedMode = external ? null : workModeRef.current;
+    const selectedMode =
+      external && workModeRef.current !== null && !externalModes.includes(workModeRef.current)
+        ? null
+        : workModeRef.current;
     if (text.trim() === "") {
       if (selectedMode !== null) {
         const usage = parseWorkModeSlash(`/${selectedMode}`);
@@ -982,7 +999,9 @@ export function Composer({
       )
         return;
     }
-    const parsed = external ? null : parseSlash(text, variant, skills, externalAgents);
+    const parsed = external
+      ? parseExternalSlash(text, skills, externalModes)
+      : parseSlash(text, variant, skills, externalAgents);
     if (sessionOpening && text.trimStart().startsWith("/")) return;
     if (parsed?.kind === "unknown" || parsed?.kind === "redirect") {
       setEnterHint(parsed.hint);
@@ -1260,7 +1279,9 @@ export function Composer({
     ) {
       setHistoryOpen(false);
       const line = draftRef.current;
-      const parsed = external ? null : parseSlash(line, variant, skills, externalAgents);
+      const parsed = external
+        ? parseExternalSlash(line, skills, externalModes)
+        : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         event.preventDefault();
         void runSlash(line, parsed.name);
@@ -1278,7 +1299,9 @@ export function Composer({
         return;
       }
       const line = draftRef.current;
-      const parsed = external ? null : parseSlash(line, variant, skills, externalAgents);
+      const parsed = external
+        ? parseExternalSlash(line, skills, externalModes)
+        : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         void runSlash(line, parsed.name);
         return;
@@ -1415,8 +1438,13 @@ export function Composer({
     dir: "切换目录",
   };
   const parsedSlash = useMemo(
-    () => (composing || external ? null : parseSlash(draft, variant, skills, externalAgents)),
-    [composing, external, draft, variant, skills, externalAgents],
+    () =>
+      composing
+        ? null
+        : external
+          ? parseExternalSlash(draft, skills, externalModes)
+          : parseSlash(draft, variant, skills, externalAgents),
+    [composing, external, draft, variant, skills, externalAgents, externalModes],
   );
   const slashHint = parsedSlash?.kind === "redirect" ? parsedSlash.hint : enterHint;
   const canSend =
@@ -1941,8 +1969,8 @@ export function Composer({
           label="添加"
           onClose={closeMenu}
         >
-          {!external &&
-            WORK_MODE_ITEMS.map((item) => {
+          {WORK_MODE_ITEMS.filter((item) => !external || externalModes.includes(item.name)).map(
+            (item) => {
               const disabledReason = workModeDisabled?.[item.name];
               return (
                 <MenuItem
@@ -1958,7 +1986,8 @@ export function Composer({
                   }}
                 />
               );
-            })}
+            },
+          )}
           <MenuSeparator />
           <MenuSubmenu
             icon={<Icon name={SKILL_ICON} size={ICON_SM} />}

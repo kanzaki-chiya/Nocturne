@@ -29,6 +29,8 @@ import type {
   WorkspaceBranches,
 } from "@nocturne/core/protocol";
 import {
+  externalAgentSessionRecipe,
+  externalWorkModeCommands,
   filterInlinePageFiles,
   goalStatusLines,
   parseWorkModeSlash,
@@ -153,7 +155,7 @@ import {
   migrateLegacyProjectOrder,
   type PrefsStore,
 } from "./prefs";
-import { useDraftControls, useSessionControls } from "./session-controls";
+import { useDraftControls, useExternalSessionGroup, useSessionControls } from "./session-controls";
 import { SidebarSplitter } from "./SidebarSplitter";
 import {
   activityMs,
@@ -1397,6 +1399,7 @@ export function App({ host }: { host: DesktopHost }) {
           forkSession: (sessionId, seq) =>
             active.client.runtime.forkSession(sessionId, { targetSeq: seq }),
           rewindTargets: () => active.session.rewindTargets(),
+          wholeSession: active.view.meta?.agent !== undefined,
         },
         targetSeq,
         async (id, workspace) => {
@@ -4122,6 +4125,13 @@ function SessionPane({
   const compactionStore = useCompactionFeedbackStore();
   const compaction = useCompactionFeedback(compactionStore, id);
   const currentCwd = view.currentCwd ?? workspace;
+  const externalRecipe = view.meta?.agent?.recipe;
+  // ADR-0138 2026-12-22 修订 §1：外部会话的分叉入口看 agent 自己声明的 fork
+  const externalGroup = useExternalSessionGroup(
+    session === undefined ? undefined : client?.runtime,
+    externalRecipe,
+    composer.providersVersion,
+  );
   return (
     <>
       {assistant ? (
@@ -4178,13 +4188,16 @@ function SessionPane({
         pickImages={composer.pickImages}
         onQuote={onQuote}
         onFork={
-          !assistant && view.suite === undefined && view.meta?.agent === undefined
+          !assistant &&
+          view.suite === undefined &&
+          (externalRecipe === undefined || externalGroup?.fork === true)
             ? onFork
             : undefined
         }
+        forkLatestOnly={externalRecipe !== undefined}
         onApprovePlan={restoringDead ? undefined : onApprovePlan}
         {...(turnChanges !== undefined ? { turnChanges } : {})}
-        {...(view.meta?.agent === undefined ? { onRewindFiles } : {})}
+        onRewindFiles={onRewindFiles}
         {...(loadChangeDiff !== undefined ? { loadChangeDiff } : {})}
         onViewChanges={onViewChanges}
         subagentLinks={subagentLinks}
@@ -4336,6 +4349,24 @@ function SessionComposer({
     presentation,
     assistant && runtime ? assistantTarget(runtime, assistant.overview, assistant.busy) : undefined,
   );
+  const externalRecipe = view.meta?.agent?.recipe;
+  // 会话还没报告命令时用探测缓存里同一 agent 的命令，与 Core 的判断一致
+  const externalCommands =
+    externalRecipe === undefined
+      ? undefined
+      : (view.externalCommands ?? controls.externalGroup?.commands ?? []);
+  const externalWorkModes = useMemo(
+    () =>
+      Object.keys(
+        externalWorkModeCommands(
+          externalRecipe === undefined
+            ? undefined
+            : externalAgentSessionRecipe(externalRecipe)?.session,
+          externalCommands,
+        ),
+      ) as WorkModeName[],
+    [externalRecipe, externalCommands],
+  );
   const effectiveShellKind = controls.shell?.effective?.kind;
   useEffect(() => {
     onShellKindChange?.(id, effectiveShellKind);
@@ -4367,9 +4398,8 @@ function SessionComposer({
         hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}
         externalAgents={externalAgents}
-        externalCommands={
-          view.meta?.agent === undefined ? undefined : (view.externalCommands ?? [])
-        }
+        externalCommands={externalCommands}
+        externalWorkModes={externalWorkModes}
         variant="session"
         contextUsage={
           <ContextUsage
@@ -4677,6 +4707,7 @@ function DraftPane({
           skills={skills}
           externalAgents={externalAgents}
           externalCommands={draft.externalCommands}
+          externalWorkModes={draft.externalWorkModes}
           running={false}
           disabled={disabled}
           onSubmit={(input, mode) => {

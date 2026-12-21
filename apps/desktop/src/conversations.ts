@@ -622,7 +622,12 @@ export class Conversations {
               this.checkIdle(entry);
             }
             const live = isLive(event);
-            if (live && event.type === "turn.completed") void this.refreshTurnChanges(entry);
+            // 外部 agent 会话的一轮以 external.turn_completed 结束（ADR-0138 2026-12-22 修订 §5）
+            if (
+              live &&
+              (event.type === "turn.completed" || event.type === "external.turn_completed")
+            )
+              void this.refreshTurnChanges(entry);
             this.onEvent?.(entry.session.id, event, live);
           },
           {

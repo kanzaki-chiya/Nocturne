@@ -5,6 +5,7 @@
 
 import {
   BUILTIN_SLASH_COMMANDS,
+  hasExternalCommand,
   parseSkillSlash,
   parseWorkModeSlash,
   WORK_MODE_COMMANDS,
@@ -138,9 +139,27 @@ export interface SlashGroup {
   items: SlashItem[];
 }
 
+/**
+ * 外部 agent 会话的斜杠解析（ADR-0138 2026-12-22 修订 §2、§3）：只认已映射的执行方式和
+ * Nocturne 独有的技能（调用方已去掉与 agent 命令同名的技能）；其余原样发给 agent。
+ */
+export function parseExternalSlash(
+  line: string,
+  skills: readonly SkillOverview[],
+  workModes: readonly WorkModeName[],
+): ParsedSlash | null {
+  const work = parseWorkModeSlash(line);
+  if (work?.kind === "submit" && workModes.includes(work.workMode))
+    return { kind: "work", workMode: work.workMode, text: work.text };
+  const invocation = parseSkillSlash(line.trimStart(), skills);
+  return invocation ? { kind: "skill", invocation } : null;
+}
+
+/** 外部 agent 会话的补全：agent 报告的命令，再接 Nocturne 独有的技能与插件技能。 */
 export function completeExternalSlash(
   line: string,
   commands: readonly ExternalAvailableCommand[],
+  skills: readonly SkillOverview[] = [],
 ): SlashGroup[] {
   const query = line.trimStart();
   if (!/^\/[^\s]*$/.test(query)) return [];
@@ -151,28 +170,23 @@ export function completeExternalSlash(
       ? [{ label, summary: command.description ?? "", insert: `${leading}${label}` }]
       : [];
   });
-  return items.length === 0 ? [] : [{ id: "commands", label: "", items }];
+  const { skillItems, pluginItems } = skillSlashItems(
+    query.slice(1).toLowerCase(),
+    leading,
+    skills,
+  );
+  return [
+    ...(items.length ? [{ id: "commands" as const, label: "", items }] : []),
+    ...(skillItems.length ? [{ id: "skills" as const, label: "技能", items: skillItems }] : []),
+    ...(pluginItems.length ? [{ id: "plugins" as const, label: "插件", items: pluginItems }] : []),
+  ];
 }
 
-/** 单行 / 前缀的分组补全；空组不返回。 */
-export function completeSlash(
-  line: string,
-  skills: readonly SkillOverview[] = [],
-  agents: readonly ExternalAgentOverview[] = [],
-): SlashGroup[] {
-  if (/[\r\n]/.test(line)) return [];
-  const text = line.trimStart();
-  if (!text.startsWith("/") || /\s/.test(text.slice(1))) return [];
-  const query = text.slice(1).toLowerCase();
-  const leading = line.slice(0, line.length - text.length);
-  const items: SlashItem[] = [...COMMANDS, ...WORK_MODE_COMMANDS]
-    .filter((command) => command.name.slice(1).startsWith(query))
-    .map((command) => ({
-      label: command.name,
-      decoration: WORK_MODE_ITEMS.find((item) => `/${item.name}` === command.name),
-      summary: command.summary,
-      insert: `${leading}${command.name} `,
-    }));
+function skillSlashItems(
+  query: string,
+  leading: string,
+  skills: readonly SkillOverview[],
+): { skillItems: SlashItem[]; pluginItems: SlashItem[] } {
   const skillItems: SlashItem[] = [];
   const pluginItems: SlashItem[] = [];
   for (const skill of invocableSkills(skills)) {
@@ -198,6 +212,29 @@ export function completeSlash(
     };
     (plugin ? pluginItems : skillItems).push(item);
   }
+  return { skillItems, pluginItems };
+}
+
+/** 单行 / 前缀的分组补全；空组不返回。 */
+export function completeSlash(
+  line: string,
+  skills: readonly SkillOverview[] = [],
+  agents: readonly ExternalAgentOverview[] = [],
+): SlashGroup[] {
+  if (/[\r\n]/.test(line)) return [];
+  const text = line.trimStart();
+  if (!text.startsWith("/") || /\s/.test(text.slice(1))) return [];
+  const query = text.slice(1).toLowerCase();
+  const leading = line.slice(0, line.length - text.length);
+  const items: SlashItem[] = [...COMMANDS, ...WORK_MODE_COMMANDS]
+    .filter((command) => command.name.slice(1).startsWith(query))
+    .map((command) => ({
+      label: command.name,
+      decoration: WORK_MODE_ITEMS.find((item) => `/${item.name}` === command.name),
+      summary: command.summary,
+      insert: `${leading}${command.name} `,
+    }));
+  const { skillItems, pluginItems } = skillSlashItems(query, leading, skills);
   const agentItems = agents
     .filter(
       (agent) =>
@@ -220,6 +257,14 @@ export function completeSlash(
       ? [{ id: "external" as const, label: "外部 agent", items: agentItems }]
       : []),
   ];
+}
+
+/** 外部 agent 会话里可用的技能：去掉与 agent 命令同名的（同名只列 agent 的命令）。 */
+export function externalSessionSkills(
+  skills: readonly SkillOverview[],
+  commands: readonly ExternalAvailableCommand[],
+): SkillOverview[] {
+  return skills.filter((skill) => !hasExternalCommand(commands, skill.name));
 }
 
 /** 名字不区分大小写；冲突 agent 仍可由模型调用，不能斜杠点名。 */
