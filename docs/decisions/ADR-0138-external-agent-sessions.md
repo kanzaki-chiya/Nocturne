@@ -282,6 +282,7 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 - 外部会话的 `rewindTargets` 和 `rewind` 只提供 `mode: "files"`；`conversation` 和 `both` 报 `invalid_command`。客户端只显示「只还原文件」。
 - 依据是日志里已有的记录：原生工具 `tool_call_update` 带的 `diff`（`path`、`oldText?`、`newText`），以及 Nocturne 经 MCP 执行的工具照常写的 `tool.started` / `tool.completed`。
 - 还原从目标之后最新的一次改动往前逐条撤销：当前文件里 `newText` 必须恰好出现一次，替换回 `oldText`；没有 `oldText` 的新建文件，当前内容等于 `newText` 时才删除。不满足条件的文件记 `skipped`，不猜测。整份 diff 和片段 diff 都按这一条规则处理，所以不依赖 agy 给的是哪一种。
+- 只认会话工作区（含当前工作树）和经 ACP `additionalDirectories` 交给 agent 的目录以内的文件。范围外的 diff（例如 agent 写在自己数据目录里的计划文件）不列进每轮改动，也不还原，按 `other` 计入未追踪调用。
 - 没有 diff 的改动类原生工具（命令执行、网络等）按 ACP `kind` 计入未追踪调用和 `untrackedByKind`，与普通会话的口径相同。
 - `turnChanges` 与 `rewindTargets` 共用这份计算，外部会话因此也显示每轮改动。
 - 还原后写 `session.rewound(mode = "files")`。普通会话靠 Context 的 note 告诉模型文件已还原；外部会话没有 Context，改为在其后第一次发给 agent 的消息前附同一条说明。说明只进发送内容，不写进 `message.user` 的正文。`session.rewound` 之后已有 `message.user` 的，视为已经附过。
