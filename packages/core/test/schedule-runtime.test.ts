@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -26,6 +26,7 @@ const roots: string[] = [];
 const runtimes: Runtime[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const r of runtimes.splice(0)) await r.stopScheduler().catch(() => undefined);
   vi.unstubAllEnvs();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -396,6 +397,8 @@ describe("助理", () => {
   it.each(["tick", "client"])("锁释放后恢复原段并补发提醒 %s", async (mode) => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date(2026, 10, 4, 8, 0));
+    // 失效锁判定用 Date.now() - uptime 算开机时间；假时钟前进 15 分钟时，刚开机的机器会把锁当成开机前留下的
+    vi.spyOn(os, "uptime").mockReturnValue(30 * 24 * 3600);
     const { runtime, home, ws } = await setup([], false);
     const { id } = await runtime.createAssistant(config);
     const part = required((await runtime.getAssistant())?.current);
