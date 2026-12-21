@@ -102,3 +102,10 @@
 - 第一批只做 Claude Code 和 Codex，只导入主对话。
 - 导入的回复不显示来源模型名，界面与普通会话一致；来源模型只记在 `message.assistant.model`。
 - 第一期只读 `CLAUDE_CONFIG_DIR` 或 `~/.claude`，不列出其他 Claude Code 配置目录。
+
+## 修订（2026-12-21）
+
+实现时核对 `codex app-server` 0.166.0 的接口，发现两处与第 3 节不符：
+
+- `contextCompaction` 只有 `id` 和 `type`，没有摘要正文。没有正文的压缩标记跳过并计入跳过数，此前的对话原文照常导入，继续对话时由 Nocturne 自己的压缩处理。来源提供摘要正文时仍按第 3 节转换。
+- `agentMessage` 和 `Turn` 都没有模型字段，只有线程级的 `model`，而且可以为空。Codex 导入的回复记线程级模型，线程模型为空时记 `unknown`；`provider` 一律记来源名（`claude-code` 或 `codex`），不与任何 Nocturne 服务商重名。界面不显示模型名，所以这只是近似记录，不保证每条回复的真实模型。
