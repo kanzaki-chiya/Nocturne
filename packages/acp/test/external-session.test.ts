@@ -189,6 +189,7 @@ it.each([
     expect(await f.runtime.listExternalAgentSessionGroups()).toEqual(groups);
     expect(f.probe).toHaveBeenCalledTimes(1);
     const session = await f.create(mcpCount === 0 ? "default" : "read-only");
+    await expect(session.compact()).rejects.toMatchObject({ code: "invalid_command" });
     expect(await session.reasoningEffortInfo()).toMatchObject({ current, available: levels });
     await session.setModel({ provider: recipe, model: "fixture-second" });
     await session.setReasoningEffort(change);
@@ -1018,7 +1019,6 @@ it("选择后类型固定，仅空会话允许选择，ACP 独立运行并保持
     code: "invalid_command",
   });
   expect(() => session.describeContext()).toThrow("不经过 Nocturne 上下文构建");
-  await expect(session.compact()).rejects.toMatchObject({ code: "invalid_command" });
   await expect(session.submit({ text: "fixture prompt" })).resolves.toBe("done");
   expect(f.normal).toHaveBeenCalledTimes(1);
   const rows = await f.trace();
@@ -1038,6 +1038,11 @@ it("选择后类型固定，仅空会话允许选择，ACP 独立运行并保持
   assert(input !== undefined);
   expect(input.config.env).toBeUndefined();
   expect(input.config.args).toEqual([fixture, expect.any(String)]);
+  await session.compact();
+  expect((await f.trace()).filter((row) => row.method === "session/prompt").at(-1)?.prompt).toEqual(
+    [{ type: "text", text: "/compact" }],
+  );
+  expect(session.durableEvents().some((event) => event.type === "context.compacted")).toBe(false);
   expect(session.durableEvents().some((event) => event.type === "message.assistant")).toBe(false);
 });
 

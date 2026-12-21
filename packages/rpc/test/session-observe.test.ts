@@ -86,6 +86,80 @@ describe("session.observe / session.observeAttachment RPC（ADR-0099）", () => 
     expect(REMOTE_METHODS).toContain("session.observeAttachment");
   });
 
+  it("远程观察外部会话可见每轮改动，不开放模型探测或获取会话锁", async () => {
+    const ws = tmp("nct-rpc-external-ws-");
+    const sessionsDir = tmp("nct-rpc-external-log-");
+    const sessionId = "202611190900-abcdef01";
+    const file = path.join(ws, "item.txt");
+    const recipe = "antigravity";
+    writeLog(sessionsDir, sessionId, [
+      {
+        type: "session.created",
+        sessionId,
+        seq: 1,
+        time: iso(1),
+        payload: {
+          formatVersion: 1,
+          nocturneVersion: "0.0.0",
+          cwd: ws,
+          workspaceRoot: ws,
+          model: { provider: recipe, model: "fixture" },
+          permissionPreset: "default",
+          agent: { recipe },
+        },
+      },
+      {
+        type: "message.user",
+        sessionId,
+        seq: 2,
+        time: iso(2),
+        turnId: "t",
+        payload: { messageId: "m", content: [{ type: "text", text: "fixture" }] },
+      },
+      {
+        type: "external.update",
+        sessionId,
+        seq: 3,
+        time: iso(3),
+        turnId: "t",
+        payload: {
+          recipe,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "edit",
+            kind: "edit",
+            status: "completed",
+            content: [{ type: "diff", path: file, oldText: "first", newText: "second" }],
+          },
+        },
+      },
+    ]);
+    const runtime = await createRuntime({
+      cwd: ws,
+      sessionsDir,
+      providers: [new FakeProvider({ scripts: [] })],
+    });
+    const { client, cleanup } = await pair(runtime, { origin: "remote" });
+    try {
+      const received: number[] = [];
+      const snapshot = await client.runtime.observeSession(
+        { sessionId, afterSeq: 3 },
+        { onEvent: (event) => received.push(event.seq) },
+      );
+      expect(received).toEqual([]);
+      expect(snapshot.turnChanges).toMatchObject([
+        { seq: 2, files: [{ path: file, added: 1, removed: 1 }] },
+      ]);
+      expect(snapshot.externalFork).toBeUndefined();
+      expect(existsSync(path.join(sessionsDir, `${sessionId}.lock`))).toBe(false);
+      await expect(
+        client.runtime.listExternalAgentSessionGroups({ refresh: true }),
+      ).rejects.toMatchObject({ code: "remote_not_allowed" });
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("远程免唤醒观察不取锁，按 afterSeq 升级为 resumeSession + subscribe 无重复不丢事件", async () => {
     const ws = tmp("nct-rpc-obs-ws-");
     const sessionsDir = tmp("nct-rpc-obs-sess-");

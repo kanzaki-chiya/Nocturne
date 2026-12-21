@@ -344,6 +344,43 @@ it("输入技能与参数后 Enter 把 skill 字段交给提交，不执行斜�
   expect(onSlash).not.toHaveBeenCalled();
 });
 
+it("外部输入框合并技能与命令，同名仅保留 agent 命令并原样发送", () => {
+  const origScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    value: vi.fn(),
+    configurable: true,
+  });
+  try {
+    const onSubmit = vi.fn(async () => true);
+    render(
+      <Composer
+        running={false}
+        onSubmit={onSubmit}
+        onInterrupt={vi.fn()}
+        onSlash={vi.fn()}
+        fileRefs={null}
+        pickImages={vi.fn()}
+        skills={[skill(), skill({ name: "beta" })]}
+        externalCommands={[{ name: "alpha", description: "agent" }]}
+      />,
+    );
+    const field = screen.getByRole("textbox");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "/" } });
+    expect(screen.getAllByText("/alpha")).toHaveLength(1);
+    expect(screen.getByText("/beta")).toBeDefined();
+    fireEvent.change(field, { target: { value: "/alpha file.ts" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith({ text: "/alpha file.ts", attachments: [] });
+  } finally {
+    if (origScrollIntoView) {
+      Object.defineProperty(Element.prototype, "scrollIntoView", origScrollIntoView);
+    } else {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  }
+});
+
 it("空态打开 Nocturne 技能目录和规范链接", async () => {
   const openDirectory = vi.fn();
   const openUrl = vi.fn();

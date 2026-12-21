@@ -356,6 +356,93 @@ describe("PhoneSessions 顶层会话只读观察与按需升级（ADR-0099）", 
     expect(h.subscribedAfterSeqs).toEqual([5]);
   });
 
+  it("手机只读外部会话显示分叉、改动和本会话报告的执行方式，不唤醒会话", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const events = makeDurableEvents("hist");
+    const first = events[0];
+    if (first?.type !== "session.created") throw new Error("缺少创建事件");
+    first.payload.agent = { recipe: "antigravity", externalSessionId: "fixture" };
+    events.push({
+      type: "external.update",
+      sessionId: "hist",
+      seq: 6,
+      time: iso(6),
+      payload: {
+        recipe: "antigravity",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "plan" }],
+        },
+      },
+    } as DurableEvent);
+    const h = makeHarness({ list: [{ id: "hist", openHere: false }], events });
+    const groups = vi
+      .spyOn(h.client.runtime, "listExternalAgentSessionGroups")
+      .mockResolvedValue([]);
+    const observe = h.observeSpy.getMockImplementation();
+    if (!observe) throw new Error("缺少观察实现");
+    h.observeSpy.mockImplementation(async (input, observer) => ({
+      ...(await observe(input, observer)),
+      externalFork: true as const,
+      turnChanges: [
+        {
+          seq: 3,
+          files: [
+            {
+              path: "Z:/work/a.txt",
+              status: "modified" as const,
+              restorable: true,
+              external: false,
+              added: 1,
+              removed: 1,
+            },
+          ],
+          untrackedCalls: 0,
+        },
+      ],
+    }));
+    await h.sessions.connected(h.client);
+    const entry = await h.sessions.open("hist");
+    const images = createAttachmentImageSource();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const mounted = createRoot(container);
+    root = mounted;
+    await act(async () =>
+      mounted.render(
+        <SessionScreen
+          entry={entry}
+          sessions={h.sessions}
+          connected
+          images={images}
+          openUrl={vi.fn()}
+          onError={vi.fn()}
+          onChanged={vi.fn()}
+          onForked={vi.fn()}
+        />,
+      ),
+    );
+    const plus = container.querySelector('button[aria-label="添加"]');
+    expect(plus).not.toBeNull();
+    if (plus)
+      await act(async () => {
+        fireEvent.click(plus);
+      });
+    expect(document.body.textContent).toContain("计划");
+    expect(document.body.textContent).not.toContain("目标");
+    expect(container.querySelector('[aria-label="分叉"]')).not.toBeNull();
+    expect(container.textContent).toContain("只还原文件");
+    expect(groups).not.toHaveBeenCalled();
+    expect(entry.observed).toBe(true);
+    expect(h.resumeSpy).not.toHaveBeenCalled();
+    images.dispose();
+  });
+
   it("SessionScreen 在只读观察态通过工作区查询技能并显示在斜杠菜单，不唤醒会话", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("matchMedia", () => ({ matches: false }));

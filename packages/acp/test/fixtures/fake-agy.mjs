@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,13 @@ const effort = {
   antigravity: ["thought_level", "medium", "low", "medium", "high", "xhigh"],
 }[recipe];
 const sessionId = "fixture-agy-session";
+// --commands=a,b 覆盖 antigravity 报告的命令（ADR-0138 2026-12-22 修订 §3 的执行方式映射）
+const commandFlag = flags.find((flag) => flag.startsWith("--commands="))?.slice(11);
+const antigravityCommands =
+  commandFlag === undefined
+    ? [{ name: "compact", description: "Compact conversation" }]
+    : commandFlag.split(",").map((name) => ({ name, description: `Fixture ${name}` }));
+let forks = 0;
 let requestId = 1000;
 let turn = 0;
 let cancelId;
@@ -283,6 +290,46 @@ async function prompt(id, params) {
     }
     return;
   }
+  // "fs {ops:[...]}"：按 op 真实写文件，并以原生工具 diff 报告（只还原文件测试用）
+  if (text?.startsWith("fs ")) {
+    const { ops } = JSON.parse(text.slice(3));
+    for (const [index, op] of ops.entries()) {
+      const toolCallId = `fs-${process.pid}-${ordinal}-${index}`;
+      if (op.kind === "execute") {
+        update("tool_call", {
+          toolCallId,
+          title: "Run command",
+          kind: "execute",
+          status: "in_progress",
+        });
+        update("tool_call_update", { toolCallId, status: "completed" });
+        continue;
+      }
+      const target = path.resolve(cwd, op.path);
+      mkdirSync(path.dirname(target), { recursive: true });
+      if (op.content === null) rmSync(target, { force: true });
+      else writeFileSync(target, op.content);
+      const acpPath = process.platform === "win32" ? `/${target.replaceAll("\\", "/")}` : target;
+      update("tool_call", { toolCallId, title: "Edit", kind: "edit", status: "in_progress" });
+      update("tool_call_update", {
+        toolCallId,
+        kind: "edit",
+        status: "completed",
+        content: [
+          {
+            type: "diff",
+            path: acpPath,
+            ...(op.oldText === undefined ? {} : { oldText: op.oldText }),
+            newText: op.newText,
+          },
+        ],
+      });
+    }
+    chunk("message", "Fixture fs done.");
+    reply(id, { stopReason: "end_turn" });
+    return;
+  }
+  if (text === "clear-commands") update("available_commands_update", { availableCommands: [] });
   if (text === "exit") process.exit(3);
   if (text === "cancel") {
     cancelId = id;
@@ -391,6 +438,7 @@ lines.on("line", (line) => {
     mcpCount: params?.mcpServers?.length,
     configId: params?.configId,
     value: params?.value,
+    sessionId: params?.sessionId,
   });
   switch (method) {
     case "initialize":
@@ -399,7 +447,11 @@ lines.on("line", (line) => {
         protocolVersion: 1,
         agentInfo: { name: "agy-fixture", version: "1.5.18" },
         agentCapabilities:
-          recipe === "pi" ? { loadSession: true } : { sessionCapabilities: { resume: {} } },
+          recipe === "pi"
+            ? { loadSession: true }
+            : flags.includes("--fork")
+              ? { loadSession: true, sessionCapabilities: { resume: {}, fork: {}, close: {} } }
+              : { sessionCapabilities: { resume: {} } },
       });
       break;
     case "session/new":
@@ -409,9 +461,7 @@ lines.on("line", (line) => {
       reply(id, { sessionId, configOptions });
       startup();
       if (recipe === "antigravity") {
-        update("available_commands_update", {
-          availableCommands: [{ name: "compact", description: "Compact conversation" }],
-        });
+        update("available_commands_update", { availableCommands: antigravityCommands });
       } else {
         setTimeout(
           () =>
@@ -422,14 +472,52 @@ lines.on("line", (line) => {
         );
       }
       break;
+    case "session/fork": {
+      if (flags.includes("--fork-fails")) {
+        send({ id, error: { code: -32603, message: "Fixture fork failed" } });
+        break;
+      }
+      const forkedId = `fixture-agy-fork-${++forks}`;
+      // 分叉出的会话也会推更新；连接器只该转发当前会话的
+      send({
+        method: "session/update",
+        params: {
+          sessionId: forkedId,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "forked-only", description: "Forked" }],
+          },
+        },
+      });
+      reply(id, { sessionId: forkedId, configOptions });
+      break;
+    }
+    case "session/close":
+      if (flags.includes("--close-fails"))
+        send({ id, error: { code: -32603, message: "Fixture close failed" } });
+      else reply(id, {});
+      break;
     case "session/load":
     case "session/resume":
-      if (params.sessionId !== sessionId || flags.includes("--fail-resume")) {
+      if (
+        flags.includes("--resume-fork-fails") &&
+        method === "session/resume" &&
+        String(params.sessionId).startsWith("fixture-agy-fork-")
+      ) {
+        send({ id, error: { code: -32602, message: "Fixture fork not resumable" } });
+      } else if (
+        (params.sessionId !== sessionId &&
+          !String(params.sessionId).startsWith("fixture-agy-fork-")) ||
+        flags.includes("--fail-resume")
+      ) {
         send({ id, error: { code: -32602, message: "Fixture session unavailable" } });
       } else {
         cwd = params.cwd;
         servers = params.mcpServers;
-        if (method === "session/load") chunk("message", "Already persisted transcript");
+        if (method === "session/load") {
+          chunk("message", "Already persisted transcript");
+          update("user_message_chunk", { content: { type: "text", text: "Replayed user turn" } });
+        }
         reply(id, { configOptions });
         startup();
       }
