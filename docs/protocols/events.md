@@ -81,6 +81,12 @@ type RuntimeEvent = DurableEvent | EphemeralEvent
 
 ### 3.1 持久化事件
 
+#### 导入会话（[ADR-0148](../decisions/ADR-0148-session-import.md)）
+
+`session.created.imported?: { source: "claude-code" | "codex", sourceId: string, importedAt: string }` 记录来源、原会话 ID 与导入时刻（ISO 8601）。首行 `model` 是本机续聊模型。来源轮次使用 `imported-` 前缀的 `turnId`，其中 `message.assistant.model.provider` 是来源名，`model` 是 Claude Code 消息模型或 Codex 线程模型，缺失记 `unknown`。不修改 `ModelRef` 契约。来源时间写在事件信封上，`session.titled.source` 为 `user`。
+
+`tool.started` 和 `tool.completed` 的 payload 均可带 `imported?: true`。原始参数在 `input`，输出在 `output`，文本形式在 `modelContent`。历史调用没有可执行的 `message.assistant.toolCalls`，不产生授权、检查点或本机任务。新增字段均可选，日志版本不变。转换与去重见[会话导入](../architecture/sessions.md#会话导入)。
+
 ADR-0136 的顶层会话派发字段见下表。权限主体类别增加 `session`，并可携带 `elevated`、`ownDispatch` 和 `replyClass: "deny" | "allow" | "persistent"` 事实供权限层判定。
 
 最终回报的 `status` 表示目标终态，与待发输入是否暂停分开：正常结束为 idle，执行错误为 error，中断及进程退出为 paused。目标日志恢复生成的 `recovered: true`、`error.code: "process_exited"` 结束事件在回报中映射为 `turnOutcome: "aborted"`。恢复补报始终排入暂停待发输入，不自动唤醒；只有回报实际写成 `message.user` 后才结清持久派发。未消费的派发因目标队列暂停而结清后，用户仍可恢复其输入，但不再为同一派发重复回报。

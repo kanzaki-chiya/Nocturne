@@ -74,6 +74,8 @@
 
 ### session
 
+`session/import/` 包含[会话导入](sessions.md#会话导入)的来源读取器和日志转换。Runtime 注入默认模型解析与图片保存，依赖方向不变。
+
 - **负责**：会话的创建、加载、列表；事件发布（为持久化事件分配 `seq`、先写日志再分发；为临时事件分配运行内序号）；把持久化事件折叠成 `SessionState`；日志校验、尾部截断与恢复修复；会话锁；写入失败时进入 `failed` 状态。
 - **不负责**：决定下一步做什么（agent）；构建模型请求（context）；渲染。
 - **公开接口**：`SessionStore`（create / load / list）、`Session`（`emit`、`state`、`subscribe`、`close`）。

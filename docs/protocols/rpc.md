@@ -41,6 +41,8 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `createSession` | `CreateSessionOptions` → `SessionOpened`；ADR-0051 新增可选 `cwd` 与 `workspaceRoot`，按该目录加载项目层并把两个值写入 `session.created`。`cwd` 缺省沿用 Runtime 的 cwd；工作区根依次取显式 `workspaceRoot`、显式 `cwd` 的真实路径、Runtime 的 workspaceRoot；[ADR-0085](../decisions/ADR-0085-new-session-branch-picker.md) 新增可选 `branch: { name: string, create?: boolean }`（仅本机连接允许，远程连接携带时报 `remote_not_allowed`），在不切换项目目录分支的前提下将新会话定位或建工作树到 `<repo>-wt/<branch>` 并写 `session.config_changed.worktree`；恢复会话沿用日志记录的工作区，不带参数 |
 | `resumeSession` | `{ sessionId, model?, force? }` → `SessionOpened` |
 | `forkSession` | `{ sessionId, targetSeq? }` → `{ sessionId }`（新会话未打开，用 `resumeSession` 打开） |
+| `listImportableSessions` | 仅本机。`{ source: "claude-code" \| "codex" }` → `{ id, title, cwd, updatedAt, sessionId? }[]`。`id` 是来源 ID，`updatedAt` 是 Unix 毫秒，`sessionId` 指向已有的本机会话。来源不可用时返回空数组。 |
+| `importSession` | 仅本机。`{ source, sourceId }` → `{ sessionId, skipped }`，`source` 同上。成功后通知 `runtime.sessionsChanged`，用 `resumeSession` 打开。重复导入返回已有 ID 和 `skipped: 0`。见[会话导入](../architecture/sessions.md#会话导入)。 |
 | `renameSession` | `{ sessionId, title }` → `null`；调用 Core 的 `Runtime.renameSession`，成功后通知会话列表变化；参数必须为字符串，标题内容的校验由 Core 负责 |
 | `archiveSession` / `unarchiveSession` | `{ sessionId }` → `null`；仅本机连接可调用。调用 Core 的同名方法，成功后发送 `runtime.sessionsChanged`；`archiveSession` 在忙状态时返回 `session_busy`（`unarchiveSession` 不判断忙状态、不取锁，旁路不存在也视为成功），子会话均返回 `invalid_command`（ADR-0080）。不写会话事件 |
 | `usageStats` | `{ days?: number }`（正整数，缺省全部）→ protocol 的 `UsageStats`（含按模型的 `requests`、`latency`、`performance`、`cacheSavings`、首末使用时间，范围内逐日的 `requests` 与 `models` 拆分，以及 `performanceGranularity`）；只读，不打开会话或取锁，见 [usage.md](../architecture/usage.md) |
