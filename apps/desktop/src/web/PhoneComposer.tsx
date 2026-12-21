@@ -496,7 +496,10 @@ export function PhoneComposer({
   const submit = async () => {
     const text = draftRef.current;
     if (disabled !== undefined || submitting || processing > 0 || composingRef.current) return;
-    const selectedMode = workModeRef.current;
+    const selectedMode =
+      external && workModeRef.current && !externalModes.includes(workModeRef.current)
+        ? undefined
+        : workModeRef.current;
     if (selectedMode && text.trim() === "") return;
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
     if (tooLarge) return;

@@ -52,7 +52,7 @@ export function SessionHeaderTools({
   /** probing：还在探测可用 Shell，这一行置灰；load 在打开菜单时触发探测 */
   shell: { label: string; probing?: boolean; load?: () => void };
   onRename?: (() => void) | undefined;
-  onCompact: () => void;
+  onCompact: (() => void) | undefined;
   loadMcp: () => Promise<string>;
   /** 当前会话发过的消息，旧到新 */
   inputHistory: () => string[];
@@ -133,14 +133,16 @@ export function SessionHeaderTools({
               }}
             />
           )}
-          <PopoverOption
-            label="压缩上下文"
-            disabled={offline ?? (running ? "本轮结束后可压缩" : undefined)}
-            onSelect={() => {
-              close();
-              onCompact();
-            }}
-          />
+          {onCompact && (
+            <PopoverOption
+              label="压缩上下文"
+              disabled={offline ?? (running ? "本轮结束后可压缩" : undefined)}
+              onSelect={() => {
+                close();
+                onCompact();
+              }}
+            />
+          )}
           <PopoverOption label="MCP 状态" disabled={offline} onSelect={showMcp} />
           <PopoverOption label="输入历史" disabled={offline} onSelect={showHistory} />
           {/* 只读：显示当前 Shell，探测中置灰 */}

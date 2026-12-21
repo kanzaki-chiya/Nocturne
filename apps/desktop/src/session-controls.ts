@@ -3,12 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   externalAgentAllowedPresets,
   externalAgentSessionRecipe,
-  externalWorkModeCommands,
   type ExternalAgentSessionGroup,
   type ExternalAvailableCommand,
   type ModelRef,
   type SessionView,
-  type WorkModeName,
 } from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
@@ -313,7 +311,8 @@ export function useSessionControls(
     runtime,
     session !== undefined &&
       !observed &&
-      ((allowExternalSelection && empty) || externalRecipe !== undefined),
+      allowExternalSelection &&
+      (empty || externalRecipe !== undefined),
     providersVersion,
   );
 
@@ -690,8 +689,7 @@ export interface DraftCreateOptions {
 export interface DraftControls {
   controls: ComposerControls;
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
-  /** 选中外部 agent 时可用的执行方式（ADR-0138 2026-12-22 修订 §3） */
-  externalWorkModes?: readonly WorkModeName[] | undefined;
+
   /** 第一条消息建会话用的选项；未触碰的预设/档位省略，让 Core 解析项目默认 */
   createOptions(): DraftCreateOptions;
   /** 模型列表与默认模型尚未读到 */
@@ -949,15 +947,7 @@ export function useDraftControls(
     controls,
     createOptions,
     externalCommands: externalGroup === undefined ? undefined : (externalGroup.commands ?? []),
-    externalWorkModes:
-      externalGroup === undefined
-        ? undefined
-        : (Object.keys(
-            externalWorkModeCommands(
-              externalAgentSessionRecipe(externalGroup.recipe)?.session,
-              externalGroup.commands,
-            ),
-          ) as WorkModeName[]),
+
     loading: (data === null || waitingExternalDefault) && error === undefined,
     ...(error !== undefined ? { error } : {}),
   };

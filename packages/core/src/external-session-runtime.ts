@@ -182,10 +182,6 @@ export function pendingExternalRewindNotes(events: readonly DurableEvent[]): str
     const event = events[i];
     if (event === undefined || event.type === "message.user") break;
     if (event.type !== "session.rewound" || event.payload.mode !== "files") continue;
-    if (
-      !event.payload.files.some((file) => file.result === "restored" || file.result === "deleted")
-    )
-      continue;
     const note = rewindNote(event.payload);
     if (note !== undefined) notes.unshift(note);
   }

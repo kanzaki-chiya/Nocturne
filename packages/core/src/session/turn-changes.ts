@@ -60,7 +60,11 @@ function diffCounts(diff: string): { added: number; removed: number } {
 }
 
 /** One read-only query/cache instance per RuntimeSession. Ownership uses the raw log. */
-export function createTurnChanges(session: Session, platform: Platform, sessionsDir: string) {
+export function createTurnChanges(
+  session: Pick<Session, "id" | "durableEvents">,
+  platform: Platform,
+  sessionsDir: string,
+) {
   const cache = new Map<string, Promise<Calculation | undefined>>();
   const openedSeq = session.durableEvents().at(-1)?.seq ?? 0;
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");

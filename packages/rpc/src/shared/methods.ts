@@ -209,6 +209,8 @@ export interface SessionHistoryBoundary {
 /** createSession / resumeSession 的结果：会话已打开，事件要另行 session.subscribe */
 export interface SessionOpened {
   sessionId: string;
+  /** 手机只读模型探测缓存里的分叉能力。 */
+  externalFork?: true;
   meta: SessionState["meta"];
   config: SessionState["config"];
   /** 打开时聚合的警告（配置降级、未信任项目配置等） */

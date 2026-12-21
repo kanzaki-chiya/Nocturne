@@ -13,6 +13,7 @@ import { Badge, Button, ICON_SM, Icon } from "./ui";
 interface Props {
   turn: TurnChanges;
   latest: boolean;
+  filesOnly?: boolean;
   busy: boolean;
   cwd: string;
   session: RpcSession | undefined;
@@ -237,6 +238,9 @@ export function TurnChangesCard(props: Props) {
         {turn.reverted && (
           <span className="turn-change-note" role="status">
             {revertedText(turn)}
+            {props.filesOnly &&
+              turn.reverted.files.some((file) => file.result === "skipped") &&
+              `，已跳过 ${turn.reverted.files.filter((file) => file.result === "skipped").length} 个`}
           </span>
         )}
         {canUndo && !confirming && (
@@ -246,12 +250,12 @@ export function TurnChangesCard(props: Props) {
             className="u-act"
             disabled={busy}
             aria-disabled={session === undefined || undefined}
-            title={busy ? "请先等待或按 Esc 中断" : "撤销"}
+            title={busy ? "请先等待或按 Esc 中断" : props.filesOnly ? "只还原文件" : "撤销"}
             onClick={() => {
               void preview();
             }}
           >
-            ↶ 撤销
+            {props.filesOnly ? "只还原文件" : "↶ 撤销"}
           </button>
         )}
         {onViewChanges !== undefined && turn.files.length > 0 && (
@@ -308,7 +312,9 @@ export function TurnChangesCard(props: Props) {
                     : `无法还原（${file.reason ?? "未追踪"}）`}
               </span>
               <span className="turn-change-path">{displayPath(file.path, cwd)}</span>
-              {file.action === "delete" && <Badge className="turn-change-tag">本轮新建</Badge>}
+              {!props.filesOnly && file.action === "delete" && (
+                <Badge className="turn-change-tag">本轮新建</Badge>
+              )}
               {file.external && (
                 <Badge variant="warn" className="turn-change-tag">
                   已在外部修改
@@ -321,7 +327,9 @@ export function TurnChangesCard(props: Props) {
               {external} 在这一轮之后被外部修改过，撤销会覆盖那些修改
             </p>
           )}
-          <p className="turn-change-note">对话保留，会告诉模型这些文件已经还原。</p>
+          {!props.filesOnly && (
+            <p className="turn-change-note">对话保留，会告诉模型这些文件已经还原。</p>
+          )}
           {(target?.untrackedCalls ?? 0) > 0 && (
             <p className="turn-change-note">
               {untrackedCallsText(target?.untrackedCalls ?? 0, target?.untrackedByKind)}
@@ -350,7 +358,7 @@ export function TurnChangesCard(props: Props) {
                 void confirm();
               }}
             >
-              {working ? "正在撤销…" : "撤销文件改动"}
+              {props.filesOnly ? "只还原文件" : working ? "正在撤销…" : "撤销文件改动"}
             </Button>
           </div>
         </div>

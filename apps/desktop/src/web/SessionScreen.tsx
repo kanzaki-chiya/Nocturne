@@ -208,11 +208,7 @@ export function SessionScreen({
     false,
   );
   const externalRecipe = view.meta?.agent?.recipe;
-  // 会话还没报告命令时用探测缓存里同一 agent 的命令，与 Core 的判断一致
-  const externalCommands =
-    externalRecipe === undefined
-      ? undefined
-      : (view.externalCommands ?? controls.externalGroup?.commands ?? []);
+  const externalCommands = externalRecipe === undefined ? undefined : (view.externalCommands ?? []);
   const externalWorkModes = useMemo(
     () =>
       Object.keys(
@@ -220,10 +216,10 @@ export function SessionScreen({
           externalRecipe === undefined
             ? undefined
             : externalAgentSessionRecipe(externalRecipe)?.session,
-          externalCommands,
+          view.externalCommands,
         ),
       ) as WorkModeName[],
-    [externalRecipe, externalCommands],
+    [externalRecipe, view.externalCommands],
   );
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [agents, setAgents] = useState<ExternalAgentOverview[]>([]);
@@ -523,11 +519,16 @@ export function SessionScreen({
                 },
               }}
               onRename={onRename}
-              onCompact={() => {
-                void compact().catch((reason: unknown) => {
-                  onError(errorText(reason));
-                });
-              }}
+              onCompact={
+                externalRecipe !== undefined &&
+                !externalAgentSessionRecipe(externalRecipe)?.session.compactCommand
+                  ? undefined
+                  : () => {
+                      void compact().catch((reason: unknown) => {
+                        onError(errorText(reason));
+                      });
+                    }
+              }
               loadMcp={async () => mcpText(await session.mcpServers())}
               inputHistory={() => sessionInputHistory(view.entries)}
               onPickHistory={(text) => {
@@ -629,7 +630,7 @@ export function SessionScreen({
               ...(!assistantHistory &&
               onForked &&
               view.suite === undefined &&
-              (view.meta?.agent === undefined || controls.externalGroup?.fork === true)
+              (view.meta?.agent === undefined || entry.externalFork === true)
                 ? {
                     onFork: async (targetSeq: number) => {
                       const forked = await sessions.fork(entry, targetSeq);
@@ -742,7 +743,7 @@ export function SessionScreen({
         inputHistory={() => sessionInputHistory(view.entries)}
         getVisionHint={controls.visionHint}
         allowAttachments={suiteThread === undefined}
-        allowWorkMode={suiteThread === undefined && view.meta?.agent === undefined}
+        allowWorkMode={suiteThread === undefined}
       />
       {pendingKey !== undefined &&
         pendingKey !== dismissed &&
@@ -842,7 +843,7 @@ export function DraftComposer({
       variant="draft"
       skills={skills}
       externalCommands={draft.externalCommands}
-      externalWorkModes={draft.externalWorkModes}
+
       controls={draft.controls}
       running={false}
       disabled={!connected ? "电脑尚未连接" : draft.loading ? "正在读取电脑上的模型…" : undefined}

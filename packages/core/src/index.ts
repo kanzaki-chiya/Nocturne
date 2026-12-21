@@ -1190,6 +1190,8 @@ export interface Runtime {
    */
   listExternalAgentSessionGroups(input?: {
     refresh?: boolean | undefined;
+    /** 只读已有缓存，供远程打开、观察会话时获取分叉能力。 */
+    cacheOnly?: boolean;
   }): Promise<ExternalAgentSessionGroup[]>;
   /**
    * ADR-0138 §12：按名称读取外部 agent 的订阅额度，不需要打开会话。只认配置存在、
@@ -3187,17 +3189,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     const loadedSkills = new Map<string, string>();
     const installSkills = () => {
-      const external = session.state().meta.agent !== undefined;
-      catalog = external
-        ? skillCatalog(skillDiscovery.skills, config?.disabledSkills() ?? [], undefined)
-        : skillCatalog(
-            skillDiscovery.skills,
-            config?.disabledSkills() ?? [],
-            model.model.contextWindow,
-            "session-model",
-          );
-      // ADR-0138 2026-12-22 修订 §2：外部会话只用目录做斜杠技能快照，不暴露 skill 工具
-      if (external) return;
+      if (session.state().meta.agent !== undefined) return;
+      catalog = skillCatalog(
+        skillDiscovery.skills,
+        config?.disabledSkills() ?? [],
+        model.model.contextWindow,
+        "session-model",
+      );
       tools.unregister("skill");
       if (catalog.text) {
         const enabled = skillDiscovery.skills.map((s, i) => ({ ...s, ...catalog.skills[i] }));
@@ -3235,7 +3233,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       pendingSkillRescan = false;
       pendingSkillEnable = false;
-      installSkills();
+      if (session.state().meta.agent !== undefined)
+        catalog = skillCatalog(skillDiscovery.skills, config?.disabledSkills() ?? [], undefined);
+      else installSkills();
       policy = buildPolicy(session.state().config.permissionPreset);
       if (didRescan) refreshSessionExternalAgents();
     };
@@ -3886,11 +3886,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       externalAgentController = ctrl;
       return ctrl;
     };
-    /**
-     * 当前会话最近一次报告的 agent 命令（ADR-0138 2026-12-22 修订 §3）。会话还没启动过 agent
-     * 进程时没有记录，退回模型探测缓存里同一 agent 报告的命令。
-     */
-    const currentExternalCommands = async (): Promise<ExternalAvailableCommand[] | undefined> => {
+    const currentExternalCommands = (): ExternalAvailableCommand[] | undefined => {
       const events = session.durableEvents();
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i];
@@ -3898,9 +3894,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const commands = externalAvailableCommands(event.payload.update);
         if (commands !== undefined) return commands;
       }
-      const recipeName = session.state().meta.agent?.recipe;
-      if (recipeName === undefined) return undefined;
-      return (await externalSessionModels.getGroup(recipeName).catch(() => undefined))?.commands;
+      return undefined;
     };
     const refreshExternalEfforts = async (
       recipeName: string,
@@ -5251,7 +5245,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         const commands =
           input.workMode !== undefined || input.skill !== undefined
-            ? await currentExternalCommands()
+            ? currentExternalCommands()
             : undefined;
         if (input.workMode !== undefined) {
           externalWorkModeCommand = isWorkModeName(input.workMode)
@@ -6756,7 +6750,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       const agent = session.state().meta.agent;
       if (agent !== undefined) {
-        // ADR-0138 2026-12-22 修订 §1：看 agent 声明；只能空闲时从最新位置整段分叉
+        if (busy() || compactController !== undefined)
+          throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
         const group = await externalSessionModels.getGroup(agent.recipe).catch(() => undefined);
         if (externalAgentController === undefined || group?.fork !== true)
           throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
@@ -6771,7 +6766,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             (e) => e.kind === "user" && e.steer !== true && e.ensembleQuietReminder !== true,
           );
         if (latest?.seq !== targetSeq)
-          throw new RuntimeCommandError("invalid_command", "外部 agent 会话只能从最新位置分叉");
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
       }
       rewinding = true;
       let settle!: () => void;
@@ -7049,22 +7044,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         assertPageUsable();
         await session.emit("page.comment_resolved", { page, comment });
       },
-      async rewindTargets() {
+      rewindTargets() {
         assertUsable();
         if (busy() || compactController !== undefined)
           throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
-        const targets = await rewindTargets(session, platform, sessionsDir);
-        // ADR-0138 2026-12-22 修订 §5：外部会话并入原生工具的 diff
-        return session.state().meta.agent === undefined
-          ? targets
-          : withExternalRewindTargets(targets, session.durableEvents(), currentCwd(), platform);
+        const targets = rewindTargets(session, platform, sessionsDir);
+        if (session.state().meta.agent === undefined) return targets;
+        const events = session.durableEvents();
+        return targets.then((base) =>
+          withExternalRewindTargets(base, events, currentCwd(), platform),
+        );
       },
-      async turnChanges() {
+      turnChanges() {
         assertUsable();
-        const turns = await changes.changes();
-        return session.state().meta.agent === undefined
-          ? turns
-          : withExternalTurnChanges(turns, session.durableEvents(), currentCwd(), platform);
+        const turns = changes.changes();
+        if (session.state().meta.agent === undefined) return turns;
+        const events = session.durableEvents();
+        return turns.then((base) => withExternalTurnChanges(base, events, currentCwd(), platform));
       },
       async turnChangeDiff(seq, path) {
         assertUsable();
@@ -7950,19 +7946,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               "外部 agent 会话不支持内置压缩，请使用外部 agent 的 /compact 命令",
             );
           }
-          if (busy()) {
-            assertInputQueueAllowed();
-            const prepared = await prepareInput(
-              { text: command },
-              new AbortController().signal,
-              "user",
-            );
-            pendingInputStore.add("queue", prepared);
-            return;
-          }
-          assertSubmittableSession();
-          const ac = new AbortController();
-          await startTurns(ac, () => prepareInput({ text: command }, ac.signal, "user"));
+          if (busy() || pendingInputStore.snapshot().paused)
+            await runtimeSession.enqueueInput("queue", { text: command });
+          else await runtimeSession.submit({ text: command });
           return;
         }
         if (compactController !== undefined) {
@@ -10979,9 +10965,31 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
       }
       if (isAborted()) throw abortError();
+      let turnChanges: TurnChanges[] | undefined;
+      const agent =
+        first.payload.agent ??
+        events
+          .flatMap((event) =>
+            event.type === "session.config_changed" && event.payload.agent !== undefined
+              ? [event.payload.agent]
+              : [],
+          )
+          .at(-1);
+      let externalFork = false;
+      if (agent !== undefined) {
+        externalFork = (await externalSessionModels.listGroups({ cacheOnly: true })).some(
+          (group) => group.recipe === agent.recipe && group.fork === true,
+        );
+        const snapshot = { id: input.sessionId, durableEvents: () => events };
+        const base = await createTurnChanges(snapshot, platform, sessionsDir).changes();
+        turnChanges = withExternalTurnChanges(base, events, first.payload.cwd, platform);
+        if (isAborted()) throw abortError();
+      }
       return {
         sessionId: input.sessionId,
         lastSeq: highWater,
+        ...(turnChanges !== undefined ? { turnChanges } : {}),
+        ...(externalFork ? { externalFork: true } : {}),
         cwd: first.payload.cwd,
         workspaceRoot: first.payload.workspaceRoot,
         openHere: open !== undefined,

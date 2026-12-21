@@ -4195,7 +4195,7 @@ function SessionPane({
             : undefined
         }
         forkLatestOnly={externalRecipe !== undefined}
-        onApprovePlan={restoringDead ? undefined : onApprovePlan}
+        onApprovePlan={restoringDead || externalRecipe !== undefined ? undefined : onApprovePlan}
         {...(turnChanges !== undefined ? { turnChanges } : {})}
         onRewindFiles={onRewindFiles}
         {...(loadChangeDiff !== undefined ? { loadChangeDiff } : {})}
@@ -4350,7 +4350,7 @@ function SessionComposer({
     assistant && runtime ? assistantTarget(runtime, assistant.overview, assistant.busy) : undefined,
   );
   const externalRecipe = view.meta?.agent?.recipe;
-  // 会话还没报告命令时用探测缓存里同一 agent 的命令，与 Core 的判断一致
+  // 探测命令只用于斜杠补全，执行方式须由当前会话报告。
   const externalCommands =
     externalRecipe === undefined
       ? undefined
@@ -4362,10 +4362,10 @@ function SessionComposer({
           externalRecipe === undefined
             ? undefined
             : externalAgentSessionRecipe(externalRecipe)?.session,
-          externalCommands,
+          view.externalCommands,
         ),
       ) as WorkModeName[],
-    [externalRecipe, externalCommands],
+    [externalRecipe, view.externalCommands],
   );
   const effectiveShellKind = controls.shell?.effective?.kind;
   useEffect(() => {
@@ -4707,7 +4707,7 @@ function DraftPane({
           skills={skills}
           externalAgents={externalAgents}
           externalCommands={draft.externalCommands}
-          externalWorkModes={draft.externalWorkModes}
+
           running={false}
           disabled={disabled}
           onSubmit={(input, mode) => {

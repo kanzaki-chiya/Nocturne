@@ -1177,11 +1177,10 @@ export interface ExternalAgentSessionHandle {
   readonly canFork?: boolean;
   /**
    * 在本进程上 `session/fork` 当前会话，并立即 `session/close` 分叉出的会话，返回它的 id
-   * （ADR-0138 2026-12-22 修订 §1）。关闭失败不影响返回。
+   * （ADR-0138 2026-12-22 修订 §1）。
    */
   fork?(mcpServers: readonly ExternalSessionMcpServerSpec[]): Promise<string>;
-  /** 尽力关闭本进程上的某个外部会话（不影响当前会话） */
-  closeSession?(sessionId: string): Promise<void>;
+
   beginPromptTurn?(signal: AbortSignal): ExternalSessionPromptTurn;
   prompt(
     blocks: readonly ExternalSessionPromptBlock[],

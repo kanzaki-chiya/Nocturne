@@ -707,30 +707,15 @@ export async function openExternalAgentSession(
           }),
         );
         forkedId = forked.sessionId;
-      } catch (err) {
-        forking = false;
-        throw new ExternalSessionError(
-          "external_session_fork_failed",
-          `外部 agent ${config.name} 分叉会话失败：${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      try {
+        if (!forkedId || forkedId === externalSessionId)
+          throw new Error("外部 agent 会话不支持分叉");
         await raceExit(
           activeConnection.agent.request(AGENT_METHODS.session_close, { sessionId: forkedId }),
         );
-      } catch {
-        /* 关闭失败不影响分叉结果 */
+        return forkedId;
       } finally {
         forking = false;
       }
-      return forkedId;
-    },
-
-    async closeSession(sessionId: string): Promise<void> {
-      if (!alive || stopped || sessionId === externalSessionId) return;
-      await raceExit(
-        activeConnection.agent.request(AGENT_METHODS.session_close, { sessionId }),
-      ).catch(() => undefined);
     },
 
     async prompt(

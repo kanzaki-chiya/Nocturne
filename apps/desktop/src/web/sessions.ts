@@ -47,6 +47,7 @@ import type { ObservedPhoneSession } from "./platform";
 import { isAssistantSession } from "../assistant-ui";
 
 export interface PhoneSession {
+  externalFork?: boolean;
   session: RpcSession;
   client: RpcClient;
   workspace: string;
@@ -802,6 +803,7 @@ export class PhoneSessions {
       workspace,
       view,
       warnings: result.opened.warnings,
+      externalFork: result.opened.externalFork === true,
       ...(session.id === this.assistantId
         ? { assistantTimes: previous?.assistantTimes ?? new Map<number, string>() }
         : {}),
@@ -900,6 +902,11 @@ export class PhoneSessions {
     if (generation !== this.generation) throw new Error("电脑连接已切换");
     if (this.opened.get(id) !== entry || entry.dead) return entry;
     if (snapshot.cwd !== "") entry.workspace = snapshot.cwd;
+    entry.externalFork = snapshot.externalFork === true;
+    if (snapshot.turnChanges !== undefined) {
+      entry.turnChanges = new Map(snapshot.turnChanges.map((turn) => [turn.seq, turn]));
+      entry.changeDiffs.clear();
+    }
     entry.replaying = false;
     for (const listener of entry.listeners) listener();
     this.changed();
@@ -937,6 +944,7 @@ export class PhoneSessions {
       const metaCwd = (result.opened as Partial<SessionOpened>).meta?.cwd;
       if (metaCwd !== undefined && metaCwd !== "") existing.workspace = metaCwd;
       existing.warnings = result.opened.warnings;
+      existing.externalFork = result.opened.externalFork === true;
       existing.replaying = true;
       try {
         await this.bindLiveTracker(existing, result.session, false, () => {

@@ -6,7 +6,8 @@
  * `newText` 必须恰好出现一次，替换回 `oldText`；没有 `oldText` 的新建文件只在当前内容等于
  * `newText` 时删除。不满足就记 `skipped`，不猜测。整份 diff 与片段 diff 走同一条规则。
  */
-import { fsErrorCode, resolveRealPath, type Platform } from "../platform/index.js";
+import { fsErrorCode, type Platform } from "../platform/index.js";
+import { externalRecord, normalizeExternalPath } from "../protocol/external-update.js";
 import {
   lineDiff,
   type DurableEvent,
@@ -21,7 +22,7 @@ import {
 } from "../protocol/index.js";
 
 /** 内容对不上记录的改动时的原因；与界面现有的「已在外部修改」同词 */
-export const EXTERNAL_EDIT_MISMATCH = "已在外部修改";
+const EXTERNAL_EDIT_MISMATCH = "已在外部修改";
 
 export interface ExternalEdit {
   /** 这次改动完成时所在事件的 seq（排序依据） */
@@ -35,7 +36,7 @@ export interface ExternalEdit {
   newText: string;
 }
 
-export interface ExternalUntrackedCall {
+interface ExternalUntrackedCall {
   seq: number;
   round: number;
   kind: UntrackedCallKind;
@@ -57,18 +58,17 @@ interface ToolCallState {
   edited: boolean;
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function updateDiffs(update: Record<string, unknown>): RawDiff[] | undefined {
   if (!Array.isArray(update.content)) return undefined;
   const diffs = update.content.flatMap((item: unknown): RawDiff[] => {
-    const entry = record(item);
+    const entry = externalRecord(item);
     if (entry?.type !== "diff" || typeof entry.path !== "string") return [];
-    if (typeof entry.newText !== "string") return [];
+    if (
+      !entry.path.trim() ||
+      typeof entry.newText !== "string" ||
+      (entry.oldText != null && typeof entry.oldText !== "string")
+    )
+      return [];
     return [
       {
         path: entry.path,
@@ -91,8 +91,7 @@ export function normalizeExternalDiffPath(raw: string, cwd: string, platform: Pl
       path = stripped;
     }
   }
-  if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
-  return platform.paths.resolve(cwd, path);
+  return platform.paths.resolve(cwd, normalizeExternalPath(path));
 }
 
 /** ACP kind → 未追踪调用类别；只读类不计（与普通会话只计改动类调用同一口径）。 */
@@ -112,7 +111,7 @@ function untrackedKind(kind: string | undefined): UntrackedCallKind | undefined 
 }
 
 /**
- * 从日志里收集原生改动。同一工具调用的多次更新取完成前最后一份 diff；只计已完成的调用。
+ * 从日志里收集原生改动。同一工具调用的多次更新取完成前最后一份 diff；改动与未追踪调用都只计已完成的调用。
  * `excludeUndone` 时去掉已被之后的只还原文件撤销（restored / deleted）的改动。
  */
 export function collectExternalChanges(
@@ -121,12 +120,20 @@ export function collectExternalChanges(
   platform: Platform,
   excludeUndone = true,
 ): { edits: ExternalEdit[]; untracked: ExternalUntrackedCall[]; rounds: number[] } {
+  const linked = new Set(
+    events.flatMap((event) =>
+      event.type === "tool.started" && event.payload.externalToolCallId !== undefined
+        ? [event.payload.externalToolCallId]
+        : [],
+    ),
+  );
   const calls = new Map<string, ToolCallState>();
   const rounds: number[] = [];
   let edits: ExternalEdit[] = [];
   let round = 0;
   for (const event of events) {
     if (event.type === "message.user") {
+      if (event.payload.steer === true) continue;
       round = event.seq;
       rounds.push(round);
       continue;
@@ -147,7 +154,7 @@ export function collectExternalChanges(
     const kind = update.sessionUpdate;
     if (kind !== "tool_call" && kind !== "tool_call_update") continue;
     const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
-    if (id === undefined) continue;
+    if (id === undefined || linked.has(id)) continue;
     let state = calls.get(id);
     if (state === undefined) {
       state = { firstSeq: event.seq, round, completed: false, edited: false };
@@ -175,7 +182,7 @@ export function collectExternalChanges(
   }
   const untracked: ExternalUntrackedCall[] = [];
   for (const state of calls.values()) {
-    if (state.edited) continue;
+    if (state.edited || !state.completed) continue;
     const category = untrackedKind(state.kind);
     if (category === undefined) continue;
     untracked.push({ seq: state.firstSeq, round: state.round, kind: category });
@@ -185,7 +192,7 @@ export function collectExternalChanges(
 
 const KIND_ORDER: readonly UntrackedCallKind[] = ["shell", "network", "other"];
 
-export function countExternalUntracked(calls: readonly ExternalUntrackedCall[]): {
+function countExternalUntracked(calls: readonly ExternalUntrackedCall[]): {
   total: number;
   byKind: UntrackedCallCount[];
 } {
@@ -238,9 +245,19 @@ export function undoExternalEdits(
 
 async function readCurrent(platform: Platform, path: string): Promise<string | null> {
   try {
-    return new TextDecoder().decode(await platform.fs.readFile(path));
+    if ((await platform.fs.lstat(path)).type !== "file") return null;
+    for (
+      let dir = platform.paths.dirname(path);
+      dir !== platform.paths.dirname(dir);
+      dir = platform.paths.dirname(dir)
+    ) {
+      if ((await platform.fs.lstat(dir)).type === "symlink") return null;
+    }
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      await platform.fs.readFile(path),
+    );
   } catch (error) {
-    if (fsErrorCode(error) === "ENOENT") return null;
+    if (fsErrorCode(error) === "ENOENT" || error instanceof TypeError) return null;
     throw error;
   }
 }
@@ -281,12 +298,7 @@ export async function restoreExternalFiles(
     const path = list[0]?.path ?? "";
     try {
       if (!platform.paths.isAbsolute(path)) throw new Error("检查点路径不是绝对路径");
-      if (await platform.fs.exists(path)) {
-        if (!platform.paths.equals(path, await resolveRealPath(platform.fs, platform.paths, path)))
-          throw new Error("当前路径已指向其他位置");
-        if ((await platform.fs.lstat(path)).type !== "file")
-          throw new Error("当前路径不是普通文件");
-      }
+
       const undone = undoExternalEdits(await readCurrent(platform, path), list);
       if (undone === undefined) {
         results.push({ path, result: "skipped", reason: EXTERNAL_EDIT_MISMATCH });
@@ -296,7 +308,6 @@ export async function restoreExternalFiles(
         await platform.fs.unlink(path);
         results.push({ path, result: "deleted" });
       } else {
-        await platform.fs.mkdir(platform.paths.dirname(path));
         await platform.fs.writeFile(path, undone.content);
         results.push({ path, result: "restored" });
       }
@@ -312,7 +323,7 @@ export async function restoreExternalFiles(
 }
 
 /** 一轮里某个文件的改动与差异；多次编辑的差异按顺序拼接并标为约数。 */
-export function externalTurnFile(list: readonly ExternalEdit[]): {
+function externalTurnFile(list: readonly ExternalEdit[]): {
   file: Omit<TurnChangeFile, "external">;
   diff: TurnChangeDiff;
 } {
@@ -342,7 +353,7 @@ export function externalTurnFile(list: readonly ExternalEdit[]): {
 }
 
 /** 每轮的原生改动：展示这一轮做过的全部改动，撤销后由 reverted 标记，仍然列出。 */
-export function externalRounds(
+function externalRounds(
   events: readonly DurableEvent[],
   cwd: string,
   platform: Platform,

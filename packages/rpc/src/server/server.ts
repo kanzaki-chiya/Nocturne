@@ -1174,8 +1174,18 @@ class Connection implements HubPeer {
     }
     this.sessions.set(session.id, { session, unsubscribe: undefined, generation: 0 });
     const state = session.state();
+    const recipe = state.meta.agent?.recipe;
+    const externalFork =
+      this.origin === "remote" &&
+      recipe !== undefined &&
+      (
+        await this.runtime()
+          .listExternalAgentSessionGroups({ cacheOnly: true })
+          .catch(() => [])
+      ).some((group) => group.recipe === recipe && group.fork === true);
     return {
       sessionId: session.id,
+      ...(externalFork ? { externalFork: true } : {}),
       meta: state.meta,
       config: state.config,
       warnings: [...session.warnings],

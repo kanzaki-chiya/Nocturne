@@ -2121,6 +2121,7 @@ function UserMessage({
   onResubmit,
   pickImages,
   onFork,
+  forkLatestOnly,
   scheduleSource,
   fileLinks,
   quoteFlash = false,
@@ -2141,6 +2142,7 @@ function UserMessage({
   onResubmit: ConversationProps["onResubmit"];
   pickImages?: ConversationProps["pickImages"];
   onFork?: ConversationProps["onFork"];
+  forkLatestOnly?: boolean | undefined;
   scheduleSource?: ConversationProps["scheduleSource"];
   quoteFlash?: boolean;
   quoteFlashMode?: "message" | "text" | undefined;
@@ -2811,9 +2813,11 @@ function UserMessage({
             </div>
             {confirmFork && onFork ? (
               <div className="u-fork" role="group" aria-label="确认分叉">
-                <p>
-                  将以这条消息之前的对话新建会话，可在新会话里重新提问。原会话不变；工作区文件保持当前状态，不会回退。
-                </p>
+                {!forkLatestOnly && (
+                  <p>
+                    将以这条消息之前的对话新建会话，可在新会话里重新提问。原会话不变；工作区文件保持当前状态，不会回退。
+                  </p>
+                )}
                 <div className="u-edit-actions">
                   <Button
                     variant="primary"
@@ -4460,6 +4464,7 @@ function EntryView({
   onResubmit,
   pickImages,
   onFork,
+  forkLatestOnly,
   fileLinks,
   showReplyActions,
   onApprovePlan,
@@ -4519,6 +4524,7 @@ function EntryView({
   onResubmit: ConversationProps["onResubmit"];
   pickImages?: ConversationProps["pickImages"];
   onFork?: ConversationProps["onFork"];
+  forkLatestOnly?: boolean | undefined;
   fileLinks: ConversationProps["fileLinks"];
   showReplyActions: boolean;
   onApprovePlan?: (() => void) | undefined;
@@ -4742,6 +4748,7 @@ function EntryView({
           onResubmit={onResubmit}
           pickImages={pickImages}
           onFork={onFork}
+          forkLatestOnly={forkLatestOnly}
           scheduleSource={scheduleSource}
           quoteFlash={quoteFlash}
           quoteFlashMode={quoteFlashMode}
@@ -6508,7 +6515,8 @@ function ConversationContent({
         <TurnChangesCard
           key={turn.seq}
           turn={turn}
-          latest={turn.seq === lastSeq}
+          filesOnly={view.meta?.agent !== undefined}
+          latest={view.meta?.agent !== undefined || turn.seq === lastSeq}
           busy={busy}
           cwd={cwd}
           session={isLiveSession(session) ? session : undefined}
@@ -6518,7 +6526,7 @@ function ConversationContent({
           onViewChanges={onViewChanges}
         />
       ) : null,
-    [onRewindFiles, lastSeq, busy, cwd, session, loadChangeDiff, onViewChanges],
+    [onRewindFiles, view.meta?.agent, lastSeq, busy, cwd, session, loadChangeDiff, onViewChanges],
   );
   const { replyActionKeys, latestReplyKey } = useMemo(() => {
     const keys = replyActionKeysOf(view.entries, view.currentTurn);
@@ -7751,9 +7759,10 @@ function ConversationContent({
                         }
                         onResubmit={user === undefined ? undefined : onResubmit}
                         pickImages={user === undefined ? undefined : pickImages}
+                        forkLatestOnly={forkLatestOnly}
                         onFork={
                           user === undefined ||
-                          (forkLatestOnly === true && entry.seq !== latestForkSeq)
+                          (forkLatestOnly === true && (busy || entry.seq !== latestForkSeq))
                             ? undefined
                             : onFork
                         }

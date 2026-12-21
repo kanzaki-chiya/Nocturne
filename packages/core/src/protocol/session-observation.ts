@@ -1,4 +1,5 @@
 import type { DurableEvent } from "./events.js";
+import type { TurnChanges } from "./turn-changes.js";
 
 /**
  * 顶层会话只读快照观察结果（ADR-0099、rpc.md 4.2）。
@@ -13,6 +14,9 @@ export interface SessionReadSnapshot {
   openHere: boolean;
   /** 只读快照略过了不完整或无法解析的最后一行 */
   tailIgnored: boolean;
+  /** 外部会话在只读观察时也提供每轮改动，旧后台缺省。 */
+  turnChanges?: TurnChanges[];
+  externalFork?: true;
 }
 
 export interface SessionSnapshotObserver {

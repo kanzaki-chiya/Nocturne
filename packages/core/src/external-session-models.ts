@@ -46,7 +46,10 @@ export interface ExternalSessionModelsOptions {
 }
 
 export interface ExternalSessionModelsService {
-  listGroups(options?: { refresh?: boolean | undefined }): Promise<ExternalAgentSessionGroup[]>;
+  listGroups(options?: {
+    refresh?: boolean | undefined;
+    cacheOnly?: boolean;
+  }): Promise<ExternalAgentSessionGroup[]>;
   getGroup(
     recipeName: string,
     options?: { refresh?: boolean | undefined },
@@ -150,6 +153,7 @@ export function createExternalSessionModelsService(
   async function resolveForAgent(
     config: ExternalAgentConfig,
     refresh: boolean,
+    cacheOnly = false,
   ): Promise<ExternalAgentSessionGroup | undefined> {
     const recipeName = config.managedAdapter?.recipe;
     if (recipeName === undefined) return undefined;
@@ -169,6 +173,7 @@ export function createExternalSessionModelsService(
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
     }
 
+    if (cacheOnly) return undefined;
     const existing = inflight.get(recipe.name);
     if (existing !== undefined) return existing;
 
@@ -227,7 +232,7 @@ export function createExternalSessionModelsService(
         .filter((agent) => agent.enabled && agent.managedAdapter?.recipe !== undefined);
       const groups: ExternalAgentSessionGroup[] = [];
       for (const agent of enabled) {
-        const group = await resolveForAgent(agent, opts.refresh === true);
+        const group = await resolveForAgent(agent, opts.refresh === true, opts.cacheOnly);
         if (group !== undefined) groups.push(group);
       }
       return groups;

@@ -47,7 +47,11 @@ import type {
 } from "./events.js";
 import { isDurableEvent, isDurableEventType, isEphemeralEventType } from "./events.js";
 import { todoItemsFromCompletion, type TodoItem } from "./todo.js";
-import { externalAgentSessionRecipe, externalAgentTodoItems } from "./external-agents.js";
+import {
+  externalAgentSessionRecipe,
+  externalAgentTodoItems,
+  externalAvailableCommands,
+} from "./external-agents.js";
 import { diffLines } from "./line-diff.js";
 import { noteItemsFromCompletion, type NoteItem } from "./note.js";
 import {
@@ -1359,20 +1363,7 @@ function reduceExternalUpdate(
       }
       break;
     case "available_commands_update":
-      if (Array.isArray(update.availableCommands)) {
-        view.externalCommands = update.availableCommands.flatMap((item: unknown) => {
-          const command = externalRecord(item);
-          if (typeof command?.name !== "string") return [];
-          return [
-            {
-              name: command.name,
-              ...(typeof command.description === "string"
-                ? { description: command.description }
-                : {}),
-            },
-          ];
-        });
-      }
+      view.externalCommands = externalAvailableCommands(update) ?? view.externalCommands;
       break;
     case "plan":
       if (

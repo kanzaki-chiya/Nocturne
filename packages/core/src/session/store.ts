@@ -852,6 +852,12 @@ export function createSessionStore(
         await fs.unlink(titlePath(id)).catch(() => undefined);
         await fs.unlink(activityPath(id)).catch(() => undefined);
         for (const file of copied) await fs.unlink(file).catch(() => undefined);
+        if (agent !== undefined) {
+          for (const dir of ["attachments", "checkpoints"])
+            await fs
+              .rm(paths.join(sessionsDir, dir, id), { recursive: true, force: true })
+              .catch(() => undefined);
+        }
         throw error;
       } finally {
         await lock.release();
