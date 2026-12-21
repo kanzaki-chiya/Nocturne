@@ -52,6 +52,7 @@ export interface SuiteModelCatalogSnapshot {
     name: string;
     pricing?: ModelPricing | undefined;
   })[];
+  externalEfforts?: ReasoningEffort[] | undefined;
   enabledModels: readonly { provider: string; model: string; name?: string | undefined }[];
   pricing?: ((modelKey: string | undefined) => ModelPricing | undefined) | undefined;
   workspaces: readonly string[];
@@ -199,7 +200,7 @@ export function createSuiteCoordinatorTools(
         },
         effort: {
           type: "string",
-          enum: [...REASONING_EFFORT_ORDER],
+          enum: [...new Set([...REASONING_EFFORT_ORDER, ...(cat.externalEfforts ?? [])])],
           description: "Optional reasoning effort level, clamped to model capabilities.",
         },
         preset: {

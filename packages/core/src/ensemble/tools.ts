@@ -54,6 +54,7 @@ export interface EnsembleModelCatalogSnapshot {
     name: string;
     pricing?: ModelPricing | undefined;
   })[];
+  externalEfforts?: ReasoningEffort[] | undefined;
   enabledModels: readonly { provider: string; model: string; name?: string | undefined }[];
   pricing?: ((modelKey: string | undefined) => ModelPricing | undefined) | undefined;
 }
@@ -215,7 +216,7 @@ export function createEnsembleMaestroTools(
       "Add a persistent named member to the active ensemble and publish its public charter on the message board.",
       "- `name` must match `[a-z0-9-]+` and be unique in this ensemble (`maestro`, `all`, `user`, `runtime` are reserved). Use `<group>-1`, `<group>-2`, ... for peer groups addressable via `@<group>`.",
       "- `charter` requires all three non-empty sections: `owns`, `handsOff`, and `doneWhen`.",
-      "- `model` and `profile` are mutually exclusive; omit both to use Maestro's current model. External ACP agents cannot be ensemble members.",
+      "- `model` and `profile` are mutually exclusive; omit both to use Maestro's current model.",
       '- `preset`: `"explore"` for read-only investigation, `"general"` (default) for implementation or test-running verification.',
       "- `isolated`: `false` (default) shares the main workspace; `true` creates an isolated git worktree.",
       "",
@@ -252,7 +253,7 @@ export function createEnsembleMaestroTools(
         },
         effort: {
           type: "string",
-          enum: [...REASONING_EFFORT_ORDER],
+          enum: [...new Set([...REASONING_EFFORT_ORDER, ...(cat.externalEfforts ?? [])])],
           description: "Optional reasoning effort level.",
         },
         preset: {
@@ -308,7 +309,7 @@ export function createEnsembleMaestroTools(
         },
         effort: {
           type: "string",
-          enum: [...REASONING_EFFORT_ORDER],
+          enum: [...new Set([...REASONING_EFFORT_ORDER, ...(cat.externalEfforts ?? [])])],
           description: "Optional reasoning effort level.",
         },
       },
@@ -526,7 +527,7 @@ export function createEnsemblePostTool(
       required: ["text"],
       additionalProperties: false,
     },
-    traits: ENSEMBLE_TOOL_TRAITS,
+    traits: { ...ENSEMBLE_TOOL_TRAITS, externalAgentExposed: true },
     permissionSubjects: () => [],
     async execute(input) {
       return toToolResult(await post(input));
@@ -599,7 +600,7 @@ export function createEnsembleCheckoutTool(
       required: ["member"],
       additionalProperties: false,
     },
-    traits: ENSEMBLE_TOOL_TRAITS,
+    traits: { ...ENSEMBLE_TOOL_TRAITS, externalAgentExposed: true },
     permissionSubjects: () => [],
     async execute(input) {
       return toToolResult(await checkout(input));

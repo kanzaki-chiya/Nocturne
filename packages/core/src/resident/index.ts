@@ -5,6 +5,7 @@
  */
 import type {
   DurableEvent,
+  ExternalAgentSessionModel,
   ModelRef,
   PreparedInput,
   ReasoningEffort,
@@ -17,6 +18,39 @@ import type { ToolDefinition } from "../tools/index.js";
 
 /** 常驻子会话归属类型 */
 export type ResidentKind = "ensemble" | "suite";
+
+export interface ResidentExternalModel extends ModelRef {
+  name: string;
+  options: ExternalAgentSessionModel;
+}
+
+export function selectExternalResident(
+  models: readonly ResidentExternalModel[],
+  key: string | undefined,
+  preset: "general" | "explore",
+  effort: ReasoningEffort | undefined,
+) {
+  const match = models.find((m) => `${m.provider}/${m.model}` === key);
+  if (!match) return undefined;
+  if (preset === "explore") return { ok: false as const, message: `${key}: explore` };
+  const levels = match.options.reasoningEffort ?? [];
+  if (effort !== undefined && !levels.includes(effort))
+    return { ok: false as const, message: `${key}: ${effort} (${levels.join(" | ")})` };
+  return {
+    ok: true as const,
+    modelRef: { provider: match.provider, model: match.model },
+    recipe: match.provider,
+    preset,
+    effort: effort ?? match.options.defaultReasoningEffort,
+    profile: undefined,
+  };
+}
+
+export function residentToolActivity(update: Record<string, unknown>) {
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
+  if (update.status === "completed" || update.status === "failed") return null;
+  return typeof update.title === "string" ? { tool: update.title } : undefined;
+}
 
 const RESIDENT_PREFIXES: Record<ResidentKind, string> = {
   ensemble: "ensemble:",
@@ -57,6 +91,8 @@ export interface ResidentWorktreeHandle {
 /** 受Runtime托管的常驻子会话句柄 */
 export interface ResidentChildSession {
   readonly id: string;
+  readonly recipe?: string | undefined;
+  closeExternalProcess?(): Promise<void>;
   isBusy(): boolean;
   hasActivePendingInputs(): boolean;
   deliverInput(input: PreparedInput, forcePaused?: boolean): Promise<void>;
@@ -72,6 +108,7 @@ export interface ResidentChildSession {
 /** 打开或恢复常驻子会话的规格 */
 export interface ResidentChildOpenSpec {
   kind: ResidentKind;
+  recipe?: string | undefined;
   childSessionId: string;
   name: string;
   create: boolean;

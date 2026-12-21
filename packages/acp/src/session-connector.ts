@@ -220,6 +220,7 @@ export async function openExternalAgentSession(
   /** session/fork 进行中：期间只转发当前会话的更新，分叉出的会话推来的更新丢弃 */
   let forking = false;
   let canFork = false;
+  let canClose = false;
   let currentConfigOptions: ExternalAgentProbeResult["configOptions"] = [];
   let updateChain: Promise<void> = Promise.resolve();
   const rawPermToolCalls = new Map<string, Record<string, unknown>>();
@@ -525,6 +526,7 @@ export async function openExternalAgentSession(
     }
 
     canFork = initialized.agentCapabilities?.sessionCapabilities?.fork != null;
+    canClose = initialized.agentCapabilities?.sessionCapabilities?.close != null;
 
     if (options.resumeSessionId !== undefined) {
       const resumeSessionId = options.resumeSessionId;
@@ -765,7 +767,26 @@ export async function openExternalAgentSession(
         .catch(() => undefined);
     },
 
-    async close(): Promise<void> {
+    async close(closeSession = false): Promise<void> {
+      if (closeSession && alive && !stopped && canClose) {
+        const signal = AbortSignal.timeout(2000);
+        await Promise.race([
+          raceExit(
+            activeConnection.agent.request(AGENT_METHODS.session_close, {
+              sessionId: externalSessionId,
+            }),
+          ),
+          new Promise<void>((resolve) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                resolve();
+              },
+              { once: true },
+            );
+          }),
+        ]).catch(() => undefined);
+      }
       await cleanup();
     },
   };

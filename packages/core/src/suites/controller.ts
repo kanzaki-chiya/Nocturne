@@ -7,6 +7,7 @@ import { clampReasoningEffort, type ResolvedModel } from "../provider/index.js";
 import {
   computeSuiteThreadGroup,
   DEFAULT_SUBAGENT_PROFILE,
+  externalAgentSessionRecipe,
   firstSuiteLine,
   formatSuiteThreadReport,
   reduceSuiteDurable,
@@ -35,6 +36,11 @@ import {
   type SuiteWorktreeRef,
   type TurnEndReason,
 } from "../protocol/index.js";
+import {
+  residentToolActivity,
+  selectExternalResident,
+  type ResidentExternalModel,
+} from "../resident/index.js";
 import type {
   ResidentChildOpenSpec,
   ResidentChildSession,
@@ -75,6 +81,7 @@ export interface SuiteControllerDeps {
   coordinatorEffort(): ReasoningEffort | undefined;
   enabledModels(): SuiteEnabledModelEntry[];
   availableProfiles(): SuiteAvailableProfileEntry[];
+  externalModels?(): readonly ResidentExternalModel[];
   externalAgentNames(): ReadonlySet<string>;
   resolveEnabledModel(ref: ModelRef): ResolvedModel | undefined;
   pricing(modelKey: string | undefined): ModelPricing | undefined;
@@ -95,6 +102,7 @@ interface ThreadRuntimeState {
   title: string;
   task: string;
   workspace: string;
+  recipe?: string | undefined;
   model: ModelRef;
   reasoningEffort?: ReasoningEffort | undefined;
   profile?: string | undefined;
@@ -169,12 +177,36 @@ function extractLastTurnReport(
   reason: TurnEndReason,
   error?: { code: string; message: string },
 ): { turnId: string; reportBody: string } {
-  const lastCompleted = childEvents.findLast((ev) => ev.type === "turn.completed");
+  const lastCompleted = childEvents.findLast(
+    (ev) => ev.type === "turn.completed" || ev.type === "external.turn_completed",
+  );
   const turnId = lastCompleted?.turnId ?? `turn-${Date.now()}`;
 
   let lastAssistantText = "";
+  let lastMessageId: unknown;
   for (let i = childEvents.length - 1; i >= 0; i--) {
     const ev = childEvents[i];
+    if (lastCompleted?.type === "external.turn_completed") {
+      if (ev?.type === "turn.started") break;
+      if (ev?.type !== "external.update" || ev.turnId !== turnId) continue;
+      const { sessionUpdate, content, messageId } = ev.payload.update;
+      if (sessionUpdate === "tool_call" && lastAssistantText) break;
+      if (
+        sessionUpdate === "agent_message_chunk" &&
+        typeof content === "object" &&
+        content !== null &&
+        "type" in content &&
+        content.type === "text" &&
+        "text" in content &&
+        typeof content.text === "string"
+      ) {
+        if (lastMessageId !== undefined && messageId !== undefined && lastMessageId !== messageId)
+          break;
+        lastMessageId ??= messageId;
+        lastAssistantText = content.text + lastAssistantText;
+      }
+      continue;
+    }
     if (ev?.type === "message.assistant" && (lastCompleted === undefined || ev.turnId === turnId)) {
       const text = textFromContent(ev.payload.content).trim();
       if (text !== "") {
@@ -184,6 +216,7 @@ function extractLastTurnReport(
     }
   }
 
+  lastAssistantText = lastAssistantText.trim();
   if (reason === "done") {
     return {
       turnId,
@@ -293,8 +326,12 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
     return {
       defaultModel: defaultKey,
       profiles,
-      enabledModels: enabled,
-      pricing: (key) => deps.pricing(key),
+      enabledModels: [...enabled, ...(deps.externalModels?.() ?? [])],
+      externalEfforts: deps.externalModels?.().flatMap((m) => m.options.reasoningEffort ?? []),
+      pricing: (key) =>
+        deps.externalModels?.().some((m) => key === `${m.provider}/${m.model}`)
+          ? undefined
+          : deps.pricing(key),
       workspaces: suite.workspaces,
     };
   };
@@ -314,7 +351,8 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
   }):
     | {
         ok: true;
-        resolved: ResolvedModel;
+        modelRef: ModelRef;
+        recipe?: string | undefined;
         effort: ReasoningEffort | undefined;
         profile: string | undefined;
         preset: "general" | "explore";
@@ -393,11 +431,34 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
     const defaultPreset: "general" | "explore" =
       suite.threadDefaults.preset === "explore" ? "explore" : "general";
 
+    const profile =
+      rawProfile === undefined || rawProfile === DEFAULT_SUBAGENT_PROFILE
+        ? undefined
+        : deps.availableProfiles().find((p) => p.name === rawProfile);
+    if (
+      rawProfile === undefined ||
+      rawProfile === DEFAULT_SUBAGENT_PROFILE ||
+      (profile && !profile.model)
+    ) {
+      const external = selectExternalResident(
+        deps.externalModels?.() ?? [],
+        rawModel ?? suite.threadDefaults.model?.trim(),
+        profile?.tools === "explore"
+          ? "explore"
+          : (input.preset ?? profile?.tools ?? defaultPreset),
+        input.effort ?? profile?.effort ?? suite.threadDefaults.reasoningEffort,
+      );
+      if (external) return external.ok ? { ...external, profile: rawProfile } : external;
+    }
     const resolveFallbackModel = ():
       { ok: true; resolved: ResolvedModel } | { ok: false; message: string } => {
       if (suite.threadDefaults.model !== undefined && suite.threadDefaults.model.trim() !== "") {
         const matched = matchEnabledModel(suite.threadDefaults.model.trim());
-        if (matched.ok) return matched;
+        if (
+          matched.ok ||
+          externalAgentSessionRecipe(suite.threadDefaults.model.trim().split("/")[0] ?? "")
+        )
+          return matched;
       }
       return { ok: true, resolved: deps.coordinatorModel() };
     };
@@ -412,13 +473,13 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
         );
         return {
           ok: true,
-          resolved: fb.resolved,
+          modelRef: fb.resolved.model.ref,
           effort,
           profile: DEFAULT_SUBAGENT_PROFILE,
           preset: input.preset ?? defaultPreset,
         };
       }
-      const found = deps.availableProfiles().find((p) => p.name === rawProfile);
+      const found = profile;
       if (found === undefined) {
         return {
           ok: false,
@@ -451,7 +512,7 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
       );
       return {
         ok: true,
-        resolved,
+        modelRef: resolved.model.ref,
         effort,
         profile: found.name,
         preset: input.preset ?? cap,
@@ -467,7 +528,7 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
       );
       return {
         ok: true,
-        resolved: matched.resolved,
+        modelRef: matched.resolved.model.ref,
         effort,
         profile: undefined,
         preset: input.preset ?? defaultPreset,
@@ -482,7 +543,7 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
     );
     return {
       ok: true,
-      resolved: fb.resolved,
+      modelRef: fb.resolved.model.ref,
       effort,
       profile: undefined,
       preset: input.preset ?? defaultPreset,
@@ -550,6 +611,7 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
 
       const handle = await deps.openThreadSession({
         kind: "suite",
+        recipe: t.recipe,
         childSessionId: t.childSessionId,
         name: t.threadId,
         create,
@@ -652,6 +714,12 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
           t.status = "working";
           t.pauseError = undefined;
           emitThreadUpdate(t);
+        } else if (event.type === "external.update") {
+          const activity = residentToolActivity(event.payload.update);
+          if (activity !== undefined) {
+            t.toolActivity = activity ?? undefined;
+            emitThreadUpdate(t);
+          }
         } else if (event.type === "tool.started") {
           t.toolActivity = summarizeSuiteToolCall(event.payload.name, event.payload.input);
           emitThreadUpdate(t);
@@ -774,6 +842,12 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
       return;
     }
     if (!t.resolved) {
+      const handle = t.session ?? (await t.opening);
+      if (handle?.recipe) {
+        handle.clearPendingInputs();
+        await handle.interruptAndWait();
+        await handle.closeExternalProcess?.();
+      }
       t.resolved = true;
       await deps.emitDurable("suite.thread_resolved", {
         threadId: t.threadId,
@@ -853,13 +927,14 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
         }
       }
 
-      const modelRef = selected.resolved.model.ref;
+      const modelRef = selected.modelRef;
       const t: ThreadRuntimeState = {
         threadId,
         childSessionId,
         title,
         task,
         workspace: ws.workspace,
+        recipe: selected.recipe,
         model: modelRef,
         reasoningEffort: selected.effort,
         profile: selected.profile,

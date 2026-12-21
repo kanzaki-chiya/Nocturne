@@ -443,7 +443,7 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
       steering: "concurrent_prompt",
       elicitation: "form",
       quota: { args: ["-p", "/usage", "--output-format", "json"], format: "usage_command_json" },
-      workModes: { "grill-me": "/grill-me", plan: "/plan", goal: "/goal" },
+      workModes: { "grill-me": "/grill-me", plan: "/plan", goal: "/goal", fugue: "/boost" },
       compactCommand: "/compact",
     },
   },

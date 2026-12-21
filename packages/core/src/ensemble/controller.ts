@@ -39,6 +39,11 @@ import {
   type EnsembleUnmergedWorktree,
   type EnsembleView,
 } from "../protocol/index.js";
+import {
+  residentToolActivity,
+  selectExternalResident,
+  type ResidentExternalModel,
+} from "../resident/index.js";
 import type {
   ResidentChildOpenSpec,
   ResidentChildSession,
@@ -104,6 +109,7 @@ export interface EnsembleControllerDeps {
   maestroEffort(): ReasoningEffort | undefined;
   enabledModels(): EnsembleEnabledModelEntry[];
   availableProfiles(): EnsembleAvailableProfileEntry[];
+  externalModels?(): readonly ResidentExternalModel[];
   externalAgentNames(): ReadonlySet<string>;
   resolveEnabledModel(ref: ModelRef): ResolvedModel | undefined;
   pricing(modelKey: string | undefined): ModelPricing | undefined;
@@ -128,6 +134,7 @@ interface MemberRuntimeState {
   name: string;
   childSessionId: string;
   charter: EnsembleCharter;
+  recipe?: string | undefined;
   model: ModelRef;
   reasoningEffort?: ReasoningEffort | undefined;
   profile?: string | undefined;
@@ -139,6 +146,7 @@ interface MemberRuntimeState {
   toolActivity?: EnsembleToolActivity | undefined;
   pauseError?: { code: string; message: string } | undefined;
   pendingPermissions: EnsembleMemberPermission[];
+  changingModel?: boolean;
   session?: ResidentChildSession | undefined;
   unsubscribe?: (() => void) | undefined;
   opening?: Promise<ResidentChildSession> | undefined;
@@ -481,8 +489,12 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
     return {
       defaultModel: defaultKey,
       profiles,
-      enabledModels: enabled,
-      pricing: (key) => deps.pricing(key),
+      enabledModels: [...enabled, ...(deps.externalModels?.() ?? [])],
+      externalEfforts: deps.externalModels?.().flatMap((m) => m.options.reasoningEffort ?? []),
+      pricing: (key) =>
+        deps.externalModels?.().some((m) => key === `${m.provider}/${m.model}`)
+          ? undefined
+          : deps.pricing(key),
     };
   };
 
@@ -502,7 +514,8 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
   }):
     | {
         ok: true;
-        resolved: ResolvedModel;
+        modelRef: ModelRef;
+        recipe?: string | undefined;
         effort: ReasoningEffort | undefined;
         profile: string | undefined;
         preset: "general" | "explore";
@@ -538,6 +551,13 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       };
     }
 
+    const external = selectExternalResident(
+      deps.externalModels?.() ?? [],
+      rawModel,
+      input.preset ?? "general",
+      input.effort,
+    );
+    if (external) return external;
     const enabledList = deps.enabledModels();
 
     const matchEnabledModel = (
@@ -594,7 +614,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
         );
         return {
           ok: true,
-          resolved,
+          modelRef: resolved.model.ref,
           effort,
           profile: DEFAULT_SUBAGENT_PROFILE,
           preset: input.preset ?? "general",
@@ -628,7 +648,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       );
       return {
         ok: true,
-        resolved,
+        modelRef: resolved.model.ref,
         effort,
         profile: found.name,
         preset: input.preset ?? cap,
@@ -644,7 +664,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       );
       return {
         ok: true,
-        resolved: matched.resolved,
+        modelRef: matched.resolved.model.ref,
         effort,
         profile: undefined,
         preset: input.preset ?? "general",
@@ -658,7 +678,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
     );
     return {
       ok: true,
-      resolved,
+      modelRef: resolved.model.ref,
       effort,
       profile: undefined,
       preset: input.preset ?? "general",
@@ -693,6 +713,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
     }));
     return buildEnsembleMemberPrompt({
       ensembleTitle: title,
+      external: member.recipe !== undefined,
       name: member.name,
       charter: member.charter,
       preset: member.preset,
@@ -813,6 +834,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       const handle = toResidentChildSession(
         await deps.openMemberSession({
           kind: "ensemble",
+          recipe: member.recipe,
           childSessionId: member.childSessionId,
           name: member.name,
           create,
@@ -874,6 +896,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
         }),
       );
 
+      member.recipe = handle.recipe;
       const unsub = handle.subscribe((event) => {
         if (member.status === "removed") return;
         if (event.type === "turn.started") {
@@ -881,6 +904,28 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
           member.status = "working";
           member.pauseError = undefined;
           emitMemberUpdate(member);
+        } else if (
+          event.type === "session.config_changed" &&
+          handle.recipe &&
+          !member.changingModel
+        ) {
+          const { model, reasoningEffort } = event.payload;
+          if (!model && reasoningEffort === undefined) return;
+          member.model = model ?? member.model;
+          member.reasoningEffort = reasoningEffort ?? member.reasoningEffort;
+          void deps
+            .emitDurable("ensemble.member_model_changed", {
+              name: member.name,
+              model: member.model,
+              ...(member.reasoningEffort ? { reasoningEffort: member.reasoningEffort } : {}),
+            })
+            .catch(() => undefined);
+        } else if (event.type === "external.update") {
+          const activity = residentToolActivity(event.payload.update);
+          if (activity !== undefined) {
+            member.toolActivity = activity ?? undefined;
+            emitMemberUpdate(member);
+          }
         } else if (event.type === "tool.started") {
           member.toolActivity = summarizeEnsembleToolCall(event.payload.name, event.payload.input);
           emitMemberUpdate(member);
@@ -1522,11 +1567,12 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
         }
       }
 
-      const modelRef = selected.resolved.model.ref;
+      const modelRef = selected.modelRef;
       const member: MemberRuntimeState = {
         name: input.name,
         childSessionId,
         charter: charterValidated.charter,
+        recipe: selected.recipe,
         model: modelRef,
         reasoningEffort: selected.effort,
         profile: selected.profile,
@@ -1754,8 +1800,15 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       }
 
       const handle = await ensureMemberSession(member, false);
-      const modelRef = selected.resolved.model.ref;
-      await handle.setModelAndEffort(modelRef, selected.effort);
+      const modelRef = selected.modelRef;
+      if (handle.recipe !== selected.recipe)
+        return { ok: false, code: "invalid_input", message: availableOptionsSummary() };
+      member.changingModel = true;
+      try {
+        await handle.setModelAndEffort(modelRef, selected.effort);
+      } finally {
+        member.changingModel = false;
+      }
 
       member.model = modelRef;
       member.reasoningEffort = selected.effort;

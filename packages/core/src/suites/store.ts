@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { enqueueConfigWrite, writeJsonAtomic } from "../config/files.js";
 import { fsErrorCode, type Platform } from "../platform/index.js";
 import {
-  isReasoningEffort,
+  isExternalAgentReasoningEffort,
   type SuiteRecord,
   type SuiteThreadDefaults,
   type UpdateSuiteInput,
@@ -36,7 +36,10 @@ function parseThreadDefaults(raw: unknown): SuiteThreadDefaults | undefined {
     out.model = raw.model;
   }
   if (raw.reasoningEffort !== undefined) {
-    if (typeof raw.reasoningEffort !== "string" || !isReasoningEffort(raw.reasoningEffort)) {
+    if (
+      typeof raw.reasoningEffort !== "string" ||
+      !isExternalAgentReasoningEffort(raw.reasoningEffort)
+    ) {
       return undefined;
     }
     out.reasoningEffort = raw.reasoningEffort;

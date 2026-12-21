@@ -101,6 +101,7 @@ export interface ExternalAgentSessionController {
   currentReasoningEffort(): ReasoningEffort | undefined;
   readQuota(): Promise<ExternalSessionQuota | null>;
   deliverSteers(): void;
+  closeProcess(): Promise<void>;
   runTurn(
     prepared: PreparedInput,
     preparedBlocks: ContentBlock[],
@@ -525,7 +526,7 @@ export function createExternalAgentSessionController(
     ipcServer = undefined;
     currentLaunchArgs = [];
     if (current !== undefined) {
-      await current.close().catch(() => undefined);
+      await current.close(session.state().meta.parent !== undefined).catch(() => undefined);
     }
     toolImages.clear();
     await server?.close().catch(() => undefined);
@@ -830,6 +831,7 @@ export function createExternalAgentSessionController(
   return {
     recipe,
     deliverSteers: () => deliverSteers?.(),
+    closeProcess: closeHandle,
     get alive() {
       return handle?.alive === true;
     },
@@ -867,6 +869,7 @@ export function createExternalAgentSessionController(
         {
           messageId,
           content: preparedBlocks,
+          ...(prepared.ensemble !== undefined ? { ensemble: prepared.ensemble } : {}),
           ...(prepared.attachments?.length ? { attachments: prepared.attachments } : {}),
           ...(prepared.files?.length ? { files: prepared.files } : {}),
           ...(prepared.fileRefs?.length ? { fileRefs: prepared.fileRefs } : {}),

@@ -16,6 +16,7 @@ import {
   discardProvider,
   isMemoryScope,
   isReasoningEffort,
+  isExternalAgentReasoningEffort,
   isWorkModeName,
   listProviderPresets,
   logoutProvider,
@@ -1175,17 +1176,27 @@ class Connection implements HubPeer {
     this.sessions.set(session.id, { session, unsubscribe: undefined, generation: 0 });
     const state = session.state();
     const recipe = state.meta.agent?.recipe;
-    const externalFork =
+    const externalGroup =
       this.origin === "remote" &&
       recipe !== undefined &&
       (
         await this.runtime()
           .listExternalAgentSessionGroups({ cacheOnly: true })
           .catch(() => [])
-      ).some((group) => group.recipe === recipe && group.fork === true);
+      ).find((group) => group.recipe === recipe);
+    const residentModels =
+      externalGroup && state.meta.parent
+        ? {
+            recipe: externalGroup.recipe,
+            displayName: externalGroup.displayName,
+            allowedPresets: externalGroup.allowedPresets,
+            models: externalGroup.models,
+          }
+        : undefined;
     return {
       sessionId: session.id,
-      ...(externalFork ? { externalFork: true } : {}),
+      ...(externalGroup && externalGroup.fork ? { externalFork: true } : {}),
+      ...(residentModels ? { residentModels } : {}),
       meta: state.meta,
       config: state.config,
       warnings: [...session.warnings],
@@ -3691,7 +3702,7 @@ function parseSuiteThreadDefaults(raw: unknown): SuiteThreadDefaults {
   if (model !== undefined) out.model = model;
   const effort = optString(o, "reasoningEffort");
   if (effort !== undefined) {
-    if (!isReasoningEffort(effort)) {
+    if (!isExternalAgentReasoningEffort(effort)) {
       throw new InvalidParamsError(`threadDefaults.reasoningEffort 不是已知档位：${effort}`);
     }
     out.reasoningEffort = effort;

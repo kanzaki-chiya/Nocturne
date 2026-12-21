@@ -105,6 +105,7 @@ async function invokeMcp(name, args) {
     if (auth.error !== undefined) throw new Error("fixture MCP authentication failed");
     const listed = await call("tools.list");
     record("fixture.mcp-tools", { names: listed.result.tools.map((tool) => tool.name) });
+    if (name === undefined) return;
     const called = await call("tools.call", { name, arguments: args });
     return called.result?.isError === false ? "completed" : "failed";
   } finally {
@@ -126,6 +127,24 @@ function completeSteering() {
 async function prompt(id, params) {
   const ordinal = ++turn;
   record("session/prompt", { prompt: params.prompt });
+  if (flags.includes("--resident")) {
+    const body = params.prompt.map((block) => block.text).join(" ");
+    if (body.includes("fixture-error")) throw new Error("fixture-error");
+    chunk("message", "earlier");
+    const tool = { toolCallId: `read-${id}`, title: "Fixture read", kind: "read" };
+    update("tool_call", { ...tool, status: "in_progress" });
+    if (body.includes("fixture-ask")) await ask(tool);
+    if (body.includes("fixture-post")) {
+      if ((await invokeMcp("ensemble_post", { text: "fixture-reply" })) !== "completed")
+        throw new Error("post failed");
+    } else if (servers.length) await invokeMcp();
+    if (body.includes("fixture-hold")) await new Promise((resolve) => setTimeout(resolve, 450));
+    update("tool_call_update", { toolCallId: tool.toolCallId, status: "completed" });
+    chunk("message", "final ");
+    chunk("message", "answer");
+    reply(id, { stopReason: "end_turn" });
+    return;
+  }
   const text = params.prompt[0]?.text;
   if (recipe !== "antigravity") {
     if (text === "mcp") {
@@ -433,6 +452,7 @@ lines.on("line", (line) => {
     return;
   }
   record(method, {
+    cwd: params?.cwd,
     keys: Object.keys(params ?? {}),
     clientInfo: params?.clientInfo,
     mcpCount: params?.mcpServers?.length,

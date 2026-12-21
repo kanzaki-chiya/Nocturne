@@ -53,6 +53,7 @@ export type CommandRejectCode =
   | "input_consumed"
   | "session_failed"
   | "invalid_command"
+  | "invalid_input"
   | "invalid_model"
   | "compaction_in_progress"
   | "compaction_interrupted"

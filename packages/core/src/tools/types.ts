@@ -1191,7 +1191,7 @@ export interface ExternalAgentSessionHandle {
     value: string,
   ): Promise<ExternalAgentProbeResult["configOptions"]>;
   cancel(): Promise<void>;
-  close(): Promise<void>;
+  close(closeSession?: boolean): Promise<void>;
 }
 
 export interface ExternalAgentConnector {

@@ -413,6 +413,8 @@ import { createExternalWorkerStore, computeProviderDigest } from "./external-wor
 import {
   residentCallId,
   residentKindOf,
+  selectExternalResident,
+  type ResidentExternalModel,
   type ResidentChildOpenSpec,
   type ResidentChildSession,
   type ResidentKind,
@@ -2154,6 +2156,52 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     connector: options.externalAgents,
     listConfiguredAgents: configuredExternalAgents,
   });
+  const residentModels = (groups: ExternalAgentSessionGroup[]): ResidentExternalModel[] =>
+    groups.flatMap((group) =>
+      group.models.map((options) => ({
+        provider: group.recipe,
+        model: options.id,
+        name: options.name,
+        options,
+      })),
+    );
+  const validateThreadDefaults = async (
+    defaults: SuiteRecord["threadDefaults"],
+    workspaceRoot: string,
+  ) => {
+    const key = defaults.model?.trim();
+    if (!key) return false;
+    if (configuredExternalAgents().some((a) => a.name === key))
+      throw new RuntimeCommandError("invalid_input", key);
+    const provider = key.split("/")[0] ?? "";
+    if (
+      !externalAgentSessionRecipe(provider) ||
+      runtime.listModels({ workspaceRoot }).some((m) => `${m.ref.provider}/${m.ref.model}` === key)
+    )
+      return false;
+    const models = residentModels(await externalSessionModels.listGroups());
+    const selected = selectExternalResident(
+      models,
+      key,
+      defaults.preset === "explore" ? "explore" : "general",
+      defaults.reasoningEffort,
+    );
+    if (!selected?.ok)
+      throw new RuntimeCommandError(
+        "invalid_input",
+        selected?.message ??
+          `${key} (${[
+            ...runtime
+              .listModels({ workspaceRoot })
+              .filter((m) => !m.disabled && !m.unavailable)
+              .map((m) => m.ref),
+            ...models,
+          ]
+            .map((m) => `${m.provider}/${m.model}`)
+            .join(", ")})`,
+      );
+    return true;
+  };
   const makeExternalResolvedModel = (
     ref: ModelRef,
     efforts?: readonly ReasoningEffort[],
@@ -2328,6 +2376,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   }
 
   interface ResidentChildInternalControls {
+    closeExternalProcess(): Promise<void>;
     isBusy(): boolean;
     hasActivePendingInputs(): boolean;
     deliverInput(input: PreparedInput, forcePaused?: boolean): Promise<void>;
@@ -2992,7 +3041,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const perms = residentChild.permissions;
       residentPermForwarder = attachChildPermissionForwarder({
         child: session,
-        gate,
+        gate:
+          meta.agent === undefined
+            ? gate
+            : {
+                hasPending: (id) =>
+                  externalAgentController?.hasPendingPermission(id) === true ||
+                  gate.hasPending?.(id) === true,
+                respondDetailed: async (id, reply) =>
+                  externalAgentController?.hasPendingPermission(id)
+                    ? externalAgentController.respondPermission(id, reply)
+                    : (gate.respondDetailed?.(id, reply) ?? "unknown_request"),
+                cancelAll: () => {
+                  gate.cancelAll?.();
+                  controller?.abort();
+                },
+              },
         permissions: {
           register: perms.register,
           clearChild: perms.clearChild,
@@ -3880,7 +3944,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         diagnostics,
         closeSignal: sessionCloseController.signal,
         quotaReader: externalQuota,
-        reserveSteer: () => pendingInputStore.takeSteers(["steer", "session"], true),
+        reserveSteer: () =>
+          pendingInputStore.takeSteers(
+            residentChild ? ["steer", "session", residentChild.kind] : ["steer", "session"],
+            true,
+          ),
         questions,
       });
       externalAgentController = ctrl;
@@ -4005,6 +4073,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     };
     const initialAgentMeta = session.state().meta.agent;
     if (initialAgentMeta !== undefined) {
+      if (isTaskSubagent || isSuiteCoordinator)
+        throw new RuntimeCommandError("invalid_input", initialAgentMeta.recipe);
       if (externalAgentSessionRecipe(initialAgentMeta.recipe) === undefined) {
         throw new RuntimeCommandError(
           "invalid_command",
@@ -4072,7 +4142,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
 
     if (externalAgentController === undefined) installSkills();
-    // 外部 agent 仅在根会话可用；恢复的子会话也不能暴露外部委派入口。
+    // ADR-0049 外部委派入口仅在根会话可用。
     const externalConnector = meta.parent === undefined ? options.externalAgents : undefined;
     let enabledExternalAgents: ExternalAgentConfig[] = [];
     let pendingExternalAgents = false;
@@ -5281,6 +5351,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         // ADR-0076 §6：/fugue 依赖后台子代理
         if (
           input.workMode === "fugue" &&
+          externalAgentController === undefined &&
           (!subagentEnabled || options.subagent?.background !== true || meta.schedule !== undefined)
         )
           throw new RuntimeCommandError("invalid_command", "当前环境不支持后台子代理");
@@ -5695,6 +5766,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     };
 
+    let externalResidentModels: ResidentExternalModel[] = [];
     const memberProxies = new Map<string, RuntimeSession>();
 
     const openResidentChild = async (
@@ -5708,6 +5780,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           cwd: spec.cwd,
           workspaceRoot: spec.workspaceRoot,
           model: spec.model,
+          ...(spec.recipe ? { agent: { recipe: spec.recipe } } : {}),
           permissionPreset: session.state().config.permissionPreset,
           nocturneVersion: options.version ?? NOCTURNE_VERSION,
           ...(spec.reasoningEffort !== undefined ? { reasoningEffort: spec.reasoningEffort } : {}),
@@ -5773,6 +5846,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
       return {
         id: spec.childSessionId,
+        recipe: childRaw.state().meta.agent?.recipe,
+        closeExternalProcess: () => controls.closeExternalProcess(),
         isBusy: () => controls.isBusy(),
         hasActivePendingInputs: () => controls.hasActivePendingInputs(),
         deliverInput: (input, forcePaused) => controls.deliverInput(input, forcePaused),
@@ -5863,6 +5938,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         isClosing: () => closing,
         currentDirectory: () => ({ cwd: currentCwd(), workspaceRoot: currentWorkspaceRoot() }),
         maestroModel: () => model,
+        externalModels: () => externalResidentModels,
         maestroEffort: () => session.state().config.reasoningEffort,
         enabledModels: () => {
           const disabled = disabledSet();
@@ -5891,13 +5967,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             return [{ ...profile, name }];
           });
         },
-        externalAgentNames: () => {
-          const names = new Set<string>();
-          for (const a of config?.base.externalAgents ?? []) {
-            names.add(a.name);
-          }
-          return names;
-        },
+        externalAgentNames: () => new Set(configuredExternalAgents().map((a) => a.name)),
         resolveEnabledModel: (ref) => {
           try {
             const resolvedModel = sessionRegistry.resolve(ref);
@@ -5991,6 +6061,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         currentDirectory: () => ({ cwd: currentCwd(), workspaceRoot: currentWorkspaceRoot() }),
         pathsEqual: (a, b) => paths.equals(a, b),
         coordinatorModel: () => model,
+        externalModels: () => externalResidentModels,
         coordinatorEffort: () => session.state().config.reasoningEffort,
         enabledModels: () => {
           const disabled = disabledSet();
@@ -6019,13 +6090,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             return [{ ...profile, name }];
           });
         },
-        externalAgentNames: () => {
-          const names = new Set<string>();
-          for (const a of config?.base.externalAgents ?? []) {
-            names.add(a.name);
-          }
-          return names;
-        },
+        externalAgentNames: () => new Set(configuredExternalAgents().map((a) => a.name)),
         resolveEnabledModel: (ref) => {
           try {
             const resolvedModel = sessionRegistry.resolve(ref);
@@ -6220,7 +6285,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       first: () => Promise<PreparedInput>,
     ): Promise<TurnEndReason> => {
       assertBranchNotSwitching();
-      if (options.externalSessionsReadOnly === true && session.state().meta.agent !== undefined) {
+      if (
+        options.externalSessionsReadOnly === true &&
+        !residentChild &&
+        session.state().meta.agent !== undefined
+      ) {
         throw new RuntimeCommandError("invalid_command", "当前客户端只能查看外部 agent 会话");
       }
       if (archiving) throw new RuntimeCommandError("session_busy", "会话正在归档");
@@ -6272,15 +6341,31 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             void openArtifactConnector
               ?.setSessionStatus(session.id, currentCwd(), "running")
               .catch(() => undefined);
+            const input: PreparedInput =
+              residentChild && !session.durableEvents().some((e) => e.type === "message.user")
+                ? {
+                    ...prepared,
+                    prepended: [
+                      { type: "text", text: residentChild.basePrompt() + "\n\n" },
+                      ...(prepared.prepended ?? []),
+                    ],
+                  }
+                : prepared;
             reason = await externalAgentController.runTurn(
-              prepared,
-              preparedContent(prepared),
+              input,
+              preparedContent(input),
               ac.signal,
             );
             void openArtifactConnector
               ?.setSessionStatus(session.id, currentCwd(), "idle")
               .catch(() => undefined);
             if (reason !== "done") pendingInputStore.pauseAll();
+            if (residentChild) {
+              const completed = session
+                .durableEvents()
+                .findLast((e) => e.type === "external.turn_completed");
+              await residentChild.onTurnLifecycle.onTurnCompleted(reason, completed?.payload.error);
+            }
             if (reason !== "done") break;
             pendingInputStore.turnDone();
             await drainQueue((input) => {
@@ -6288,6 +6373,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               return Promise.resolve();
             });
             continue;
+          }
+          if (
+            isSuiteCoordinator ||
+            isEnsembleMaestroActive() ||
+            prepared.workMode?.name === "ensemble"
+          ) {
+            const groups = await externalSessionModels.listGroups();
+            const local = new Set(
+              sessionRegistry
+                .providers()
+                .flatMap((p) => p.models().map((m) => `${m.ref.provider}/${m.ref.model}`)),
+            );
+            externalResidentModels = residentModels(groups).filter(
+              (m) => !local.has(`${m.provider}/${m.model}`),
+            );
+            if (isSuiteCoordinator) syncSuiteTools();
+            else if (isEnsembleMaestroActive()) syncEnsembleTools();
           }
           await applyWorkModeStart(prepared);
           const isNonUserMessage =
@@ -6669,6 +6771,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const titleController = new AbortController();
     let titleSettled: Promise<void> | undefined;
     const unsubscribeTitle = session.subscribe((event) => {
+      if (meta.agent && event.type === "permission.resolved" && event.payload.requestId)
+        residentPermForwarder?.onPendingSettled(event.payload.requestId);
       if (event.type === "permission.resolved" && event.payload.remember !== undefined) {
         grantsChanged(
           event.payload.remember === "project" || event.payload.remember === "pattern"
@@ -7593,15 +7697,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               : parseModelRef(input);
           if (ref.provider !== recipeName) {
             throw new RuntimeCommandError(
-              "invalid_model",
+              isResidentChild ? "invalid_input" : "invalid_model",
               `外部 agent 会话不能切换到 ${ref.provider}/${ref.model}`,
             );
           }
           const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
           const known = group?.models ?? [];
-          if (known.length > 0 && !known.some((m) => m.id === ref.model)) {
+          if ((isResidentChild || known.length > 0) && !known.some((m) => m.id === ref.model)) {
             throw new RuntimeCommandError(
-              "invalid_model",
+              isResidentChild ? "invalid_input" : "invalid_model",
               `${externalAgentController.recipe.displayName} 未声明模型 ${ref.model}`,
             );
           }
@@ -7621,6 +7725,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         await rebuildProviders();
         const ref = parseModelRef(input);
+        if (
+          (isResidentChild || isSuiteCoordinator || isEnsembleMaestroActive()) &&
+          externalAgentSessionRecipe(ref.provider) &&
+          !sessionRegistry
+            .providers()
+            .some((p) =>
+              p.models().some((m) => m.ref.provider === ref.provider && m.ref.model === ref.model),
+            )
+        )
+          throw new RuntimeCommandError("invalid_input", `${ref.provider}/${ref.model}`);
         let resolved: ResolvedModel;
         try {
           resolved = resolveSessionModel(ref);
@@ -7661,6 +7775,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       async setAgent(input) {
         assertUsable();
+        if (isResidentChild) {
+          throw new RuntimeCommandError("invalid_input", "只有顶层空会话才能设定为外部 agent 会话");
+        }
         if (options.externalSessionsReadOnly === true) {
           throw new RuntimeCommandError("invalid_command", "当前客户端不能新建外部 agent 会话");
         }
@@ -7863,6 +7980,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             [];
           if (
             !isExternalAgentReasoningEffort(normalized) ||
+            (isResidentChild && !available.includes(normalized)) ||
             (useConfigOptions
               ? !available.includes(normalized)
               : normalized === "off" ||
@@ -7870,7 +7988,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 (available.length > 0 && !available.includes(normalized)))
           ) {
             throw new RuntimeCommandError(
-              "invalid_command",
+              isResidentChild ? "invalid_input" : "invalid_command",
               `模型 ${model.model.ref.provider}/${model.model.ref.model} 不支持档位 ${normalized}` +
                 `（可用：${available.length > 0 ? available.join(" | ") : "无"}）`,
             );
@@ -8310,6 +8428,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           }
           pendingInputStore.add(residentChild.kind, input, forcePaused);
           if (forcePaused) return Promise.resolve();
+          externalAgentController?.deliverSteers();
           void pumpQueue().catch(() => {
             pendingInputStore.pauseAll();
           });
@@ -8338,6 +8457,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           return Promise.resolve();
         },
         setModelAndEffort: async (modelRef, effort) => {
+          if (externalAgentController) {
+            await runtimeSession.setModel(modelRef);
+            if (effort !== undefined) await runtimeSession.setReasoningEffort(effort);
+            return;
+          }
           await rebuildProviders();
           const resolvedNext = resolveSessionModel(modelRef);
           await session.emit("session.config_changed", {
@@ -8347,6 +8471,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           model = resolvedNext;
           installSkills();
         },
+        closeExternalProcess: async () => {
+          await externalAgentController?.closeProcess();
+        },
         interruptAndWait: async () => {
           controller?.abort();
           compactController?.abort();
@@ -8355,7 +8482,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await Promise.all([turnSettled, compactSettled]);
         },
         clearPendingInputs: () => {
-          pendingInputStore.dropMode("ensemble");
+          pendingInputStore.dropMode(residentChild.kind);
         },
       };
       Object.defineProperty(runtimeSession, RESIDENT_CHILD_CONTROLS, { value: controls });
@@ -9679,7 +9806,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
 
       const threadDefaults = input.threadDefaults ?? {};
+      const externalDefault = await validateThreadDefaults(threadDefaults, primaryWorkspace);
       if (
+        !externalDefault &&
         threadDefaults.reasoningEffort !== undefined &&
         !isReasoningEffort(threadDefaults.reasoningEffort)
       ) {
@@ -9770,7 +9899,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         patch.instructions = input.instructions;
       }
       if (input.threadDefaults !== undefined) {
+        const workspace = patch.workspaces?.[0] ?? (await suiteStore.get(input.id))?.workspaces[0];
+        const externalDefault =
+          workspace && (await validateThreadDefaults(input.threadDefaults, workspace));
         if (
+          !externalDefault &&
           input.threadDefaults.reasoningEffort !== undefined &&
           !isReasoningEffort(input.threadDefaults.reasoningEffort)
         ) {
@@ -10462,7 +10595,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (opts.parent !== undefined) {
           throw new RuntimeCommandError(
             "invalid_command",
-            "外部 agent 会话只能是顶层会话，不能作为子代理、合奏成员或组曲线程",
+            "只有顶层空会话才能设定为外部 agent 会话",
           );
         }
         const recipe = externalAgentSessionRecipe(opts.agent.recipe);

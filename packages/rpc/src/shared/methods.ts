@@ -211,6 +211,7 @@ export interface SessionOpened {
   sessionId: string;
   /** 手机只读模型探测缓存里的分叉能力。 */
   externalFork?: true;
+  residentModels?: ExternalAgentSessionGroup;
   meta: SessionState["meta"];
   config: SessionState["config"];
   /** 打开时聚合的警告（配置降级、未信任项目配置等） */
