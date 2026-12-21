@@ -30,6 +30,8 @@ export interface ExternalEdit {
   /** 所属轮次：之前最近一条 message.user 的 seq */
   round: number;
   path: string;
+  /** 仅替换工作区根的别名，保留根内路径供 lstat 逐级检查。 */
+  workspaceAlias?: { from: string; to: string };
   key: string;
   /** 缺省表示新建文件 */
   oldText?: string | undefined;
@@ -135,10 +137,16 @@ export function collectExternalChanges(
   const created = events[0]?.type === "session.created" ? events[0].payload : undefined;
   const workspace = created?.workspaceRoot ?? projectCwd;
   let directory = created?.cwd ?? projectCwd;
-  // ACP 可收到 Windows 短路径。仅当真实执行目录属于工作区时才认可它的日志拼写。
-  const roots = [workspace];
+  // ACP 可收到带链接或 Windows 短路径的执行目录，日志和界面保留原拼写。
   const inWorkspace = paths.isWithin(workspace, projectCwd);
-  if (inWorkspace && !paths.isWithin(workspace, directory)) roots.push(directory);
+  const alias = inWorkspace && !paths.isWithin(workspace, directory) ? directory : undefined;
+  const workspaceAlias =
+    alias === undefined
+      ? undefined
+      : {
+          from: paths.resolve(alias, paths.relative(projectCwd, workspace)),
+          to: workspace,
+        };
   let worktree: string | undefined;
   for (const event of events) {
     if (event.type === "session.config_changed" && event.payload.worktree !== undefined) {
@@ -186,8 +194,10 @@ export function collectExternalChanges(
     if (state.diffs === undefined) continue;
     for (const diff of state.diffs) {
       const path = normalizeExternalDiffPath(diff.path, directory, platform);
+      const viaAlias = alias !== undefined && paths.isWithin(alias, path);
       if (
-        !roots.some((root) => paths.isWithin(root, path)) &&
+        !viaAlias &&
+        !paths.isWithin(workspace, path) &&
         (worktree === undefined || !paths.isWithin(worktree, path))
       ) {
         state.outside = true;
@@ -197,6 +207,7 @@ export function collectExternalChanges(
         seq: event.seq,
         round: state.round,
         path,
+        ...(viaAlias && workspaceAlias !== undefined ? { workspaceAlias } : {}),
         key: paths.canonicalize(path),
         ...(diff.oldText !== undefined ? { oldText: diff.oldText } : {}),
         newText: diff.newText,
@@ -266,8 +277,18 @@ export function undoExternalEdits(
   return { content };
 }
 
-async function readCurrent(platform: Platform, path: string): Promise<string | null> {
+async function readCurrent(
+  platform: Platform,
+  edit: ExternalEdit,
+): Promise<{ path: string; content: string } | null> {
+  const { paths } = platform;
+  const alias = edit.workspaceAlias;
+  let path = edit.path;
   try {
+    if (alias) {
+      if (!paths.equals(await platform.resolveReal(alias.from), alias.to)) return null;
+      path = paths.resolve(alias.to, paths.relative(alias.from, path));
+    }
     if ((await platform.fs.lstat(path)).type !== "file") return null;
     for (
       let dir = platform.paths.dirname(path);
@@ -276,9 +297,10 @@ async function readCurrent(platform: Platform, path: string): Promise<string | n
     ) {
       if ((await platform.fs.lstat(dir)).type === "symlink") return null;
     }
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       await platform.fs.readFile(path),
     );
+    return { path, content };
   } catch (error) {
     if (fsErrorCode(error) === "ENOENT" || error instanceof TypeError) return null;
     throw error;
@@ -293,10 +315,13 @@ export async function externalRewindFiles(
 ): Promise<RewindFile[]> {
   const files: RewindFile[] = [];
   for (const list of groupByPath(edits.filter((edit) => edit.seq > targetSeq)).values()) {
-    const path = list[0]?.path ?? "";
+    const first = list[0];
+    if (!first) continue;
+    const { path } = first;
     let undone: { content: string | null } | undefined;
     try {
-      undone = undoExternalEdits(await readCurrent(platform, path), list);
+      const current = await readCurrent(platform, first);
+      undone = undoExternalEdits(current?.content ?? null, list);
     } catch {
       undone = undefined;
     }
@@ -318,20 +343,23 @@ export async function restoreExternalFiles(
 ): Promise<SessionRewoundPayload["files"]> {
   const results: SessionRewoundPayload["files"] = [];
   for (const list of groupByPath(edits.filter((edit) => edit.seq > targetSeq)).values()) {
-    const path = list[0]?.path ?? "";
+    const first = list[0];
+    if (!first) continue;
+    const { path } = first;
     try {
       if (!platform.paths.isAbsolute(path)) throw new Error("检查点路径不是绝对路径");
 
-      const undone = undoExternalEdits(await readCurrent(platform, path), list);
-      if (undone === undefined) {
+      const current = await readCurrent(platform, first);
+      const undone = undoExternalEdits(current?.content ?? null, list);
+      if (!current || undone === undefined) {
         results.push({ path, result: "skipped", reason: EXTERNAL_EDIT_MISMATCH });
         continue;
       }
       if (undone.content === null) {
-        await platform.fs.unlink(path);
+        await platform.fs.unlink(current.path);
         results.push({ path, result: "deleted" });
       } else {
-        await platform.fs.writeFile(path, undone.content);
+        await platform.fs.writeFile(current.path, undone.content);
         results.push({ path, result: "restored" });
       }
     } catch (error) {

@@ -38,12 +38,21 @@ interface TraceRow {
   prompt?: { type: string; text?: string }[];
 }
 
-async function setup(args: string[] = [], options: { recipe?: string } = {}) {
+async function setup(
+  args: string[] = [],
+  options: { recipe?: string; linkedParent?: boolean } = {},
+) {
   const recipe = options.recipe ?? "antigravity";
   const root = await mkdtemp(path.join(os.tmpdir(), "nctrn-agy-compat-"));
   roots.push(root);
   const home = path.join(root, "home");
-  const cwd = path.join(root, "workspace");
+  const parent = options.linkedParent ? path.join(root, "alias") : root;
+  if (options.linkedParent) {
+    const real = path.join(root, "real");
+    await mkdir(real);
+    await symlink(real, parent, "junction");
+  }
+  const cwd = path.join(parent, "workspace");
   const tracePath = path.join(root, "wire.jsonl");
   await mkdir(cwd, { recursive: true });
   await mkdir(path.join(home, "skills", "fixture-skill"), { recursive: true });
@@ -420,6 +429,41 @@ describe("压缩", () => {
 });
 
 describe("只还原文件与每轮改动", () => {
+  it("从带链接的父目录打开工作区能还原普通文件，仍跳过工作区内的链接", async () => {
+    const f = await setup([], { linkedParent: true });
+    const session = await f.create();
+    expect(session.state().meta.cwd).toBe(f.cwd);
+    expect(session.state().meta.workspaceRoot).not.toBe(f.cwd);
+    const target = path.join(f.cwd, "target");
+    await mkdir(target);
+    await symlink(target, path.join(f.cwd, "link"), "junction");
+    const regular = path.join(f.cwd, "regular.txt");
+    const linked = path.join(f.cwd, "link", "nested.txt");
+    const created = path.join(f.cwd, "created.txt");
+    for (const file of [regular, linked]) await writeFile(file, "old");
+    const ops = [
+      { path: "regular.txt", oldText: "old", newText: "new", content: "new" },
+      { path: "link/nested.txt", oldText: "old", newText: "new", content: "new" },
+      { path: "created.txt", newText: "new", content: "new" },
+    ];
+    await session.submit({ text: "fs " + JSON.stringify({ ops }) });
+    const seq = lastUserSeq(session);
+    assert(seq !== undefined);
+    expect.soft((await session.rewindTargets())[0]?.files).toMatchObject([
+      { path: regular, action: "restore" },
+      { path: linked, action: "untracked" },
+      { path: created, action: "delete" },
+    ]);
+    expect.soft(await session.rewind(seq, "files")).toMatchObject([
+      { path: regular, result: "restored" },
+      { path: linked, result: "skipped" },
+      { path: created, result: "deleted" },
+    ]);
+    expect.soft(await readFile(regular, "utf8")).toBe("old");
+    expect(await readFile(path.join(target, "nested.txt"), "utf8")).toBe("new");
+    await expect(readFile(created)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("工作区外新建和修改只计入 other，改动、预览与实际还原只包含工作区内文件", async () => {
     const f = await setup();
     const session = await f.create();

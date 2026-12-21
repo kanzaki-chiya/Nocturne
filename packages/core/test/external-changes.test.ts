@@ -24,7 +24,9 @@ afterEach(async () => {
 });
 
 async function workspace(): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), "nct-external-changes-"));
+  const root = await platform.resolveReal(
+    await mkdtemp(path.join(tmpdir(), "nct-external-changes-")),
+  );
   roots.push(root);
   await mkdir(path.join(root, "ws"));
   return path.join(root, "ws");
