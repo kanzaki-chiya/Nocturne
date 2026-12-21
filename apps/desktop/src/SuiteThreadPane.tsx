@@ -15,11 +15,12 @@ import {
 } from "./compaction-feedback";
 import { Composer, type ComposerSubmit, type FileRefSource } from "./Composer";
 import { Conversation, QuestionCard, type FileLinkHooks } from "./Conversation";
-import { useEnsembleMemberSession } from "./ensemble-member-session";
+import { useEnsembleMemberSession, useExternalResidentControls } from "./ensemble-member-session";
 import type { DesktopHost } from "./host";
 import type { PrefsStore } from "./prefs";
 
 export interface SuiteThreadPaneProps {
+  onForked?: ((id: string, cwd: string) => Promise<void>) | undefined;
   threadId: string;
   childSessionId: string;
   coordinatorSession: Pick<RpcSession, "sendToThread">;
@@ -34,6 +35,7 @@ export interface SuiteThreadPaneProps {
 }
 
 export function SuiteThreadPane({
+  onForked,
   threadId,
   childSessionId,
   coordinatorSession,
@@ -54,6 +56,7 @@ export function SuiteThreadPane({
     fallbackCwd: workspace,
   });
   const [submitError, setSubmitError] = useState<string>();
+  const { controls, conversation } = useExternalResidentControls(state, onForked);
   const readyView = state.status === "ready" ? state.view : undefined;
   const readyVersion = state.status === "ready" ? state.version : 0;
   const compactionStatus = compaction?.active?.status;
@@ -128,6 +131,7 @@ export function SuiteThreadPane({
     <div className="sp-ensemble-member">
       <Conversation
         session={session}
+        {...conversation}
         skills={skills}
         view={view}
         openUrl={openUrl}
@@ -155,6 +159,8 @@ export function SuiteThreadPane({
       ) : null}
       <Composer
         key={`suite-thread-composer:${childSessionId}`}
+        controls={controls}
+        externalCommands={view.meta?.agent ? (view.externalCommands ?? []) : undefined}
         hidden={view.pendingQuestion !== undefined}
         variant="session"
         {...(prefs !== undefined ? { prefs } : {})}

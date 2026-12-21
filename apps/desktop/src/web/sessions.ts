@@ -47,6 +47,7 @@ import type { ObservedPhoneSession } from "./platform";
 import { isAssistantSession } from "../assistant-ui";
 
 export interface PhoneSession {
+  residentModels?: SessionOpened["residentModels"];
   externalFork?: boolean;
   session: RpcSession;
   client: RpcClient;
@@ -804,6 +805,7 @@ export class PhoneSessions {
       view,
       warnings: result.opened.warnings,
       externalFork: result.opened.externalFork === true,
+      residentModels: result.opened.residentModels,
       ...(session.id === this.assistantId
         ? { assistantTimes: previous?.assistantTimes ?? new Map<number, string>() }
         : {}),
@@ -945,6 +947,7 @@ export class PhoneSessions {
       if (metaCwd !== undefined && metaCwd !== "") existing.workspace = metaCwd;
       existing.warnings = result.opened.warnings;
       existing.externalFork = result.opened.externalFork === true;
+      existing.residentModels = result.opened.residentModels;
       existing.replaying = true;
       try {
         await this.bindLiveTracker(existing, result.session, false, () => {

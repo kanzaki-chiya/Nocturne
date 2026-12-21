@@ -136,6 +136,7 @@ export interface PanelSubagents {
 }
 
 export interface SidePanelProps {
+  onResidentForked?: ((id: string, cwd: string) => Promise<void>) | undefined;
   onMotionEnd?: () => void;
   browserSnapshot?: { tabId: string; url: string } | undefined;
   /** 面板收起时仍然挂着（终端进程不随面板收起结束），只是隐藏 */
@@ -1786,6 +1787,7 @@ export function SidePanel(props: SidePanelProps) {
                   props.suite.images !== undefined &&
                   props.suite.pickImages !== undefined ? (
                     <SuiteThreadPane
+                      onForked={props.onResidentForked}
                       threadId={tab.threadId}
                       childSessionId={tab.childSessionId}
                       coordinatorSession={props.suite.session}
@@ -1821,6 +1823,7 @@ export function SidePanel(props: SidePanelProps) {
                   props.ensemble.images !== undefined &&
                   props.ensemble.pickImages !== undefined ? (
                     <EnsembleMemberPane
+                      onForked={props.onResidentForked}
                       childSessionId={tab.childSessionId}
                       memberName={tab.memberName}
                       memberStatus={

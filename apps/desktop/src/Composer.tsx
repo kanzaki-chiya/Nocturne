@@ -105,6 +105,7 @@ export interface ChoiceGroup {
 }
 
 export interface ChoiceControl {
+  ordinaryGroups?: ChoiceGroup[];
   value: string | undefined;
   /** 芯片上的短标签 */
   label: string;
@@ -2095,7 +2096,14 @@ export function Composer({
           </MenuSubmenu>
         </Menu>
       )}
-      {controls !== undefined && openMenu === "model" && controlMenu("model", controls.model)}
+      {controls !== undefined &&
+        openMenu === "model" &&
+        controlMenu(
+          "model",
+          selectedWorkMode?.name === "ensemble" && controls.model.ordinaryGroups
+            ? { ...controls.model, groups: controls.model.ordinaryGroups }
+            : controls.model,
+        )}
       {controls !== undefined && openMenu === "effort" && controlMenu("effort", controls.effort)}
       {controls !== undefined && openMenu === "preset" && controlMenu("preset", controls.preset)}
       {workspace !== undefined && openMenu === "dir" && !workspace.readOnly && (

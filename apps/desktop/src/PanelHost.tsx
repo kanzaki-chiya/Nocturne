@@ -319,6 +319,7 @@ export function useSidePanel({
   plainKey,
   client,
   ensureClient,
+  onResidentForked,
   images,
   fileLinks,
   shellKind,
@@ -354,6 +355,7 @@ export function useSidePanel({
   client: RpcClient | undefined;
   /** 需要后台时拉起（终端取 shell 列表与 Shell 设置） */
   ensureClient: () => Promise<RpcClient>;
+  onResidentForked?: SidePanelProps["onResidentForked"];
   /** 窗口级图片缓存（子代理视图的图片按 sha256 共用）；缺省时面板自己建一份 */
   images?: AttachmentImageSource | undefined;
   fileLinks?: FileLinkHooks | undefined;
@@ -2258,6 +2260,7 @@ export function useSidePanel({
         openTerminal(false);
       }}
       onAddress={onAddress}
+      onResidentForked={onResidentForked}
       changes={changes}
       treeWidth={current?.treeWidth}
       onTreeWidth={(next) => {

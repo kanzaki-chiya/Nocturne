@@ -120,7 +120,7 @@ export function ModelPicker({
 }: {
   models: readonly ModelInfo[];
   recents: readonly ModelRef[];
-  providers: readonly ProviderOverview[];
+  providers: readonly Pick<ProviderOverview, "id" | "modelCount">[];
   /** 尚未配置的预设服务商（左栏 ○） */
   presets: readonly ProviderPreset[];
   current: ModelRef | undefined;

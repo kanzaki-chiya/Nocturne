@@ -408,6 +408,14 @@ async function main(): Promise<number> {
     config: runtimeConfig,
     interactive: !args.print,
     externalSessionsReadOnly: true,
+    ...(!args.print
+      ? {
+          sessionMcpCommand: {
+            command: process.execPath,
+            args: [process.argv[1] ?? "", "session-mcp"],
+          },
+        }
+      : {}),
     subagent: { background: !args.print },
     shell: { background: !args.print },
     permissions: { autoApproveAsk: args.yes },

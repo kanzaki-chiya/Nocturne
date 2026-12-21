@@ -2284,6 +2284,9 @@ export function App({ host }: { host: DesktopHost }) {
     plainKey: effectiveWorkspace === null ? null : projectKey(effectiveWorkspace),
     client: panelClient,
     ensureClient: () => pool.ensure(),
+    onResidentForked: async (id, cwd) => {
+      await selectSessionRef.current?.(id, cwd);
+    },
     images,
     fileLinks,
     shellKind:

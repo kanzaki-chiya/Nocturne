@@ -1352,7 +1352,9 @@ export function PhoneApp({
         }}
         sessions={sessions}
         headerSlot={headerSlot}
-        onForked={() => undefined}
+        onForked={(id) => {
+          navigate({ kind: "session", hostId: page.hostId, sessionId: id });
+        }}
         suiteThread={{
           threadId: page.threadId,
           resolved,
@@ -1431,7 +1433,9 @@ export function PhoneApp({
           void sessions.refresh().catch(() => undefined);
         }}
         sessions={sessions}
-        onForked={() => undefined}
+        onForked={(id) => {
+          navigate({ kind: "session", hostId: page.hostId, sessionId: id });
+        }}
         ensembleMember={{ name: page.memberName, frozen }}
       />
     ) : (

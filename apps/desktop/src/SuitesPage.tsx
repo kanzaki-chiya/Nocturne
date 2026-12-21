@@ -3,7 +3,8 @@ import type { SuiteRecord } from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
 import { Dropdown } from "./Dropdown";
-import { Menu, MenuItem, MenuSeparator } from "./Menu";
+import { ChoiceMenu, Menu, MenuItem, MenuSeparator } from "./Menu";
+import { modelGroups, useExternalModelGroups } from "./session-controls";
 import { ConfirmDialog, Scrim } from "./ProvidersPage";
 import { projectName } from "./session-tree";
 import {
@@ -36,6 +37,7 @@ export interface SuitesPageProps {
 }
 
 interface SuiteDraft {
+  threadModel?: string | undefined;
   name: string;
   goal: string;
   workspace: string;
@@ -69,6 +71,31 @@ export function SuitesPage({
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<DialogState>();
   const [dialogError, setDialogError] = useState("");
+  const [modelAnchor, setModelAnchor] = useState<HTMLButtonElement | null>(null);
+  const [models, setModels] = useState<Awaited<ReturnType<RpcClient["runtime"]["listModels"]>>>([]);
+  const workspace = dialog?.draft.workspace;
+  const external = useExternalModelGroups(client?.runtime, !!workspace, version);
+  useEffect(() => {
+    setModelAnchor(null);
+    setModels([]);
+    if (!client || !workspace) return;
+    let active = true;
+    void Promise.resolve()
+      .then(() => client.runtime.listModels({ workspaceRoot: workspace }))
+      .then(
+        (list) => {
+          if (active) setModels(list);
+        },
+        () => undefined,
+      );
+    return () => {
+      active = false;
+    };
+  }, [client, workspace, version]);
+  const groups = modelGroups(models, [], external.groups);
+  const selectedModel = groups
+    .flatMap((group) => group.options)
+    .find((item) => item.value === dialog?.draft.threadModel);
   const [menu, setMenu] = useState<OpenRowMenu | null>(null);
   const [confirmArchive, setConfirmArchive] = useState<SuiteRecord>();
   const refreshGeneration = useRef(0);
@@ -132,6 +159,7 @@ export function SuitesPage({
         goal: suite.goal ?? "",
         workspace: suite.workspaces[0] ?? workspaces[0]?.path ?? "",
         instructions: suite.instructions,
+        threadModel: suite.threadDefaults.model,
       },
     });
   };
@@ -148,15 +176,25 @@ export function SuitesPage({
           name: trimmedName,
           ...(dialog.draft.goal.trim() !== "" ? { goal: dialog.draft.goal.trim() } : {}),
           workspaces: [dialog.draft.workspace],
+          ...(dialog.draft.threadModel
+            ? { threadDefaults: { model: dialog.draft.threadModel } }
+            : {}),
           instructions: dialog.draft.instructions,
         });
       } else {
         const rest = dialog.suite.workspaces.slice(1).filter((ws) => ws !== dialog.draft.workspace);
+        const defaults = { ...dialog.suite.threadDefaults };
+        const changed = dialog.draft.threadModel !== defaults.model;
+        if (changed) {
+          defaults.model = dialog.draft.threadModel;
+          delete defaults.reasoningEffort;
+        }
         await client.runtime.updateSuite({
           id: dialog.suite.id,
           name: trimmedName,
           goal: dialog.draft.goal.trim() === "" ? null : dialog.draft.goal.trim(),
           workspaces: [dialog.draft.workspace, ...rest],
+          ...(changed ? { threadDefaults: defaults } : {}),
           instructions: dialog.draft.instructions,
         });
       }
@@ -353,6 +391,45 @@ export function SuitesPage({
                       );
                     }}
                   />
+                </Field>
+                <Field label="线程">
+                  <Button
+                    aria-label="选择模型"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={modelAnchor !== null}
+                    disabled={busy}
+                    onClick={(event) => {
+                      external.onOpen();
+                      setModelAnchor(event.currentTarget);
+                    }}
+                  >
+                    {selectedModel?.label ?? dialog.draft.threadModel ?? "默认模型"}
+                    <Icon name="down_small" size={ICON_SM} />
+                  </Button>
+                  {modelAnchor && (
+                    <ChoiceMenu
+                      anchor={modelAnchor}
+                      label="选择模型"
+                      searchable
+                      control={{
+                        value: dialog.draft.threadModel ?? "",
+                        groups: [{ options: [{ value: "", label: "默认模型" }] }, ...groups],
+                        onSelect: (value) => {
+                          setDialog(
+                            (cur) =>
+                              cur && {
+                                ...cur,
+                                draft: { ...cur.draft, threadModel: value || undefined },
+                              },
+                          );
+                        },
+                      }}
+                      onClose={() => {
+                        setModelAnchor(null);
+                      }}
+                    />
+                  )}
                 </Field>
                 <Field label="说明">
                   <textarea

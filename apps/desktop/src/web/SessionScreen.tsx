@@ -206,6 +206,9 @@ export function SessionScreen({
     entry.replaying,
     observed,
     false,
+    undefined,
+    undefined,
+    entry.residentModels,
   );
   const externalRecipe = view.meta?.agent?.recipe;
   const externalCommands = externalRecipe === undefined ? undefined : (view.externalCommands ?? []);
@@ -624,7 +627,8 @@ export function SessionScreen({
               onApprovePlan: approvePlan,
             }
           : {})}
-        {...(ensembleMember === undefined && suiteThread === undefined
+        {...((ensembleMember === undefined && suiteThread === undefined) ||
+        externalRecipe !== undefined
           ? {
               // ADR-0138 2026-12-22 修订 §1、§5：外部会话也有分叉（agent 声明 fork 时）、每轮改动与只还原文件
               ...(!assistantHistory &&
@@ -743,7 +747,7 @@ export function SessionScreen({
         inputHistory={() => sessionInputHistory(view.entries)}
         getVisionHint={controls.visionHint}
         allowAttachments={suiteThread === undefined}
-        allowWorkMode={suiteThread === undefined}
+        allowWorkMode={suiteThread === undefined && !(ensembleMember && externalRecipe)}
       />
       {pendingKey !== undefined &&
         pendingKey !== dismissed &&

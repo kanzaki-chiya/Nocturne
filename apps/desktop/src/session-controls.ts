@@ -174,7 +174,7 @@ function externalModelGroups(groups: readonly ExternalAgentSessionGroup[]): Choi
     }));
 }
 
-function useExternalModelGroups(
+export function useExternalModelGroups(
   runtime: RpcRuntime | undefined,
   enabled: boolean,
   providersVersion: number,
@@ -290,6 +290,7 @@ export function useSessionControls(
   allowExternalSelection = true,
   presentation?: ConversationPresentation,
   configTarget?: SessionConfigTarget,
+  residentModels?: ExternalAgentSessionGroup,
 ): SessionControls {
   const [snapshot, setSnapshot] = useState<(SessionControlValues & ModelCatalogCache) | null>(null);
   const [liveRecents, setLiveRecents] = useState<ModelRef[] | undefined>(undefined);
@@ -302,7 +303,11 @@ export function useSessionControls(
   const mutation = useRef<Promise<void>>(Promise.resolve());
   const cacheKey = workspaceCacheKey(workspace);
   const externalRecipe = view.meta?.agent?.recipe;
-  const empty = view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
+  const empty =
+    !view.suite &&
+    !view.ensemble &&
+    view.turnCount === 0 &&
+    !view.entries.some((entry) => entry.kind === "user");
   const {
     groups: externalGroups,
     loaded: externalGroupsLoaded,
@@ -485,7 +490,9 @@ export function useSessionControls(
       ? allowExternalSelection && empty
         ? externalGroups
         : []
-      : externalGroups.filter((group) => group.recipe === externalRecipe);
+      : (residentModels ? [residentModels] : externalGroups).filter(
+          (group) => group.recipe === externalRecipe,
+        );
   const externalModel = displayedExternalGroups
     .find((group) => group.recipe === externalRecipe)
     ?.models.find((item) => item.id === model?.model);
@@ -493,14 +500,15 @@ export function useSessionControls(
   const modelId = model?.model;
   const liveExternalName = externalModel?.name;
   const cachedExternalModel = presentation?.externalModel;
-  const externalModelName = externalGroupsLoaded
-    ? liveExternalName
-    : cachedExternalModel !== undefined &&
-        cachedExternalModel.recipe === externalRecipe &&
-        cachedExternalModel.ref.provider === modelProvider &&
-        cachedExternalModel.ref.model === modelId
-      ? cachedExternalModel.name
-      : undefined;
+  const externalModelName =
+    externalGroupsLoaded || residentModels
+      ? liveExternalName
+      : cachedExternalModel !== undefined &&
+          cachedExternalModel.recipe === externalRecipe &&
+          cachedExternalModel.ref.provider === modelProvider &&
+          cachedExternalModel.ref.model === modelId
+        ? cachedExternalModel.name
+        : undefined;
   useEffect(() => {
     if (presentation === undefined || !externalGroupsLoaded || externalRecipe === undefined) return;
     presentation.externalModel =
@@ -542,6 +550,9 @@ export function useSessionControls(
     value: model === undefined ? undefined : refKey(model),
     label: modelLabel ?? "模型 —",
     icon: model === undefined ? "box_3" : modelIconKey(currentModel?.ref ?? model),
+    ...(externalRecipe === undefined && displayedExternalGroups.length
+      ? { ordinaryGroups: modelGroups(models, recents) }
+      : {}),
     groups:
       externalRecipe === undefined
         ? modelGroups(models, recents, displayedExternalGroups)
@@ -908,6 +919,9 @@ export function useDraftControls(
       label: draftModelLabel ?? "模型 —",
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),
       groups: modelGroups(models, data?.recents ?? [], externalGroups),
+      ...(externalGroups.length
+        ? { ordinaryGroups: modelGroups(models, data?.recents ?? []) }
+        : {}),
       onSelect: (value) => {
         setPicked((current) => ({ ...current, model: value }));
       },

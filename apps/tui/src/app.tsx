@@ -25,6 +25,7 @@ import {
   type ExternalAgentsDescription,
   type Clipboard,
   type ModelSettingsPatch,
+  type ModelInfo,
   type ModelSettingsView,
   type ReasoningEffort,
   type PermissionReply,
@@ -1244,7 +1245,12 @@ function SessionApp({
   const [pickerKey, setPickerKey] = useState(0);
   /** 打开时快照的左栏数据（providers + 未配置预设） */
   const [pickerData, setPickerData] = useState<
-    { providers: ProviderOverview[]; presets: ProviderPreset[] } | undefined
+    | {
+        providers: Pick<ProviderOverview, "id" | "modelCount">[];
+        presets: ProviderPreset[];
+        external?: ModelInfo[];
+      }
+    | undefined
   >(undefined);
   const pickerOpen = picker !== undefined;
   const [providerPageOpen, setProviderPageOpen] = useState(false);
@@ -2407,12 +2413,31 @@ function SessionApp({
 
   /** 模型选择页左栏数据快照（打开时与向导完成后拉取） */
   const loadPickerData = useCallback(async () => {
+    const recipe = childView?.meta?.agent?.recipe;
+    if (recipe) {
+      const group = (await runtime.listExternalAgentSessionGroups()).find(
+        (g) => g.recipe === recipe,
+      );
+      const external: ModelInfo[] = (group?.models ?? []).map((m) => ({
+        ref: { provider: recipe, model: m.id },
+        displayName: m.name,
+        capabilities: {
+          toolCalls: true,
+          parallelToolCalls: false,
+          imageInput: true,
+          promptCache: false,
+          editTool: "edit",
+          reasoning: m.reasoningEffort?.length ? "visible" : "none",
+        },
+      }));
+      return { providers: [{ id: recipe, modelCount: external.length }], presets: [], external };
+    }
     if (provider === undefined) return { providers: [], presets: [] };
     const providers = await provider.config.describeProviders(provider.workspaceRoot);
     const configured = new Set(providers.map((p) => p.id));
     const presets = listProviderPresets().filter((p) => !configured.has(p.id));
     return { providers, presets };
-  }, [provider]);
+  }, [provider, childView, runtime]);
 
   /** 打开模型选择页：保留草稿，临时进入备用屏幕。 */
   const openPicker = useCallback(
@@ -4067,7 +4092,8 @@ function SessionApp({
     ) : pickerOpen ? (
       <ModelPicker
         key={pickerKey}
-        models={runtime.listModels()}
+        models={pickerData?.external ?? runtime.listModels()}
+        selectionOnly={pickerData?.external !== undefined}
         recents={runtime.listRecentModels()}
         providers={pickerData?.providers ?? []}
         presets={pickerData?.presets ?? []}

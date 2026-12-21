@@ -15,10 +15,12 @@ import {
   type PendingInputsSnapshot,
   type RuntimeEvent,
   type SessionView,
+  type TurnChanges,
   type SkillOverview,
 } from "@nocturne/core/protocol";
 import type { RpcClient, RpcSession } from "@nocturne/rpc/client";
 import { shouldRefreshConversation } from "./reply-updates";
+import { useSessionControls } from "./session-controls";
 
 /** 成员会话的技能摘要（与 Composer 的 skills 入参同形） */
 export type SkillSummary = SkillOverview;
@@ -36,6 +38,7 @@ export interface EnsembleMemberSessionOptions {
 }
 
 export interface EnsembleMemberSessionReady {
+  runtime: RpcClient["runtime"];
   status: "ready";
   session: RpcSession;
   cwd: string;
@@ -130,6 +133,7 @@ export function useEnsembleMemberSession(
     /** 回放结束（subscribe 返回）前只折叠，不逐条渲染 */
     let live = false;
     let session: RpcSession | undefined;
+    let runtime: RpcClient["runtime"];
     let stopSubscription: (() => Promise<void>) | undefined;
     const view = createSessionView();
     let pendingInputs: PendingInputsSnapshot = { items: [], paused: false };
@@ -145,6 +149,7 @@ export function useEnsembleMemberSession(
       const running = view.status !== "idle" || view.currentTurn !== undefined;
       setState({
         status: "ready",
+        runtime,
         session,
         cwd,
         ...(shellKind !== undefined ? { shellKind } : {}),
@@ -165,6 +170,7 @@ export function useEnsembleMemberSession(
     const open = async (): Promise<void> => {
       try {
         const client = await latest.current.ensureClient();
+        runtime = client.runtime;
         // 幂等打开（rpc.md 3.2）：复用 Runtime 托管的同一常驻子会话实例
         const opened = await openMemberSessionSerialized(client, childSessionId);
         const handle = client.session(opened.sessionId);
@@ -257,4 +263,55 @@ export function useEnsembleMemberSession(
   }, [attempt, childSessionId, retry, subscribeEvents]);
 
   return state;
+}
+
+export function useExternalResidentControls(
+  state: EnsembleMemberSessionState,
+  onForked?: (id: string, cwd: string) => Promise<void>,
+) {
+  const [empty] = useState(createSessionView);
+  const ready = state.status === "ready" && state.view.meta?.agent ? state : undefined;
+  const { controls, externalGroup } = useSessionControls(
+    ready?.session,
+    ready?.runtime,
+    ready?.view ?? empty,
+    undefined,
+    0,
+    ready?.cwd,
+  );
+  const [changes, setChanges] = useState(new Map<number, TurnChanges>());
+  const session = ready?.session;
+  const busy = ready?.busy;
+  useEffect(() => {
+    if (!session || busy) return;
+    let current = true;
+    void session
+      .turnChanges()
+      .then((turns) => {
+        if (current) setChanges(new Map(turns.map((t) => [t.seq, t])));
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [session, busy, ready?.view.lastSeq]);
+  if (!ready) return {};
+  return {
+    controls: { ...controls, preset: { ...controls.preset, hidden: true } },
+    conversation: {
+      turnChanges: changes,
+      onRewindFiles: async (seq: number) => {
+        await ready.session.rewind(seq, "files");
+      },
+      forkLatestOnly: true,
+      ...(onForked && externalGroup?.fork
+        ? {
+            onFork: async (targetSeq: number) => {
+              const id = await ready.runtime.forkSession(ready.session.id, { targetSeq });
+              await onForked(id, ready.cwd);
+            },
+          }
+        : {}),
+    },
+  };
 }

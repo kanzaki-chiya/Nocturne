@@ -34,9 +34,10 @@ import {
   draftTextOf,
   type LocalOutgoing,
 } from "./outgoing";
-import { useEnsembleMemberSession } from "./ensemble-member-session";
+import { useEnsembleMemberSession, useExternalResidentControls } from "./ensemble-member-session";
 
 export interface EnsembleMemberPaneProps {
+  onForked?: ((id: string, cwd: string) => Promise<void>) | undefined;
   childSessionId: string;
   memberName: string;
   memberStatus: EnsembleMemberStatus | undefined;
@@ -52,6 +53,7 @@ export interface EnsembleMemberPaneProps {
 }
 
 export function EnsembleMemberPane({
+  onForked,
   childSessionId,
   memberName,
   memberStatus,
@@ -73,6 +75,7 @@ export function EnsembleMemberPane({
     fallbackCwd: workspace,
   });
   const [submitError, setSubmitError] = useState<string>();
+  const { controls, conversation } = useExternalResidentControls(state, onForked);
   const [outgoing, setOutgoing] = useState(emptyOutgoing);
   const outgoingRef = useRef(outgoing);
   outgoingRef.current = outgoing;
@@ -256,6 +259,7 @@ export function EnsembleMemberPane({
     <div className="sp-ensemble-member">
       <Conversation
         session={session}
+        {...conversation}
         view={view}
         skills={skills}
         openUrl={openUrl}
@@ -288,6 +292,8 @@ export function EnsembleMemberPane({
       ) : null}
       <Composer
         key={`member-composer:${childSessionId}`}
+        controls={controls}
+        externalCommands={view.meta?.agent ? (view.externalCommands ?? []) : undefined}
         hidden={view.pendingQuestion !== undefined}
         variant="session"
         {...(prefs !== undefined ? { prefs } : {})}
