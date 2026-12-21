@@ -702,7 +702,7 @@ it.each([true, false])(
   },
 );
 
-it("resident admission rejects explore, unsupported effort, agent names and external leaders", async () => {
+it("resident admission rejects explore, unsupported effort and agent names", async () => {
   const scripts = [
     calls(
       ["ensemble_init", { title: "Test" }],
@@ -746,7 +746,9 @@ it("resident admission rejects explore, unsupported effort, agent names and exte
   expect(child.state().meta.agent).toBeUndefined();
   expect(child.state().config.model.provider).toBe("fake");
   const suite = { name: "test", workspaces: [f.cwd], model: "fake/fake-1" };
-  await expect(f.runtime.createSuite({ ...suite, model: external })).rejects.toThrow();
+  await expect(f.runtime.createSuite({ ...suite, model: external })).resolves.toMatchObject({
+    name: "test",
+  });
   await expect(
     f.runtime.createSuite({ ...suite, threadDefaults: { model: external, preset: "explore" } }),
   ).rejects.toMatchObject({ code: "invalid_input" });
@@ -781,12 +783,12 @@ it("resident admission rejects explore, unsupported effort, agent names and exte
   expect(errors[3]?.message).toContain(external);
   expect(errors[3]?.message).toContain("fake/fake-1");
   const top = await f.create();
-  await expect(top.submit({ text: "start", workMode: "ensemble" })).rejects.toThrow();
+  await expect(top.submit({ text: "start", workMode: "ensemble" })).resolves.toBe("done");
   await top.submit({ text: "scope" });
   expect(
     (await f.trace())
-      .find((x) => x.method === "fixture.mcp-tools")
-      ?.names?.filter((n) => n.startsWith("ensemble_")),
+      .findLast((x) => x.method === "fixture.mcp-tools")
+      ?.names?.filter((n) => n.startsWith("ensemble_") || n === "apply_subagent_changes"),
   ).toEqual([]);
 });
 
@@ -1905,3 +1907,339 @@ it("原生确认的选项原样回传，取消、进程退出及恢复失败均�
     payload: { error: { code: "external_session_resume_failed" } },
   });
 });
+
+async function leaderFixture(recipe = "antigravity", scripts: FakeScript[] = []) {
+  const f = await setup(["--leader", "--fork"], false, true, { recipe, scripts });
+  await f.runtime.listExternalAgentSessionGroups();
+  const s = await f.create();
+  const view = track(s);
+  const start = (text = "do-init") => s.submit({ workMode: "ensemble", text });
+  const users = () => s.durableEvents().filter((e) => e.type === "message.user");
+  const prompts = async () => (await f.trace()).filter((r) => r.method === "session/prompt");
+  return { ...f, s, view, start, users, prompts };
+}
+
+it("external leader switches MCP tools before resume, closes role and forks without board", async () => {
+  const f = await leaderFixture();
+  await f.s.submit({ text: "first" });
+  await f.start();
+  await vi.waitFor(() => expect(f.s.isIdle()).toBe(true));
+  const prompt = JSON.stringify((await f.prompts())[1]?.prompt);
+  expect(prompt).toContain("do-init");
+  expect(prompt).toContain("work-mode name=");
+  expect(prompt).toContain("Maestro");
+  expect(prompt).not.toMatch(/\/ensemble|disabled while|via .shell./);
+  expect(f.users()[1]?.payload.workMode?.body).toContain("Maestro");
+  const wire = await f.trace();
+  const lists = wire.filter((r) => r.method === "fixture.mcp-tools");
+  expect(lists[0]?.names).not.toContain("apply_subagent_changes");
+  expect(lists[1]?.names).toEqual(
+    expect.arrayContaining([
+      "ensemble_init",
+      "ensemble_post",
+      "ensemble_add_member",
+      "ensemble_read",
+      "ensemble_overview",
+      "ensemble_end",
+      "apply_subagent_changes",
+    ]),
+  );
+  expect(lists[1]?.pid).not.toBe(lists[0]?.pid);
+  const resume = wire.findIndex((r) => r.method === "session/resume");
+  expect(resume).toBeGreaterThan(0);
+  expect(wire[resume]).toMatchObject({ sessionId: "fixture-agy-session", pid: lists[1]?.pid });
+  expect(resume).toBeLessThan(
+    wire.findIndex((r) => r.method === "session/prompt" && r.pid === lists[1]?.pid),
+  );
+  await f.s.compact();
+  await f.s.submit({ text: "resume board" });
+  const replay = (await f.prompts()).slice(-2).map((row) => JSON.stringify(row.prompt));
+  expect(replay[0]).toContain("/compact");
+  expect(replay[1]).toContain("Maestro");
+  expect(f.view.entries.filter((e) => e.kind === "user").at(-1)?.content).toEqual([
+    { type: "text", text: "resume board" },
+  ]);
+  const copy = await f.runtime.resumeSession(await f.runtime.forkSession(f.s.id));
+  expect(track(copy).ensemble).toBeUndefined();
+  await f.s.submit({ text: "do-end" });
+  await f.s.submit({ text: "after" });
+  const after = await f.trace();
+  expect(after.findLast((r) => r.method === "fixture.result")).toMatchObject({
+    name: "ensemble_read",
+    status: "failed",
+  });
+  expect(after.findLast((r) => r.method === "fixture.mcp-tools")?.names).toEqual(lists[0]?.names);
+  expect(after.filter((r) => r.method === "session/resume")).toHaveLength(2);
+});
+
+it("external leader inherits external member, wakes on local member post and hides one quiet reminder", async () => {
+  const scripts: FakeScript[] = [];
+  const f = await leaderFixture("antigravity", scripts);
+  await f.start("do-team");
+  await vi.waitFor(() =>
+    expect(f.users().filter((e) => e.payload.ensembleQuietReminder)).toHaveLength(1),
+  );
+  await vi.waitFor(() => expect(f.s.isIdle()).toBe(true));
+  expect(f.view.entries.filter((e) => e.kind === "user")).toHaveLength(1);
+  expect(f.view.ensemble?.members.map((m) => m.model.provider)).toEqual(["antigravity", "fake"]);
+  expect(f.users().filter((e) => e.payload.ensembleQuietReminder)).toHaveLength(1);
+  const member = f.view.ensemble?.members[0];
+  assert.isDefined(member);
+  expect((await f.runtime.resumeSession(member.childSessionId)).state().meta.agent?.recipe).toBe(
+    "antigravity",
+  );
+  scripts.push(calls(["ensemble_post", { text: "@maestro checked" }]));
+  await f.s.postToEnsemble({ text: "@two verify" });
+  await vi.waitFor(() =>
+    expect(f.users().some((e) => e.payload.ensemble?.from === "two" && !e.payload.steer)).toBe(
+      true,
+    ),
+  );
+  await vi.waitFor(() => expect(f.s.isIdle()).toBe(true));
+  expect(JSON.stringify(await f.prompts())).toContain("<ensemble-post");
+});
+
+it.each(["antigravity", "opencode"])(
+  "external leader delivers busy posts per recipe %s",
+  async (recipe) => {
+    const f = await leaderFixture(recipe);
+    await f.start();
+    await vi.waitFor(() => expect(f.s.isIdle()).toBe(true));
+    const turn = f.s.submit({ text: "do-hold" });
+    await vi.waitFor(async () => expect(JSON.stringify(await f.prompts())).toContain("do-hold"));
+    await f.s.postToEnsemble({ text: "@maestro check" });
+    await turn;
+    const post = f.users().find((e) => e.payload.ensemble);
+    assert.isDefined(post);
+    expect(!!post.payload.steer).toBe(recipe === "antigravity");
+    expect(JSON.stringify(post.payload.content)).toContain("<ensemble-post");
+  },
+);
+
+it("external leader coordinator prefixes only first, edited and post-compact messages and receives report", async () => {
+  const f = await leaderFixture();
+  const suite = await f.runtime.createSuite({
+    name: "Music",
+    instructions: "original",
+    workspaces: [f.cwd],
+    model: external,
+  });
+  const coord = await f.runtime.openSuite(suite.id);
+  const view = track(coord);
+  await coord.submit({ text: "do-thread" });
+  await vi.waitFor(() =>
+    expect(
+      coord.durableEvents().some((e) => e.type === "message.user" && e.payload.suiteReport),
+    ).toBe(true),
+  );
+  await vi.waitFor(() => expect(coord.isIdle()).toBe(true));
+  expect(view.suite?.threads).toHaveLength(1);
+  expect((await f.trace()).find((r) => r.method === "fixture.mcp-tools")?.names).toEqual(
+    expect.arrayContaining([
+      "thread_start",
+      "thread_list",
+      "thread_read",
+      "thread_resolve",
+      "thread_send",
+      "apply_subagent_changes",
+    ]),
+  );
+  const users = () => coord.durableEvents().filter((e) => e.type === "message.user");
+  expect(JSON.stringify(users()[0]?.payload.content)).toMatch(
+    /Music.*original.*thread_list.*do-thread/,
+  );
+  expect(JSON.stringify(users()[1]?.payload.content)).toContain("<thread-report");
+  await f.runtime.updateSuite({ id: suite.id, instructions: "revised" });
+  await coord.submit({ text: "next" });
+  await coord.submit({ text: "again" });
+  await coord.compact();
+  await coord.submit({ text: "after" });
+  const wire = (await f.prompts()).map((r) => JSON.stringify(r.prompt));
+  expect(wire.map((r) => r.includes("# Suite Overview"))).toEqual([
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+  ]);
+  expect(wire[2]).toContain("revised");
+  expect(wire[5]).toContain("revised");
+  expect(wire.join("")).not.toContain("# Current Threads");
+  await expect(f.runtime.forkSession(coord.id)).rejects.toThrow();
+});
+
+it("external leader inherits external thread with no coordinator tools", async () => {
+  const f = await leaderFixture();
+  const suite = await f.runtime.createSuite({
+    name: "Suite",
+    workspaces: [f.cwd],
+    model: external,
+  });
+  const c = await f.runtime.openSuite(suite.id);
+  const view = track(c);
+  await c.submit({ text: "do-inherit" });
+  await vi.waitFor(() =>
+    expect(
+      c.durableEvents().some((e) => e.type === "message.user" && !!e.payload.suiteReport),
+    ).toBe(true),
+  );
+  await vi.waitFor(() => expect(c.isIdle()).toBe(true));
+  expect(view.suite?.threads[0]?.model).toEqual({
+    provider: "antigravity",
+    model: "fixture-model",
+  });
+  const lists = (await f.trace()).filter((row) => row.method === "fixture.mcp-tools");
+  const thread = lists.find((row) => row.pid !== lists[0]?.pid);
+  assert.isDefined(thread);
+  expect(thread.names).toContain("memory_read");
+  expect(
+    thread.names?.filter((name) => /^(thread_|ensemble_|apply_subagent_changes)/.test(name)),
+  ).toEqual([]);
+});
+
+it("external leader empty coordinator converts, active sessions keep model and inherited explore fails", async () => {
+  const f = await leaderFixture();
+  const create = async () => {
+    const c = await f.runtime.openSuite(
+      (await f.runtime.createSuite({ name: "Test", model: "fake/fake-1", workspaces: [f.cwd] })).id,
+    );
+    track(c);
+    return c;
+  };
+  const agent = { recipe: "antigravity", model: "fixture-model" };
+  const normal = await create();
+  await normal.submit({ text: "first" });
+  await expect(normal.setAgent(agent)).rejects.toThrow();
+  await expect(normal.setModel(external)).rejects.toMatchObject({ code: "invalid_input" });
+  expect(normal.state().config.model).toEqual({ provider: "fake", model: "fake-1" });
+  const c = await create();
+  await c.setAgent(agent);
+  await c.submit({ text: "do-explore" });
+  await f.start("do-reject");
+  await vi.waitFor(() => expect(f.s.isIdle()).toBe(true));
+  for (const s of [c, f.s]) {
+    expect(
+      s.durableEvents().findLast((e) => e.type === "tool.completed")?.payload.error?.code,
+    ).toBe("invalid_input");
+    for (const model of ["fake/fake-1", "opencode/fixture-model"])
+      await expect(s.setModel(model)).rejects.toThrow();
+    expect(s.state().config.model).toEqual({ provider: "antigravity", model: "fixture-model" });
+    await s.setModel("fixture-second");
+    expect(s.state().config.model.model).toBe("fixture-second");
+  }
+});
+
+it("external leader requires MCP for maestro, coordinator and member but not thread", async () => {
+  const scripts: FakeScript[] = [];
+  const f = await leaderFixture("pi", scripts);
+  const model = "pi/fixture-model";
+  await expect(f.start()).rejects.toMatchObject({ code: "invalid_input" });
+  const input = { name: "test", workspaces: [f.cwd], model };
+  await expect(f.runtime.createSuite(input)).rejects.toMatchObject({ code: "invalid_input" });
+  const normal = await f.runtime.createSession({ model: "fake/fake-1" });
+  track(normal);
+  scripts.push(
+    calls(["ensemble_init", { title: "Test" }], ["ensemble_add_member", { ...memberInput, model }]),
+  );
+  await normal.submit({ text: "start", workMode: "ensemble" });
+  expect(
+    normal.durableEvents().findLast((e) => e.type === "tool.completed")?.payload.error?.code,
+  ).toBe("invalid_input");
+  expect(
+    f.provider.requests.flatMap((r) => r.tools).find((t) => t.name === "ensemble_add_member")
+      ?.description,
+  ).not.toContain(model);
+  const c = await f.runtime.openSuite(
+    (await f.runtime.createSuite({ ...input, model: "fake/fake-1" })).id,
+  );
+  const v = track(c);
+  await expect(c.setAgent({ recipe: "pi", model: "fixture-model" })).rejects.toMatchObject({
+    code: "invalid_input",
+  });
+  scripts.push(calls(["thread_start", { title: "Test", task: "sample", model }]));
+  await c.submit({ text: "start" });
+  await vi.waitFor(() => expect(v.suite?.threads[0]?.model.provider).toBe("pi"));
+});
+
+it.each(["do-forward", "do-other", "do-unknown"])(
+  "external leader forwarded permission and row %s",
+  async (text) => {
+    const f = await leaderFixture();
+    const requests: string[] = [];
+    f.s.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        requests.push(e.payload.requestId);
+        void f.s.respondPermission(e.payload.requestId, { decision: "deny" });
+      }
+    });
+    await f.s.submit({ text });
+    expect(requests).toHaveLength(text === "do-forward" ? 0 : 1);
+    if (text === "do-forward")
+      expect(f.view.entries.filter((e) => e.kind === "tool")).toEqual([
+        expect.objectContaining({
+          name: "note_write",
+          status: "ok",
+          callId: expect.stringMatching(/^forward-/),
+        }),
+      ]);
+  },
+);
+
+it.each(["ensemble", "suite"])(
+  "external leader %s reopens lazily and pauses missed delivery",
+  async (kind) => {
+    const f = await leaderFixture();
+    const suite =
+      kind === "suite"
+        ? await f.runtime.createSuite({ name: "test", model: external, workspaces: [f.cwd] })
+        : undefined;
+    const leader = suite ? await f.runtime.openSuite(suite.id) : f.s;
+    if (suite) {
+      track(leader);
+      await leader.submit({ text: "do-thread" });
+      await vi.waitFor(() =>
+        expect(leader.durableEvents().some((e) => e.type === "suite.thread_reported")).toBe(true),
+      );
+    } else {
+      await f.start();
+      await vi.waitFor(() => expect(leader.isIdle()).toBe(true));
+      await leader.postToEnsemble({ text: "@maestro check" });
+    }
+    await vi.waitFor(() => expect(leader.isIdle()).toBe(true));
+    const events = leader.durableEvents();
+    const index = events.findLastIndex(
+      (e) => e.type === (suite ? "suite.thread_reported" : "ensemble.posted"),
+    );
+    expect(index).toBeGreaterThan(0);
+    await leader.close();
+    // 模拟投递源事件已落盘、目标消息尚未写入时退出。
+    await writeFile(
+      path.join(f.home, "sessions", leader.id + ".jsonl"),
+      events
+        .slice(0, index + 1)
+        .map((e) => encodeDurableEvent(e))
+        .join("\n") + "\n",
+    );
+    const resumed = suite
+      ? await f.runtime.openSuite(suite.id)
+      : await f.runtime.resumeSession(leader.id);
+    track(resumed);
+    expect(resumed.pendingInputs().items).toMatchObject([{ mode: kind, paused: true }]);
+    expect((await f.trace()).some((r) => r.method === "session/resume")).toBe(false);
+    await resumed.resumeInputs();
+    await vi.waitFor(async () =>
+      expect((await f.trace()).find((r) => r.method === "session/resume")).toMatchObject({
+        sessionId: "fixture-agy-session",
+      }),
+    );
+    await vi.waitFor(() => expect(resumed.isIdle()).toBe(true));
+    expect(
+      resumed
+        .durableEvents()
+        .filter(
+          (e) => e.type === "message.user" && (suite ? e.payload.suiteReport : e.payload.ensemble),
+        ),
+    ).toHaveLength(1);
+  },
+);

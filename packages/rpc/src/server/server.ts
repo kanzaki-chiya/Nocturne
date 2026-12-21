@@ -15,6 +15,7 @@ import {
   discardDraftLogin,
   discardProvider,
   isMemoryScope,
+  externalAgentSessionRecipe,
   isReasoningEffort,
   isExternalAgentReasoningEffort,
   isWorkModeName,
@@ -1185,7 +1186,13 @@ class Connection implements HubPeer {
           .catch(() => [])
       ).find((group) => group.recipe === recipe);
     const residentModels =
-      externalGroup && state.meta.parent
+      externalGroup &&
+      (state.meta.parent ||
+        state.meta.suite?.role === "coordinator" ||
+        session
+          .durableEvents()
+          .findLast((e) => e.type === "ensemble.created" || e.type === "ensemble.ended")?.type ===
+          "ensemble.created")
         ? {
             recipe: externalGroup.recipe,
             displayName: externalGroup.displayName,
@@ -2433,7 +2440,25 @@ class Connection implements HubPeer {
           includeArchived !== undefined ? { includeArchived } : undefined,
         );
       },
-      "suites.create": (p) => this.runtime().createSuite(parseCreateSuiteInput(p)),
+      "suites.create": (p) => {
+        const input = parseCreateSuiteInput(p);
+        if (this.origin === "remote" && input.model) {
+          const key =
+            typeof input.model === "string"
+              ? input.model
+              : `${input.model.provider}/${input.model.model}`;
+          const provider = key.split("/")[0];
+          if (
+            provider &&
+            externalAgentSessionRecipe(provider) &&
+            !this.runtime()
+              .listModels({ workspaceRoot: input.workspaces[0] })
+              .some((m) => `${m.ref.provider}/${m.ref.model}` === key)
+          )
+            throw new RpcProtocolError("remote_not_allowed", "远程连接暂不支持新建外部 agent 会话");
+        }
+        return this.runtime().createSuite(input);
+      },
       "suites.update": (p) => this.runtime().updateSuite(parseUpdateSuiteInput(p)),
       "suites.archive": async (p) => {
         await this.runtime().archiveSuite(reqString(p, "id"));
@@ -3721,7 +3746,7 @@ function parseCreateSuiteInput(p: Params): CreateSuiteInput {
   const instructions = optString(p, "instructions");
   const permissionPreset = optString(p, "permissionPreset");
   const effort = optString(p, "reasoningEffort");
-  if (effort !== undefined && !isReasoningEffort(effort)) {
+  if (effort !== undefined && !isExternalAgentReasoningEffort(effort)) {
     throw new InvalidParamsError(`reasoningEffort 不是已知档位：${effort}`);
   }
   return {

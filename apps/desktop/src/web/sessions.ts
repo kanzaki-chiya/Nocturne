@@ -49,6 +49,7 @@ import { isAssistantSession } from "../assistant-ui";
 export interface PhoneSession {
   residentModels?: SessionOpened["residentModels"];
   externalFork?: boolean;
+  scheduled?: boolean;
   session: RpcSession;
   client: RpcClient;
   workspace: string;
@@ -805,6 +806,7 @@ export class PhoneSessions {
       view,
       warnings: result.opened.warnings,
       externalFork: result.opened.externalFork === true,
+      scheduled: (result.opened as Partial<SessionOpened>).meta?.schedule !== undefined,
       residentModels: result.opened.residentModels,
       ...(session.id === this.assistantId
         ? { assistantTimes: previous?.assistantTimes ?? new Map<number, string>() }

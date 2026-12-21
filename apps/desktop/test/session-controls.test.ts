@@ -18,6 +18,7 @@ import {
   modelGroups,
   refKey,
   useDraftControls,
+  sessionWorkModes,
   useSessionControls,
 } from "../src/session-controls";
 
@@ -227,6 +228,36 @@ describe("Antigravity 模型菜单", () => {
     expect(hook.result.current.controls.model.label).toBe("claude-sonnet-5-5");
   });
 
+  it("external leader 空协调者只提供支持 MCP 的外部分组", async () => {
+    const runtime = makeExternalRuntime();
+    const { session } = makeSession(ordinaryRef);
+    const view = makeView(ordinaryRef);
+    view.suite = { suiteId: "suite", threads: [], needsAttentionThreads: [] };
+    const hook = renderHook(() => useSessionControls(session, runtime, view, undefined));
+    await waitFor(() =>
+      expect(hook.result.current.controls.model.groups.map((g) => g.label)).toEqual([
+        "local",
+        "Antigravity",
+      ]),
+    );
+  });
+  it("external leader 合奏不依赖命令，忙时、协调者及无 MCP 配方不可选", () => {
+    const view = makeView(antigravityRef("gemini-4-hydrogen"));
+    view.meta = {
+      cwd: "",
+      workspaceRoot: "",
+      formatVersion: 1,
+      nocturneVersion: "test",
+      agent: { recipe: "antigravity" },
+    };
+    expect(sessionWorkModes(view, false)).toEqual(["ensemble"]);
+    expect(sessionWorkModes(view, true)).toEqual([]);
+    view.suite = { suiteId: "suite", threads: [], needsAttentionThreads: [] };
+    expect(sessionWorkModes(view, false)).toEqual([]);
+    delete view.suite;
+    view.meta.agent = { recipe: "pi" };
+    expect(sessionWorkModes(view, false)).toEqual([]);
+  });
   it("已有对话的普通会话只列普通模型，已建的外部会话只列自己的配方", async () => {
     const runtime = makeExternalRuntime();
     const { session } = makeSession(ordinaryRef);

@@ -818,7 +818,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         key: `u:${event.payload.messageId}`,
         seq: event.seq,
         turnId: turnId ?? "",
-        content: event.payload.content,
+        content: event.payload.externalRolePrompt
+          ? event.payload.content.slice(1)
+          : event.payload.content,
         ...(userFiles !== undefined ? { files: userFiles } : {}),
         ...(event.payload.fileRefs !== undefined ? { fileRefs: event.payload.fileRefs } : {}),
         ...(event.payload.skill !== undefined ? { skill: event.payload.skill } : {}),

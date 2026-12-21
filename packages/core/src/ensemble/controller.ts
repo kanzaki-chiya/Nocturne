@@ -551,13 +551,24 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       };
     }
 
+    const profile =
+      rawProfile && rawProfile !== DEFAULT_SUBAGENT_PROFILE
+        ? deps.availableProfiles().find((p) => p.name === rawProfile)
+        : undefined;
+    const leader = deps.maestroModel();
+    const inherit =
+      !rawModel &&
+      leader.provider.type === "external-session" &&
+      (!rawProfile || rawProfile === DEFAULT_SUBAGENT_PROFILE || (profile && !profile.model));
+    const ref = leader.model.ref;
     const external = selectExternalResident(
       deps.externalModels?.() ?? [],
-      rawModel,
-      input.preset ?? "general",
-      input.effort,
+      inherit ? `${ref.provider}/${ref.model}` : rawModel,
+      profile?.tools === "explore" ? "explore" : (input.preset ?? "general"),
+      input.effort ?? profile?.effort ?? (inherit ? deps.maestroEffort() : undefined),
     );
-    if (external) return external;
+    if (external) return external.ok ? { ...external, profile: rawProfile } : external;
+    if (inherit) return { ok: false, message: availableOptionsSummary() };
     const enabledList = deps.enabledModels();
 
     const matchEnabledModel = (
@@ -620,7 +631,7 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
           preset: input.preset ?? "general",
         };
       }
-      const found = deps.availableProfiles().find((p) => p.name === rawProfile);
+      const found = profile;
       if (found === undefined) {
         return {
           ok: false,

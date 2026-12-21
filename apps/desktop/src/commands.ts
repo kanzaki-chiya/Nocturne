@@ -147,8 +147,11 @@ export function parseExternalSlash(
   line: string,
   skills: readonly SkillOverview[],
   workModes: readonly WorkModeName[],
+  ensembleActive = false,
 ): ParsedSlash | null {
   const work = parseWorkModeSlash(line);
+  if (ensembleActive && work?.kind === "action" && work.action.startsWith("ensemble"))
+    return { kind: "command", name: "/ensemble", raw: line };
   if (work?.kind === "submit" && workModes.includes(work.workMode))
     return { kind: "work", workMode: work.workMode, text: work.text };
   const invocation = parseSkillSlash(line.trimStart(), skills);

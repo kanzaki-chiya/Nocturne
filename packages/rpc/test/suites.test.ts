@@ -115,6 +115,13 @@ describe("组曲（Suite）RPC（ADR-0097）", () => {
     const h = await connectManyWithConfig({ enableRemote: true });
     const remote = await h.add("remote");
 
+    await expect(
+      remote.client.runtime.createSuite({
+        name: "External",
+        workspaces: [h.ws],
+        model: "antigravity/fixture-model",
+      }),
+    ).rejects.toMatchObject({ code: "remote_not_allowed" });
     const suite = await remote.client.runtime.createSuite({
       name: "Remote Suite",
       workspaces: [h.ws],

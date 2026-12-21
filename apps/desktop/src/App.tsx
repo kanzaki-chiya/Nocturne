@@ -29,8 +29,6 @@ import type {
   WorkspaceBranches,
 } from "@nocturne/core/protocol";
 import {
-  externalAgentSessionRecipe,
-  externalWorkModeCommands,
   filterInlinePageFiles,
   goalStatusLines,
   parseWorkModeSlash,
@@ -155,7 +153,12 @@ import {
   migrateLegacyProjectOrder,
   type PrefsStore,
 } from "./prefs";
-import { useDraftControls, useExternalSessionGroup, useSessionControls } from "./session-controls";
+import {
+  sessionWorkModes,
+  useDraftControls,
+  useExternalSessionGroup,
+  useSessionControls,
+} from "./session-controls";
 import { SidebarSplitter } from "./SidebarSplitter";
 import {
   activityMs,
@@ -4358,18 +4361,7 @@ function SessionComposer({
     externalRecipe === undefined
       ? undefined
       : (view.externalCommands ?? controls.externalGroup?.commands ?? []);
-  const externalWorkModes = useMemo(
-    () =>
-      Object.keys(
-        externalWorkModeCommands(
-          externalRecipe === undefined
-            ? undefined
-            : externalAgentSessionRecipe(externalRecipe)?.session,
-          view.externalCommands,
-        ),
-      ) as WorkModeName[],
-    [externalRecipe, view.externalCommands],
-  );
+  const externalWorkModes = sessionWorkModes(view, running || scheduleSource !== undefined);
   const effectiveShellKind = controls.shell?.effective?.kind;
   useEffect(() => {
     onShellKindChange?.(id, effectiveShellKind);
@@ -4403,6 +4395,7 @@ function SessionComposer({
         externalAgents={externalAgents}
         externalCommands={externalCommands}
         externalWorkModes={externalWorkModes}
+        externalEnsembleActive={view.ensemble?.status === "active"}
         variant="session"
         contextUsage={
           <ContextUsage
@@ -4710,6 +4703,7 @@ function DraftPane({
           skills={skills}
           externalAgents={externalAgents}
           externalCommands={draft.externalCommands}
+          externalWorkModes={draft.externalWorkModes}
 
           running={false}
           disabled={disabled}

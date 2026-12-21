@@ -29,6 +29,8 @@ export interface PreparedInput extends AssistantInput {
   ensemble?: EnsemblePostDelivery | undefined;
   /** Ensemble Runtime 安静提醒标记（ADR-0089 §9 修订） */
   ensembleQuietReminder?: true | undefined;
+  /** 首个正文块是外部指挥或协调者的角色说明。 */
+  externalRolePrompt?: true | undefined;
   /** 组曲线程自动汇报投递标记（ADR-0097 §3.4） */
   suiteReport?: SuiteReportDelivery | undefined;
   /** Core 放在最前面给模型看的快照块（如引用回复块），编辑文本时原样保留 */
@@ -81,6 +83,7 @@ export function steerMessage(item: PreparedInput, messageId: string): MessageUse
     ...(item.pageComments !== undefined ? { pageComments: item.pageComments } : {}),
     ...(item.openArtifactWake !== undefined ? { openArtifactWake: item.openArtifactWake } : {}),
     ...(item.quotes?.length ? { quotes: item.quotes } : {}),
+    ...(item.externalRolePrompt ? { externalRolePrompt: true as const } : {}),
     steer: true,
   };
 }

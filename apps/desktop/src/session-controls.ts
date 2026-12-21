@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   externalAgentAllowedPresets,
+  externalWorkModeCommands,
+  type WorkModeName,
   externalAgentSessionRecipe,
   type ExternalAgentSessionGroup,
   type ExternalAvailableCommand,
@@ -22,6 +24,21 @@ type ShellInfo = Awaited<ReturnType<RpcSession["shellInfo"]>>;
 type ShellEntry = Awaited<ReturnType<RpcSession["listShells"]>>[number];
 type SnapshotEffort = NonNullable<SessionControlValues["effort"]>;
 type SettingItem = Awaited<ReturnType<RpcRuntime["describeSettings"]>>[number];
+
+function supportsEnsemble(group: ExternalAgentSessionGroup) {
+  return !!externalAgentSessionRecipe(group.recipe)?.session.mcpServerName;
+}
+
+export function sessionWorkModes(view: SessionView, running: boolean): WorkModeName[] {
+  const recipe = view.meta?.agent?.recipe;
+  const session = recipe ? externalAgentSessionRecipe(recipe)?.session : undefined;
+  const modes = Object.keys(
+    externalWorkModeCommands(session, view.externalCommands),
+  ) as WorkModeName[];
+  if (session?.mcpServerName && !running && !view.suite && view.ensemble?.status !== "active")
+    modes.push("ensemble");
+  return modes;
+}
 
 export const refKey = (ref: ModelRef): string => `${ref.provider}/${ref.model}`;
 export function shellGroups(shells: readonly ShellEntry[], effective: string): ChoiceGroup[] {
@@ -304,10 +321,7 @@ export function useSessionControls(
   const cacheKey = workspaceCacheKey(workspace);
   const externalRecipe = view.meta?.agent?.recipe;
   const empty =
-    !view.suite &&
-    !view.ensemble &&
-    view.turnCount === 0 &&
-    !view.entries.some((entry) => entry.kind === "user");
+    !view.ensemble && view.turnCount === 0 && !view.entries.some((entry) => entry.kind === "user");
   const {
     groups: externalGroups,
     loaded: externalGroupsLoaded,
@@ -488,7 +502,9 @@ export function useSessionControls(
   const displayedExternalGroups =
     externalRecipe === undefined
       ? allowExternalSelection && empty
-        ? externalGroups
+        ? view.suite
+          ? externalGroups.filter(supportsEnsemble)
+          : externalGroups
         : []
       : (residentModels ? [residentModels] : externalGroups).filter(
           (group) => group.recipe === externalRecipe,
@@ -551,7 +567,13 @@ export function useSessionControls(
     label: modelLabel ?? "模型 —",
     icon: model === undefined ? "box_3" : modelIconKey(currentModel?.ref ?? model),
     ...(externalRecipe === undefined && displayedExternalGroups.length
-      ? { ordinaryGroups: modelGroups(models, recents) }
+      ? {
+          ensembleGroups: modelGroups(
+            models,
+            recents,
+            displayedExternalGroups.filter(supportsEnsemble),
+          ),
+        }
       : {}),
     groups:
       externalRecipe === undefined
@@ -700,6 +722,7 @@ export interface DraftCreateOptions {
 export interface DraftControls {
   controls: ComposerControls;
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
+  externalWorkModes?: WorkModeName[] | undefined;
 
   /** 第一条消息建会话用的选项；未触碰的预设/档位省略，让 Core 解析项目默认 */
   createOptions(): DraftCreateOptions;
@@ -920,7 +943,13 @@ export function useDraftControls(
       icon: draftModelRef === undefined ? "box_3" : modelIconKey(draftModelRef),
       groups: modelGroups(models, data?.recents ?? [], externalGroups),
       ...(externalGroups.length
-        ? { ordinaryGroups: modelGroups(models, data?.recents ?? []) }
+        ? {
+            ensembleGroups: modelGroups(
+              models,
+              data?.recents ?? [],
+              externalGroups.filter(supportsEnsemble),
+            ),
+          }
         : {}),
       onSelect: (value) => {
         setPicked((current) => ({ ...current, model: value }));
@@ -960,6 +989,7 @@ export function useDraftControls(
   return {
     controls,
     createOptions,
+    externalWorkModes: externalGroup && supportsEnsemble(externalGroup) ? ["ensemble"] : undefined,
     externalCommands: externalGroup === undefined ? undefined : (externalGroup.commands ?? []),
 
     loading: (data === null || waitingExternalDefault) && error === undefined,

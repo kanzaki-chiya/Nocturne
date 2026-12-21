@@ -105,7 +105,7 @@ export interface ChoiceGroup {
 }
 
 export interface ChoiceControl {
-  ordinaryGroups?: ChoiceGroup[];
+  ensembleGroups?: ChoiceGroup[];
   value: string | undefined;
   /** 芯片上的短标签 */
   label: string;
@@ -190,8 +190,9 @@ export interface ComposerProps {
   skills?: readonly SkillOverview[];
   externalAgents?: readonly ExternalAgentOverview[];
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
-  /** 外部 agent 会话里可用的执行方式（配方映射且 agent 报告了这条命令）；普通会话忽略 */
+  /** 外部 agent 会话里可用的执行方式（合奏或本会话报告的映射命令）；普通会话忽略 */
   externalWorkModes?: readonly WorkModeName[] | undefined;
+  externalEnsembleActive?: boolean;
   running: boolean;
   disabled?: boolean;
   /**
@@ -380,6 +381,7 @@ export function Composer({
   externalAgents = [],
   externalCommands,
   externalWorkModes,
+  externalEnsembleActive = false,
   todos = [],
   goal,
   goalActions,
@@ -1001,7 +1003,7 @@ export function Composer({
         return;
     }
     const parsed = external
-      ? parseExternalSlash(text, skills, externalModes)
+      ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
       : parseSlash(text, variant, skills, externalAgents);
     if (sessionOpening && text.trimStart().startsWith("/")) return;
     if (parsed?.kind === "unknown" || parsed?.kind === "redirect") {
@@ -1281,7 +1283,7 @@ export function Composer({
       setHistoryOpen(false);
       const line = draftRef.current;
       const parsed = external
-        ? parseExternalSlash(line, skills, externalModes)
+        ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
         : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         event.preventDefault();
@@ -1301,7 +1303,7 @@ export function Composer({
       }
       const line = draftRef.current;
       const parsed = external
-        ? parseExternalSlash(line, skills, externalModes)
+        ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
         : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         void runSlash(line, parsed.name);
@@ -1443,9 +1445,18 @@ export function Composer({
       composing
         ? null
         : external
-          ? parseExternalSlash(draft, skills, externalModes)
+          ? parseExternalSlash(draft, skills, externalModes, externalEnsembleActive)
           : parseSlash(draft, variant, skills, externalAgents),
-    [composing, external, draft, variant, skills, externalAgents, externalModes],
+    [
+      composing,
+      external,
+      draft,
+      variant,
+      skills,
+      externalAgents,
+      externalModes,
+      externalEnsembleActive,
+    ],
   );
   const slashHint = parsedSlash?.kind === "redirect" ? parsedSlash.hint : enterHint;
   const canSend =
@@ -2100,8 +2111,8 @@ export function Composer({
         openMenu === "model" &&
         controlMenu(
           "model",
-          selectedWorkMode?.name === "ensemble" && controls.model.ordinaryGroups
-            ? { ...controls.model, groups: controls.model.ordinaryGroups }
+          selectedWorkMode?.name === "ensemble" && controls.model.ensembleGroups
+            ? { ...controls.model, groups: controls.model.ensembleGroups }
             : controls.model,
         )}
       {controls !== undefined && openMenu === "effort" && controlMenu("effort", controls.effort)}

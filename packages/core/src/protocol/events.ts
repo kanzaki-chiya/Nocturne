@@ -192,6 +192,8 @@ export interface MessageUserPayload extends AssistantInput {
   ensemble?: EnsemblePostDelivery | undefined;
   /** Ensemble Runtime 安静提醒标记（ADR-0089 §9 修订）：写进指挥日志供模型唤醒与重放，不在对话视图显示 */
   ensembleQuietReminder?: true | undefined;
+  /** 首个正文块是外部指挥或协调者的角色说明。 */
+  externalRolePrompt?: true | undefined;
   /** 组曲线程自动汇报投递标记（ADR-0097 §3.4）；旧版本忽略未知字段，不提升 formatVersion */
   suiteReport?: SuiteReportDelivery | undefined;
   messageId: string;

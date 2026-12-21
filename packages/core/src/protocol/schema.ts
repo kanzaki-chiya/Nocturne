@@ -464,6 +464,7 @@ const payloadSchemas = {
       .optional(),
     // ADR-0089 修订：Runtime 安静提醒只送指挥模型，不在对话视图显示；旧版本按普通用户消息读取
     ensembleQuietReminder: z.literal(true).optional(),
+    externalRolePrompt: z.literal(true).optional(),
     // ADR-0097：组曲线程自动汇报投递标记；旧版本按普通用户消息读取
     suiteReport: z
       .object({

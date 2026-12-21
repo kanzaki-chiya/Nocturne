@@ -84,6 +84,8 @@ export interface ExternalAgentSessionControllerOptions {
   currentWorkspaceRoot: () => string;
   interactive: () => boolean;
   tools: ToolRegistry;
+  roleTools: () => readonly string[];
+  withRolePrompt: (input: PreparedInput) => PreparedInput;
   executor: ToolExecutor;
   execEnv: ExecutionEnvironment;
   diagnostics?: Diagnostics | undefined;
@@ -161,14 +163,20 @@ function stripAgentWrapperArgs(raw: unknown): unknown {
  */
 export function externalPromptContent(prepared: PreparedInput): ContentBlock[] {
   const command = prepared.workMode?.body;
-  if (prepared.workMode === undefined || command === undefined) return preparedContent(prepared);
+  if (
+    prepared.workMode === undefined ||
+    prepared.workMode.name === "ensemble" ||
+    command === undefined
+  )
+    return preparedContent(prepared);
   const text = prepared.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("");
   return [
+    ...(prepared.externalRolePrompt ? (prepared.prepended?.slice(0, 1) ?? []) : []),
     { type: "text", text: `${command} ${text}` },
     ...prepared.content.filter((block) => block.type !== "text"),
-    ...(prepared.prepended ?? []),
+    ...(prepared.prepended?.slice(prepared.externalRolePrompt ? 1 : 0) ?? []),
     ...prepared.appended.slice(0, -1),
   ];
 }
@@ -238,6 +246,7 @@ export function createExternalAgentSessionController(
 
   const permGate: ExternalPermissionGate = createExternalPermissionGate({
     sessionRecipe,
+    providesTool,
     interactive: options.interactive,
   });
 
@@ -251,6 +260,7 @@ export function createExternalAgentSessionController(
   };
 
   let handle: ExternalAgentSessionHandle | undefined;
+  let currentTools: string[] = [];
   let currentLaunchArgs: readonly string[] = [];
   let ipcServer: LocalIpcServer | undefined;
   let activeTurnId: string | undefined;
@@ -348,8 +358,9 @@ export function createExternalAgentSessionController(
     if (kind !== "tool_call" && kind !== "tool_call_update") return;
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
     const rawName = typeof update.name === "string" ? update.name : undefined;
-    const innerName = parseExternalAgentMcpToolName(sessionRecipe, rawName);
-    if (toolCallId === undefined || innerName === undefined) return;
+    const raw = update.rawInput ?? update.args;
+    const innerName = parseExternalAgentMcpToolName(sessionRecipe, rawName, raw);
+    if (toolCallId === undefined || innerName === undefined || !providesTool(innerName)) return;
     const status = typeof update.status === "string" ? update.status : undefined;
     const list = trackedMcpCalls.get(innerName) ?? [];
     if (status === "completed" || status === "failed" || status === "cancelled") {
@@ -359,7 +370,11 @@ export function createExternalAgentSessionController(
       return;
     }
     const existing = list.find((item) => item.toolCallId === toolCallId);
-    const rawInput = update.rawInput ?? update.args;
+    const forward = sessionRecipe.mcpForwarder;
+    const rawInput =
+      forward && rawName === forward.name
+        ? (raw as Record<string, unknown>)[forward.arguments]
+        : raw;
     if (existing !== undefined) {
       if (rawInput !== undefined) existing.rawInput = rawInput;
     } else {
@@ -387,7 +402,22 @@ export function createExternalAgentSessionController(
   }
 
   function exposedTools() {
-    return tools.list().filter((tool) => tool.traits.externalAgentExposed === true);
+    const role = options.roleTools();
+    return tools
+      .list()
+      .filter((tool) => tool.traits.externalAgentExposed === true || role.includes(tool.name));
+  }
+
+  function providesTool(name: string): boolean {
+    return currentTools.includes(name) && exposedTools().some((tool) => tool.name === name);
+  }
+
+  function toolNames(): string[] {
+    return options.sessionMcpCommand && sessionRecipe.mcpServerName
+      ? exposedTools()
+          .map((t) => t.name)
+          .sort()
+      : [];
   }
 
   function buildExecutionScope(turnId: string, signal: AbortSignal): ExecutionScope {
@@ -428,19 +458,20 @@ export function createExternalAgentSessionController(
   async function openIpcServer(): Promise<ExternalSessionMcpServerSpec[]> {
     const serverName = sessionRecipe.mcpServerName;
     if (options.sessionMcpCommand === undefined || serverName === undefined) return [];
+    // MCP 客户端可以缓存工具说明。进程存续期间保持同一份清单，执行仍核对当前角色和模型。
+    const advertised = exposedTools().map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }));
+    currentTools = advertised.map((tool) => tool.name).sort();
     const token = randomBytes(32).toString("hex");
     ipcServer = await createLocalIpcServer({
       nocturneHome,
       token,
       async onRequest(method, params) {
         if (method === "tools.list") {
-          return {
-            tools: exposedTools().map((tool) => ({
-              name: tool.name,
-              description: tool.description,
-              inputSchema: tool.inputSchema,
-            })),
-          };
+          return { tools: advertised.filter((tool) => providesTool(tool.name)) };
         }
         if (method === "tools.call") {
           const req =
@@ -449,7 +480,7 @@ export function createExternalAgentSessionController(
               : undefined;
           const toolName = typeof req?.name === "string" ? req.name : "";
           const exposed = exposedTools().find((t) => t.name === toolName);
-          if (exposed === undefined) {
+          if (exposed === undefined || !currentTools.includes(toolName)) {
             throw new LocalIpcError("unknown_tool", `工具 ${toolName} 未对外部 agent 暴露`);
           }
           const args = req?.arguments ?? {};
@@ -525,6 +556,7 @@ export function createExternalAgentSessionController(
     handle = undefined;
     ipcServer = undefined;
     currentLaunchArgs = [];
+    currentTools = [];
     if (current !== undefined) {
       await current.close(session.state().meta.parent !== undefined).catch(() => undefined);
     }
@@ -544,6 +576,7 @@ export function createExternalAgentSessionController(
       !pendingRestartForPreset &&
       handle !== undefined &&
       handle.alive &&
+      sameStringArray(currentTools, toolNames()) &&
       sameStringArray(currentLaunchArgs, desiredLaunchArgs)
     ) {
       return handle;
@@ -743,8 +776,9 @@ export function createExternalAgentSessionController(
 
     async function stage(item: ReservedSteer): Promise<void> {
       const messageId = randomBytes(12).toString("hex");
-      const message = steerMessage(item.input, messageId);
-      const prompt = await buildPromptBlocks(item.input, externalPromptContent(item.input)).catch(
+      const input = options.withRolePrompt(item.input);
+      const message = steerMessage(input, messageId);
+      const prompt = await buildPromptBlocks(input, externalPromptContent(input)).catch(
         (error: unknown) => {
           item.restore();
           throw error;
@@ -754,7 +788,8 @@ export function createExternalAgentSessionController(
         turnSignal.aborted ||
         !procHandle.alive ||
         procHandle.waitingForReply ||
-        pendingRestartForPreset
+        pendingRestartForPreset ||
+        !sameStringArray(currentTools, toolNames())
       ) {
         item.restore();
         return;
@@ -779,7 +814,7 @@ export function createExternalAgentSessionController(
           staged = undefined;
           track(() => turn.steer(prompt));
         }
-        if (!pendingRestartForPreset) {
+        if (!pendingRestartForPreset && sameStringArray(currentTools, toolNames())) {
           // Reserve the slot before publishing the changed queue or preparing attachments.
           preparing = true;
           const item = options.reserveSteer();
@@ -870,6 +905,9 @@ export function createExternalAgentSessionController(
           messageId,
           content: preparedBlocks,
           ...(prepared.ensemble !== undefined ? { ensemble: prepared.ensemble } : {}),
+          ...(prepared.ensembleQuietReminder ? { ensembleQuietReminder: true } : {}),
+          ...(prepared.suiteReport ? { suiteReport: prepared.suiteReport } : {}),
+          ...(prepared.externalRolePrompt ? { externalRolePrompt: true } : {}),
           ...(prepared.attachments?.length ? { attachments: prepared.attachments } : {}),
           ...(prepared.files?.length ? { files: prepared.files } : {}),
           ...(prepared.fileRefs?.length ? { fileRefs: prepared.fileRefs } : {}),

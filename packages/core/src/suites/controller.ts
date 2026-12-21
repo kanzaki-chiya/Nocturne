@@ -131,7 +131,7 @@ export interface SuiteController {
   /** 更新内存中的组曲记录（如 updateSuite 后刷新说明与默认项） */
   updateSuiteRecord(next: SuiteRecord): void;
   /** 构建指挥系统提示（含组曲元数据、说明与线程名单摘要） */
-  basePrompt(): string;
+  basePrompt(external?: boolean): string;
   /** 指挥组曲工具列表（thread_start/send/list/read/resolve） */
   coordinatorTools(): ToolDefinition[];
   /** 当前活动的独立工作树线程 childSessionId 集合（防清理误删） */
@@ -440,15 +440,27 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
       rawProfile === DEFAULT_SUBAGENT_PROFILE ||
       (profile && !profile.model)
     ) {
+      const coordinator = deps.coordinatorModel();
+      const inherited =
+        !rawModel &&
+        !suite.threadDefaults.model?.trim() &&
+        coordinator.provider.type === "external-session";
+      const ref = coordinator.model.ref;
       const external = selectExternalResident(
         deps.externalModels?.() ?? [],
-        rawModel ?? suite.threadDefaults.model?.trim(),
+        inherited
+          ? `${ref.provider}/${ref.model}`
+          : (rawModel ?? suite.threadDefaults.model?.trim()),
         profile?.tools === "explore"
           ? "explore"
           : (input.preset ?? profile?.tools ?? defaultPreset),
-        input.effort ?? profile?.effort ?? suite.threadDefaults.reasoningEffort,
+        input.effort ??
+          profile?.effort ??
+          suite.threadDefaults.reasoningEffort ??
+          (inherited ? deps.coordinatorEffort() : undefined),
       );
       if (external) return external.ok ? { ...external, profile: rawProfile } : external;
+      if (inherited) return { ok: false, message: availableOptionsSummary() };
     }
     const resolveFallbackModel = ():
       { ok: true; resolved: ResolvedModel } | { ok: false; message: string } => {
@@ -1261,7 +1273,8 @@ export function createSuiteController(deps: SuiteControllerDeps): SuiteControlle
       suite = next;
     },
 
-    basePrompt() {
+    basePrompt(external = false) {
+      if (external) return buildSuiteCoordinatorPrompt({ suite, threads: [], external });
       const threadViews = [...threads.values()].map(toThreadView);
       return buildSuiteCoordinatorPrompt({ suite, threads: threadViews });
     },

@@ -7,6 +7,7 @@ import type { SuiteRecord, SuiteThreadView } from "../protocol/index.js";
 export interface SuiteCoordinatorPromptInput {
   suite: SuiteRecord;
   threads: readonly SuiteThreadView[];
+  external?: boolean;
 }
 
 export function buildSuiteCoordinatorPrompt(input: SuiteCoordinatorPromptInput): string {
@@ -32,7 +33,9 @@ export function buildSuiteCoordinatorPrompt(input: SuiteCoordinatorPromptInput):
     suite.instructions.trim() !== "" ? suite.instructions.trim() : "(None provided.)";
 
   return [
-    "You are Nocturne, working as the persistent coordinator of a long-running Suite.",
+    input.external
+      ? "You are the persistent coordinator of a long-running Nocturne Suite."
+      : "You are Nocturne, working as the persistent coordinator of a long-running Suite.",
     "You coordinate work across persistent child threads, answer user questions, verify outcomes, and integrate worktree changes.",
     "",
     "# Suite Overview",
@@ -44,15 +47,17 @@ export function buildSuiteCoordinatorPrompt(input: SuiteCoordinatorPromptInput):
     "# Suite Instructions",
     instructionsText,
     "",
-    "# Current Threads",
-    ...threadLines,
-    "",
+    ...(input.external ? [] : ["# Current Threads", ...threadLines, ""]),
     "# Coordination & Routing Rules",
     "- When you receive a user message, decide on your own whether to:",
-    "  1. Answer directly (using read-only tools, `shell`, `memory_read`, or `thread_read`),",
+    input.external
+      ? "  1. Answer directly using your own read-only capabilities, memory_read or thread_read,"
+      : "  1. Answer directly (using read-only tools, `shell`, `memory_read`, or `thread_read`),",
     "  2. Start a new thread with `thread_start` for a self-contained or new workstream, or",
     "  3. Dispatch follow-up instructions to an existing thread with `thread_send`.",
-    "- You do not have file-editing tools (`edit`, `write`, `apply_patch`) or `task`. Delegate code and file changes to threads.",
+    input.external
+      ? "- Do not edit files yourself. Delegate code and file changes to threads."
+      : "- You do not have file-editing tools (`edit`, `write`, `apply_patch`) or `task`. Delegate code and file changes to threads.",
     '- Threads run asynchronously and automatically report back at the end of every turn (including when paused on error) as `<thread-report thread="…" title="…" status="…">…</thread-report>`. Never poll or loop waiting for a thread; end your turn and wait for automatic reports.',
     "- Use `thread_list` to inspect current thread statuses and `thread_read` to inspect full recent reports from a thread.",
     "- When an isolated worktree thread has unmerged commits ready to land, use `apply_subagent_changes` with the thread ID (or child session ID) to apply them to the workspace.",

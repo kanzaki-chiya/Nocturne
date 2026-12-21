@@ -161,6 +161,7 @@ export interface ExternalAgentSessionRecipe {
   mcpServerName?: string | undefined;
   /** 外部 agent 呈现 MCP 工具名时的前缀格式（`{server}` 替换为 mcpServerName） */
   mcpToolPrefixTemplate?: string | undefined;
+  mcpForwarder?: { name: string; server: string; tool: string; arguments: string };
   /** 默认用模型变体推导档位；声明后直接使用 ACP 配置项的选项。 */
   reasoningEffortSource?: "config_option" | undefined;
   /** 只实现 session/load 的配方需忽略恢复时回放的历史。 */
@@ -428,6 +429,12 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
       },
       mcpServerName: "nocturne",
       mcpToolPrefixTemplate: "mcp_{server}_",
+      mcpForwarder: {
+        name: "call_mcp_tool",
+        server: "ServerName",
+        tool: "ToolName",
+        arguments: "Arguments",
+      },
       todoTool: {
         toolName: "update_steps",
         itemsField: "steps",
@@ -500,8 +507,26 @@ export function externalAgentMcpToolPrefix(
 export function parseExternalAgentMcpToolName(
   session: ExternalAgentSessionRecipe,
   toolName: string | undefined,
+  rawInput?: unknown,
 ): string | undefined {
   if (toolName === undefined) return undefined;
+  const forward = session.mcpForwarder;
+  if (toolName === forward?.name) {
+    if (
+      !session.mcpServerName ||
+      !rawInput ||
+      typeof rawInput !== "object" ||
+      Array.isArray(rawInput)
+    )
+      return undefined;
+    const fields = rawInput as Record<string, unknown>;
+    const target = fields[forward.tool];
+    return fields[forward.server] === session.mcpServerName &&
+      typeof target === "string" &&
+      target.length > 0
+      ? target
+      : undefined;
+  }
   const prefix = externalAgentMcpToolPrefix(session);
   if (prefix === undefined || !toolName.startsWith(prefix)) return undefined;
   const inner = toolName.slice(prefix.length);

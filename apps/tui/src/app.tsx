@@ -2442,6 +2442,14 @@ function SessionApp({
   /** 打开模型选择页：保留草稿，临时进入备用屏幕。 */
   const openPicker = useCallback(
     (focus: "left" | "right"): void => {
+      if (
+        session === maestro &&
+        coordView.meta?.agent &&
+        (coordSuite || coordEnsemble?.status === "active")
+      ) {
+        pushLine("当前客户端只能查看外部 agent 会话");
+        return;
+      }
       if (submitting.current || busy || pending !== undefined) {
         pushLine("! 会话忙，模型选择页仅在空闲时可打开");
         return;
@@ -2462,7 +2470,19 @@ function SessionApp({
           pushLine(`! ${errText(e)}`);
         });
     },
-    [busy, pending, provider, loadPickerData, pushLine, alt],
+    [
+      busy,
+      pending,
+      provider,
+      loadPickerData,
+      pushLine,
+      alt,
+      session,
+      maestro,
+      coordView,
+      coordSuite,
+      coordEnsemble,
+    ],
   );
 
   const closePicker = useCallback(

@@ -104,6 +104,7 @@ export interface PhoneComposerProps {
   externalCommands?: readonly ExternalAvailableCommand[] | undefined;
   /** 外部 agent 会话里可用的执行方式（ADR-0138 2026-12-22 修订 §3）；普通会话忽略 */
   externalWorkModes?: readonly WorkModeName[] | undefined;
+  externalEnsembleActive?: boolean;
   /**
    * 发送（ADR-0070 修订 2026-11-01）：Turn 运行中第二参数传 queue（排队），
    * 空闲时不传；待发列表的「立即发送」通过 onUpdatePending 转为 steer（插话）。
@@ -176,6 +177,7 @@ export function PhoneComposer({
   externalAgents = [],
   externalCommands,
   externalWorkModes,
+  externalEnsembleActive = false,
   onSubmit,
   onInterrupt,
   pendingInputs,
@@ -370,14 +372,28 @@ export function PhoneComposer({
   }, [draft, dismissed, composing, skills, externalAgents, allowWorkMode, externalCommands]);
   const parsed = useMemo(() => {
     const result = external
-      ? parseExternalSlash(draft, skills, allowWorkMode ? externalModes : [])
+      ? parseExternalSlash(
+          draft,
+          skills,
+          allowWorkMode ? externalModes : [],
+          externalEnsembleActive,
+        )
       : parseSlash(draft, variant, skills, externalAgents);
     if (!allowWorkMode && result?.kind === "work") return null;
     if (!allowWorkMode && result?.kind === "command" && WORK_MODE_NAMES.has(result.name)) {
       return null;
     }
     return result;
-  }, [draft, variant, skills, externalAgents, allowWorkMode, external, externalModes]);
+  }, [
+    draft,
+    variant,
+    skills,
+    externalAgents,
+    allowWorkMode,
+    external,
+    externalModes,
+    externalEnsembleActive,
+  ]);
   const slashHint = (value: ParsedSlash) =>
     assistantDraft && value.kind === "redirect" ? undefined : phoneSlashHint(value);
   const redirect = parsed?.kind === "redirect" ? slashHint(parsed) : undefined;
@@ -504,7 +520,7 @@ export function PhoneComposer({
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
     if (tooLarge) return;
     const rawSlash = external
-      ? parseExternalSlash(text, skills, externalModes)
+      ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
       : parseSlash(text, variant, skills, externalAgents);
     const slash =
       !allowWorkMode &&

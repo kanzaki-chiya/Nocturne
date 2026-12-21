@@ -3,7 +3,7 @@
  *
  * - 预设白名单判定：只在配方 `presetMap` 内的预设可选（guarded、smart 不可选）。
  * - 外部 agent 发来的 `session/request_permission`：
- *   - 命中 Nocturne 经 MCP 提供的工具（按配方声明的前缀识别）→ 自动答复允许，
+ *   - 命中 Nocturne 经 MCP 提供的工具（按配方识别并核对当前工具列表）→ 自动答复允许，
  *     后续实际执行仍走 Nocturne 自己的 `ToolExecutor` 权限与 Hooks 管线；
  *   - 其余请求 → 发出 `permission.requested`（只含对方给出的选项），用户选择原样回传，
  *     不写入任何 Nocturne Grant 或规则。
@@ -89,9 +89,10 @@ export function isExternalPermissionPresetAllowed(
 export function evaluateExternalPermissionRequest(
   sessionRecipe: ExternalAgentSessionRecipe,
   request: ExternalPermissionRequestInput,
+  providesTool: (name: string) => boolean,
 ): ExternalPermissionAutoDecision {
-  const mcpToolName = parseExternalAgentMcpToolName(sessionRecipe, request.name);
-  if (mcpToolName !== undefined) {
+  const mcpToolName = parseExternalAgentMcpToolName(sessionRecipe, request.name, request.rawInput);
+  if (mcpToolName !== undefined && providesTool(mcpToolName)) {
     const allowOption = pickAllowOption(request.options);
     if (allowOption !== undefined) {
       return { action: "auto_allow", optionId: allowOption.optionId, mcpToolName };
@@ -105,6 +106,7 @@ export function evaluateExternalPermissionRequest(
 
 export interface ExternalPermissionGateOptions {
   sessionRecipe: ExternalAgentSessionRecipe;
+  providesTool: (name: string) => boolean;
   interactive: boolean | (() => boolean);
   newRequestId?: ((toolCallId: string) => string) | undefined;
 }
@@ -141,7 +143,11 @@ export function createExternalPermissionGate(
 
   return {
     async handleRequest(input, turn, signal): Promise<ExternalPermissionOutcome> {
-      const auto = evaluateExternalPermissionRequest(options.sessionRecipe, input);
+      const auto = evaluateExternalPermissionRequest(
+        options.sessionRecipe,
+        input,
+        options.providesTool,
+      );
       if (auto.action === "auto_allow") {
         return { outcome: "selected", optionId: auto.optionId };
       }

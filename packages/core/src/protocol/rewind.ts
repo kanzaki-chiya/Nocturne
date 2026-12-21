@@ -5,9 +5,9 @@ import type { SubjectKind } from "./types.js";
 import { unwrapEnsemblePostText } from "./ensemble.js";
 
 export function firstUserText(
-  payload: Pick<MessageUserPayload, "content" | "quotes" | "ensemble">,
+  payload: Pick<MessageUserPayload, "content" | "quotes" | "ensemble" | "externalRolePrompt">,
 ): string | undefined {
-  const start = payload.quotes?.length ? 1 : 0;
+  const start = (payload.quotes?.length ? 1 : 0) + (payload.externalRolePrompt ? 1 : 0);
   const block = payload.content.slice(start).find((b) => b.type === "text");
   if (block?.type !== "text") return undefined;
   // 第一个非空行：粘贴的长文常以空行开头，只取首行会得到空串，

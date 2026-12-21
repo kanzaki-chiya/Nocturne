@@ -3946,11 +3946,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         diagnostics,
         closeSignal: sessionCloseController.signal,
         quotaReader: externalQuota,
-        reserveSteer: () =>
-          pendingInputStore.takeSteers(
-            residentChild ? ["steer", "session", residentChild.kind] : ["steer", "session"],
+        roleTools: () => {
+          if (isSuiteCoordinator)
+            return [...SUITE_COORDINATOR_TOOL_NAMES, "apply_subagent_changes"];
+          if (isEnsembleMaestroActive())
+            return [...ENSEMBLE_MAESTRO_TOOL_NAMES, "apply_subagent_changes"];
+          return [];
+        },
+        withRolePrompt: (input) => withExternalRolePrompt(input),
+        reserveSteer: () => {
+          const kind =
+            residentChild?.kind ??
+            (isSuiteCoordinator ? "suite" : isEnsembleMaestroActive() ? "ensemble" : undefined);
+          return pendingInputStore.takeSteers(
+            kind ? ["steer", "session", kind] : ["steer", "session"],
             true,
-          ),
+          );
+        },
         questions,
       });
       externalAgentController = ctrl;
@@ -4075,7 +4087,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     };
     const initialAgentMeta = session.state().meta.agent;
     if (initialAgentMeta !== undefined) {
-      if (isTaskSubagent || isSuiteCoordinator)
+      if (
+        isTaskSubagent ||
+        ((isSuiteCoordinator || residentKind === "ensemble") &&
+          !externalAgentSessionRecipe(initialAgentMeta.recipe)?.session.mcpServerName)
+      )
         throw new RuntimeCommandError("invalid_input", initialAgentMeta.recipe);
       if (externalAgentSessionRecipe(initialAgentMeta.recipe) === undefined) {
         throw new RuntimeCommandError(
@@ -4368,6 +4384,93 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       return { servers: resolved };
     };
 
+    const installChangesTool = (backgroundEnabled: boolean): void => {
+      tools.unregister("apply_subagent_changes");
+      if (backgroundEnabled || isSuiteCoordinator) {
+        const lookup = (id: string) => {
+          const events = effectiveEvents(session.durableEvents());
+          const changes = events
+            .flatMap((event) =>
+              event.type === "message.user" &&
+              event.payload.subagent?.childSessionId === id &&
+              event.payload.subagent.changes
+                ? [event.payload.subagent.changes]
+                : [],
+            )
+            .at(-1);
+          if (changes) {
+            const applied = events.some(
+              (event) =>
+                event.type === "tool.completed" &&
+                event.payload.name === "apply_subagent_changes" &&
+                event.payload.status === "ok" &&
+                (event.payload.output as { id?: string } | undefined)?.id === id,
+            );
+            return {
+              changes,
+              repository: currentWorkspaceRoot(),
+              applied,
+              residentKind: undefined as ResidentKind | undefined,
+            };
+          }
+          const ensembleFound = ensembleController?.lookupMemberWorktreeSync(id);
+          if (ensembleFound !== undefined) {
+            return { ...ensembleFound, residentKind: "ensemble" as const };
+          }
+          const suiteFound = suiteController?.lookupThreadWorktreeSync(id);
+          if (suiteFound !== undefined) {
+            return { ...suiteFound, residentKind: "suite" as const };
+          }
+          return undefined;
+        };
+        tools.register(
+          createApplySubagentChangesTool({
+            lookup,
+            async apply(id, mode, expectedHead) {
+              const { applied, residentKind, head } = await runWorktreeTask(async () => {
+                const result = lookup(id);
+                if (!result || result.applied)
+                  throw new Error("No unapplied isolated changes found");
+                const headError = checkExpectedHead(id, result.changes.head, expectedHead);
+                if (headError !== undefined) throw new ExpectedHeadMismatchError(headError);
+                const repository =
+                  result.residentKind !== undefined
+                    ? result.repository
+                    : await inspectWorktreeRepository(currentWorkspaceRoot());
+                const out = await applyWorktreeChanges(repository, result.changes, mode);
+                if (result.residentKind === undefined) {
+                  await removeWorktree(
+                    {
+                      repository,
+                      worktree: result.changes.worktree,
+                      branch: result.changes.branch,
+                    },
+                    false,
+                  ).catch((cause: unknown) =>
+                    session.emitEphemeral("runtime.warning", {
+                      code: "worktree_cleanup_failed",
+                      message: String(cause),
+                    }),
+                  );
+                }
+                return {
+                  applied: out,
+                  residentKind: result.residentKind,
+                  head: result.changes.head,
+                };
+              });
+              if (residentKind === "ensemble") {
+                await ensembleController?.onMemberWorktreeApplied(id, head);
+              } else if (residentKind === "suite") {
+                await suiteController?.onThreadWorktreeApplied(id, head);
+              }
+              return applied;
+            },
+          }),
+        );
+      }
+    };
+
     const installTask = (): void => {
       if (externalAgentController !== undefined) return;
       enabledExternalAgents =
@@ -4560,90 +4663,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         options.subagent?.background === true &&
         meta.parent === undefined &&
         meta.schedule === undefined;
-      tools.unregister("apply_subagent_changes");
-      if (backgroundEnabled || isSuiteCoordinator) {
-        const lookup = (id: string) => {
-          const events = effectiveEvents(session.durableEvents());
-          const changes = events
-            .flatMap((event) =>
-              event.type === "message.user" &&
-              event.payload.subagent?.childSessionId === id &&
-              event.payload.subagent.changes
-                ? [event.payload.subagent.changes]
-                : [],
-            )
-            .at(-1);
-          if (changes) {
-            const applied = events.some(
-              (event) =>
-                event.type === "tool.completed" &&
-                event.payload.name === "apply_subagent_changes" &&
-                event.payload.status === "ok" &&
-                (event.payload.output as { id?: string } | undefined)?.id === id,
-            );
-            return {
-              changes,
-              repository: currentWorkspaceRoot(),
-              applied,
-              residentKind: undefined as ResidentKind | undefined,
-            };
-          }
-          const ensembleFound = ensembleController?.lookupMemberWorktreeSync(id);
-          if (ensembleFound !== undefined) {
-            return { ...ensembleFound, residentKind: "ensemble" as const };
-          }
-          const suiteFound = suiteController?.lookupThreadWorktreeSync(id);
-          if (suiteFound !== undefined) {
-            return { ...suiteFound, residentKind: "suite" as const };
-          }
-          return undefined;
-        };
-        tools.register(
-          createApplySubagentChangesTool({
-            lookup,
-            async apply(id, mode, expectedHead) {
-              const { applied, residentKind, head } = await runWorktreeTask(async () => {
-                const result = lookup(id);
-                if (!result || result.applied)
-                  throw new Error("No unapplied isolated changes found");
-                const headError = checkExpectedHead(id, result.changes.head, expectedHead);
-                if (headError !== undefined) throw new ExpectedHeadMismatchError(headError);
-                const repository =
-                  result.residentKind !== undefined
-                    ? result.repository
-                    : await inspectWorktreeRepository(currentWorkspaceRoot());
-                const out = await applyWorktreeChanges(repository, result.changes, mode);
-                if (result.residentKind === undefined) {
-                  await removeWorktree(
-                    {
-                      repository,
-                      worktree: result.changes.worktree,
-                      branch: result.changes.branch,
-                    },
-                    false,
-                  ).catch((cause: unknown) =>
-                    session.emitEphemeral("runtime.warning", {
-                      code: "worktree_cleanup_failed",
-                      message: String(cause),
-                    }),
-                  );
-                }
-                return {
-                  applied: out,
-                  residentKind: result.residentKind,
-                  head: result.changes.head,
-                };
-              });
-              if (residentKind === "ensemble") {
-                await ensembleController?.onMemberWorktreeApplied(id, head);
-              } else if (residentKind === "suite") {
-                await suiteController?.onThreadWorktreeApplied(id, head);
-              }
-              return applied;
-            },
-          }),
-        );
-      }
+      installChangesTool(backgroundEnabled);
       for (const spec of tools.specs()) {
         if (tools.get(spec.name)?.traits.spawnsSubagent === true) {
           tools.unregister(spec.name);
@@ -5199,11 +5219,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       assistantId ? originFor : undefined,
     );
     /** 子会话不参与待发输入（ADR-0070 §5）；活动 Ensemble 常驻成员除外（ADR-0089 §6、§10） */
+    const assertLeaderWritable = () => {
+      if (
+        options.externalSessionsReadOnly &&
+        externalAgentController &&
+        (isSuiteCoordinator || isEnsembleMaestroActive())
+      )
+        throw new RuntimeCommandError("invalid_command", "当前客户端只能查看外部 agent 会话");
+    };
     const assertMainSession = () => {
+      assertLeaderWritable();
       if (meta.parent !== undefined)
         throw new RuntimeCommandError("invalid_command", "子会话不能收发待发输入");
     };
     const assertSubmittableSession = () => {
+      assertLeaderWritable();
       if (assistantId && assistants.session()?.id !== session.id)
         throw new RuntimeCommandError("invalid_command", "只能向助理当前段发送消息");
       const kind = residentKindOf(meta.parent?.callId);
@@ -5319,7 +5349,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           input.workMode !== undefined || input.skill !== undefined
             ? currentExternalCommands()
             : undefined;
-        if (input.workMode !== undefined) {
+        if (input.workMode === "ensemble") {
+          if (!externalAgentController.recipe.session.mcpServerName)
+            throw new RuntimeCommandError("invalid_input", externalAgentController.recipe.name);
+        } else if (input.workMode !== undefined) {
           externalWorkModeCommand = isWorkModeName(input.workMode)
             ? externalWorkModeCommands(externalAgentController.recipe.session, commands)[
                 input.workMode
@@ -5537,6 +5570,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           body: workModeBody(input.workMode, {
             maxBackground: options.subagent?.maxBackground ?? 3,
             gitRepository,
+            external: externalAgentController !== undefined,
           }),
         };
         appended.push({ type: "text", text: workModeBlock(workMode.name, workMode.body) });
@@ -5745,6 +5779,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       for (const name of ENSEMBLE_MAESTRO_TOOL_NAMES) {
         tools.unregister(name);
       }
+      if (externalAgentController) installChangesTool(isEnsembleMaestroActive());
       if (isEnsembleMaestroActive()) {
         for (const tool of builtinTools()) {
           if (tool.traits.editTool !== undefined) {
@@ -5766,6 +5801,56 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         installTask();
       }
+    };
+
+    const settleEnsembleStart = () => {
+      if (!ensembleTurnStarting) return;
+      ensembleTurnStarting = false;
+      syncEnsembleTools();
+    };
+
+    // 以已落盘的角色说明和压缩命令为准，重开后也能判断是否需要重发。
+    const withExternalRolePrompt = (input: PreparedInput): PreparedInput => {
+      if (!isSuiteCoordinator && !ensembleController?.isActive()) return input;
+      const compact = externalAgentController?.recipe.session.compactCommand;
+      const isCompact = (blocks: readonly ContentBlock[]) =>
+        compact !== undefined &&
+        blocks.length === 1 &&
+        blocks[0]?.type === "text" &&
+        blocks[0].text === compact;
+      if (isCompact(input.content)) return input;
+      const events = session.durableEvents();
+      let prompt = suiteController?.basePrompt(true);
+      let afterCompact = false;
+      for (let i = events.length - 1; i >= 0; i--) {
+        const ev = events[i];
+        if (ev?.type !== "message.user") continue;
+        const message = ev.payload;
+        if (isCompact(message.content)) {
+          afterCompact = true;
+          if (prompt) break;
+        }
+        if (message.externalRolePrompt) {
+          const block = message.content[0];
+          if (
+            !afterCompact &&
+            (!prompt || (block?.type === "text" && block.text === prompt + "\n\n"))
+          )
+            return input;
+          if (prompt) break;
+        }
+        if (!prompt && message.workMode?.name === "ensemble") {
+          if (!afterCompact || !message.workMode.body) return input;
+          prompt = workModeBlock("ensemble", message.workMode.body);
+          break;
+        }
+      }
+      if (!prompt) return input;
+      return {
+        ...input,
+        externalRolePrompt: true,
+        prepended: [{ type: "text", text: prompt + "\n\n" }, ...(input.prepended ?? [])],
+      };
     };
 
     let externalResidentModels: ResidentExternalModel[] = [];
@@ -5928,6 +6013,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (closing || session.health !== "ok") return Promise.resolve();
         pendingInputStore.add("ensemble", input, forcePaused);
         if (forcePaused) return Promise.resolve();
+        externalAgentController?.deliverSteers();
         void pumpQueue().catch(() => {
           pendingInputStore.pauseAll();
         });
@@ -6010,7 +6096,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         isMaestroBusy: () => busy() || compacting(),
         hasMaestroPendingActive: () =>
           pendingInputStore.snapshot().items.some((item) => !item.paused),
-        syncMaestroTools: syncEnsembleTools,
+        syncMaestroTools: () => {
+          if (externalAgentController) ensembleTurnStarting = false;
+          syncEnsembleTools();
+        },
         notifyMaestroIdle: notifyIdle,
         openMemberSession: (spec) =>
           openResidentChild(spec, () => Boolean(ensembleController?.isActive())),
@@ -6023,6 +6112,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
     const syncSuiteTools = (): void => {
       if (!isSuiteCoordinator || suiteController === undefined) return;
+      if (externalAgentController) installChangesTool(true);
       for (const name of SUITE_COORDINATOR_TOOL_NAMES) {
         tools.unregister(name);
       }
@@ -6050,6 +6140,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (closing || session.health !== "ok") return Promise.resolve();
         pendingInputStore.add("suite", input, forcePaused);
         if (forcePaused) return Promise.resolve();
+        externalAgentController?.deliverSteers();
         void pumpQueue().catch(() => {
           pendingInputStore.pauseAll();
         });
@@ -6339,6 +6430,29 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           turnOrigin = assistantId ? originFor(prepared) : undefined;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
+          if (
+            isSuiteCoordinator ||
+            isEnsembleMaestroActive() ||
+            prepared.workMode?.name === "ensemble"
+          ) {
+            const groups = await externalSessionModels.listResidentGroups(ac.signal);
+            const local = new Set(
+              sessionRegistry
+                .providers()
+                .flatMap((p) => p.models().map((m) => `${m.ref.provider}/${m.ref.model}`)),
+            );
+            externalResidentModels = residentModels(
+              groups.filter(
+                (group) =>
+                  isSuiteCoordinator ||
+                  externalAgentSessionRecipe(group.recipe)?.session.mcpServerName,
+              ),
+            ).filter((m) => !local.has(`${m.provider}/${m.model}`));
+            if (isSuiteCoordinator) syncSuiteTools();
+            else if (isEnsembleMaestroActive()) syncEnsembleTools();
+          }
+          if (!externalAgentController || prepared.workMode?.name === "ensemble")
+            await applyWorkModeStart(prepared);
           if (externalAgentController !== undefined) {
             void openArtifactConnector
               ?.setSessionStatus(session.id, currentCwd(), "running")
@@ -6352,7 +6466,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                       ...(prepared.prepended ?? []),
                     ],
                   }
-                : prepared;
+                : withExternalRolePrompt(prepared);
             reason = await externalAgentController.runTurn(
               input,
               preparedContent(input),
@@ -6361,6 +6475,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             void openArtifactConnector
               ?.setSessionStatus(session.id, currentCwd(), "idle")
               .catch(() => undefined);
+            settleEnsembleStart();
             if (reason !== "done") pendingInputStore.pauseAll();
             if (residentChild) {
               const completed = session
@@ -6376,24 +6491,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             });
             continue;
           }
-          if (
-            isSuiteCoordinator ||
-            isEnsembleMaestroActive() ||
-            prepared.workMode?.name === "ensemble"
-          ) {
-            const groups = await externalSessionModels.listResidentGroups(ac.signal);
-            const local = new Set(
-              sessionRegistry
-                .providers()
-                .flatMap((p) => p.models().map((m) => `${m.ref.provider}/${m.ref.model}`)),
-            );
-            externalResidentModels = residentModels(groups).filter(
-              (m) => !local.has(`${m.provider}/${m.model}`),
-            );
-            if (isSuiteCoordinator) syncSuiteTools();
-            else if (isEnsembleMaestroActive()) syncEnsembleTools();
-          }
-          await applyWorkModeStart(prepared);
           const isNonUserMessage =
             prepared.origin === "schedule" ||
             prepared.subagent !== undefined ||
@@ -6541,10 +6638,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           void openArtifactConnector
             ?.setSessionStatus(session.id, currentCwd(), "idle")
             .catch(() => undefined);
-          if (ensembleTurnStarting) {
-            ensembleTurnStarting = false;
-            syncEnsembleTools();
-          }
+          settleEnsembleStart();
           // ADR-0076 §4.5：用户中断即停止目标，之后的普通对话不被核对说明接管
           if (reason === "aborted" && session.state().goal?.status === "active")
             await writeGoal("stopped", "interrupted");
@@ -6580,10 +6674,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         turnOrigin = undefined;
         finishScheduled(consuming, { result: "error", error: "turn_failed" });
         activeTurnTools = undefined;
-        if (ensembleTurnStarting) {
-          ensembleTurnStarting = false;
-          syncEnsembleTools();
-        }
+        settleEnsembleStart();
         await applySkills().catch((error: unknown) =>
           session.emitEphemeral("runtime.warning", {
             code: "skills_reload_failed",
@@ -6849,6 +6940,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     });
 
     const forkOpen = async (targetSeq?: number): Promise<string> => {
+      assertLeaderWritable();
       assertUsable();
       assertBranchNotSwitching();
       if (isSuiteCoordinator) {
@@ -7055,6 +7147,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let contextCache: { key: string; value: BuiltContext } | undefined;
     const recoveredAt = new Date().toISOString();
     const assertModelSwitchAllowed = () => {
+      assertLeaderWritable();
       assertUsable();
       if (busy() || compactController !== undefined) {
         throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
@@ -7236,6 +7329,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return result;
       },
       async rewind(targetSeq, mode) {
+        assertLeaderWritable();
         assertBranchNotSwitching();
         assertUsable();
         // ADR-0138 2026-12-22 修订 §5：外部会话只提供只还原文件
@@ -7821,7 +7915,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (
           currentState.meta.parent !== undefined ||
           currentState.meta.assistant !== undefined ||
-          currentState.meta.suite !== undefined ||
+          (currentState.meta.suite !== undefined && !isSuiteCoordinator) ||
           currentState.meta.forkedFrom !== undefined
         ) {
           throw new RuntimeCommandError(
@@ -7844,6 +7938,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           throw new RuntimeCommandError("invalid_command", "只能在空会话上设定外部 agent");
         }
         const recipe = externalAgentSessionRecipe(input.recipe);
+        if (isSuiteCoordinator && !recipe?.session.mcpServerName)
+          throw new RuntimeCommandError("invalid_input", input.recipe);
         if (recipe === undefined) {
           throw new RuntimeCommandError(
             "invalid_command",
@@ -7903,6 +7999,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         recordRecent(ref);
       },
       async setPermissionPreset(name) {
+        assertLeaderWritable();
         name = normalizePermissionPreset(name);
         assertUsable();
         // ADR-0036 修订：Turn/压缩进行中也可切换，下一次权限求值起按新预设；
@@ -7996,6 +8093,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
       },
       async setReasoningEffort(level) {
+        assertLeaderWritable();
         assertUsable();
         if (externalAgentController !== undefined) {
           const normalized = level.trim().toLowerCase();
@@ -8083,6 +8181,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return { current, effective: activeTurnEffort ?? current, available: [...available] };
       },
       async compact() {
+        assertLeaderWritable();
         assertUsable();
         assertBranchNotSwitching();
         if (externalAgentController !== undefined) {
@@ -9790,7 +9889,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       const defaults =
         config !== undefined ? (await config.forWorkspace(primaryWorkspace)).resolved : undefined;
-      const preset = normalizePermissionPreset(
+      let preset = normalizePermissionPreset(
         input.permissionPreset ?? defaults?.permissionPreset ?? DEFAULT_PERMISSION_PRESET,
       );
       if (!isPermissionPresetName(preset)) {
@@ -9799,8 +9898,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           `未知权限预设：${preset}（可选：read-only | default | auto-edit | guarded | smart | bypass）`,
         );
       }
-      const initialEffort = input.reasoningEffort ?? defaults?.reasoningEffort;
-      if (initialEffort !== undefined && !isReasoningEffort(initialEffort)) {
+      let initialEffort = input.reasoningEffort ?? defaults?.reasoningEffort;
+      if (initialEffort !== undefined && !isExternalAgentReasoningEffort(initialEffort)) {
         throw new RuntimeCommandError(
           "invalid_command",
           `未知思考档位：${initialEffort}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
@@ -9820,12 +9919,55 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         throw new RuntimeCommandError("invalid_model", "未指定 model 且未找到可用的默认模型");
       }
       let modelRef: ModelRef;
+      let agent: { recipe: string } | undefined;
       try {
         modelRef = parseModelRef(rawModel);
-        const resolvedModel = wsRegistry.resolve(modelRef);
-        const checked = applyDisabled(resolvedModel.model, disabled);
-        if (checked.unavailable !== undefined) {
-          throw invalidModelError(checked.unavailable.reason, checked);
+        const recipe =
+          input.model !== undefined ? externalAgentSessionRecipe(modelRef.provider) : undefined;
+        if (
+          recipe &&
+          !wsRegistry
+            .providers()
+            .some((p) =>
+              p
+                .models()
+                .some(
+                  (m) => m.ref.provider === modelRef.provider && m.ref.model === modelRef.model,
+                ),
+            )
+        ) {
+          if (options.externalSessionsReadOnly)
+            throw new RuntimeCommandError("invalid_command", "当前客户端不能新建外部 agent 会话");
+          if (!recipe.session.mcpServerName || !findEnabledExternalSessionAgent(recipe.name))
+            throw new RuntimeCommandError("invalid_input", recipe.name);
+          const group = await externalSessionModels.getGroup(recipe.name);
+          const key = `${recipe.name}/${modelRef.model}`;
+          const selected = selectExternalResident(
+            residentModels(group ? [group] : []),
+            key,
+            "general",
+            input.reasoningEffort,
+          );
+          if (!selected?.ok)
+            throw new RuntimeCommandError("invalid_input", selected?.message ?? key);
+          agent = { recipe: recipe.name };
+          initialEffort = input.reasoningEffort;
+          if (!isExternalPermissionPresetAllowed(recipe.session, preset)) {
+            if (input.permissionPreset !== undefined)
+              throw new RuntimeCommandError("invalid_input", preset);
+            preset = "default";
+          }
+        } else {
+          if (initialEffort !== undefined && !isReasoningEffort(initialEffort))
+            throw new RuntimeCommandError(
+              "invalid_command",
+              `未知思考档位：${initialEffort}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
+            );
+          const resolvedModel = wsRegistry.resolve(modelRef);
+          const checked = applyDisabled(resolvedModel.model, disabled);
+          if (checked.unavailable !== undefined) {
+            throw invalidModelError(checked.unavailable.reason, checked);
+          }
         }
       } catch (e) {
         if (e instanceof UnknownModelError) {
@@ -9865,6 +10007,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         permissionPreset: preset,
         nocturneVersion: options.version ?? NOCTURNE_VERSION,
         ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
+        ...(agent ? { agent } : {}),
         suite: { id: suiteId, role: "coordinator" },
       });
       await coordRaw.close();

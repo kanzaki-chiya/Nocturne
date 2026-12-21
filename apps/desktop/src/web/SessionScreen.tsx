@@ -6,14 +6,12 @@ import {
   allPendingPermissions,
   buildReviewPrompt,
   externalAgentSessionRecipe,
-  externalWorkModeCommands,
   goalStatusLines,
   parseWorkModeSlash,
   type EnsembleMemberView,
   type ExternalAgentOverview,
   type SkillOverview,
   type SuiteThreadView,
-  type WorkModeName,
 } from "@nocturne/core/protocol";
 import { RpcError, type RpcRuntime } from "@nocturne/rpc/client";
 
@@ -24,7 +22,7 @@ import { validateDraftAttachments } from "../draft-attachments";
 import { localTurnEntries, mergePending } from "../outgoing";
 import { Conversation, PermissionCard, QuestionCard } from "../Conversation";
 import { phoneWarningText } from "../open-warnings";
-import { useDraftControls, useSessionControls } from "../session-controls";
+import { sessionWorkModes, useDraftControls, useSessionControls } from "../session-controls";
 import { PhoneComposer } from "./PhoneComposer";
 import { PhoneSidePanel, type PhonePanelPage } from "./PhoneSidePanel";
 import { Icon } from "../ui";
@@ -212,18 +210,6 @@ export function SessionScreen({
   );
   const externalRecipe = view.meta?.agent?.recipe;
   const externalCommands = externalRecipe === undefined ? undefined : (view.externalCommands ?? []);
-  const externalWorkModes = useMemo(
-    () =>
-      Object.keys(
-        externalWorkModeCommands(
-          externalRecipe === undefined
-            ? undefined
-            : externalAgentSessionRecipe(externalRecipe)?.session,
-          view.externalCommands,
-        ),
-      ) as WorkModeName[],
-    [externalRecipe, view.externalCommands],
-  );
   const [skills, setSkills] = useState<SkillOverview[]>([]);
   const [agents, setAgents] = useState<ExternalAgentOverview[]>([]);
   const [busy, setBusy] = useState(false);
@@ -709,7 +695,11 @@ export function SessionScreen({
         skills={skills}
         externalAgents={agents}
         externalCommands={externalCommands}
-        externalWorkModes={externalWorkModes}
+        externalWorkModes={sessionWorkModes(
+          view,
+          running || !!entry.scheduled || observed || !!ensembleMember || !!suiteThread,
+        )}
+        externalEnsembleActive={view.ensemble?.status === "active"}
         onSubmit={submit}
         onInterrupt={() => {
           session.interrupt();

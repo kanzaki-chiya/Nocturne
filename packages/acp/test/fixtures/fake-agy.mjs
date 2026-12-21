@@ -127,6 +127,57 @@ function completeSteering() {
 async function prompt(id, params) {
   const ordinal = ++turn;
   record("session/prompt", { prompt: params.prompt });
+  if (flags.includes("--leader")) {
+    const action = params.prompt.find((b) => b.text?.startsWith("do-"))?.text;
+    const charter = { owns: "sample", handsOff: "other", doneWhen: "checked" };
+    const local = "fake/fake-1";
+    const call = async (name, args) =>
+      record("fixture.result", { name, status: await invokeMcp(name, args) });
+    if (servers.length) await invokeMcp();
+    if (["do-init", "do-team", "do-reject"].includes(action)) {
+      await call("ensemble_init", { title: "Board" });
+      if (action === "do-team") {
+        await call("ensemble_add_member", { name: "one", charter });
+        await call("ensemble_add_member", { name: "two", charter, model: local });
+      }
+      if (action === "do-reject")
+        await call("ensemble_add_member", { name: "reader", charter, preset: "explore" });
+    } else if (action === "do-end") {
+      await call("ensemble_end", {});
+      await call("ensemble_read", {});
+    } else if (action === "do-inherit") {
+      await call("thread_start", { title: "Task", task: "Verify" });
+    } else if (action === "do-thread" || action === "do-explore") {
+      await call("thread_start", {
+        title: "Task",
+        task: "Verify",
+        ...(action === "do-thread" ? { model: local } : { preset: "explore" }),
+      });
+    } else if (action === "do-hold") await new Promise((resolve) => setTimeout(resolve, 450));
+    else if (["do-forward", "do-other", "do-unknown"].includes(action)) {
+      const rawInput = {
+        ServerName: action === "do-other" ? "other" : "nocturne",
+        ToolName: action === "do-unknown" ? "ensemble_post" : "note_write",
+        Arguments: { add: ["fixture"] },
+      };
+      const tool = {
+        toolCallId: "forward-" + id,
+        name: "call_mcp_tool",
+        title: "MCP",
+        kind: "other",
+        rawInput,
+        args: rawInput,
+        status: "in_progress",
+      };
+      update("tool_call", tool);
+      const choice = await ask(tool);
+      if (choice.outcome.optionId === "allow") await call(rawInput.ToolName, rawInput.Arguments);
+      update("tool_call_update", { ...tool, status: "completed" });
+    }
+    chunk("message", "OK");
+    reply(id, { stopReason: "end_turn" });
+    return;
+  }
   if (flags.includes("--resident")) {
     const body = params.prompt.map((block) => block.text).join(" ");
     if (body.includes("fixture-error")) throw new Error("fixture-error");
