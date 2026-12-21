@@ -1,3 +1,4 @@
+import { isImportedTurn } from "../protocol/index.js";
 /**
  * Context Builder（context.md）：从会话历史组装一个装得进窗口的 ModelRequest。
  * 组装顺序（稳定前缀在前）：基础系统提示 → 工具规格 → 项目指令 → 环境信息 → 历史。
@@ -1084,6 +1085,7 @@ function historyToMessages(
         // 「同一服务商且同一协议」时回传；历史条目缺 protocol（ADR-0026 之前
         // 同一服务商只有一种协议）时只比较服务商
         const sameSource =
+          !isImportedTurn(entry.turnId) &&
           entry.model.provider === currentModelProvider &&
           (entry.protocol === undefined || entry.protocol === currentModelProtocol);
         const content = sameSource

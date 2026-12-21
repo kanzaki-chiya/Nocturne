@@ -20,6 +20,7 @@ import {
   type PricingSource,
 } from "../protocol/index.js";
 import { sessionTitleUpdate, visibleSessionTitle } from "../protocol/session-title.js";
+import { isImportedTurn } from "../protocol/index.js";
 import { fsErrorCode, type Platform } from "../platform/index.js";
 import { SKILL_TOOL_NAME } from "../tools/builtin/skill.js";
 
@@ -156,6 +157,7 @@ function parse(text: string): FileAggregate {
     const title = sessionTitleUpdate(e);
     if (title?.source === "user") userTitle = title.title;
     if (title?.source === "generated") generatedTitle = title.title;
+    if (isImportedTurn(e.turnId)) continue;
     if (forkId !== undefined && e.sessionId !== forkId) {
       // 继承的模型配置仍决定分叉的新 Turn；复制的消耗与活动不计入。
       if (e.type === "session.config_changed") current = e.payload.model ?? current;

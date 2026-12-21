@@ -703,6 +703,14 @@ export interface RpcMethods {
     /** 新会话 id；会话本身未打开，要用 resumeSession 打开 */
     result: { sessionId: string };
   };
+  "runtime.listImportableSessions": {
+    params: { source: Parameters<Runtime["listImportableSessions"]>[0] };
+    result: Awaited<ReturnType<Runtime["listImportableSessions"]>>;
+  };
+  "runtime.importSession": {
+    params: { source: Parameters<Runtime["importSession"]>[0]; sourceId: string };
+    result: Awaited<ReturnType<Runtime["importSession"]>>;
+  };
   "runtime.renameSession": { params: { sessionId: string; title: string }; result: null };
   "runtime.archiveSession": { params: { sessionId: string }; result: null };
   "runtime.unarchiveSession": { params: { sessionId: string }; result: null };
@@ -1385,6 +1393,8 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "runtime.createSession": true,
   "runtime.resumeSession": true,
   "runtime.forkSession": true,
+  "runtime.listImportableSessions": true,
+  "runtime.importSession": true,
   "runtime.renameSession": true,
   "runtime.archiveSession": true,
   "runtime.unarchiveSession": true,

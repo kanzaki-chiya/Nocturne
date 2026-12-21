@@ -1,3 +1,6 @@
+import { createSessionImporter } from "./session/import/index.js";
+import { isImportedTurn, type ImportSource, type ImportableSession } from "./protocol/index.js";
+import { sniffImageMime, parseImageSize, IMAGE_MAX_BYTES } from "./tools/image.js";
 import {
   approvalRecord,
   createAssistantController,
@@ -459,7 +462,6 @@ import {
   type SessionSearchOptions,
   type SessionSearchResult,
   type SessionState,
-  type SessionStore,
   type SessionSummary,
 } from "./session/index.js";
 import {
@@ -1275,6 +1277,11 @@ export interface Runtime {
   createSession(options: CreateSessionOptions): Promise<RuntimeSession>;
   resumeSession(id: string, options?: ResumeSessionOptions): Promise<RuntimeSession>;
   forkSession(id: string, options?: { targetSeq?: number }): Promise<string>;
+  listImportableSessions(source: ImportSource): Promise<ImportableSession[]>;
+  importSession(
+    source: ImportSource,
+    sourceId: string,
+  ): Promise<{ sessionId: string; skipped: number }>;
   renameSession(id: string, title: string): Promise<void>;
   /**
    * 归档根会话（ADR-0080）：写 `<id>.archive.json` 旁路，不写事件、不改日志 mtime。
@@ -1744,7 +1751,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const subagentRegistry = createSubagentRegistry();
   const backgroundSubagents = new BackgroundSubagents();
 
-  const store: SessionStore = createSessionStore({
+  const store = createSessionStore({
     platform,
     sessionsDir,
     onTitleDiagnostic: (sessionId, reason) => {
@@ -6995,7 +7002,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           // ADR-0070 §7：插话不是回退目标
           !session
             .state()
-            .history.some((e) => e.kind === "user" && e.seq === targetSeq && e.steer !== true)
+            .history.some(
+              (e) =>
+                e.kind === "user" &&
+                e.seq === targetSeq &&
+                e.steer !== true &&
+                !isImportedTurn(e.turnId),
+            )
         )
           throw new RuntimeCommandError("invalid_command", "目标不是当前有效对话中的用户消息");
         rewinding = true;
@@ -8917,6 +8930,36 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     return { scope: input.scope, dir: target.dir };
   };
   const runtime: Runtime = {
+    ...createSessionImporter({
+      platform,
+      sessionsDir,
+      store,
+      version: options.version ?? NOCTURNE_VERSION,
+      defaultModel(root) {
+        const ref =
+          runtime.defaultModel({ workspaceRoot: root }) ??
+          runtime.listModels({ workspaceRoot: root }).find((m) => !m.unavailable)?.ref;
+        if (!ref)
+          throw new RuntimeCommandError("invalid_model", "未指定 model 且未找到可用的默认模型");
+        return ref;
+      },
+      images(sessionId) {
+        const attachments = createAttachmentStore({
+          fs,
+          paths,
+          attachmentsDir: paths.join(sessionsDir, "attachments"),
+          sessionId,
+          processor: imageProcessor,
+        });
+        return async (encoded) => {
+          const data = Buffer.from(encoded, "base64"),
+            mimeType = sniffImageMime(data);
+          if (!mimeType || data.length > IMAGE_MAX_BYTES || !parseImageSize(data, mimeType))
+            return undefined;
+          return attachments.save({ data, mimeType, source: "paste" });
+        };
+      },
+    }),
     async workspaceBranches({ workspace }) {
       const root = await gitRepository(workspace);
       if (root === null) return { current: null, branches: [], busy: false };

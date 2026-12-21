@@ -294,6 +294,16 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
         break;
       }
       case "tool.started": {
+        if (event.payload.imported) {
+          const { name, input } = event.payload;
+          history.push({
+            kind: "note",
+            seq: event.seq,
+            turnId,
+            text: `[${name}] ${JSON.stringify(input)}`,
+          });
+          break;
+        }
         if (event.payload.pinResult) pinnedResults.add(event.payload.callId);
         const existing = unsettled.get(event.payload.callId);
         if (existing !== undefined) {
@@ -318,6 +328,15 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
       }
       case "tool.completed": {
         const p = event.payload;
+        if (p.imported) {
+          history.push({
+            kind: "note",
+            seq: event.seq,
+            turnId,
+            text: `[${p.name} ${p.status}] ${p.modelContent}`,
+          });
+          break;
+        }
         // ADR-0137：嵌套调用不是模型发起的调用，不进入模型可见历史（否则成为孤立工具结果）；
         // 模型只看到所属 execute 的调用与结果。清单、笔记工具声明 pinResult，不进入代码目录
         if (p.parentCallId !== undefined) {

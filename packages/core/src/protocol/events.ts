@@ -67,7 +67,21 @@ import type {
 
 // ── 持久化事件 payload ─────────────────────────────────────
 
+export type ImportSource = "claude-code" | "codex";
+export interface ImportableSession {
+  id: string;
+  title: string;
+  cwd: string;
+  updatedAt: number;
+  sessionId?: string;
+}
+
+export function isImportedTurn(turnId: string | undefined): boolean {
+  return turnId?.startsWith("imported-") === true;
+}
+
 export interface SessionCreatedPayload {
+  imported?: { source: ImportSource; sourceId: string; importedAt: string } | undefined;
   /** 整个日志共用的格式版本，见 LOG_FORMAT_VERSION */
   formatVersion: number;
   nocturneVersion: string;
@@ -266,6 +280,7 @@ export interface MessageAssistantPayload {
 }
 
 export interface ToolStartedPayload {
+  imported?: true;
   callId: string;
   /** 外部 agent 会话中经 MCP 回调时对应的外部 toolCallId（ADR-0138 §5），用于视图合并成一行 */
   externalToolCallId?: string | undefined;
@@ -387,6 +402,7 @@ export interface ToolCompletedUi {
 }
 
 export interface ToolCompletedPayload {
+  imported?: true;
   callId: string;
   name: string;
   status: ToolCallStatus;

@@ -4,6 +4,7 @@ import {
   effectiveEvents,
   firstUserText,
   isHiddenToolResult,
+  isImportedTurn,
   isRuntimeWorkMode,
   userWorkMode,
   workModeDisplayText,
@@ -146,7 +147,7 @@ export async function rewindTargets(
   const hidden = hiddenToolCallIds(events);
   const targets: RewindTarget[] = [];
   for (const event of effectiveEvents(events).toReversed()) {
-    if (event.type !== "message.user") continue;
+    if (event.type !== "message.user" || isImportedTurn(event.turnId)) continue;
     // ADR-0070 §7：插话不是回退目标——回退到一条插话会把 Turn 截成半截
     // ADR-0089 修订：Runtime 安静提醒不在对话视图显示，也不作为回退目标
     if (event.payload.steer === true || event.payload.ensembleQuietReminder === true) continue;

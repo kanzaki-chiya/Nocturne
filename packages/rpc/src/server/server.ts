@@ -1969,6 +1969,16 @@ class Connection implements HubPeer {
             }
           })(),
         ),
+      "runtime.listImportableSessions": async (p) =>
+        this.runtime().listImportableSessions(importSource(reqString(p, "source"))),
+      "runtime.importSession": async (p) => {
+        const result = await this.runtime().importSession(
+          importSource(reqString(p, "source")),
+          reqString(p, "sourceId"),
+        );
+        this.hub.notifySessionsChanged();
+        return result;
+      },
       "runtime.forkSession": async (p) => {
         const targetSeq = optInt(p, "targetSeq");
         const sessionId = await this.runtime().forkSession(reqString(p, "sessionId"), {
@@ -3406,6 +3416,11 @@ class Connection implements HubPeer {
       },
     };
   }
+}
+
+function importSource(value: string) {
+  if (value !== "claude-code" && value !== "codex") throw new InvalidParamsError("无效的会话来源");
+  return value;
 }
 
 const subagentPairKey = (parentSessionId: string, childSessionId: string): string =>

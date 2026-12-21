@@ -300,6 +300,13 @@ const payloadSchemas = {
     usage: usageSchema.optional(),
   }),
   "session.created": z.object({
+    imported: z
+      .object({
+        source: z.enum(["claude-code", "codex"]),
+        sourceId: z.string().min(1),
+        importedAt: z.iso.datetime(),
+      })
+      .optional(),
     assistant: z
       .object({ assistantId: z.string().min(1), part: z.number().int().positive() })
       .optional(),
@@ -532,6 +539,7 @@ const payloadSchemas = {
     finishReason: z.union([finishReasonSchema, z.literal("aborted")]),
   }),
   "tool.started": z.object({
+    imported: z.literal(true).optional(),
     callId: z.string(),
     externalToolCallId: z.string().optional(),
     name: z.string(),
@@ -602,6 +610,7 @@ const payloadSchemas = {
     externalOptionName: z.string().optional(),
   }),
   "tool.completed": z.object({
+    imported: z.literal(true).optional(),
     callId: z.string(),
     name: z.string(),
     status: z.enum(["ok", "error", "denied", "cancelled", "interrupted"]),

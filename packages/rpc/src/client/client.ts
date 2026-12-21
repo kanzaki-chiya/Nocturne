@@ -481,6 +481,8 @@ export interface RpcRuntime {
     options?: { model?: string | ModelRef; force?: boolean },
   ): Promise<{ opened: SessionOpened; session: RpcSession }>;
   forkSession(id: string, options?: { targetSeq?: number }): Promise<string>;
+  listImportableSessions: Runtime["listImportableSessions"];
+  importSession: Runtime["importSession"];
   renameSession(sessionId: string, title: string): Promise<void>;
   archiveSession(sessionId: string): Promise<void>;
   unarchiveSession(sessionId: string): Promise<void>;
@@ -1365,6 +1367,8 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     },
     forkSession: async (id, forkOptions) =>
       (await call("runtime.forkSession", { sessionId: id, ...forkOptions })).sessionId,
+    listImportableSessions: (source) => call("runtime.listImportableSessions", { source }),
+    importSession: (source, sourceId) => call("runtime.importSession", { source, sourceId }),
     renameSession: async (sessionId, title) => {
       await call("runtime.renameSession", { sessionId, title });
     },

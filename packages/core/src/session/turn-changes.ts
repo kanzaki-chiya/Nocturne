@@ -85,7 +85,7 @@ export function createTurnChanges(session: Session, platform: Platform, sessions
       const round = rounds.get(seq);
       if (!round) continue;
       if (isUntrackedCall(e)) round.untracked.push(e);
-      if (e.type === "tool.completed" && e.payload.status === "ok") {
+      if (e.type === "tool.completed" && !e.payload.imported && e.payload.status === "ok") {
         for (const item of resultDiffs(e.payload.output)) {
           const snapshot = round.files.get(canonical(item.path));
           if (!snapshot) continue;

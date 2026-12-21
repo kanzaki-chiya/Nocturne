@@ -179,7 +179,20 @@ export interface SessionSummarySidecars {
   readArchivedAt(id: string): Promise<string | undefined>;
 }
 
-export function createSessionStore(deps: SessionStoreDeps): SessionStore & SessionSummarySidecars {
+interface ImportWriter {
+  writeImport(
+    id: string,
+    write: (path: string) => Promise<{
+      title: string;
+      titleSeq: number;
+      activity: { at: number; seq: number } | undefined;
+      skipped: number;
+    }>,
+  ): Promise<{ sessionId: string; skipped: number }>;
+}
+export function createSessionStore(
+  deps: SessionStoreDeps,
+): SessionStore & SessionSummarySidecars & ImportWriter {
   const { platform, sessionsDir } = deps;
   const { fs, paths } = platform;
   const legacyExternalTitles = new Map<
@@ -649,6 +662,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
         : scan.agent;
       return {
         id: event.sessionId,
+        ...(event.payload.imported ? { imported: event.payload.imported } : {}),
         createdAt: event.time,
         cwd: event.payload.cwd,
         workspaceRoot: event.payload.workspaceRoot,
@@ -675,6 +689,25 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
   return {
     readTitle,
     readArchivedAt,
+    async writeImport(id, write) {
+      const pending = `${logPath(id)}.import`;
+      await fs.createExclusive(pending, "");
+      try {
+        const { title, titleSeq, activity, skipped } = await write(pending);
+        await writeTitle(id, title, titleSeq);
+        if (activity) await writeActivity(id, activity.at, activity.seq);
+        await fs.rename(pending, logPath(id));
+        return { sessionId: id, skipped };
+      } catch (error) {
+        await Promise.all([
+          fs.rm(pending, { force: true }),
+          fs.rm(titlePath(id), { force: true }),
+          fs.rm(activityPath(id), { force: true }),
+          fs.rm(paths.join(sessionsDir, "attachments", id), { recursive: true, force: true }),
+        ]);
+        throw error;
+      }
+    },
     archivedAt: readArchivedAt,
     async setArchivedAt(id, archivedAt) {
       assertSessionId(id);
@@ -773,6 +806,7 @@ export function createSessionStore(deps: SessionStoreDeps): SessionStore & Sessi
           time: new Date().toISOString(),
           payload: {
             ...first.payload,
+            imported: undefined,
             parent: undefined,
             // 分叉是用户亲自开的会话：不继承定时任务来源（ADR-0064），也就不再是无人值守
             schedule: undefined,

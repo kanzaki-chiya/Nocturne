@@ -53,6 +53,8 @@ export const RUNTIME_METHODS: Record<
   createSession: "runtime.createSession",
   resumeSession: "runtime.resumeSession",
   forkSession: "runtime.forkSession",
+  listImportableSessions: "runtime.listImportableSessions",
+  importSession: "runtime.importSession",
   renameSession: "runtime.renameSession",
   archiveSession: "runtime.archiveSession",
   unarchiveSession: "runtime.unarchiveSession",

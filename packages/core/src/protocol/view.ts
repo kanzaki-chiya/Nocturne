@@ -1021,8 +1021,10 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "tool.completed": {
       const p = event.payload;
-      view.todos = todoItemsFromCompletion(p) ?? view.todos;
-      view.notes = noteItemsFromCompletion(p) ?? view.notes;
+      if (!p.imported) {
+        view.todos = todoItemsFromCompletion(p) ?? view.todos;
+        view.notes = noteItemsFromCompletion(p) ?? view.notes;
+      }
       // 未执行即终态：丢弃 preparing 残片（inputText 不属于可重放视图）
       view.live.tools = view.live.tools.filter((t) => t.callId !== p.callId);
       const entry = promoteTool(view, b, p.callId, turnId ?? "", event.seq, p.parentCallId);

@@ -18,6 +18,7 @@ import type {
   ReasoningEffort,
   RuntimeEvent,
   SessionAgentMeta,
+  SessionCreatedPayload,
   SessionClient,
   SessionSchedule,
   SessionSuiteMeta,
@@ -216,6 +217,7 @@ export interface SessionSearchProgress {
 }
 
 export interface SessionSummary {
+  imported?: SessionCreatedPayload["imported"];
   id: string;
   forkedFrom?: { sessionId: string; seq: number } | undefined;
   createdAt: string;

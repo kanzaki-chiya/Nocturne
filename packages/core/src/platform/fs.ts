@@ -42,7 +42,7 @@ export interface FileSystem {
   readLines(
     path: string,
     signal?: AbortSignal,
-    range?: { start: number; end: number },
+    range?: { start: number; end: number; includeTail?: boolean },
   ): AsyncIterable<FileLine>;
   /** 覆盖写入；mode 仅 POSIX 生效且只在新建文件时应用（如凭据索引 0600） */
   writeFile(path: string, data: string | Uint8Array, options?: { mode?: number }): Promise<void>;
@@ -153,6 +153,8 @@ export function createNodeFileSystem(): FileSystem {
           lineBytes += chunk.length - start;
         }
       }
+      if (range?.includeTail && lineBytes)
+        yield { text: Buffer.concat(parts).toString(), end: offset + lineBytes };
     },
     writeFile: (p, data, options) => fs.writeFile(p, data, { mode: options?.mode }),
     createExclusive: (p, data) => fs.writeFile(p, data, { flag: "wx" }),
