@@ -66,6 +66,8 @@ v0.4 起主对话运行在**全屏模式**（[ADR-0021](../decisions/ADR-0021-tu
 
 ### 合奏状态块与留言板
 
+[外部常驻会话](../architecture/subagent.md#外部常驻会话)复用成员和线程视图，`/model` 只列出当前配方的模型。
+
 合奏活动期间，输入框下方、状态栏上方固定一块状态（[ADR-0089](../decisions/ADR-0089-ensemble.md)，内部标识 `ensemble`）：首行是强调色 `◆` 加合奏标题、最近一帖的 `#n 作者: 首行`（单行截断）和淡色的 `N 条`；其下每行一名 `working`、`paused` 或有待确认请求的成员，状态点分别是强调色 `●` 与警告色 `●`，名字按最长名字对齐，后接淡色模型名与活动摘要。`tool` 活动用工具行标签加 `detail`，`permission` 是「等待确认：target」，`paused` 显示 Runtime 错误原文首行。行数不设上限：终端高度不足时 `frameBudget` 先压缩对话区，仍放不下时最后一行写 `+N`。合奏结束或不存在时整块撤去；`--inline` 同样显示状态块。
 
 对话里的合奏工具调用沿用与桌面端一致的工具行标签：`ensemble_init` → `合奏`、`ensemble_add_member` → `添加`、`ensemble_post` → `发帖`、`ensemble_read` → `留言板`、`ensemble_change_model` → `换模型`、`ensemble_remove_member` → `移除`、`ensemble_end` → `结束`、`ensemble_checkout` → `检出`；参数摘要同 ADR-0089 与 [ADR-0095](../decisions/ADR-0095-session-notes-board-read.md)。带 `ensemble` 字段的 `message.user` 不按用户消息显示：左侧一条强调色竖线加头部 `作者 → 本会话 · #n`，正文用 `unwrapEnsemblePostText` 解包；作者显示「指挥（Maestro，`@maestro`）」「你」「Runtime」或 `@name`。成员出现新的待确认请求时按 §2「通知响铃」的「需要确认」一类响一次终端响铃。TUI 指挥层不显示合奏成员转发到父会话的权限请求，只在成员视图里确认（单输入框）。

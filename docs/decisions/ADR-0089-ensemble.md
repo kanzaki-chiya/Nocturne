@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-11
-- 外部模型成员：[ADR-0138 2026-12-23 修订](ADR-0138-external-agent-sessions.md#修订2026-12-23合奏成员组曲线程与多代理攻坚)允许已启用配方的外部模型作为成员，本文「外部 ACP agent 不能作为成员」的规定以该修订为准。
+- 外部模型成员：[ADR-0138 2026-12-23 修订](ADR-0138-external-agent-sessions.md#修订2026-12-23合奏成员组曲线程与多代理攻坚)允许成员使用已启用配方的外部模型，指挥仍用普通模型，`task` 的外部 agent 名不能用作成员模型。
 - 修订：[subagent.md](../architecture/subagent.md)（§7.1 成员权限确认冒泡、§16 范围更新）、[permissions.md](../architecture/permissions.md)（§5.4、§7、§8）、[modules.md](../architecture/modules.md)、[events.md](../protocols/events.md)、[view.md](../protocols/view.md)、[rpc.md](../protocols/rpc.md)、[ADR-0076](ADR-0076-work-modes.md)
 
 ## 背景

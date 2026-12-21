@@ -189,6 +189,14 @@ launch(request, ctx)
 - 非交互宿主（`interactive: false`、定时任务、`nctrn -p`）与外部 ACP agent（[ADR-0049](../decisions/ADR-0049-external-agent-subagent.md)）保持原非交互语义不变；`ask_user` 工具（[ADR-0032](../decisions/ADR-0032-ask-user-tool.md)）仍不向子代理暴露、也不参与转发。
 - **修订（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8、[ADR-0097](../decisions/ADR-0097-suites.md) §3.4：常驻子会话权限确认）**：合奏常驻成员与组曲线程除了冒泡到父会话（经 `respondSubagentPermission` 确认），其请求也原样保留在自身 `SessionView.pendingPermission` 上，并分别通过 `ensemble.member_updated` 与 `suite.thread_updated` 汇报给指挥与总览；用户可直接打开线程或成员会话确认，也可经父会话转发池确认；桌面端对合奏成员只在指挥主会话显示待确认提示行、点击进入成员会话标签确认（见 [desktop.md](../apps/desktop.md)），TUI 只在成员 / 线程视图确认，见 [tui.md](../apps/tui.md)。
 
+#### 外部常驻会话
+
+`ensemble_add_member`、`thread_start` 和 `threadDefaults.model` 可以指定已启用配方的 `配方名/模型 ID`。合奏指挥与组曲协调者使用普通模型。工具清单列出外部模型时省略价格。外部会话沿用父会话权限预设，不接受 `explore`，档位必须由所选模型声明。`ensemble_change_model` 和直接切换都限同一配方，跨类型或配方返回 `invalid_input`。
+
+`meta.parent.callId` 保留 `ensemble:` 或 `suite:` 前缀。每个成员或线程独占一个 [ACP 会话](sessions.md#外部-agent-会话)，在实际工作树或所选工作区启动。成员守则或线程任务写入首条 `message.user` 正文前缀。留言保留 `ensemble` 字段和 `<ensemble-post>` 包装。仅声明 `concurrent_prompt` 时在轮内投递，否则等下一轮。暂停留言仍需恢复后投递。原生确认与 [MCP 工具](tools.md)的确认都进入常驻会话的权限转发。
+
+每轮结束沿用工作树检查点。移除成员、结束合奏、指挥回退至建群前或标记线程完成时关闭支持 `session/close` 的 ACP 会话并回收进程。重新打开线程或重启后按需接回，不重放历史。分叉与回退遵循[外部会话规则](sessions.md#会话分叉)。
+
 ### 7.2 子会话的有效策略
 
 子会话的 `PermissionPolicy` 由 `makePolicy(childSessionId)` 用**与父会话相同的输入**重建，并且在**每次判定时**用父会话的当前输入重新构建（与主会话 gate 同一手法），而不是在派生时构建一次——运行期间写入的软件规则、切换的权限预设、重新加载的配置，对同一子代理的下一次求值即生效：
@@ -327,7 +335,7 @@ launch(request, ctx)
 - **分布式执行**：子会话在同一进程内运行；
 - **子代理常驻与唤醒**：`task` 在 `finish` 后即关闭；Ensemble 常驻成员与 `@` 唤醒见 [ADR-0089](../decisions/ADR-0089-ensemble.md)；
 - **同步隔离工作区**：同步子代理与父会话共享工作区；后台工作树见第 20 节；
-- **外部 ACP 与子代理提问转发**：交互父会话内置 `task` 的权限转发已由 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md) 实现；外部 ACP agent 保持非交互拒绝，且子代理仍不挂载 `ask_user`；
+- **外部 ACP 与子代理提问转发**：交互父会话内置 `task` 的权限转发已由 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md) 实现；`task` 委派的外部 ACP agent 保持非交互拒绝，且子代理仍不挂载 `ask_user`；
 - **并行 task 数组**：一次调用一个子会话；批量并行等并行调度存在后再评估；
 
 - **配置文件 `subagent` 段**：默认值已覆盖本阶段；开关走 `RuntimeOptions.subagent.enabled` 或权限规则 `subagent * → deny`。

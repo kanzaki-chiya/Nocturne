@@ -8,6 +8,8 @@
 
 ### 外部 agent 会话
 
+[外部常驻会话](../architecture/subagent.md#外部常驻会话)复用 `SessionView.ensemble` 和 `SessionView.suite`。成员在 `turn.started` 后为 `working`，`external.turn_completed` 正常结束且无后续输入时为 `waiting`，失败时为 `paused` 并记录 `pauseError`。`toolActivity` 使用当前 `tool_call` 标题。待确认成员进入 `awaitingPermissionMembers`。线程汇报使用本轮最后一条 agent 消息的文本。
+
 `externalCommands` 决定[外部执行方式](../architecture/sessions.md#外部-agent-会话)的可见范围。`message.user` 按普通消息投影技能和执行方式标签，命令快照不重复显示在正文中。
 
 原生实时助手条目和接收中的外部助手段在本段首个非空正文分片到达时记录 `replyStartedAt`（事件时间，毫秒）。起始时间未知时省略。思考或工具接手时停止本段计时，`replyTextOffset` 记录已收正文长度，后续正文从该位置另计。已结算消息不保留这两个字段。

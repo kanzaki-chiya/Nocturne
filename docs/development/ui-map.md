@@ -12,7 +12,7 @@
 | 会话 | 侧栏点任意会话行 | `apps/desktop/src/Conversation.tsx`、`apps/desktop/src/ConversationHeader.tsx` | `apps/desktop/test/conversation.test.tsx`、`apps/desktop/test/conversation-header.test.tsx` | `await click('.side .tree button.item'); await waitFor('[aria-label="会话消息"]');` |
 | 搜索 | 侧栏点「搜索」，或按 `Ctrl+K` | `apps/desktop/src/SearchDialog.tsx` | `apps/desktop/test/search-dialog.test.tsx` | `await click('text=搜索'); await waitFor('[role="dialog"][aria-label="搜索"]');` |
 | 定时任务 | 侧栏点「定时任务」 | `apps/desktop/src/SchedulePage.tsx` | `apps/desktop/test/schedule-page.test.tsx` | `await click('text=定时任务'); await waitFor('section[aria-label="定时任务"]');` |
-| 组曲 | 侧栏点「组曲」 | `apps/desktop/src/SuitesPage.tsx` | `apps/desktop/test/suites.test.tsx` | `await click('text=组曲'); await waitFor('section[aria-label="组曲"]');` |
+| 组曲 | 侧栏点「组曲」，新建或编辑时在「线程」选择默认模型 | `apps/desktop/src/SuitesPage.tsx` | `apps/desktop/test/suites.test.tsx` | `await click('text=组曲'); await waitFor('section[aria-label="组曲"]');` |
 | 外部会话 | [输入框、末轮分叉与只还原文件](../apps/desktop.md#51-会话打开创建与关闭) | `apps/desktop/src/Composer.tsx`、`apps/desktop/src/Conversation.tsx`、`apps/desktop/src/TurnChangesCard.tsx` | `apps/desktop/test/skills.test.tsx` | `await click('button[aria-label="分叉"]');` |
 | 上下文用量 | 输入框旁点 `aria-label` 以「上下文用量」开头的按钮 | `apps/desktop/src/ContextUsage.tsx` | `apps/desktop/test/context-usage.test.tsx` | `await click('button[aria-label^="上下文用量"]'); await waitFor('.context-usage-popover');` |
 | 会话概览 | 标题栏点「会话概览」图标按钮 | `apps/desktop/src/PanelChrome.tsx` | `apps/desktop/test/panel-host.test.tsx` | `await click('button[aria-label="会话概览"]'); await waitFor('[aria-label="会话概览"][role="dialog"]');` |
