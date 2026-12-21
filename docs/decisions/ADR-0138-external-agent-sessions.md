@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件）、2026-12-23（合奏成员、组曲线程、多代理攻坚） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -35,7 +35,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 - 新增会话类型「外部 agent 会话」：`meta.agent = { recipe: string }`，一期只开放 `antigravity`。是否可用、能力和映射全部写在受管配方数据里（第 9 节），Core 不按 agent 名写分支。
 - 只有「设置 › 外部 Agent」里已启用的配方才出现在模型选择器中，作为一个分组（如「Antigravity」），列出 agy 自己报告的模型，并配合思考档位选择。模型列表通过 ACP `initialize` 加 `session/new` 取得，按启动配置缓存并记录报告的 agent 版本。探测使用临时工作区，预算 30 秒，不发送 `session/prompt`。探测失败时保留上次成功的列表。无缓存时，下次打开模型选择器重试。
 - 新会话页的草稿同时列出普通模型与全部已启用的外部 agent 模型分组，发送首条消息前可来回切换，会话创建后才固定为所选的外部类型。已创建的顶层普通空会话仍可设为外部会话，设定后类型固定。已有对话的普通会话只列普通模型，已建的外部会话只列所属配方的模型。会话内切换 agy 模型和思考档位使用 `session/set_config_option`。
-- 外部 agent 会话只能是顶层会话。不能作为 `task` 子代理（那是 ADR-0049 的路径）、合奏成员或组曲线程。
+- 外部 agent 会话只能是顶层会话。不能作为 `task` 子代理（那是 ADR-0049 的路径）、合奏成员或组曲线程。合奏成员和组曲线程由 [2026-12-23 修订](#修订2026-12-23合奏成员组曲线程与多代理攻坚)放开。
 
 ### 2. 生命周期
 
@@ -103,7 +103,7 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 | 回退、分叉、编辑重发 | 不做，相关入口在外部 agent 会话里隐藏 |
 | Code Mode、`task`、合奏、组曲、目标模式、Hooks 对原生工具 | 不适用 |
 
-分叉、技能、执行方式、压缩和只还原文件由 [2026-12-22 修订](#修订2026-12-22分叉技能执行方式压缩与只还原文件)改为可用。
+分叉、技能、执行方式、压缩和只还原文件由 [2026-12-22 修订](#修订2026-12-22分叉技能执行方式压缩与只还原文件)改为可用。合奏成员与组曲线程见 [2026-12-23 修订](#修订2026-12-23合奏成员组曲线程与多代理攻坚)。
 
 ### 7. 客户端
 
@@ -291,3 +291,58 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 
 - 配方 `session` 段新增 `workModes`、`compactCommand`。分叉由 agent 声明决定，不进配方。opencode、Oh My Pi、Pi 按各自实测补充，未实测的不声明。
 - 需要同步：`sessions.md`（外部 agent 会话、回退与每轮改动）、`view.md`、`events.md`（`message.user.workMode` 在外部会话里的含义）、`rpc.md`（`forkSession`、`rewind`、`compact` 对外部会话的限制）、`apps/desktop.md`（含手机端段落）和 `site-docs/`。
+
+## 修订（2026-12-23）合奏成员、组曲线程与多代理攻坚
+
+用户希望合奏成员和组曲线程也能用外部 agent 的模型，并让外部会话里的多代理攻坚交给 agy 自己的 `/boost`。下面几项仍留在第 8 节的条款边界内：成员和线程是普通的外部 agent 会话，Nocturne 只经 ACP 发消息，合奏和组曲的工具照第 4 节经 MCP 提供。
+
+### 实测依据（2026-12-22，agy 1.6.1，握手不发 prompt）
+
+- `available_commands` 含 `/boost`（描述为调用 Boost 多 agent 编排处理复杂任务）和 `/teamwork`（描述为调用一组 agent 自主处理大型项目）。本机技能目录里没有同名技能。两条命令能否带正文没有实测。
+
+### 1. 范围
+
+- 合奏成员和组曲线程可以是外部 agent 会话。指挥（Maestro）和组曲协调者不可以：合奏期间指挥要去掉改文件的工具，协调者靠线程干活，而 agy 的原生工具无法关闭，改它又违反条款（第 8 节）。
+- `task` 子代理仍走 ADR-0049，不变。
+- 第 1 节「外部 agent 会话只能是顶层会话」改为：只能是顶层会话、合奏成员或组曲线程。外部会话的 `meta.parent` 只能是常驻成员的形式（`callId` 为 `ensemble:` 或 `suite:` 前缀）。
+
+### 2. 创建
+
+- `ensemble_add_member`、`ensemble_change_model`、`thread_start` 的 `model` 额外接受已启用配方的外部模型，标识与模型选择器外部分组相同。工具说明里的可选模型清单列出这些模型，不写价格。不在清单里的仍报 `invalid_input` 并列出全部可选项。
+- 组曲的 `threadDefaults.model` 同样可以是外部模型。指挥和协调者的模型选择器不列外部分组。
+- `effort` 按配方的思考档位处理，档位不在该模型报告的选项里时报 `invalid_input`。
+- `preset: "explore"` 与外部模型同时给出报 `invalid_input`，因为 agy 的原生工具不能限制成只读。
+- 成员和线程的权限预设沿用父会话的预设，按第 3 节映射到 agy 的模式。
+- `isolated` 时 `session/new` 的 `cwd` 是成员或线程的工作树路径；组曲线程的 `workspace` 同理。
+
+### 3. 经 MCP 提供的工具
+
+- 成员会话的 MCP 服务除第 4 节的工具外，再提供该成员自己的 `ensemble_post`，隔离成员再加 `ensemble_checkout`。线程不另加工具，组曲范围的 `memory_read` 已在第 4 节之内。
+- 这些工具在 Nocturne 侧照常走执行管线，权限请求与普通成员相同，汇总进指挥视图的 `awaitingPermissionMembers`。agy 原生工具的权限请求也按成员的确认冒泡处理。
+- 成员和线程的系统说明（合奏的成员守则、组曲线程的任务）作为第一条消息的正文前缀发给 agent，写进 `message.user`，不改 agent 的系统提示。
+
+### 4. 投递与状态
+
+- 留言照常写成带 `ensemble` 字段的 `message.user`，正文同样用 `<ensemble-post>` 包装后发给 agent。成员运行中到达的留言按第 10 节处理：声明了 `concurrent_prompt` 的配方作为插话发出，否则等本轮结束。`forcePaused` 的语义不变。
+- 成员状态由外部会话的 Turn 生命周期给出：`turn.started` 为 `working`；`external.turn_completed` 正常结束为 `waiting`，出错为 `paused` 并带 `pauseError`，用户中断与普通成员相同。`toolActivity` 取当前 `tool_call` 的标题。
+- 组曲线程每轮结束的 `<thread-report>` 取本轮最后一条 agent 消息的文本，状态规则与普通线程相同。
+- 隔离成员和线程每轮结束照常做工作树检查点，`apply_subagent_changes` 不变。
+
+### 5. 切换模型
+
+- 同一配方内切换模型和档位用 `session/set_config_option`，与第 1 节相同。普通模型与外部模型之间、不同配方之间切换报 `invalid_input`，成员或线程保持原模型。
+
+### 6. 生命周期
+
+- 每个外部成员和线程各自一个 agy 进程，与第 2 节相同。移除成员、合奏结束、线程标记完成时 `session/close` 并结束进程；重新打开线程时按第 2 节接回。
+- 重启后按需接回，与普通成员和线程相同；错过的留言照常补成暂停。
+- 外部成员和线程的分叉、回退按 2026-12-22 修订：只能从最新位置分叉，回退只还原文件。指挥回退到 `ensemble.created` 之前结束合奏，外部成员的进程随之关闭。
+
+### 7. 多代理攻坚
+
+- agy 配方的 `session.workModes` 增加 `fugue` → `/boost`，前提与 2026-12-22 修订第 3 节相同：实测接受后续正文才声明，且只在当前会话报告的命令里有 `/boost` 时生效。实测不接受正文时不映射，如实记录。
+- `/teamwork` 不映射到合奏。合奏的成员、留言板和权限冒泡都在 Nocturne 一侧，`/teamwork` 是 agy 内部的编排，界面看不到成员；两者语义不同。`/swarm` 维持不映射。
+
+### 8. 文档
+
+- 需要同步：`sessions.md`（外部 agent 会话一段）、`subagent.md`（合奏与组曲成员）、ADR-0089 与 ADR-0097 的修订行、`tools.md`（成员 MCP 工具）、`view.md`、`apps/desktop.md`（含手机端段落）、`apps/tui.md` 和 `site-docs/`。
