@@ -292,7 +292,15 @@ export interface SessionStore {
   archiveClosed(id: string): Promise<string>;
   /** 未打开会话恢复：只校验 ID 与日志首行根会话，删除旁路（不取锁、不修复日志）。 */
   unarchiveClosed(id: string): Promise<void>;
-  fork(source: Session, targetSeq?: number): Promise<string>;
+  /**
+   * 复制日志为新会话。外部 agent 会话必须给出 agent 分叉出的 `externalSessionId`，只能整段分叉
+   * （ADR-0138 2026-12-22 修订 §1）。
+   */
+  fork(
+    source: Session,
+    targetSeq?: number,
+    options?: { externalSessionId?: string | undefined },
+  ): Promise<string>;
   /**
    * 打开会话：先取得排他锁，再读取日志——截断损坏尾部、校验、
    * 追加恢复修复事件（sessions.md 第 4 节顺序不可调换）

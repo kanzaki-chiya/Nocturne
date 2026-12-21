@@ -757,7 +757,7 @@ export function createSessionStore(
         await lock.release();
       }
     },
-    async fork(source, targetSeq) {
+    async fork(source, targetSeq, forkOptions) {
       await source.flush();
       const events = [...source.durableEvents()];
       const first = events[0];
@@ -765,7 +765,9 @@ export function createSessionStore(
         throw new SessionError("session_log_corrupt", "日志第一行不是 session.created");
       if (first.payload.suite?.role === "coordinator")
         throw new SessionError("invalid_command", "组曲指挥会话不支持分叉");
-      if (source.state().meta.agent !== undefined)
+      const agent = source.state().meta.agent;
+      const externalSessionId = forkOptions?.externalSessionId;
+      if (agent !== undefined && (externalSessionId === undefined || targetSeq !== undefined))
         throw new SessionError("invalid_command", "外部 agent 会话不支持分叉");
       const id = newSessionId();
       const lock = await acquireSessionLock(fs, platform, lockPath(id));
@@ -832,6 +834,10 @@ export function createSessionStore(
               mode: "conversation",
               files: [],
               fork: true,
+            });
+          if (agent !== undefined && externalSessionId !== undefined)
+            await fork.emit("session.config_changed", {
+              agent: { recipe: agent.recipe, externalSessionId },
             });
           await fork.flush();
           await fs.rename(pendingLog, logPath(id));

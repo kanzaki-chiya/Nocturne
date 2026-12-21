@@ -27,6 +27,8 @@ interface CachedModelEntry {
   defaultModel?: string | undefined;
   models: ExternalAgentSessionModel[];
   commands?: ExternalAvailableCommand[];
+  /** initialize 是否声明 session/fork；旧缓存没有这一项时重新探测（ADR-0138 2026-12-22 修订 §1） */
+  fork?: boolean;
 }
 
 interface ModelCacheFile {
@@ -140,6 +142,7 @@ export function createExternalSessionModelsService(
       allowedPresets: externalAgentAllowedPresets(sessionRecipe),
       models: entry.models,
       ...(entry.commands !== undefined ? { commands: entry.commands } : {}),
+      ...(entry.fork === true ? { fork: true as const } : {}),
       ...(entry.agentVersion !== undefined ? { agentVersion: entry.agentVersion } : {}),
     };
   }
@@ -160,7 +163,8 @@ export function createExternalSessionModelsService(
       !refresh &&
       cached?.cacheKey === key &&
       cached.models.length > 0 &&
-      Array.isArray(cached.commands)
+      Array.isArray(cached.commands) &&
+      typeof cached.fork === "boolean"
     ) {
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
     }
@@ -202,6 +206,7 @@ export function createExternalSessionModelsService(
         ...(derived.defaultModel !== undefined ? { defaultModel: derived.defaultModel } : {}),
         models: derived.models,
         commands: probe.commands ?? [],
+        fork: probe.fork === true,
       };
       await recordEntry(entry);
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, entry);
@@ -253,6 +258,7 @@ export function createExternalSessionModelsService(
         ...(derived.defaultModel !== undefined ? { defaultModel: derived.defaultModel } : {}),
         models: derived.models,
         commands: probe.commands ?? [],
+        fork: probe.fork === true,
       });
     },
   };

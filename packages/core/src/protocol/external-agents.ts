@@ -7,6 +7,7 @@ import {
   type ReasoningEffort,
 } from "./types.js";
 import type { TodoItem, TodoStatus } from "./todo.js";
+import type { WorkModeName } from "./work-modes.js";
 
 /** 用户声明的外部 ACP agent（ADR-0049 §4）；项目层永不生效。 */
 export interface ExternalAgentConfig {
@@ -95,6 +96,8 @@ export interface ExternalAgentProbeResult {
   agentInfo?: { name: string; version: string; title?: string | undefined } | undefined;
   authMethods?: { id: string; name: string; description?: string | undefined }[] | undefined;
   commands?: ExternalAvailableCommand[] | undefined;
+  /** initialize 的 agentCapabilities.sessionCapabilities 声明了 fork（ADR-0138 2026-12-22 修订 §1） */
+  fork?: true | undefined;
   /** session/new 返回的模型列表（若对方提供）；用于派生单模型支持的思考档位，不携带账号等级等扩展元数据 */
   models?:
     | {
@@ -171,6 +174,13 @@ export interface ExternalAgentSessionRecipe {
   steering?: "concurrent_prompt" | undefined;
   elicitation?: "form" | undefined;
   quota?: ExternalSessionQuotaSpec | undefined;
+  /**
+   * 执行方式 → agent 自己的斜杠命令（ADR-0138 2026-12-22 修订 §3）。只声明实测接受后续正文的命令；
+   * 当前会话最近一次报告的命令里没有这条命令时不生效。
+   */
+  workModes?: Readonly<Partial<Record<WorkModeName, string>>> | undefined;
+  /** `session.compact` 等价于发送的斜杠命令（ADR-0138 2026-12-22 修订 §4） */
+  compactCommand?: string | undefined;
 }
 
 export interface ExternalSessionQuotaSpec {
@@ -203,6 +213,8 @@ export interface ExternalAgentSessionGroup {
   allowedPresets: PermissionPresetName[];
   models: ExternalAgentSessionModel[];
   commands?: ExternalAvailableCommand[] | undefined;
+  /** 探测时 agent 声明了 session/fork（ADR-0138 2026-12-22 修订 §1） */
+  fork?: true | undefined;
   agentVersion?: string | undefined;
   error?: { code: string; message: string } | undefined;
 }
@@ -431,6 +443,8 @@ export const EXTERNAL_AGENT_RECIPES: readonly ExternalAgentRecipe[] = [
       steering: "concurrent_prompt",
       elicitation: "form",
       quota: { args: ["-p", "/usage", "--output-format", "json"], format: "usage_command_json" },
+      workModes: { "grill-me": "/grill-me", plan: "/plan", goal: "/goal" },
+      compactCommand: "/compact",
     },
   },
 ];
@@ -521,6 +535,53 @@ export function externalAgentTodoItems(
     items.push({ text, status });
   }
   return items;
+}
+
+/** `available_commands_update` 里的命令列表；其他更新返回 undefined。 */
+export function externalAvailableCommands(
+  update: Record<string, unknown>,
+): ExternalAvailableCommand[] | undefined {
+  if (update.sessionUpdate !== "available_commands_update") return undefined;
+  const list: unknown = update.availableCommands;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((item: unknown) => {
+    if (item === null || typeof item !== "object") return [];
+    const { name, description } = item as { name?: unknown; description?: unknown };
+    if (typeof name !== "string") return [];
+    return [{ name, ...(typeof description === "string" ? { description } : {}) }];
+  });
+}
+
+/** 斜杠命令名比较键：去掉前导斜杠，不区分大小写。 */
+function externalCommandKey(name: string): string {
+  return name.replace(/^\//, "").toLowerCase();
+}
+
+/** agent 报告的命令里是否有这条斜杠命令（不区分大小写，忽略前导斜杠）。 */
+export function hasExternalCommand(
+  commands: readonly ExternalAvailableCommand[] | undefined,
+  command: string,
+): boolean {
+  const key = externalCommandKey(command);
+  return commands?.some((item) => externalCommandKey(item.name) === key) === true;
+}
+
+/**
+ * 当前会话可用的执行方式映射（ADR-0138 2026-12-22 修订 §3）：配方声明且最近一次报告的命令里有。
+ * 返回执行方式 → 实际发送的斜杠命令。
+ */
+export function externalWorkModeCommands(
+  session: ExternalAgentSessionRecipe | undefined,
+  commands: readonly ExternalAvailableCommand[] | undefined,
+): Partial<Record<WorkModeName, string>> {
+  const out: Partial<Record<WorkModeName, string>> = {};
+  for (const [name, command] of Object.entries(session?.workModes ?? {}) as [
+    WorkModeName,
+    string,
+  ][]) {
+    if (hasExternalCommand(commands, command)) out[name] = command;
+  }
+  return out;
 }
 
 export function isExternalAgentReasoningEffort(value: string): value is ReasoningEffort {

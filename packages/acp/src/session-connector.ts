@@ -8,6 +8,7 @@ import {
   type AnyMessage,
   type ClientConnection,
   type ContentBlock as AcpContentBlock,
+  type ForkSessionResponse,
   type InitializeResponse,
   type McpServer as AcpMcpServer,
   type SessionConfigOption,
@@ -216,6 +217,9 @@ export async function openExternalAgentSession(
   let externalSessionId = options.resumeSessionId ?? "";
   let replaying = options.resumeSessionId !== undefined && options.restore === "load";
   let promptSent = false;
+  /** session/fork 进行中：期间只转发当前会话的更新，分叉出的会话推来的更新丢弃 */
+  let forking = false;
+  let canFork = false;
   let currentConfigOptions: ExternalAgentProbeResult["configOptions"] = [];
   let updateChain: Promise<void> = Promise.resolve();
   const rawPermToolCalls = new Map<string, Record<string, unknown>>();
@@ -326,8 +330,13 @@ export async function openExternalAgentSession(
       transform(message, controller) {
         if ("method" in message && !stopped) {
           if (message.method === CLIENT_METHODS.session_update) {
-            const params = message.params as { update?: unknown } | undefined;
+            const params = message.params as { sessionId?: unknown; update?: unknown } | undefined;
+            const foreign =
+              forking &&
+              typeof params?.sessionId === "string" &&
+              params.sessionId !== externalSessionId;
             if (
+              !foreign &&
               params?.update !== null &&
               typeof params?.update === "object" &&
               !Array.isArray(params.update)
@@ -515,16 +524,37 @@ export async function openExternalAgentSession(
       };
     }
 
+    canFork = initialized.agentCapabilities?.sessionCapabilities?.fork != null;
+
     if (options.resumeSessionId !== undefined) {
-      try {
-        const method = replaying ? AGENT_METHODS.session_load : AGENT_METHODS.session_resume;
-        const resumed = await raceExit(
-          connection.agent.request(method, {
-            sessionId: options.resumeSessionId,
-            cwd: options.cwd,
-            mcpServers: acpMcpServers,
-          }),
+      const resumeSessionId = options.resumeSessionId;
+      const restoreBy = async (load: boolean) => {
+        replaying = load;
+        return raceExit(
+          connection.agent.request(
+            load ? AGENT_METHODS.session_load : AGENT_METHODS.session_resume,
+            {
+              sessionId: resumeSessionId,
+              cwd: options.cwd,
+              mcpServers: acpMcpServers,
+            },
+          ),
         );
+      };
+      try {
+        let resumed: Awaited<ReturnType<typeof restoreBy>>;
+        try {
+          resumed = await restoreBy(replaying);
+        } catch (err) {
+          // ADR-0138 2026-12-22 修订 §1：分叉出的会话 resume 接不回时改用 load，回放不转发
+          if (
+            replaying ||
+            options.loadFallback !== true ||
+            initialized.agentCapabilities?.loadSession !== true
+          )
+            throw err;
+          resumed = await restoreBy(true);
+        }
         replaying = false;
         externalSessionId = options.resumeSessionId;
         currentConfigOptions = normalizeConfigOptions(resumed.configOptions);
@@ -649,7 +679,59 @@ export async function openExternalAgentSession(
     get waitingForReply() {
       return interactionIds.size > 0;
     },
+    get canFork() {
+      return canFork;
+    },
     beginPromptTurn,
+
+    async fork(mcpServers): Promise<string> {
+      if (!alive || stopped) {
+        throw new ExternalSessionError(
+          "external_agent_crashed",
+          `外部 agent ${config.name} 进程已退出`,
+        );
+      }
+      forking = true;
+      let forkedId: string;
+      try {
+        const forked = await raceExit<ForkSessionResponse>(
+          activeConnection.agent.request(AGENT_METHODS.session_fork, {
+            sessionId: externalSessionId,
+            cwd: options.cwd,
+            mcpServers: mcpServers.map((server) => ({
+              name: server.name,
+              command: server.command,
+              args: [...server.args],
+              env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+            })),
+          }),
+        );
+        forkedId = forked.sessionId;
+      } catch (err) {
+        forking = false;
+        throw new ExternalSessionError(
+          "external_session_fork_failed",
+          `外部 agent ${config.name} 分叉会话失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        await raceExit(
+          activeConnection.agent.request(AGENT_METHODS.session_close, { sessionId: forkedId }),
+        );
+      } catch {
+        /* 关闭失败不影响分叉结果 */
+      } finally {
+        forking = false;
+      }
+      return forkedId;
+    },
+
+    async closeSession(sessionId: string): Promise<void> {
+      if (!alive || stopped || sessionId === externalSessionId) return;
+      await raceExit(
+        activeConnection.agent.request(AGENT_METHODS.session_close, { sessionId }),
+      ).catch(() => undefined);
+    },
 
     async prompt(
       blocks: readonly ExternalSessionPromptBlock[],

@@ -34,9 +34,13 @@ import { shellTaskTools } from "./tools/builtin/shell-tasks.js";
 import {
   externalAgentAllowedPresets,
   externalAgentSessionRecipe,
+  externalAvailableCommands,
+  externalWorkModeCommands,
+  hasExternalCommand,
   isExternalAgentReasoningEffort,
   replaySessionView,
   subjectKindSchema,
+  type ExternalAvailableCommand,
   type ExternalAgentSessionGroup,
   type ExternalSessionQuota,
   type GrantWorkspace,
@@ -196,6 +200,12 @@ import { createCheckpointRecorder } from "./session/checkpoints.js";
 import { assertSafeSessionId, readLogReadonly } from "./session/readonly-log.js";
 import { rewindTargets, restoreCheckpointFiles } from "./session/rewind.js";
 import { createTurnChanges } from "./session/turn-changes.js";
+import {
+  externalTurnDiff,
+  restoreExternalSessionFiles,
+  withExternalRewindTargets,
+  withExternalTurnChanges,
+} from "./session/external-changes.js";
 import { createPageStorage, prunePageData, requireSessionPage } from "./session/page-data.js";
 import { createPagePermissionGate } from "./permission/page.js";
 import { createPageModelCalls } from "./agent/page-model.js";
@@ -3177,13 +3187,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     const loadedSkills = new Map<string, string>();
     const installSkills = () => {
-      if (session.state().meta.agent !== undefined) return;
-      catalog = skillCatalog(
-        skillDiscovery.skills,
-        config?.disabledSkills() ?? [],
-        model.model.contextWindow,
-        "session-model",
-      );
+      const external = session.state().meta.agent !== undefined;
+      catalog = external
+        ? skillCatalog(skillDiscovery.skills, config?.disabledSkills() ?? [], undefined)
+        : skillCatalog(
+            skillDiscovery.skills,
+            config?.disabledSkills() ?? [],
+            model.model.contextWindow,
+            "session-model",
+          );
+      // ADR-0138 2026-12-22 修订 §2：外部会话只用目录做斜杠技能快照，不暴露 skill 工具
+      if (external) return;
       tools.unregister("skill");
       if (catalog.text) {
         const enabled = skillDiscovery.skills.map((s, i) => ({ ...s, ...catalog.skills[i] }));
@@ -3871,6 +3885,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       });
       externalAgentController = ctrl;
       return ctrl;
+    };
+    /**
+     * 当前会话最近一次报告的 agent 命令（ADR-0138 2026-12-22 修订 §3）。会话还没启动过 agent
+     * 进程时没有记录，退回模型探测缓存里同一 agent 报告的命令。
+     */
+    const currentExternalCommands = async (): Promise<ExternalAvailableCommand[] | undefined> => {
+      const events = session.durableEvents();
+      for (let i = events.length - 1; i >= 0; i--) {
+        const event = events[i];
+        if (event?.type !== "external.update") continue;
+        const commands = externalAvailableCommands(event.payload.update);
+        if (commands !== undefined) return commands;
+      }
+      const recipeName = session.state().meta.agent?.recipe;
+      if (recipeName === undefined) return undefined;
+      return (await externalSessionModels.getGroup(recipeName).catch(() => undefined))?.commands;
     };
     const refreshExternalEfforts = async (
       recipeName: string,
@@ -5213,14 +5243,31 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       signal: AbortSignal,
       origin: "user" | "schedule",
     ): Promise<PreparedInput> => {
+      // ADR-0138 2026-12-22 修订 §2、§3：执行方式映射到 agent 命令；与 agent 命令同名的技能直接发斜杠命令
+      let externalWorkModeCommand: string | undefined;
       if (externalAgentController !== undefined) {
-        if (input.workMode !== undefined) {
-          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持执行方式");
-        }
         if (input.delegate !== undefined) {
           throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持外部委派");
         }
-        if (input.skill !== undefined) {
+        const commands =
+          input.workMode !== undefined || input.skill !== undefined
+            ? await currentExternalCommands()
+            : undefined;
+        if (input.workMode !== undefined) {
+          externalWorkModeCommand = isWorkModeName(input.workMode)
+            ? externalWorkModeCommands(externalAgentController.recipe.session, commands)[
+                input.workMode
+              ]
+            : undefined;
+          if (externalWorkModeCommand === undefined) {
+            throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持执行方式");
+          }
+        }
+        if (
+          input.skill !== undefined &&
+          typeof input.skill.name === "string" &&
+          hasExternalCommand(commands, input.skill.name)
+        ) {
           throw new RuntimeCommandError("invalid_command", "外部 agent 会话请直接发送斜杠命令");
         }
       }
@@ -5406,7 +5453,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ),
         });
       let workMode: WorkModeSnapshot | undefined;
-      if (input.workMode !== undefined) {
+      if (input.workMode !== undefined && externalWorkModeCommand !== undefined) {
+        // 外部会话：body 记实际发送的命令；末尾快照块同为命令名，保持与普通会话相同的块数
+        workMode = { name: input.workMode, body: externalWorkModeCommand };
+        appended.push({ type: "text", text: externalWorkModeCommand });
+      } else if (input.workMode !== undefined) {
         const gitRepository =
           input.workMode === "fugue" || input.workMode === "ensemble"
             ? await inspectWorktreeRepository(currentWorkspaceRoot()).then(
@@ -5466,7 +5517,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           : {}),
         ...(quotes !== undefined ? { quotes } : {}),
       };
-      if (workMode !== undefined) workModeStarts.add(prepared);
+      if (workMode !== undefined && externalWorkModeCommand === undefined)
+        workModeStarts.add(prepared);
       return prepared;
     };
     // ── 目标模式（ADR-0076 §4）：状态在 config_changed.goal，由这里写入 ──
@@ -6702,12 +6754,25 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       if (isSuiteCoordinator) {
         throw new RuntimeCommandError("invalid_command", "组曲指挥会话不支持分叉");
       }
-      if (session.state().meta.agent !== undefined) {
-        throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
+      const agent = session.state().meta.agent;
+      if (agent !== undefined) {
+        // ADR-0138 2026-12-22 修订 §1：看 agent 声明；只能空闲时从最新位置整段分叉
+        const group = await externalSessionModels.getGroup(agent.recipe).catch(() => undefined);
+        if (externalAgentController === undefined || group?.fork !== true)
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
       }
       if (busy() || compactController !== undefined)
         throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
       validateForkTarget(targetSeq);
+      if (agent !== undefined && targetSeq !== undefined) {
+        const latest = session
+          .state()
+          .history.findLast(
+            (e) => e.kind === "user" && e.steer !== true && e.ensembleQuietReminder !== true,
+          );
+        if (latest?.seq !== targetSeq)
+          throw new RuntimeCommandError("invalid_command", "外部 agent 会话只能从最新位置分叉");
+      }
       rewinding = true;
       let settle!: () => void;
       rewindSettled = new Promise((resolve) => {
@@ -6715,7 +6780,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       });
       try {
         await Promise.all([titleSettled, pageStorage.drain()]);
-        return await store.fork(session, targetSeq);
+        if (agent === undefined || externalAgentController === undefined)
+          return await store.fork(session, targetSeq);
+        let externalSessionId: string;
+        try {
+          externalSessionId = await externalAgentController.fork();
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "invalid_command")
+            throw new RuntimeCommandError("invalid_command", error.message);
+          throw error;
+        }
+        // agent 侧的分叉会话已在源进程里关闭；Nocturne 写入失败时不留新会话（store 自行清理）
+        return await store.fork(session, undefined, { externalSessionId });
       } finally {
         rewinding = false;
         settle();
@@ -6973,26 +7049,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         assertPageUsable();
         await session.emit("page.comment_resolved", { page, comment });
       },
-      rewindTargets() {
+      async rewindTargets() {
         assertUsable();
         if (busy() || compactController !== undefined)
           throw new RuntimeCommandError("session_busy", "请先等待或按 Esc 中断");
-        return rewindTargets(session, platform, sessionsDir);
+        const targets = await rewindTargets(session, platform, sessionsDir);
+        // ADR-0138 2026-12-22 修订 §5：外部会话并入原生工具的 diff
+        return session.state().meta.agent === undefined
+          ? targets
+          : withExternalRewindTargets(targets, session.durableEvents(), currentCwd(), platform);
       },
-      turnChanges() {
+      async turnChanges() {
         assertUsable();
-        return changes.changes();
+        const turns = await changes.changes();
+        return session.state().meta.agent === undefined
+          ? turns
+          : withExternalTurnChanges(turns, session.durableEvents(), currentCwd(), platform);
       },
       async turnChangeDiff(seq, path) {
         assertUsable();
-        const result = await changes.diff(seq, path);
+        const result =
+          (await changes.diff(seq, path)) ??
+          (session.state().meta.agent === undefined
+            ? undefined
+            : externalTurnDiff(session.durableEvents(), currentCwd(), platform, seq, path));
         if (!result) throw new RuntimeCommandError("invalid_command", "这一轮没有可用的文件差异");
         return result;
       },
       async rewind(targetSeq, mode) {
         assertBranchNotSwitching();
         assertUsable();
-        if (externalAgentController !== undefined) {
+        // ADR-0138 2026-12-22 修订 §5：外部会话只提供只还原文件
+        if (externalAgentController !== undefined && mode !== "files") {
           throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持回退");
         }
         if (busy() || compactController !== undefined)
@@ -7017,10 +7105,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           settle = resolve;
         });
         try {
-          const files =
+          const checkpointFiles =
             mode === "conversation"
               ? []
               : await restoreCheckpointFiles(session, platform, sessionsDir, targetSeq);
+          const files =
+            externalAgentController === undefined
+              ? checkpointFiles
+              : await restoreExternalSessionFiles(
+                  checkpointFiles,
+                  session.durableEvents(),
+                  currentCwd(),
+                  targetSeq,
+                  platform,
+                );
           // ADR-0073 §4：回退到启动调用之前的后台子代理取消且不交付
           if (mode !== "files") {
             const kept = new Set<string>();
@@ -7844,10 +7942,28 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         assertUsable();
         assertBranchNotSwitching();
         if (externalAgentController !== undefined) {
-          throw new RuntimeCommandError(
-            "invalid_command",
-            "外部 agent 会话不支持内置压缩，请使用外部 agent 的 /compact 命令",
-          );
+          // ADR-0138 2026-12-22 修订 §4：声明了 compactCommand 时等价于用户发送这条命令
+          const command = externalAgentController.recipe.session.compactCommand;
+          if (command === undefined) {
+            throw new RuntimeCommandError(
+              "invalid_command",
+              "外部 agent 会话不支持内置压缩，请使用外部 agent 的 /compact 命令",
+            );
+          }
+          if (busy()) {
+            assertInputQueueAllowed();
+            const prepared = await prepareInput(
+              { text: command },
+              new AbortController().signal,
+              "user",
+            );
+            pendingInputStore.add("queue", prepared);
+            return;
+          }
+          assertSubmittableSession();
+          const ac = new AbortController();
+          await startTurns(ac, () => prepareInput({ text: command }, ac.signal, "user"));
+          return;
         }
         if (compactController !== undefined) {
           throw new RuntimeCommandError("compaction_in_progress", "已有压缩在进行中");
@@ -10904,7 +11020,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           throw new RuntimeCommandError("invalid_command", "组曲指挥会话不支持分叉");
         }
         if (source.state().meta.agent !== undefined) {
-          throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
+          // ADR-0138 2026-12-22 修订 §1：外部会话要在 agent 进程上分叉，先打开再分叉
+          await source.close();
+          const opened = await runtime.resumeSession(id);
+          try {
+            const hooks = openSessions.get(id);
+            if (hooks === undefined)
+              throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持分叉");
+            return await hooks.fork(forkOptions?.targetSeq);
+          } finally {
+            await opened.close();
+          }
         }
         const target = forkOptions?.targetSeq;
         if (

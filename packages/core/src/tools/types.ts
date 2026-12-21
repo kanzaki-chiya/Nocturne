@@ -1139,6 +1139,11 @@ export interface ExternalSessionOpenOptions {
   resumeSessionId?: string | undefined;
   /** 仅支持 session/load 的适配器使用它恢复，并跳过对方回放的历史。 */
   restore?: "load" | undefined;
+  /**
+   * session/resume 接不回时改用 agent 声明的 session/load，回放的更新不交给 onUpdate
+   * （ADR-0138 2026-12-22 修订 §1：分叉出的会话）。
+   */
+  loadFallback?: boolean | undefined;
   /** 建立或恢复成功后按序同步的 ACP configOptions */
   initialConfigOptions?: readonly { configId: string; value: string }[] | undefined;
   /** 客户端名称与版本号（ADR-0138 §8.5：如实报告 Nocturne） */
@@ -1168,6 +1173,15 @@ export interface ExternalAgentSessionHandle {
   readonly configOptions: ExternalAgentProbeResult["configOptions"];
   readonly alive: boolean;
   readonly waitingForReply?: boolean;
+  /** initialize 声明了 sessionCapabilities.fork */
+  readonly canFork?: boolean;
+  /**
+   * 在本进程上 `session/fork` 当前会话，并立即 `session/close` 分叉出的会话，返回它的 id
+   * （ADR-0138 2026-12-22 修订 §1）。关闭失败不影响返回。
+   */
+  fork?(mcpServers: readonly ExternalSessionMcpServerSpec[]): Promise<string>;
+  /** 尽力关闭本进程上的某个外部会话（不影响当前会话） */
+  closeSession?(sessionId: string): Promise<void>;
   beginPromptTurn?(signal: AbortSignal): ExternalSessionPromptTurn;
   prompt(
     blocks: readonly ExternalSessionPromptBlock[],

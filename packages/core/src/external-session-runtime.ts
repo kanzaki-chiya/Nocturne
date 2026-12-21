@@ -16,9 +16,12 @@ import {
   externalAgentSessionRecipe,
   isExternalAgentReasoningEffort,
   parseExternalAgentMcpToolName,
+  preparedContent,
+  rewindNote,
   steerMessage,
   type ContentBlock,
   type Diagnostics,
+  type DurableEvent,
   type ExternalAgentConfig,
   type ExternalAgentRecipe,
   type ExternalAgentSessionRecipe,
@@ -103,6 +106,11 @@ export interface ExternalAgentSessionController {
     preparedBlocks: ContentBlock[],
     signal: AbortSignal,
   ): Promise<TurnEndReason>;
+  /**
+   * 在本会话的 agent 进程上分叉当前 agent 会话并关闭分叉出的会话，返回它的 id
+   * （ADR-0138 2026-12-22 修订 §1）。进程没在运行时先接回。agent 没有声明 fork 时报 invalid_command。
+   */
+  fork(): Promise<string>;
   applyModel(modelId: string): Promise<void>;
   applyEffort(effort: string): Promise<void>;
   applyPreset(preset: string, busy: boolean): Promise<void>;
@@ -144,6 +152,44 @@ function stripAgentWrapperArgs(raw: unknown): unknown {
   const copy = { ...(raw as Record<string, unknown>) };
   delete copy.toolSummary;
   return copy;
+}
+
+/**
+ * 发给 agent 的正文（ADR-0138 2026-12-22 修订 §3）：选了执行方式时把命令放在最前面，
+ * 「命令 + 空格 + 用户文字」；末尾的命令快照块不再重复发送。其余与 message.user 相同。
+ */
+export function externalPromptContent(prepared: PreparedInput): ContentBlock[] {
+  const command = prepared.workMode?.body;
+  if (prepared.workMode === undefined || command === undefined) return preparedContent(prepared);
+  const text = prepared.content
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("");
+  return [
+    { type: "text", text: `${command} ${text}` },
+    ...prepared.content.filter((block) => block.type !== "text"),
+    ...(prepared.prepended ?? []),
+    ...prepared.appended.slice(0, -1),
+  ];
+}
+
+/**
+ * 只还原文件之后还没告诉 agent 的说明（ADR-0138 2026-12-22 修订 §5）：最后一条 message.user
+ * 之后的每次 `session.rewound(files)` 各一条。之后已有用户消息的视为已经附过。
+ */
+export function pendingExternalRewindNotes(events: readonly DurableEvent[]): string[] {
+  const notes: string[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (event === undefined || event.type === "message.user") break;
+    if (event.type !== "session.rewound" || event.payload.mode !== "files") continue;
+    if (
+      !event.payload.files.some((file) => file.result === "restored" || file.result === "deleted")
+    )
+      continue;
+    const note = rewindNote(event.payload);
+    if (note !== undefined) notes.unshift(note);
+  }
+  return notes;
 }
 
 function mapStopReasonToTurnEnd(stopReason: string): TurnEndReason {
@@ -531,6 +577,10 @@ export function createExternalAgentSessionController(
         mcpServers,
         ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
         ...(sessionRecipe.restore !== undefined ? { restore: sessionRecipe.restore } : {}),
+        // ADR-0138 2026-12-22 修订 §1：分叉出的会话 resume 接不回时改用 load
+        ...(resumeSessionId !== undefined && state.meta.forkedFrom !== undefined
+          ? { loadFallback: true }
+          : {}),
         initialConfigOptions: buildInitialConfigOptions(),
         clientInfo: { name: "nocturne", version: nocturneVersion },
         async onUpdate(update) {
@@ -697,7 +747,7 @@ export function createExternalAgentSessionController(
     async function stage(item: ReservedSteer): Promise<void> {
       const messageId = randomBytes(12).toString("hex");
       const message = steerMessage(item.input, messageId);
-      const prompt = await buildPromptBlocks(item.input, message.content).catch(
+      const prompt = await buildPromptBlocks(item.input, externalPromptContent(item.input)).catch(
         (error: unknown) => {
           item.restore();
           throw error;
@@ -814,6 +864,7 @@ export function createExternalAgentSessionController(
       turnCounter += 1;
       const turnId = `turn-${turnCounter}-${randomBytes(4).toString("hex")}`;
       const messageId = `msg-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+      const rewindNotes = pendingExternalRewindNotes(session.durableEvents());
       await session.emit("turn.started", { turnIndex: turnCounter }, { turnId });
       await session.emit(
         "message.user",
@@ -823,6 +874,8 @@ export function createExternalAgentSessionController(
           ...(prepared.attachments?.length ? { attachments: prepared.attachments } : {}),
           ...(prepared.files?.length ? { files: prepared.files } : {}),
           ...(prepared.fileRefs?.length ? { fileRefs: prepared.fileRefs } : {}),
+          ...(prepared.skill !== undefined ? { skill: prepared.skill } : {}),
+          ...(prepared.workMode !== undefined ? { workMode: prepared.workMode } : {}),
           ...(prepared.quotes?.length ? { quotes: prepared.quotes } : {}),
           ...(prepared.openArtifactWake !== undefined
             ? { openArtifactWake: prepared.openArtifactWake }
@@ -846,7 +899,10 @@ export function createExternalAgentSessionController(
       session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
 
       try {
-        const promptBlocks = await buildPromptBlocks(prepared, preparedBlocks);
+        const promptBlocks = await buildPromptBlocks(prepared, [
+          ...rewindNotes.map((text): ContentBlock => ({ type: "text", text })),
+          ...externalPromptContent(prepared),
+        ]);
         const procHandle = await ensureProcess();
         const result = await promptTurn(procHandle, promptBlocks, turnId, signal);
         cancelQuestions();
@@ -907,6 +963,16 @@ export function createExternalAgentSessionController(
           await closeHandle();
         }
       }
+    },
+
+    async fork(): Promise<string> {
+      const unsupported = () =>
+        Object.assign(new Error("外部 agent 会话不支持分叉"), { code: "invalid_command" });
+      if (session.state().meta.agent?.externalSessionId === undefined) throw unsupported();
+      const procHandle = await ensureProcess();
+      if (procHandle.canFork !== true || procHandle.fork === undefined) throw unsupported();
+      // 分叉出的会话立即关闭，不给它接 MCP；它第一次发送时在自己的进程里接回
+      return procHandle.fork([]);
     },
 
     async applyModel(modelId: string): Promise<void> {

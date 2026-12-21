@@ -285,6 +285,8 @@ export async function probeAgent(
         version: initialized.agentInfo.version,
         ...(initialized.agentInfo.title ? { title: initialized.agentInfo.title } : {}),
       };
+    // ADR-0138 2026-12-22 修订 §1：分叉能力只看 agent 自己的声明，随模型一起缓存
+    if (initialized.agentCapabilities?.sessionCapabilities?.fork != null) result.fork = true;
     result.authMethods = (initialized.authMethods ?? []).map(({ id, name, description }) => ({
       id,
       name,
