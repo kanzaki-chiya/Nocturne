@@ -63,7 +63,7 @@ opencode 与 Oh My Pi 的权限菜单提供只读与默认两档，分别切换�
 
 ## 担任合奏指挥或组曲协调者
 
-Antigravity、opencode 和 Oh My Pi 可以做[合奏](work-modes.md#合奏ensemble)指挥、成员或[组曲](suites.md)协调者。Pi 可以做组曲线程。
+Antigravity、opencode 和 Oh My Pi 可以做[合奏](work-modes.md#合奏-ensemble)指挥、成员或[组曲](suites.md)协调者。Pi 可以做组曲线程。
 
 外部指挥和协调者收到的说明要求把文件修改交给成员或线程。它们仍可使用自己的工具修改文件，确认方式与直接对话相同。省略成员或线程的模型且没有其他默认设置时，会沿用指挥或协调者的模型。沿用外部模型时不能选 `explore`。
 
