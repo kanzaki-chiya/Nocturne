@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -103,6 +103,8 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 | 回退、分叉、编辑重发 | 不做，相关入口在外部 agent 会话里隐藏 |
 | Code Mode、`task`、合奏、组曲、目标模式、Hooks 对原生工具 | 不适用 |
 
+分叉、技能、执行方式、压缩和只还原文件由 [2026-12-22 修订](#修订2026-12-22分叉技能执行方式压缩与只还原文件)改为可用。
+
 ### 7. 客户端
 
 - 桌面端：模型选择器分组、预设选择器的四档、对话渲染、清单面板、输入框斜杠命令。界面上不写任何说明文字。
@@ -195,7 +197,7 @@ ADR-0132 的受管配方新增可选段 `session`，有这一段的配方才能�
 
 ## 不做
 
-- 回退、分叉、编辑重发。
+- 回退、分叉、编辑重发。整段分叉和只还原文件见 [2026-12-22 修订](#修订2026-12-22分叉技能执行方式压缩与只还原文件)。
 - TUI、CLI、手机端新建会话。
 - Claude Code、Codex 与手写的 ACP 条目仍使用委派和斜杠入口。
 
@@ -234,3 +236,57 @@ opencode 与 Oh My Pi 按 `presetMap` 反查 `current_mode_update` 和 `config_o
 opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowrite` 插件受功能开关控制，当前实测工具列表未提供它。Oh My Pi 的 `mcp__nocturne_*` 可出现在 `bash` 命令标题中。两家均保留 MCP 注入，均不按前缀自动允许原生工具，亦不解析代码或标题来推断权限。未对 v1 的工具名称作假设。
 
 已知限制是新会话页的思考档位取自探测时的默认模型。部分模型提供的档位不同，例如实测 Flash-Lite 缺少 `xhigh`、多出 `minimal`。会话建立后以对方返回的选项为准。
+
+## 修订（2026-12-22）分叉、技能、执行方式、压缩与只还原文件
+
+用户希望外部 agent 会话少一些不能用的功能。下面几项都留在第 8 节的条款边界内：不改 agy、不读它的凭据、不让 Nocturne 循环调用它的模型，Nocturne 只经 ACP 发消息、调 agy 声明的方法，或者在本机改回自己记录过的文件。
+
+### 实测依据（2026-12-22，agy 1.6.1，临时目录工作区）
+
+- `initialize` 的 `agentCapabilities.sessionCapabilities` 声明 `resume`、`close`、`load`、`list`、`additionalDirectories`、`fork`。
+- `session/fork { sessionId, cwd, mcpServers }` 返回新的 `sessionId` 和完整的 `configOptions`。分叉出的会话带着原会话的全部历史，模型和 `mode` 与原会话相同。分叉后两边各自继续，互不影响。
+- 两个会话关闭后，另起一个 agy 进程用 `session/load` 接回，回放的历史各自完整，分叉后的内容只在分叉出的会话里。`session/resume` 接回分叉会话没有实测。
+- ACP 的 `session/fork` 只能复制整段会话，没有指定位置的参数。agy 的命令里没有 rewind、undo 一类。
+- `available_commands` 含 `/compact`、`/grill-me`、`/plan`、`/goal`、`/swarm`，以及用户技能目录里的技能。前五条的描述分别是压缩对话、对齐计划的访谈、执行前先规划、一直运行到目标完成、多 agent 并行；本机技能目录里没有同名技能。它们能否带正文没有实测，其他安装是否都有也没有核实。
+- Nocturne 保存 `external.update` 时只去掉图片数据，`diff` 的 `oldText`、`newText` 原样保留。agy 给的是整份文件还是片段没有核实。
+
+### 1. 分叉
+
+- 能否分叉看 agent 自己的声明：`initialize` 的 `sessionCapabilities.fork`。模型探测把这项能力和模型一起缓存进 `external-agent-models.json`，客户端据此决定显示入口，不按配方名判断。
+- 只能从最新位置分叉整段会话，且会话空闲时才行。`forkSession` 对外部会话带 `targetSeq` 且不是最新位置时报 `invalid_command`；运行中报 `session_busy`。客户端只在最后一轮显示分叉入口。
+- 过程：在源会话的 agy 进程上调 `session/fork`（进程没在运行就先按第 2 节接回），随即在源进程里 `session/close` 分叉出的 agy 会话。Nocturne 照现有分叉复制事件日志，新会话的 `meta.agent` 配方不变，`externalSessionId` 换成分叉返回的 id。新会话第一次发送时在自己的进程里按第 2 节接回，与重开会话相同；`session/resume` 接不回分叉会话时，改用 agent 声明的 `session/load`，回放的更新不写进日志（与 Pi 配方的恢复相同）。
+- 任何一步失败都不留下新会话；agy 侧已分叉而 Nocturne 写入失败时，尽力关闭分叉出的 agy 会话。
+- 对话回退到中间某条、编辑重发仍然不做。不把历史重放进新的 agy 会话来模拟回退（第 8 节第 4 条）。
+
+### 2. 技能
+
+- 外部会话的输入框同时列出 agy 报告的命令和 Nocturne 的技能。同名时只列 agy 的命令，发出去是斜杠命令。
+- 选中 Nocturne 独有的技能时，与普通会话一样把技能正文固定成快照随 `message.user` 落盘，发给 agent 的消息正文是快照块加用户文字。这是用户消息的内容，不改 agent 的系统提示，也不给 agent 装技能目录。
+- `installSkills` 仍然跳过外部会话，Nocturne 的 `skill` 工具不暴露给 agent（第 4 节）。
+
+### 3. 执行方式
+
+- 配方新增可选段 `session.workModes`，把 Nocturne 的执行方式映射到 agent 自己的斜杠命令，agy 为 `grill-me` → `/grill-me`、`plan` → `/plan`、`goal` → `/goal`。只声明实测接受后续正文的命令。
+- 映射只在当前会话最近一次报告的命令里有这条命令时生效，没有就隐藏这个执行方式。
+- 选中已映射的执行方式时，发给 agent 的正文是「命令 + 空格 + 用户文字」。`message.user` 照常带 `workMode`，`body` 记实际使用的命令，界面显示与普通会话相同的模式标签。
+- 不做 Nocturne 那一侧的副作用：不切换预设，不设定 Nocturne 目标，不显示「批准计划」和目标行。这些由 agent 自己的命令处理。agent 因此切换了自己的模式时，按配方现有的模式同步规则处理；没有声明同步的配方（Antigravity），预设显示可能与 agent 实际模式不一致，这一点如实记录，不另做猜测。
+- 没有映射的执行方式（agy 为多代理攻坚、合奏、Open Artifact）在外部会话里继续隐藏。`/swarm` 与多代理攻坚的语义没有核实，不映射。
+
+### 4. 压缩
+
+- 配方新增可选字段 `session.compactCommand`，agy 为 `/compact`。声明后，外部会话上的 `session.compact` 等价于用户发送这条命令：写一条普通的 `message.user`，作为一轮交给 agent。没有声明时维持原来的 `invalid_command`。
+- Nocturne 的上下文构建和压缩仍然不碰外部会话（第 5 节）。
+
+### 5. 只还原文件与每轮改动
+
+- 外部会话的 `rewindTargets` 和 `rewind` 只提供 `mode: "files"`；`conversation` 和 `both` 报 `invalid_command`。客户端只显示「只还原文件」。
+- 依据是日志里已有的记录：原生工具 `tool_call_update` 带的 `diff`（`path`、`oldText?`、`newText`），以及 Nocturne 经 MCP 执行的工具照常写的 `tool.started` / `tool.completed`。
+- 还原从目标之后最新的一次改动往前逐条撤销：当前文件里 `newText` 必须恰好出现一次，替换回 `oldText`；没有 `oldText` 的新建文件，当前内容等于 `newText` 时才删除。不满足条件的文件记 `skipped`，不猜测。整份 diff 和片段 diff 都按这一条规则处理，所以不依赖 agy 给的是哪一种。
+- 没有 diff 的改动类原生工具（命令执行、网络等）按 ACP `kind` 计入未追踪调用和 `untrackedByKind`，与普通会话的口径相同。
+- `turnChanges` 与 `rewindTargets` 共用这份计算，外部会话因此也显示每轮改动。
+- 还原后写 `session.rewound(mode = "files")`。普通会话靠 Context 的 note 告诉模型文件已还原；外部会话没有 Context，改为在其后第一次发给 agent 的消息前附同一条说明。说明只进发送内容，不写进 `message.user` 的正文。`session.rewound` 之后已有 `message.user` 的，视为已经附过。
+
+### 6. 配方与文档
+
+- 配方 `session` 段新增 `workModes`、`compactCommand`。分叉由 agent 声明决定，不进配方。opencode、Oh My Pi、Pi 按各自实测补充，未实测的不声明。
+- 需要同步：`sessions.md`（外部 agent 会话、回退与每轮改动）、`view.md`、`events.md`（`message.user.workMode` 在外部会话里的含义）、`rpc.md`（`forkSession`、`rewind`、`compact` 对外部会话的限制）、`apps/desktop.md`（含手机端段落）和 `site-docs/`。
