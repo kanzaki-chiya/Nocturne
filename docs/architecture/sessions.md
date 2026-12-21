@@ -181,6 +181,8 @@ interface SessionRecovery {
 
 桌面通过[本机 RPC](../protocols/rpc.md#31-runtime)读取 Claude Code 或 Codex 主对话的快照。`session/import/` 的读取器提供 `list` 与 `read`。Claude Code 只遍历 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下 `projects` 的项目级 JSONL，用父指针和行偏移选择最后一条主线消息所在分支，再按文件顺序读取。标题优先取最后的自定义标题，其次是生成标题、首条用户消息首行。Codex 通过 `codex app-server` 分页调用 `thread/list`，对选中的线程调用 `thread/read` 并设 `includeTurns: true`，逐轮拆分响应，读完关闭子进程。两者忽略推理和子代理，无法识别的记录、坏行和无正文的压缩标记计入 `skipped`。保留有正文的摘要，缺摘要时保留之前的消息。
 
+Claude Code 回溯到 `system/compact_boundary` 时沿 `logicalParentUuid` 继续，保留历次压缩前的主线消息，`isCompactSummary` 在原位置生成 `context.compacted`。Codex 的 `localImage` 和 `imageView` 按线程工作目录解析相对路径，图片分别存为用户消息和工具结果的附件。缺失的图片计入 `skipped`，其余内容与工具行保留。
+
 Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服务商配置。首次发送仍按普通会话校验信任。转换器按[事件协议](../protocols/events.md#31-持久化事件)分段写临时日志，图片走本机会话附件存储。完成后原子改名为会话日志，失败清理临时数据。`SessionSummary.imported` 来自首行，按来源与来源 ID 去重，包含已归档会话。分叉不继承去重标识。删除原导入日志后可以重新导入。来源变化不自动同步。
 
 搜索、归档和手机查看沿用普通会话流程。来源轮次无文件检查点，不计入每轮改动，不提供回退或只还原文件。后续新轮次照常编辑重发、分叉。继续对话时的投影见 [Context 第 7 节](context.md#7-切换模型或-provider)。

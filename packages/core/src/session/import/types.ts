@@ -5,14 +5,16 @@ export interface Reader {
   read(id: string): AsyncIterable<Item>;
 }
 
+export type ImportImage = string | { path: string };
+
 export type Item =
   | { kind: "session"; session: ImportableSession; createdAt: number }
   | { kind: "skip" }
   | { kind: "start" | "end"; at: number }
-  | { kind: "user"; at: number; text: string[]; images: string[] }
+  | { kind: "user"; at: number; text: string[]; images: ImportImage[] }
   | { kind: "assistant"; at: number; text: string; model: string }
   | { kind: "call"; at: number; id: string; name: string; input: unknown }
-  | { kind: "result"; at: number; id: string; error: boolean; output: unknown }
+  | { kind: "result"; at: number; id: string; error: boolean; output: unknown; image?: ImportImage }
   | { kind: "summary"; at: number; text: string };
 
 export type Row = Record<string, unknown>;

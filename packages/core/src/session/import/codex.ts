@@ -1,5 +1,14 @@
 import type { Platform } from "../../platform/index.js";
-import { object, rows, str, time, type Reader, type Row, type Item } from "./types.js";
+import {
+  object,
+  rows,
+  str,
+  time,
+  type Reader,
+  type Row,
+  type Item,
+  type ImportImage,
+} from "./types.js";
 
 // app-server 的一行可包含整个会话。把 turns 数组逐项拆出，其余信封（包括
 // 可能在数组之后的线程元数据）仍用 JSON.parse 校验。引号内的括号不参与计数。
@@ -133,11 +142,12 @@ function* convert(turn: Row, model: string, fallback: number): Generator<Item> {
     switch (b.type) {
       case "userMessage": {
         const text: string[] = [],
-          images: string[] = [];
+          images: ImportImage[] = [];
         for (const block of rows(b.content)) {
           if (block.type === "text" && str(block.text)) text.push(str(block.text));
           else if (block.type === "image" && /^data:image\/[^;]+;base64,/.test(str(block.url)))
             images.push(str(block.url).slice(str(block.url).indexOf(",") + 1));
+          else if (block.type === "localImage") images.push({ path: str(block.path) });
           else yield { kind: "skip" };
         }
         if (text.length || images.length) yield { kind: "user", text, images, at };
@@ -186,6 +196,7 @@ function* convert(turn: Row, model: string, fallback: number): Generator<Item> {
       id,
       at: time(b.completedAtMs, at),
       output: output ?? "",
+      ...(b.type === "imageView" ? { image: { path: str(b.path) } } : {}),
       error: !!b.error || b.status === "failed" || b.status === "declined",
     };
   }

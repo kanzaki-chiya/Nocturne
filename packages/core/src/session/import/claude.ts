@@ -53,10 +53,15 @@ async function scan(platform: Platform, path: string, id: string) {
     skipped = 0;
   for await (const line of fs.readLines(path, undefined, range)) {
     const r = parse(line.text);
+    // 压缩边界重新开始物理链，逻辑父节点仍指向压缩前的主线。
+    const parent =
+      r.type === "system" && r.subtype === "compact_boundary"
+        ? str(r.logicalParentUuid) || str(r.parentUuid)
+        : str(r.parentUuid);
     if (r.isSidechain || r.isMeta) {
       if (str(r.uuid))
         nodes.set(str(r.uuid), {
-          parent: str(r.parentUuid),
+          parent,
           end: line.end,
           cwd: "",
           at: 0,
@@ -75,7 +80,7 @@ async function scan(platform: Platform, path: string, id: string) {
       continue;
     }
     nodes.set(uuid, {
-      parent: str(r.parentUuid),
+      parent,
       end: line.end,
       cwd: str(r.cwd),
       at: time(r.timestamp, stat.mtimeMs),

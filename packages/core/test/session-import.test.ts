@@ -28,8 +28,9 @@ function fixture(rows: unknown[], id = "one") {
     rows.map((row) => (typeof row === "string" ? row : JSON.stringify(row))).join("\n") + "\n",
   );
 }
-function fakeCodex(model: string | null, summary?: string) {
+function fakeCodex(model: string | null, summary?: string, items?: unknown[]) {
   const script = join(root, "server.cjs");
+  if (!items) writeFileSync(join(root, "plot.png"), Buffer.from(png, "base64"));
   const thread = {
     id: "thread",
     cwd: root,
@@ -43,7 +44,7 @@ function fakeCodex(model: string | null, summary?: string) {
         id: "t",
         startedAt: 1700000001,
         completedAt: 1700000009,
-        items: [
+        items: items ?? [
           {
             type: "userMessage",
             content: [
@@ -122,6 +123,102 @@ afterEach(async () => {
 });
 const first = () => record("a", null, "首行\n次行");
 const claude = () => runtime.importSession("claude-code", "one");
+it.each([1, 3])("Claude 跨 %i 次压缩保留全部主线消息及每个摘要的位置", async (count) => {
+  const rows: unknown[] = [];
+  const expected: string[] = [];
+  let parent: string | null = null;
+  for (let i = 0; i <= count; i++) {
+    if (i > 0) {
+      rows.push(
+        record(`fork${i}`, parent, "另一个分支"),
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          uuid: `b${i}`,
+          parentUuid: null,
+          logicalParentUuid: parent,
+        },
+        { ...record(`s${i}`, `b${i}`, `摘要${i}`), isCompactSummary: true },
+      );
+      expected.push(`摘要${i}`);
+      parent = `s${i}`;
+    }
+    rows.push(
+      record(`u${i}`, parent, `问题${i}`),
+      record(`a${i}`, `u${i}`, `回答${i}`, "assistant"),
+    );
+    expected.push(`问题${i}`, `回答${i}`);
+    parent = `a${i}`;
+  }
+  fixture(rows);
+  const { sessionId } = await claude();
+  const events = (await runtime.resumeSession(sessionId)).durableEvents();
+  const actual: string[] = [];
+  for (const e of events) {
+    if (e.type === "context.compacted") {
+      actual.push(e.payload.summary ?? "");
+    } else if (e.type === "message.user" || e.type === "message.assistant") {
+      for (const block of e.payload.content) if (block.type === "text") actual.push(block.text);
+    }
+  }
+  expect(actual).toEqual(expected);
+  expect(replaySessionView(events).title).toBe("问题0");
+  for (const [index, e] of events.entries()) {
+    if (e.type !== "context.compacted") continue;
+    expect(events[index - 1]?.type).toBe("turn.completed");
+    expect(e.payload).toMatchObject({ kind: "summary", throughSeq: events[index - 1]?.seq });
+    expect(events[index + 1]?.type).toBe("turn.started");
+  }
+});
+it("Codex localImage 与内嵌图片共存，缺失文件计数且回放不依赖原图", async () => {
+  const file = join(root, "本地 图片.gif");
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  writeFileSync(file, gif);
+  fakeCodex("fixture", undefined, [
+    {
+      type: "userMessage",
+      content: [
+        { type: "image", url: "data:image/png;base64," + png },
+        { type: "localImage", path: file },
+        { type: "localImage", path: join(root, "missing.png") },
+      ],
+    },
+  ]);
+  const { sessionId, skipped } = await runtime.importSession("codex", "thread");
+  rmSync(file);
+  const session = await runtime.resumeSession(sessionId);
+  const images = session.durableEvents().find((e) => e.type === "message.user")
+    ?.payload.attachments;
+  expect(images).toHaveLength(2);
+  expect(skipped).toBe(1);
+  const saved = await Promise.all(
+    (images ?? []).map((image) => session.readAttachment(image.file)),
+  );
+  expect(saved.map((image) => image.data)).toEqual([Buffer.from(png, "base64"), gif]);
+});
+it("Codex imageView 按线程目录保存工具图片，路径失效时保留工具行并计数", async () => {
+  const file = join(root, "preview.png");
+  writeFileSync(file, Buffer.from(png, "base64"));
+  fakeCodex("fixture", undefined, [
+    { type: "userMessage", content: [{ type: "text", text: "预览" }] },
+    { type: "imageView", path: "preview.png" },
+    { type: "imageView", path: "missing.png" },
+  ]);
+  const { sessionId, skipped } = await runtime.importSession("codex", "thread");
+  rmSync(file);
+  const session = await runtime.resumeSession(sessionId);
+  const events = session.durableEvents();
+  const tools = events.filter((e) => e.type === "tool.completed");
+  expect(tools).toHaveLength(2);
+  expect(tools[0]?.payload.attachments).toHaveLength(1);
+  expect(tools[1]?.payload.attachments).toBeUndefined();
+  expect(skipped).toBe(1);
+  const image = replaySessionView(events).entries.find((e) => e.kind === "tool")?.result
+    ?.attachments?.[0];
+  if (!image) throw Error("工具行缺少图片");
+  expect(image.source).toBe("read");
+  expect((await session.readAttachment(image.file)).data).toEqual(Buffer.from(png, "base64"));
+});
 it("Claude 分支、隐藏记录、坏行、未知记录与标题三级回退", async () => {
   const rows = [
     first(),

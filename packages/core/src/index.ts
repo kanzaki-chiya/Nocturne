@@ -8951,12 +8951,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           sessionId,
           processor: imageProcessor,
         });
-        return async (encoded) => {
-          const data = Buffer.from(encoded, "base64"),
-            mimeType = sniffImageMime(data);
+        return async (data, source) => {
+          const mimeType = sniffImageMime(data);
           if (!mimeType || data.length > IMAGE_MAX_BYTES || !parseImageSize(data, mimeType))
             return undefined;
-          return attachments.save({ data, mimeType, source: "paste" });
+          return attachments.save({ data, mimeType, source });
         };
       },
     }),

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Platform } from "../../platform/index.js";
 import {
   LOG_FORMAT_VERSION,
+  IMAGE_MAX_BYTES,
   encodeDurableEvent,
   type DurableType,
   type DurablePayload,
@@ -14,7 +15,7 @@ import { acquireSessionLock } from "../lock.js";
 import { newSessionId, type createSessionStore } from "../store.js";
 import { claudeReader } from "./claude.js";
 import { codexReader } from "./codex.js";
-import type { Reader } from "./types.js";
+import type { ImportImage, Reader } from "./types.js";
 
 interface Dependencies {
   platform: Platform;
@@ -22,11 +23,34 @@ interface Dependencies {
   store: ReturnType<typeof createSessionStore>;
   version: string;
   defaultModel(cwd: string): ModelRef;
-  images(id: string): (data: string) => Promise<ImageAttachment | undefined>;
+  images(
+    id: string,
+  ): (data: Uint8Array, source: "paste" | "read") => Promise<ImageAttachment | undefined>;
 }
 interface Result {
   sessionId: string;
   skipped: number;
+}
+
+async function readLocalImage({ fs, paths }: Platform, cwd: string, path: string) {
+  if (!path) return;
+  const file = paths.resolve(cwd, path);
+  const allowed = (p: string) =>
+    !/^[/\\]{2}/.test(p) &&
+    !/(?:token|oauth|credential|auth)/i.test(paths.basename(p)) &&
+    !/(?:^|[/\\])(?:secrets|grants)[/\\]/i.test(p) &&
+    /\.(?:png|jpe?g|jfif|gif|webp)$/i.test(p);
+  if (!allowed(file)) return;
+  try {
+    const real = await fs.realpath(file);
+    if (!allowed(real)) return;
+    const stat = await fs.stat(real);
+    if (stat.type !== "file" || stat.size > IMAGE_MAX_BYTES) return;
+    const bytes = await fs.readFileSlice(real, stat.size + 1);
+    if (bytes.byteLength === stat.size) return bytes;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createSessionImporter(deps: Dependencies) {
@@ -57,6 +81,7 @@ export function createSessionImporter(deps: Dependencies) {
       const save = deps.images(sessionId);
       return await store.writeImport(sessionId, async (path) => {
         let seq = 0,
+          cwd = "",
           skipped = 0,
           turn = 0,
           steps = 0,
@@ -67,6 +92,15 @@ export function createSessionImporter(deps: Dependencies) {
           buffer = "",
           user = false;
         const calls = new Map<string, { name: string; callId: string }>();
+        async function saveImage(image: ImportImage, source: "paste" | "read") {
+          const data =
+            typeof image === "string"
+              ? Buffer.from(image, "base64")
+              : await readLocalImage(platform, cwd, image.path);
+          const attachment = data && (await save(data, source));
+          if (!attachment) skipped++;
+          return attachment;
+        }
         function emit<T extends DurableType>(type: T, at: number, payload: DurablePayload<T>) {
           const event = {
             type,
@@ -84,7 +118,7 @@ export function createSessionImporter(deps: Dependencies) {
               skipped++;
               break;
             case "session": {
-              const { cwd } = item.session;
+              cwd = item.session.cwd;
               updatedAt = item.session.updatedAt;
               if (!paths.isAbsolute(cwd)) throw Error("找不到工作目录");
               title = item.session.title;
@@ -108,9 +142,8 @@ export function createSessionImporter(deps: Dependencies) {
             case "user": {
               const attachments: ImageAttachment[] = [];
               for (const data of item.images) {
-                const att = await save(data);
+                const att = await saveImage(data, "paste");
                 if (att) attachments.push(att);
-                else skipped++;
               }
               if (item.text.length || attachments.length) {
                 emit("message.user", item.at, {
@@ -158,8 +191,11 @@ export function createSessionImporter(deps: Dependencies) {
                 break;
               }
               calls.delete(item.id);
+              const image =
+                item.image === undefined ? undefined : await saveImage(item.image, "read");
               emit("tool.completed", item.at, {
                 ...call,
+                ...(image ? { attachments: [image] } : {}),
                 imported: true,
                 status: item.error ? "error" : "ok",
                 modelContent:
