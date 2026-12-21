@@ -154,6 +154,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0144](ADR-0144-session-search-cache.md) | 会话搜索 worker、正文缓存与两批结果，修订 ADR-0077（2026-12-19 修订：助理到点输入不进正文） | 已接受 |
 | [ADR-0145](ADR-0145-plugin-marketplace.md) | 插件市场与 Claude Code 插件兼容扩展（http MCP、MCP OAuth、命令、子代理、工具 Hook），修订 ADR-0047、ADR-0100、ADR-0105 | 已接受 |
 | [ADR-0147](ADR-0147-assistant.md) | 助理：常驻对话、按本轮来源判定交互与记忆写入、定时检查、提醒与主动通知 | 已接受 |
+| [ADR-0148](ADR-0148-session-import.md) | 从 Claude Code 和 Codex 导入会话为 Nocturne 会话 | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 
