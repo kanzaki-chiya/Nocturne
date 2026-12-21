@@ -156,6 +156,7 @@ import {
   type TurnChangeDiff,
   type Grant,
   type ApplicationTarget,
+  isImportedTurn,
 } from "@nocturne/core/protocol";
 import type { RpcSession } from "@nocturne/rpc/client";
 
@@ -607,7 +608,22 @@ const FileLinksContext = createContext<{
   hooks: FileLinkHooks;
 } | null>(null);
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
-const effectiveToolName = (entry: ToolEntry): string => entry.target?.name ?? entry.name ?? "";
+const importedNames = new Map([
+  ["commandExecution", "shell"],
+  ["Bash", "shell"],
+  ["fileChange", "edit"],
+  ["Edit", "edit"],
+  ["Write", "write"],
+  ["Read", "read"],
+  ["webSearch", "web_search"],
+  ["WebSearch", "web_search"],
+  ["WebFetch", "web_fetch"],
+  ["imageView", "read"],
+]);
+const effectiveToolName = (entry: ToolEntry): string => {
+  const name = entry.target?.name ?? entry.name ?? "";
+  return isImportedTurn(entry.turnId) ? (importedNames.get(name) ?? name) : name;
+};
 const rawInputOf = (entry: ToolEntry): unknown =>
   entry.target !== undefined ? entry.target.input : entry.input;
 const inputOf = (entry: ToolEntry): Record<string, unknown> | undefined => {
@@ -2426,7 +2442,8 @@ function UserMessage({
   };
   // ADR-0076：Runtime 写入的模式消息（目标核对、继续目标、批准计划）不能重发
   const sessionOpening = useContext(SessionOpeningContext);
-  const resubmittable = onResubmit !== undefined && !isRuntimeWorkMode(entry.workMode);
+  const resubmittable =
+    onResubmit !== undefined && !isRuntimeWorkMode(entry.workMode) && !isImportedTurn(entry.turnId);
   const busyTitle = busy ? "请先等待或按 Esc 中断" : undefined;
   const restorable = target?.files.filter((file) => file.action !== "untracked") ?? [];
   const editInfoParts: string[] = [];

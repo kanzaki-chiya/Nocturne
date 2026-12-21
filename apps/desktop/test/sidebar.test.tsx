@@ -109,7 +109,7 @@ describe("Sidebar", () => {
         items: ["子代理", "外部 Agent", "记忆", "技能", "MCP", "插件", "Hook"],
       },
       { heading: "连接", items: ["浏览器", "电脑操控", "远程", "Open Artifact"] },
-      { heading: "数据与安全", items: ["授权", "已归档的会话", "用量", "后台日志"] },
+      { heading: "数据与安全", items: ["授权", "已归档的会话", "导入会话", "用量", "后台日志"] },
     ]);
 
     const hookButton = within(nav).getByRole("button", { name: "Hook" });
@@ -422,6 +422,7 @@ describe("Sidebar", () => {
       "Open Artifact",
       "授权",
       "已归档的会话",
+      "导入会话",
       "用量",
       "后台日志",
     ]);

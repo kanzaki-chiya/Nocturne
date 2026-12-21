@@ -7,6 +7,22 @@ import type { SettingsSection } from "../src/Sidebar";
 
 afterEach(cleanup);
 
+it("仅首次进入导入页才挂载来源列表，切回时保留同一页", () => {
+  const client = {} as RpcClient;
+  const deck = (page: SettingsSection) => (
+    <SettingsDeck page={page} client={client} version={0}>
+      {(name) => <span>{name}</span>}
+    </SettingsDeck>
+  );
+  const view = render(deck("archive"));
+  expect(screen.queryByText("import")).toBeNull();
+  view.rerender(deck("import"));
+  const list = screen.getByText("import");
+  view.rerender(deck("archive"));
+  view.rerender(deck("import"));
+  expect(screen.getByText("import")).toBe(list);
+});
+
 it("进入设置区预加载每页；返回页面立即保留数据，并在后台刷新；配置变更失效所有页", () => {
   const loaded = vi.fn();
   function Probe({ name, version }: { name: string; version: number }) {

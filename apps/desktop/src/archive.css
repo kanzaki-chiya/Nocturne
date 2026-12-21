@@ -67,3 +67,30 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+.import-controls {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.import-controls .seg {
+  justify-self: start;
+  margin-inline-start: var(--space-card-head);
+}
+
+.import-row {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+.import-row .archive-open {
+  cursor: default;
+  color: var(--a-text);
+}
+
+.import-error {
+  flex-basis: 100%;
+  color: var(--a-error);
+  font-size: var(--fs-2);
+  overflow-wrap: anywhere;
+}

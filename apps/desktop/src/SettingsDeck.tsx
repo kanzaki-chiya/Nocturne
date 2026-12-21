@@ -22,11 +22,12 @@ const SECTIONS: SettingsSection[] = [
   "remote",
   "artifactSites",
   "archive",
+  "import",
   "usage",
   "logs",
 ];
 
-/** 设置区首次进入时预加载所有页面，离开后保留数据；后台身份变化即释放整代页面。 */
+/** 设置区预加载本机设置。导入页在首次访问时挂载，避免提前访问外部会话。 */
 export function SettingsDeck({
   page,
   client,
@@ -42,6 +43,7 @@ export function SettingsDeck({
     client,
     generation: 0,
     opened: false,
+    importOpened: false,
     page: null as SettingsSection | null,
     version,
     versions: Object.fromEntries(SECTIONS.map((section) => [section, 0])) as Record<
@@ -54,12 +56,14 @@ export function SettingsDeck({
     current.client = client;
     current.generation++;
     current.opened = false;
+    current.importOpened = false;
   }
   if (current.version !== version) {
     current.version = version;
     for (const section of SECTIONS) current.versions[section]++;
   }
   if (page !== null) current.opened = true;
+  if (page === "import") current.importOpened = true;
   if (current.page !== page) {
     current.page = page;
     if (page !== null) current.versions[page]++;
@@ -75,7 +79,8 @@ export function SettingsDeck({
           inert={page !== section}
           aria-hidden={page !== section || undefined}
         >
-          {children(section, current.versions[section])}
+          {(section !== "import" || current.importOpened) &&
+            children(section, current.versions[section])}
         </div>
       ))}
     </div>

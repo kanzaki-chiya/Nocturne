@@ -32,6 +32,7 @@ export type SettingsSection =
   | "remote"
   | "artifactSites"
   | "archive"
+  | "import"
   | "appearance"
   | "usage"
   | "logs";
@@ -218,6 +219,11 @@ const SETTINGS_NAV_GROUPS: readonly {
         key: "archive",
         label: "已归档的会话",
         icon: <Icon name="archive" size={ICON_MD} className="glyph" />,
+      },
+      {
+        key: "import",
+        label: "导入会话",
+        icon: <Icon name="download_2" size={ICON_MD} className="glyph" />,
       },
       {
         key: "usage",

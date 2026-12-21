@@ -43,6 +43,7 @@ import { subscribeThemeSettings } from "./theme-sync";
 import { PRESETS, type CustomTheme } from "./theme-presets";
 import { appIconResolver } from "./app-icon";
 import { ArchivePage } from "./ArchivePage";
+import { ImportPage } from "./ImportPage";
 import { createAttachmentImageSource, type AttachmentImageSource } from "./attachment-images";
 import { localTurnEntries, mergePending, outgoingTitle, type OutgoingBook } from "./outgoing";
 import { replyLinkOpener } from "./external-url";
@@ -3205,6 +3206,20 @@ export function App({ host }: { host: DesktopHost }) {
                           void restoreSession(id);
                         }}
                       />
+                    </PaneErrorBoundary>
+                  ) : settingsPage === "import" ? (
+                    <PaneErrorBoundary key="import">
+                      {pageClient && (
+                        <ImportPage
+                          runtime={pageClient.runtime}
+                          active={page === settingsPage}
+                          onOpen={openArchivedSession}
+                          onImported={async (cwd) => {
+                            addProject(cwd);
+                            await refresh();
+                          }}
+                        />
+                      )}
                     </PaneErrorBoundary>
                   ) : settingsPage === "usage" ? (
                     <PaneErrorBoundary key="usage">
