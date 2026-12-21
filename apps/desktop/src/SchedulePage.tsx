@@ -278,6 +278,7 @@ const SCHED_HIST_COLUMNS: readonly {
 
 export function SchedulePage({
   api,
+  revision,
   workspaces,
   target,
   readOnly = false,
@@ -285,9 +286,10 @@ export function SchedulePage({
   onChanged,
 }: {
   api: SchedulePageApi | undefined;
+  revision?: number;
   workspaces: readonly ScheduleWorkspaceOption[];
   target?: { id: string } | undefined;
-  /** 手机端：新建、编辑、删除、启停禁用，立即运行仍可用 */
+  /** 手机端：新建、编辑、删除、启停禁用，普通任务仍可立即运行 */
   readOnly?: boolean;
   /** 返回 false 表示目标会话不存在（已删除），页面留在原处并提示 */
   onOpenSession: (sessionId: string) => unknown;
@@ -365,7 +367,7 @@ export function SchedulePage({
     return () => {
       alive = false;
     };
-  }, [api, reload]);
+  }, [api, reload, revision]);
 
   const tasks = list?.tasks ?? [];
   const selected = tasks.find((task) => task.id === selectedId);
@@ -603,10 +605,12 @@ export function SchedulePage({
                 });
               }}
             />
-            <Button disabled={busy} onClick={() => void runNow()}>
-              <Icon name="play" size={ICON_SM} />
-              立即运行
-            </Button>
+            {(!readOnly || !selected.target) && (
+              <Button disabled={busy} onClick={() => void runNow()}>
+                <Icon name="play" size={ICON_SM} />
+                立即运行
+              </Button>
+            )}
           </>
         ) : undefined
       }

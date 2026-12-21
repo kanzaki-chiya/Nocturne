@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { displayPart, useAssistantHistory, type AssistantHistory } from "../assistant-history";
 import { createPortal } from "react-dom";
 
 import {
   allPendingPermissions,
+  buildReviewPrompt,
   goalStatusLines,
   parseWorkModeSlash,
   type EnsembleMemberView,
@@ -42,6 +44,60 @@ import {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+export function AssistantScreen({
+  target,
+  ...props
+}: Pick<
+  ComponentProps<typeof SessionScreen>,
+  "sessions" | "connected" | "images" | "openUrl" | "onError" | "onOpenEnsemble"
+> & { target: string | undefined }) {
+  const { sessions, connected } = props;
+  const overview = sessions.assistant;
+  const current = overview?.current;
+  const entry = current && sessions.opened.get(current.sessionId);
+  const draft = useRef<ComposerSubmit>({ text: "", attachments: [] });
+  const [initialPart] = useState(current?.sessionId);
+  const hit = useMemo(
+    () => (target && initialPart === current?.sessionId ? { sessionId: target, nonce: 1 } : null),
+    [target, initialPart, current?.sessionId],
+  );
+  const history = useAssistantHistory(sessions.client?.runtime, overview, true, hit);
+  if (!current || !entry || entry.replaying || (connected && entry.dead))
+    return (
+      <section className="phone-body">
+        {connected &&
+          (sessions.assistantError ? (
+            <>
+              <p role="alert" className="phone-error">
+                {sessions.assistantError}
+              </p>
+              <button
+                onClick={() => {
+                  void sessions.refreshAssistant();
+                }}
+              >
+                重试
+              </button>
+            </>
+          ) : (
+            <p role="status">正在打开会话…</p>
+          ))}
+      </section>
+    );
+  return (
+    <SessionScreen
+      {...props}
+      key={entry.session.id}
+      entry={entry}
+      assistantHistory={{ ...history, current, times: entry.assistantTimes }}
+      assistantDraft={draft}
+      onChanged={() => {
+        void sessions.refresh().catch(() => undefined);
+      }}
+    />
+  );
+}
+
 /** /mcp 的文字输出（与桌面 runSlash 相同格式） */
 export function mcpText(
   servers: readonly { name: string; state: string; error?: string | undefined }[],
@@ -64,6 +120,8 @@ export function mcpText(
  */
 export function SessionScreen({
   entry,
+  assistantHistory,
+  assistantDraft,
   connected,
   images,
   openUrl,
@@ -85,6 +143,8 @@ export function SessionScreen({
   ensembleMember,
   suiteThread,
 }: {
+  assistantHistory?: AssistantHistory;
+  assistantDraft?: { current: ComposerSubmit };
   panel?: PhonePanelPage | undefined;
   onPanel?: ((panel: PhonePanelPage) => void) | undefined;
   onPanelBack?: (() => void) | undefined;
@@ -112,7 +172,7 @@ export function SessionScreen({
   /** 回退、改动摘要与分叉经由会话管理器（与桌面 Conversations 相同的刷新规则） */
   sessions: PhoneSessions;
   /** 分叉出的新会话已打开，跳过去 */
-  onForked: (sessionId: string) => void;
+  onForked?: (sessionId: string) => void;
   onManageGrants?: (() => void) | undefined;
   /** 顶栏右侧的位置：会话菜单与侧边栏按钮渲染在这里 */
   headerSlot?: HTMLElement | null;
@@ -200,6 +260,7 @@ export function SessionScreen({
   const submit = async (
     input: ComposerSubmit,
     mode: "steer" | "queue" = "queue",
+    historyText = input.text,
   ): Promise<boolean> => {
     if (entry.dead) throw new Error("电脑尚未连接");
     if (suiteThread !== undefined) {
@@ -235,7 +296,7 @@ export function SessionScreen({
         } else {
           bindPhoneOutgoing(entry, local.id, result.id);
         }
-        if (input.text !== "") void session.recordInputHistory(input.text).catch(() => undefined);
+        if (historyText !== "") void session.recordInputHistory(historyText).catch(() => undefined);
         onChanged();
         return true;
       }
@@ -265,7 +326,7 @@ export function SessionScreen({
       setBusy(false);
     }
     // 与桌面相同：消息被接收后才记入输入历史，记录失败不影响发送
-    if (input.text !== "") void session.recordInputHistory(input.text).catch(() => undefined);
+    if (historyText !== "") void session.recordInputHistory(historyText).catch(() => undefined);
     onChanged();
     return true;
   };
@@ -297,6 +358,11 @@ export function SessionScreen({
     }
   };
   const slash = async (line: string): Promise<string | boolean> => {
+    if (assistantHistory && /^\/review(?:\s|$)/i.test(line.trim())) {
+      // review.start 仅本机可用。用相同的内联审查提示词，在当前段提交。
+      const text = buildReviewPrompt(line.trim().slice("/review".length), { reviewView: "inline" });
+      return submit({ text, attachments: [] }, "steer", line);
+    }
     void session.recordInputHistory(line).catch(() => undefined);
     // ADR-0076 §7 / ADR-0089 §10：无任务子命令
     const work = parseWorkModeSlash(line);
@@ -479,7 +545,8 @@ export function SessionScreen({
         )}
       <Conversation
         session={session}
-        view={view}
+        assistantHistory={assistantHistory}
+        view={assistantHistory ? displayPart(view) : view}
         skills={skills}
         openWarnings={entry.warnings.map(phoneWarningText)}
         openUrl={openUrl}
@@ -533,7 +600,7 @@ export function SessionScreen({
                 });
               },
               onApprovePlan: approvePlan,
-              ...(view.suite === undefined
+              ...(!assistantHistory && onForked && view.suite === undefined
                 ? {
                     onFork: async (targetSeq: number) => {
                       const forked = await sessions.fork(entry, targetSeq);
@@ -598,6 +665,7 @@ export function SessionScreen({
       />
       <PhoneComposer
         key={session.id}
+        assistantDraft={assistantDraft}
         variant="session"
         controls={controls.controls}
         grantsFooter={<SessionGrants grants={grants} session={session} onManage={onManageGrants} />}

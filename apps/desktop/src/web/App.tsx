@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { SuiteRecord, SuiteThreadView } from "@nocturne/core/protocol";
 import { RpcError } from "@nocturne/rpc/client";
 import { watchTheme } from "../appearance";
@@ -9,6 +9,9 @@ import { createAttachmentImageSource, type AttachmentImageSource } from "../atta
 import type { ComposerSubmit } from "../Composer";
 import { PaneErrorBoundary } from "../ErrorBoundary";
 import { projectKey } from "../session-tree";
+import { assistantPending } from "../assistant-ui";
+import { Icon } from "../ui/Icon";
+import "../assistant.css";
 import { UsagePage } from "../UsagePage";
 import { SchedulePage } from "../SchedulePage";
 import { SuitesPage } from "../SuitesPage";
@@ -64,7 +67,7 @@ import {
   IconTime,
 } from "./icons";
 import { Popover, PopoverOption } from "./Popover";
-import { DraftComposer, SessionScreen } from "./SessionScreen";
+import { AssistantScreen, DraftComposer, SessionScreen } from "./SessionScreen";
 import { ImageViewerProvider, type ImageViewerControl } from "../ImageViewer";
 import { Switch } from "../ui";
 import type { PhonePanelPage } from "./PhoneSidePanel";
@@ -88,6 +91,7 @@ export function standalone(): boolean {
 type Page =
   | { kind: "welcome" }
   | { kind: "home"; hostId: string }
+  | { kind: "assistant"; hostId: string; target?: string }
   | { kind: "project"; hostId: string; path: string }
   | {
       kind: "session";
@@ -179,15 +183,23 @@ export function PhoneApp({
         const current = currentRef.current;
         if (!current.hostId) return;
         const summary = store.list.find((item) => item.id === sessionId);
+        const assistant = store.assistantId === sessionId ? store.assistant : undefined;
         platformRef.current.observer?.sessionEvent?.(
           current.hostId,
           sessionId,
           event,
           live,
-          {
-            ...(entry.view.title !== undefined ? { title: entry.view.title } : {}),
-            ...(summary?.firstText !== undefined ? { firstText: summary.firstText } : {}),
-          },
+          assistant
+            ? {
+                assistant: {
+                  name: assistant.name,
+                  turnOrigin: event.turnId ? entry.view.turnOrigins?.[event.turnId] : undefined,
+                },
+              }
+            : {
+                ...(entry.view.title !== undefined ? { title: entry.view.title } : {}),
+                ...(summary?.firstText !== undefined ? { firstText: summary.firstText } : {}),
+              },
           platformRef.current.isForeground?.() === true &&
             !current.covered &&
             current.sessionId === sessionId,
@@ -401,20 +413,33 @@ export function PhoneApp({
   /** 页面可见，或 App 开了「后台保持连接」：都要保持连接 */
   const shouldConnect = () =>
     platformRef.current.keepConnected === true || document.visibilityState !== "hidden";
+  const hostOfSessions = useRef<string | undefined>(undefined);
+  const sameHost = hostOfSessions.current === hostId;
+  const assistantId = sameHost ? sessions.assistantId : undefined;
+  const openAssistantUrl = useCallback(
+    (url: string) => {
+      host.openUrl(url);
+    },
+    [host],
+  );
   const activeSessionId =
-    page.kind === "session" ||
-    page.kind === "ensemble" ||
-    page.kind === "ensemble-member" ||
-    page.kind === "suite-thread"
-      ? page.sessionId
-      : undefined;
+    page.kind === "assistant"
+      ? assistantId
+      : page.kind === "session" ||
+          page.kind === "ensemble" ||
+          page.kind === "ensemble-member" ||
+          page.kind === "suite-thread"
+        ? page.sessionId
+        : undefined;
+  const visibleSessionId =
+    activeSessionId === assistantId && page.kind !== "assistant" ? undefined : activeSessionId;
   const viewingSessionId =
-    !offer && activeSessionId !== undefined && platform.isForeground?.() === true
-      ? activeSessionId
+    !offer && visibleSessionId !== undefined && platform.isForeground?.() === true
+      ? visibleSessionId
       : undefined;
   currentRef.current = {
     hostId,
-    sessionId: activeSessionId,
+    sessionId: visibleSessionId,
     covered: !!offer,
   };
   const reportedViewing =
@@ -432,6 +457,13 @@ export function PhoneApp({
   useEffect(() => {
     if (page.kind === "session") platform.dismissNotification?.(page.hostId, page.sessionId);
   }, [page, platform]);
+  useEffect(() => {
+    if (page.kind === "assistant" && platform.isForeground?.() !== false && !offer) {
+      if (assistantId) platform.dismissNotification?.(page.hostId, assistantId);
+      if (page.target && page.target !== assistantId)
+        platform.dismissNotification?.(page.hostId, page.target);
+    }
+  }, [page, platform, assistantId, viewingSessionId, offer]);
   useEffect(() => platform.onNotificationTarget?.(setNotificationTarget), [platform]);
   useEffect(
     () =>
@@ -446,7 +478,8 @@ export function PhoneApp({
     [page, platform],
   );
   const computer = hosts.find((h) => h.hostId === hostId);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    hostOfSessions.current = hostId;
     setSuites([]);
     if (!hostId) {
       setConnection(undefined);
@@ -486,10 +519,12 @@ export function PhoneApp({
               setRemoteTheme({ hostId: target.hostId, id, customThemes });
             });
             await sessions.connected(client);
+            if (sessions.client !== client) return;
             await storage.putHost({ ...target, lastConnectedAt: Date.now() });
             if (relay) await push?.attach(target.hostId, relay).catch(() => undefined);
           },
           disconnected: (reason) => {
+            if (!active) return;
             stopTheme?.();
             stopTheme = undefined;
             recordDisconnect(target.name, reason);
@@ -550,12 +585,34 @@ export function PhoneApp({
     return () => worker?.removeEventListener("message", message);
   }, []);
   const online = connection?.state === "online";
-  const loaded = sessions.loaded;
+  const loaded = sameHost && sessions.loaded;
   const plainWorkspace = plainWorkspaceOf(connection?.sessionsDir);
   const openSession = (id: string) => {
     void operation(async () => {
       await sessions.open(id);
     });
+  };
+  const openTarget = async (computerId: string, id: string, fromSchedule = false) => {
+    const source = pageRef.current;
+    const client = sessions.client;
+    const summary = sessions.list.find((item) => item.id === id);
+    const assistantPart = await sessions.isAssistantPart(id);
+    if (source !== pageRef.current || client !== sessions.client) return false;
+    if (fromSchedule && !summary && !assistantPart) return false;
+    if (!fromSchedule) navigate({ kind: "home", hostId: computerId }, true);
+    if (assistantPart) {
+      navigate({
+        kind: "assistant",
+        hostId: computerId,
+        ...(id !== sessions.assistantId ? { target: id } : {}),
+      });
+      return true;
+    }
+    if (!fromSchedule && summary)
+      navigate({ kind: "project", hostId: computerId, path: summary.cwd });
+    navigate({ kind: "session", hostId: computerId, sessionId: id });
+    openSession(id);
+    return true;
   };
   useEffect(() => {
     if (!attention || !online || !loaded || !hostId) return;
@@ -564,12 +621,7 @@ export function PhoneApp({
       if (!active) return;
       setAttention(false);
       if (!id) return;
-      // 返回时回到该会话所在的项目页：首页 → 项目 → 会话
-      const summary = sessions.list.find((item) => item.id === id);
-      navigate({ kind: "home", hostId }, true);
-      if (summary) navigate({ kind: "project", hostId, path: summary.cwd });
-      navigate({ kind: "session", hostId, sessionId: id });
-      openSession(id);
+      void openTarget(hostId, id);
     });
     return () => {
       active = false;
@@ -585,11 +637,7 @@ export function PhoneApp({
     if (!online || !loaded) return;
     const { sessionId } = notificationTarget;
     setNotificationTarget(null);
-    const summary = sessions.list.find((item) => item.id === sessionId);
-    navigate({ kind: "home", hostId }, true);
-    if (summary) navigate({ kind: "project", hostId, path: summary.cwd });
-    navigate({ kind: "session", hostId, sessionId });
-    openSession(sessionId);
+    void openTarget(hostId, sessionId);
   }, [notificationTarget, ready, hosts, hostId, online, loaded]);
   const maestroEntry = activeSessionId ? sessions.opened.get(activeSessionId) : undefined;
   const entry =
@@ -618,6 +666,15 @@ export function PhoneApp({
     }
   }, [online, page, maestroEntry, entry, sessions, suites]);
   const connected = online;
+  const [scheduleRevision, setScheduleRevision] = useState(0);
+  const scheduleClient = page.kind === "schedules" && connected ? sessions.client : undefined;
+  useEffect(
+    () =>
+      scheduleClient?.onNotification("schedule.changed", () => {
+        setScheduleRevision((value) => value + 1);
+      }),
+    [scheduleClient],
+  );
   const extension: PhoneExtensionApi = {
     open: (name) => {
       navigate({ kind: "ext", page: name, ...(hostId ? { hostId } : {}) });
@@ -836,6 +893,8 @@ export function PhoneApp({
         return "连接诊断";
       case "schedules":
         return "定时任务";
+      case "assistant":
+        return sessions.assistant?.name ?? "助理";
       case "suites":
         return "组曲";
       case "ext":
@@ -939,6 +998,26 @@ export function PhoneApp({
       <section className="phone-body phone-list">
         <h3 className="phone-list-h">项目</h3>
         {!loaded && connected && <p role="status">正在读取会话…</p>}
+        {sameHost && sessions.assistant && (
+          <button
+            className="phone-row"
+            disabled={!connected}
+            onClick={() => {
+              navigate({ kind: "assistant", hostId: page.hostId });
+            }}
+          >
+            <span className="phone-row-icon">
+              <Icon name="sparkles_2" className="phone-icon" size={24} />
+            </span>
+            <span className="phone-row-main phone-assistant-row">
+              <b>助理</b>
+              {assistantPending(
+                sessions.assistant.awaitingApproval,
+                assistantId ? statuses[assistantId] : undefined,
+              ) && <span className="phone-badge pending">待确认</span>}
+            </span>
+          </button>
+        )}
         <button
           className="phone-row"
           disabled={!connected}
@@ -1109,6 +1188,25 @@ export function PhoneApp({
           onCreate={(input, options) => createIn(page.path, input, options)}
         />
       </>
+    );
+  } else if (page.kind === "assistant") {
+    body = (
+      <AssistantScreen
+        key={sessions.assistant?.id}
+        sessions={sessions}
+        connected={connected}
+        target={page.target}
+        images={images}
+        openUrl={openAssistantUrl}
+        onError={(message) => {
+          if (pageRef.current === page) setError(message);
+        }}
+        onOpenEnsemble={(options) => {
+          if (!assistantId) return;
+          boardNavStamp.current = options?.board ? Date.now() : 0;
+          navigate({ kind: "ensemble", hostId: page.hostId, sessionId: assistantId });
+        }}
+      />
     );
   } else if (page.kind === "session") {
     const isSuiteCoordinator = page.suiteId !== undefined || entry?.view.suite !== undefined;
@@ -1353,6 +1451,7 @@ export function PhoneApp({
     body = (
       <section className="phone-body phone-schedules">
         <SchedulePage
+          revision={scheduleRevision}
           api={connected ? sessions.client?.runtime : undefined}
           workspaces={workspaces}
           readOnly
@@ -1360,10 +1459,8 @@ export function PhoneApp({
             if (!sessions.list.some((item) => item.id === sessionId)) {
               await sessions.refresh().catch(() => undefined);
             }
-            if (!sessions.list.some((item) => item.id === sessionId)) return false;
-            navigate({ kind: "session", hostId: page.hostId, sessionId });
-            openSession(sessionId);
-            return true;
+            if (pageRef.current !== page) return false;
+            return openTarget(page.hostId, sessionId, true);
           }}
           onChanged={() => {
             void sessions.refresh().catch(() => undefined);
@@ -1584,6 +1681,7 @@ export function PhoneApp({
 
   const homeHeader = page.kind === "home" && !offer;
   const sessionHeader = page.kind === "session" && !offer;
+  const assistantHeader = page.kind === "assistant" && !offer;
   const suiteThreadHeader = page.kind === "suite-thread" && !offer;
   const ensembleHeaderDot =
     page.kind === "ensemble" && !offer ? ensembleStatusDot(maestroEntry?.view.ensemble) : undefined;
@@ -1601,7 +1699,7 @@ export function PhoneApp({
       <main className="phone">
         {platform.updateLifecycle?.()}
         <header
-          className={`phone-header${homeHeader ? " home" : ""}${sessionHeader ? " session" : ""}`}
+          className={`phone-header${homeHeader ? " home" : ""}${sessionHeader ? " session" : ""}${assistantHeader ? " assistant" : ""}`}
         >
           {homeHeader ? (
             <span className="phone-header-side" />
@@ -1657,7 +1755,7 @@ export function PhoneApp({
           ) : (
             <h1>{title}</h1>
           )}
-          {sessionHeader || suiteThreadHeader ? (
+          {assistantHeader ? null : sessionHeader || suiteThreadHeader ? (
             <div className="phone-header-tools" ref={setHeaderSlot} />
           ) : page.kind === "ensemble" ||
             page.kind === "ensemble-member" ||

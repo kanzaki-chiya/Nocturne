@@ -14,7 +14,6 @@ import { triggerText } from "./assistant-ui";
 import "./pending-inputs.css";
 
 export interface PendingInputsProps {
-  desktop?: boolean;
   snapshot: PendingInputsSnapshot;
   running?: boolean | undefined;
   /** 编辑（只换文本）或切换插话/排队 */
@@ -56,7 +55,6 @@ function errorText(error: unknown): string {
 export function PendingInputs({
   snapshot,
   running = true,
-  desktop,
   onUpdate,
   onCancel,
   onResume,
@@ -163,7 +161,7 @@ export function PendingInputs({
           .split("\n")
           .find((line) => line.trim() !== "")
           ?.trim();
-        const trigger = desktop ? item.schedule : undefined;
+        const trigger = item.schedule;
         const rowText = trigger
           ? triggerText(trigger)
           : isShell

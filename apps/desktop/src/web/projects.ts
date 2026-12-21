@@ -2,6 +2,7 @@
  * 手机首页与项目页的分组：复用桌面侧栏的 session-tree 纯函数，不另写归并规则。
  * 置顶存在桌面前端本地，手机读不到，所以不传置顶；项目按最近活动排序。
  */
+import { isAssistantSession } from "../assistant-ui";
 import {
   buildSessionTree,
   formatRelative,
@@ -56,6 +57,7 @@ export function phoneProjects(
   sessions: SessionSummary[],
   plainWorkspace: string | undefined,
 ): PhoneProject[] {
+  sessions = sessions.filter((item) => !isAssistantSession(item));
   const tree = buildSessionTree(sessions, EMPTY_PREFS, {
     plainWorkspace: plainWorkspace ?? null,
     expanded: new Set(),
@@ -96,6 +98,7 @@ export function projectSessions(
   plainWorkspace: string | undefined,
   statuses: Readonly<Record<string, SessionStatus>> = {},
 ): SessionRow[] {
+  sessions = sessions.filter((item) => !isAssistantSession(item));
   const key = projectKey(path);
   const plain = plainWorkspace !== undefined && projectKey(plainWorkspace) === key;
   const tree = buildSessionTree(sessions, EMPTY_PREFS, {

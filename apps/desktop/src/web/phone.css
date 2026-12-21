@@ -196,6 +196,12 @@
 .phone-header-title {
   min-width: 0;
 }
+.phone-header.assistant {
+  border-bottom: 1px solid var(--a-border);
+}
+.phone-header.assistant h1 {
+  text-align: left;
+}
 .phone-header-title h1 {
   display: block;
   line-height: var(--lh-tight);
@@ -408,6 +414,14 @@
 .phone-row.session .phone-row-main b {
   font-size: var(--fs-4);
 }
+.phone-assistant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.phone-assistant-row .phone-badge {
+  font-size: var(--fs-3);
+}
 .phone-row-summary {
   display: block;
   margin-top: 2px;
@@ -522,6 +536,11 @@
 .phone .conversation-transcript {
   min-width: 0;
   max-width: 100%;
+}
+/* 短段上方插入历史时，留出足够的滚动距离来维持原段的位置。 */
+.phone .assistant-part + .conversation-transcript:not(.assistant-part) {
+  min-height: 100%;
+  flex-shrink: 0;
 }
 .phone .a,
 .phone .u,
@@ -813,6 +832,14 @@
 .phone .phone-tool.on {
   background: var(--a-sel);
   color: var(--a-text);
+}
+.phone-card:has(.phone-tools) {
+  padding-left: var(--space-1);
+}
+.phone-card .phone-tools {
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 .phone .phone-tool.grow {
   flex: 1;

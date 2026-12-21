@@ -85,6 +85,7 @@ export function phoneSlashHint(parsed: ParsedSlash | null): string | undefined {
 }
 
 export interface PhoneComposerProps {
+  assistantDraft?: { current: ComposerSubmit } | undefined;
   variant: "draft" | "session";
   controls: ComposerControls | undefined;
   running: boolean;
@@ -178,8 +179,9 @@ export function PhoneComposer({
   inputHistory,
   getVisionHint,
   prepareImage: _prepareImage = preparePhoneImage,
-  initialDraft,
-  initialAttachments,
+  assistantDraft,
+  initialDraft = assistantDraft?.current.text,
+  initialAttachments = assistantDraft?.current.attachments,
   initialError,
   onInitialUsed,
   allowAttachments = true,
@@ -188,8 +190,10 @@ export function PhoneComposer({
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [showTypedWorkMode, setShowTypedWorkMode] = useState(false);
   const draftRef = useRef(initialDraft ?? "");
-  const [workMode, setWorkMode] = useState<WorkModeName | undefined>();
-  const workModeRef = useRef<WorkModeName | undefined>(undefined);
+  const [workMode, setWorkMode] = useState<WorkModeName | undefined>(
+    assistantDraft?.current.workMode,
+  );
+  const workModeRef = useRef<WorkModeName | undefined>(workMode);
   const [skillQuery, setSkillQuery] = useState("");
   const [composing, setComposing] = useState(false);
   const composingRef = useRef(false);
@@ -226,6 +230,19 @@ export function PhoneComposer({
   );
   const attachmentsRef = useRef<PhoneAttachment[]>([]);
   attachmentsRef.current = attachments;
+  useLayoutEffect(() => {
+    if (assistantDraft)
+      assistantDraft.current = {
+        text: draft,
+        ...(workMode ? { workMode } : {}),
+        attachments: attachments.map(({ data, mimeType, name, source }) => ({
+          data,
+          mimeType,
+          label: name,
+          source,
+        })),
+      };
+  }, [assistantDraft, draft, workMode, attachments]);
   const [processing, setProcessing] = useState(0);
   const [vision, setVision] = useState<string>();
   const camera = useRef<HTMLInputElement>(null);
@@ -341,7 +358,9 @@ export function PhoneComposer({
     }
     return result;
   }, [draft, variant, skills, externalAgents, allowWorkMode, external]);
-  const redirect = parsed?.kind === "redirect" ? phoneSlashHint(parsed) : undefined;
+  const slashHint = (value: ParsedSlash) =>
+    assistantDraft && value.kind === "redirect" ? undefined : phoneSlashHint(value);
+  const redirect = parsed?.kind === "redirect" ? slashHint(parsed) : undefined;
 
   const revision = useRef(0);
   const updateMode = (mode: WorkModeName | undefined) => {
@@ -469,7 +488,7 @@ export function PhoneComposer({
         ? null
         : rawSlash;
     if (slash?.kind === "redirect" || slash?.kind === "unknown") {
-      setHint(phoneSlashHint(slash));
+      setHint(slashHint(slash));
       return;
     }
     setSubmitting(true);
@@ -627,6 +646,7 @@ export function PhoneComposer({
     control === undefined ? "正在读取…" : control.disabled;
   const canSend =
     disabled === undefined &&
+    !(assistantDraft && parsed?.kind === "redirect") &&
     (draft.trim() !== "" || (!workMode && attachments.length > 0)) &&
     !composing &&
     !submitting &&
@@ -642,6 +662,63 @@ export function PhoneComposer({
           skill.description.toLowerCase().includes(skillQuery.trim().toLowerCase())),
   );
 
+  const inlineTools = assistantDraft && !selectedWorkMode;
+  const toolbar = (
+    <div className="phone-tools" role="toolbar" aria-label="会话控件">
+      {(allowWorkMode || skills.length > 0) && tool("plus", "添加", <Icon name="add" />)}
+      {allowAttachments && tool("attach", "添加文件", <IconPaperclip />)}
+      {!assistantDraft &&
+        !controls?.preset.hidden &&
+        tool("preset", "切换权限预设", <IconShield risk={controls?.preset.value === "bypass"} />, {
+          disabled: busyDisabled(controls?.preset),
+        })}
+      {selectedWorkMode && (
+        <button
+          type="button"
+          className="work-mode-tag"
+          aria-label={`取消${selectedWorkMode.label}`}
+          onClick={() => {
+            if (typedMode) update(visibleDraft);
+            updateMode(undefined);
+            field.current?.focus();
+          }}
+        >
+          <InputLabel data={selectedWorkMode} dismissible />
+        </button>
+      )}
+      {!assistantDraft && (
+        <>
+          <span className="phone-tools-sep" aria-hidden="true" />
+          {tool(
+            "model",
+            "切换模型",
+            <span className="phone-tool-model">{controls?.model.label ?? "模型 —"}</span>,
+            {
+              disabled: busyDisabled(controls?.model),
+              className: "grow",
+            },
+          )}
+          {!controls?.effort.hidden && (
+            <>
+              <span className="phone-tools-sep" aria-hidden="true" />
+              {tool(
+                "effort",
+                "切换思考档位",
+                <span className="phone-tool-text">
+                  {controls?.effort.groups
+                    .flatMap((group) => group.options)
+                    .find((option) => option.value === controls.effort.value)?.tag ??
+                    controls?.effort.label ??
+                    "—"}
+                </span>,
+                { disabled: busyDisabled(controls?.effort) },
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
   return (
     <div className="phone-composer">
       {pendingInputs !== undefined && pendingInputs.items.length > 0 && (
@@ -758,6 +835,7 @@ export function PhoneComposer({
             />
           </ImageViewerBoundary>
         )}
+        {inlineTools && toolbar}
         <div className={`phone-input${draftSkill ? " has-skill" : ""}`}>
           {draftSkill && (
             <div className="phone-input-mirror draft-skill" aria-hidden="true" ref={mirror}>
@@ -917,60 +995,7 @@ export function PhoneComposer({
           </button>
         )}
       </div>
-      <div className="phone-tools" role="toolbar" aria-label="会话控件">
-        {(allowWorkMode || skills.length > 0) && tool("plus", "添加", <Icon name="add" />)}
-        {allowAttachments && tool("attach", "添加文件", <IconPaperclip />)}
-        {!controls?.preset.hidden &&
-          tool(
-            "preset",
-            "切换权限预设",
-            <IconShield risk={controls?.preset.value === "bypass"} />,
-            {
-              disabled: busyDisabled(controls?.preset),
-            },
-          )}
-        {selectedWorkMode && (
-          <button
-            type="button"
-            className="work-mode-tag"
-            aria-label={`取消${selectedWorkMode.label}`}
-            onClick={() => {
-              if (typedMode) update(visibleDraft);
-              updateMode(undefined);
-              field.current?.focus();
-            }}
-          >
-            <InputLabel data={selectedWorkMode} dismissible />
-          </button>
-        )}
-        <span className="phone-tools-sep" aria-hidden="true" />
-        {tool(
-          "model",
-          "切换模型",
-          <span className="phone-tool-model">{controls?.model.label ?? "模型 —"}</span>,
-          {
-            disabled: busyDisabled(controls?.model),
-            className: "grow",
-          },
-        )}
-        {!controls?.effort.hidden && (
-          <>
-            <span className="phone-tools-sep" aria-hidden="true" />
-            {tool(
-              "effort",
-              "切换思考档位",
-              <span className="phone-tool-text">
-                {controls?.effort.groups
-                  .flatMap((group) => group.options)
-                  .find((option) => option.value === controls.effort.value)?.tag ??
-                  controls?.effort.label ??
-                  "—"}
-              </span>,
-              { disabled: busyDisabled(controls?.effort) },
-            )}
-          </>
-        )}
-      </div>
+      {!inlineTools && toolbar}
       {(error ?? controls?.error) !== undefined && (
         <div className="phone-composer-error" role="alert">
           {error ?? controls?.error}

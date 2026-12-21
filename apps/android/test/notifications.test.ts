@@ -55,3 +55,88 @@ it("仅实时、没在看且达到阈值通知；重放/恢复/用户查看不�
   local.dismiss("computer", "s");
   expect(dismissNotification).toHaveBeenCalledWith("computer", "s");
 });
+
+const notified = {
+  type: "assistant.notified",
+  sessionId: "s",
+  seq: 4,
+  time: new Date(start).toISOString(),
+  payload: { title: "日程", body: "周会" },
+} as RuntimeEvent;
+const permission = {
+  type: "permission.requested",
+  payload: { subjects: [{ kind: "shell", target: "pwd" }] },
+} as RuntimeEvent;
+const forwarded = {
+  type: "subagent.permissions",
+  eseq: 2,
+  payload: {
+    pending: [
+      { childSessionId: "child", requestId: "r", subjects: [{ kind: "shell", target: "pwd" }] },
+    ],
+  },
+} as RuntimeEvent;
+const question = {
+  type: "question.requested",
+  eseq: 1,
+  payload: { questions: [{ question: "几点？" }] },
+} as RuntimeEvent;
+const failed = {
+  ...done(61),
+  payload: { reason: "error", error: { message: "失败", code: "error" } },
+} as RuntimeEvent;
+function assistant(turnOrigin: "schedule" | "user" = "schedule") {
+  const showNotification = vi.fn(() => Promise.resolve());
+  const local = new LocalNotifications({ ...shellHost, showNotification });
+  const meta = {
+    firstText: "Prepare today's briefing from available connections.",
+    assistant: { name: "小夜", turnOrigin },
+  };
+  return {
+    local,
+    showNotification,
+    emit: (event: RuntimeEvent, live = true, watching = false) =>
+      local.event("host", "s", event, live, meta, watching, start),
+  };
+}
+it("实时已通知仅受总开关控制，使用事件标题与正文", () => {
+  const { emit, local, showNotification } = assistant();
+  local.prefs = { ...local.prefs, attention: false, error: false, done: false };
+  emit(notified);
+  expect(showNotification).toHaveBeenCalledWith({
+    hostId: "host",
+    sessionId: "s",
+    kind: "assistant",
+    title: "日程",
+    body: "周会",
+  });
+  local.prefs = { ...local.prefs, enabled: false };
+  emit(notified);
+  expect(showNotification).toHaveBeenCalledOnce();
+});
+it.each([
+  ["确认", permission, "attention"],
+  ["提问", question, "attention"],
+  ["子代理转发", forwarded, "attention"],
+  ["定时出错", failed, "error"],
+  ["用户完成", done(61), "done"],
+] as const)("助理%s 用名称，系统通知不引用内置指令", (_, event, kind) => {
+  const { emit, showNotification } = assistant(kind === "done" ? "user" : "schedule");
+  emit(event);
+  expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ kind, title: "小夜" }));
+  expect(JSON.stringify(showNotification.mock.calls)).not.toContain("Prepare today's briefing");
+  if (event === forwarded) {
+    emit(forwarded);
+    expect(showNotification).toHaveBeenCalledOnce();
+  }
+});
+it("定时完成、在看、回放、重连快照均静默", () => {
+  const { emit, showNotification } = assistant();
+  emit(done(61));
+  for (const e of [permission, forwarded, question, notified, failed]) {
+    emit(e, false);
+    emit(e, true, true);
+  }
+  emit(forwarded);
+  expect(showNotification).not.toHaveBeenCalled();
+});

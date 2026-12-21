@@ -2,6 +2,7 @@ import {
   allPendingPermissions,
   createSessionView,
   reduceSessionView,
+  type AssistantOverview,
   type ModelRef,
   type PendingInputsSnapshot,
   type ReasoningEffort,
@@ -43,12 +44,14 @@ import { syncShellSnapshot } from "../shell-snapshot";
 import { forkDraftText } from "../fork-session";
 import { activityMs, type SessionSummary, type SessionStatus } from "../session-tree";
 import type { ObservedPhoneSession } from "./platform";
+import { isAssistantSession } from "../assistant-ui";
 
 export interface PhoneSession {
   session: RpcSession;
   client: RpcClient;
   workspace: string;
   view: SessionView;
+  assistantTimes?: Map<number, string>;
   /** 打开时的警告（`SessionOpened.warnings`）；对话页顶部显示 */
   warnings: string[];
   tracker?: SessionViewTracker;
@@ -307,6 +310,77 @@ export class PhoneSessions {
   private observeUnsupported = false;
   private selectedId: string | undefined;
   private pinnedId: string | undefined;
+  assistant: AssistantOverview | null | undefined;
+  assistantError: string | undefined;
+  private assistantReload: { requests: number; done: Promise<void> } | undefined;
+  private unsubscribeAssistant: (() => void) | undefined;
+
+  get assistantId(): string | undefined {
+    return this.assistant?.current?.sessionId;
+  }
+
+  // 每条连接只有一条更新队列。概览、释放旧段和打开新段都在队列内完成。
+  refreshAssistant(): Promise<void> {
+    const client = this.client;
+    if (!client?.runtime.getAssistant) return Promise.resolve();
+    if (this.assistantReload) {
+      this.assistantReload.requests++;
+      return this.assistantReload.done;
+    }
+    const generation = this.generation;
+    const run = { requests: 1, done: Promise.resolve() };
+    this.assistantReload = run;
+    run.done = (async () => {
+      try {
+        let served: number;
+        do {
+          served = run.requests;
+          const next = await client.runtime.getAssistant().catch(() => undefined);
+          if (generation !== this.generation) return;
+          if (next === undefined || served !== run.requests) continue;
+          const previous = this.assistantId;
+          this.assistant = next;
+          this.assistantError = undefined;
+          const id = this.assistantId;
+          if (previous && previous !== id) {
+            const old = this.opened.get(previous);
+            this.opened.delete(previous);
+            this.turnStarts.delete(previous);
+            if (old && !old.dead) {
+              old.dead = true;
+              await old.tracker?.stop().catch(() => undefined);
+              await old.session.close().catch(() => undefined);
+            }
+            if (generation !== this.generation) return;
+          }
+          this.changed();
+          if (id && served === run.requests) {
+            try {
+              await this.open(id, false);
+            } catch (error) {
+              if (generation !== this.generation) return;
+              this.assistantError = error instanceof Error ? error.message : String(error);
+              this.changed();
+            }
+          }
+        } while (generation === this.generation && served !== run.requests);
+      } finally {
+        if (this.assistantReload === run) this.assistantReload = undefined;
+      }
+    })();
+    return run.done;
+  }
+
+  async isAssistantPart(id: string): Promise<boolean> {
+    const summary = this.list.find((item) => item.id === id);
+    if (summary) return isAssistantSession(summary);
+    // 归档段不在普通会话列表里，通知和任务历史仍可指向它。
+    await this.assistantReload?.done;
+    if (!this.assistant || !this.client) return false;
+    if (id === this.assistantId) return true;
+    const parts = await this.client.runtime.listAssistantParts(this.assistant.id).catch(() => []);
+    return parts.some((part) => part.sessionId === id);
+  }
   private readonly closing = new Map<string, Promise<void>>();
 
   setSelected(id: string | undefined, pinnedId?: string): void {
@@ -326,8 +400,9 @@ export class PhoneSessions {
     for (const [id, entry] of this.opened) {
       if (entry.dead || entry.replaying === true) continue;
       const summary = this.list.find((item) => item.id === id);
-      const title = entry.view.title;
-      const firstText = summary?.firstText ?? entry.view.firstTitle;
+      const title = id === this.assistantId ? this.assistant?.name : entry.view.title;
+      const firstText =
+        id === this.assistantId ? undefined : (summary?.firstText ?? entry.view.firstTitle);
       list.push({
         id,
         status: phoneStatus(entry),
@@ -340,6 +415,7 @@ export class PhoneSessions {
 
   private async closeIfIdle(entry: PhoneSession): Promise<void> {
     const id = entry.session.id;
+    if (id === this.assistantId) return;
     if (entry.observed === true) {
       if (
         id === this.selectedId ||
@@ -422,6 +498,12 @@ export class PhoneSessions {
     this.observeUnsupported = false;
     this.upgrading.clear();
     const generation = ++this.generation;
+    this.unsubscribeAssistant?.();
+    this.assistantReload = undefined;
+    this.unsubscribeAssistant = client.onNotification("assistant.changed", () => {
+      if (generation === this.generation) void this.refreshAssistant();
+    });
+    void this.refreshAssistant();
     // 电脑上新建或分叉了会话：旧后台没有这条通知，退化为 App 回前台时刷新
     this.unsubscribeChanged?.();
     this.unsubscribeChanged = client.onNotification("runtime.sessionsChanged", () => {
@@ -432,6 +514,7 @@ export class PhoneSessions {
     let pruned = false;
     for (const [id, entry] of [...this.opened]) {
       if (generation !== this.generation) return;
+      if (id === this.assistantId) continue;
       if (
         id !== this.selectedId &&
         id !== this.pinnedId &&
@@ -479,6 +562,7 @@ export class PhoneSessions {
         if (this.opening.get(id) === run) this.opening.delete(id);
       }
     }
+    if (generation !== this.generation) return;
     if (pruned) this.changed();
     await this.refresh();
   }
@@ -495,6 +579,9 @@ export class PhoneSessions {
   }
   clear(): void {
     this.generation++;
+    this.assistant = undefined;
+    this.assistantError = undefined;
+    for (const entry of this.opened.values()) entry.dead = true;
     this.turnStarts.clear();
     this.selectedId = undefined;
     this.pinnedId = undefined;
@@ -513,6 +600,10 @@ export class PhoneSessions {
   private stopListening(): void {
     this.unsubscribeChanged?.();
     this.unsubscribeChanged = undefined;
+    this.unsubscribeAssistant?.();
+    this.unsubscribeAssistant = undefined;
+    this.assistantReload = undefined;
+    this.tracked = Promise.resolve();
     this.refreshing = undefined;
   }
   /**
@@ -552,7 +643,9 @@ export class PhoneSessions {
     const previous = this.tracked;
     this.tracked = Promise.all([
       previous,
-      this.track(list.filter((item) => item.openHere ?? item.locked)),
+      this.track(
+        list.filter((item) => !isAssistantSession(item) && (item.openHere ?? item.locked)),
+      ),
     ]).then(() => undefined);
   }
   /**
@@ -561,6 +654,7 @@ export class PhoneSessions {
    */
   async attentionTarget(): Promise<string | undefined> {
     await this.tracked;
+    if (this.assistant || this.list.some(isAssistantSession)) await this.assistantReload?.done;
     const pending = this.list.find((item) => {
       const entry = this.opened.get(item.id);
       return (
@@ -601,6 +695,7 @@ export class PhoneSessions {
     session: RpcSession,
     removeOnError: boolean,
     onSubscribed?: () => void,
+    assistantReplayEnd?: number,
   ): Promise<void> {
     const view = entry.view;
     // 与桌面 conversations.ts 一致：订阅窗口期间的新持久事件按 event.time 判断。
@@ -611,6 +706,8 @@ export class PhoneSessions {
       entry.tracker = await trackSessionView(
         session,
         (_view, event) => {
+          if (entry.dead || this.opened.get(session.id) !== entry) return;
+          if (event.type === "message.user") entry.assistantTimes?.set(event.seq, event.time);
           // 待发输入快照（ADR-0070）：临时事件，订阅后再取一次当前快照对齐
           if (event.type === "input.pending") {
             pendingRevision += 1;
@@ -621,7 +718,11 @@ export class PhoneSessions {
           const at = Date.parse(event.time);
           const live =
             subscribed ||
-            (!("seq" in event) ? event.eseq !== 0 : !Number.isNaN(at) && at >= subscribeStart);
+            (!("seq" in event)
+              ? event.eseq !== 0
+              : assistantReplayEnd !== undefined
+                ? event.seq > assistantReplayEnd
+                : !Number.isNaN(at) && at >= subscribeStart);
           if (event.type === "turn.started" && !Number.isNaN(at))
             this.turnStarts.set(session.id, at);
           this.onEvent?.(
@@ -700,6 +801,9 @@ export class PhoneSessions {
       workspace,
       view,
       warnings: result.opened.warnings,
+      ...(session.id === this.assistantId
+        ? { assistantTimes: previous?.assistantTimes ?? new Map<number, string>() }
+        : {}),
       dead: false,
       replaying: true,
       listeners,
@@ -712,7 +816,14 @@ export class PhoneSessions {
       ...(suiteId !== undefined ? { suiteId } : {}),
     };
     this.opened.set(session.id, entry);
-    await this.bindLiveTracker(entry, session, true);
+    // 电脑和手机时钟可能有偏差，助理用打开时的序号区分补发和实时事件。
+    await this.bindLiveTracker(
+      entry,
+      session,
+      true,
+      undefined,
+      entry.assistantTimes ? result.opened.lastSeq : undefined,
+    );
     return entry;
   }
   /**
@@ -908,11 +1019,13 @@ export class PhoneSessions {
     }
   }
   async open(id: string, select = true): Promise<PhoneSession> {
+    const generation = this.generation;
     if (select) this.setSelected(id);
     // 后台会把切走时空闲的会话关掉；打开与那次关闭可能交错，所以打开后再核对
     // 一次：句柄已被关掉就重新打开，别把已关闭的会话交给调用方（ADR-0070 前就存在）
     for (let attempt = 0; ; attempt += 1) {
       await this.closing.get(id);
+      if (generation !== this.generation) throw new Error("电脑连接已切换");
       const old = this.opened.get(id);
       if (old && !old.dead) return old;
       const entry = await (this.opening.get(id) ?? this.beginOpen(id));
@@ -1006,7 +1119,8 @@ export class PhoneSessions {
     const item = this.list.find((s) => s.id === id);
     const workspace = item?.cwd ?? fallbackWorkspace ?? "";
     const existingView = this.opened.get(id)?.view;
-    const canObserve = !member && !this.observeUnsupported && item?.openHere === false;
+    const canObserve =
+      id !== this.assistantId && !member && !this.observeUnsupported && item?.openHere === false;
     const run = canObserve
       ? this.observe(client, id, workspace, existingView, generation)
       : this.resume(client, id, workspace, existingView, generation, member);

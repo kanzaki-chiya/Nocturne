@@ -6396,6 +6396,7 @@ function ConversationContent({
     ? partTimeline(history.current, view, history.times, older.previous)
     : undefined;
   const anchorBefore = useRef<{ element: Element; top: number } | null>(null);
+  const touchStart = useRef<number | undefined>(undefined);
   const loadPrevious = () => {
     const el = scroll.current;
     if (!history || !el || el.scrollTop > 1) return;
@@ -6415,6 +6416,7 @@ function ConversationContent({
         (node) => node.dataset.part === hit.sessionId,
       );
       if (part) {
+        anchorRef.current = null;
         follow.current = false;
         setFollowing(false);
         jumped.current = hit.nonce;
@@ -6423,6 +6425,7 @@ function ConversationContent({
       }
     }
     if (before?.element.isConnected) {
+      anchorRef.current = null;
       const fits = el.scrollHeight <= el.clientHeight;
       follow.current = fits;
       setFollowing(fits);
@@ -6610,6 +6613,7 @@ function ConversationContent({
         const rect = node.getBoundingClientRect();
         if (rect.height <= 0) continue;
         if (rect.bottom > scrollTopRect + 1) {
+          if (history && rect.top >= scrollTopRect + scrollEl.clientHeight) return null;
           return { key, topInViewport: rect.top - scrollTopRect };
         }
       }
@@ -6617,7 +6621,7 @@ function ConversationContent({
     };
     anchorRef.current =
       findFirstVisible(entryKeysListRef.current) ?? findFirstVisible(liveAssistantKeysRef.current);
-  }, []);
+  }, [!!history]);
 
   const restoreAnchor = useCallback(() => {
     const scrollEl = scroll.current;
@@ -7328,10 +7332,14 @@ function ConversationContent({
         measuredHeightsRef.current,
       );
       offsetsRef.current = currentOffsets;
+      // 旧段在虚拟列表外，窗口偏移从当前段的列表顶部计算。
+      const list = history ? content.current?.querySelector(".conversation-virtual-list") : null;
       const next = computeVirtualRange({
         offsets: currentOffsets,
         count: view.entries.length,
-        scrollTop: element.scrollTop,
+        scrollTop: list
+          ? Math.max(0, element.getBoundingClientRect().top - list.getBoundingClientRect().top)
+          : element.scrollTop,
         viewportHeight: element.clientHeight,
         followBottom: false,
       });
@@ -7361,7 +7369,7 @@ function ConversationContent({
         setVirtualRange(next);
       }
     },
-    [virtualize, view.entries, captureAnchor],
+    [virtualize, view.entries, captureAnchor, !!history],
   );
   const inner = (
     <div className={`conversation${showTurnRail ? " has-turn-rail" : ""}`} ref={rootRef}>
@@ -7418,6 +7426,30 @@ function ConversationContent({
         role="region"
         aria-label="会话消息"
         tabIndex={0}
+        onTouchStart={
+          history && virtualize
+            ? (event) => {
+                touchStart.current = event.touches[0]?.clientY;
+              }
+            : undefined
+        }
+        onTouchMove={
+          history && virtualize
+            ? (event) => {
+                const start = touchStart.current;
+                const y = event.touches[0]?.clientY;
+                if (
+                  start !== undefined &&
+                  y !== undefined &&
+                  y - start > 8 &&
+                  event.currentTarget.scrollTop <= 1
+                ) {
+                  touchStart.current = undefined;
+                  loadPrevious();
+                }
+              }
+            : undefined
+        }
         onWheel={(event) => {
           if (event.deltaY < 0) {
             loadPrevious();
@@ -7837,6 +7869,8 @@ function ConversationContent({
                         const entry = view.entries[segment.index];
                         if (entry === undefined) return null;
                         const key = entryKeysList[segment.index] ?? entry.key;
+                        const marks = timeline?.before.get(segment.index);
+                        const block = renderEntryBlock(entry, segment.index);
                         return (
                           <div
                             key={key}
@@ -7844,7 +7878,8 @@ function ConversationContent({
                             data-virtual-index={segment.index}
                             data-hidden-tool={
                               entry.kind === "tool" &&
-                              isHiddenToolResult(entry.status, entry.result?.error?.code)
+                              (isHiddenToolResult(entry.status, entry.result?.error?.code) ||
+                                (history && isDeliveredNotifyTool(entry)))
                                 ? true
                                 : undefined
                             }
@@ -7853,7 +7888,14 @@ function ConversationContent({
                               else itemNodesByKeyRef.current.delete(key);
                             }}
                           >
-                            {renderEntryBlock(entry, segment.index)}
+                            {marks ? (
+                              <>
+                                {marks.map(renderMark)}
+                                {block}
+                              </>
+                            ) : (
+                              block
+                            )}
                           </div>
                         );
                       }),

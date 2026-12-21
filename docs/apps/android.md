@@ -152,6 +152,8 @@ Git Bash 同理，用 `export JAVA_HOME=...`。产物在 `apps/android/src-tauri
 
 ## 7. 本地通知
 
+助理当前段由[手机网页共用层](desktop.md#8-手机网页)常开，只有前台显示助理页才算在看。`sessionEvent` 传入助理名称和轮次来源，提醒沿用[桌面规则](../decisions/ADR-0056-session-notifications.md#助理通知修订)，子代理转发的确认按请求去重。常驻通知显示助理名称，定时轮次成功结束不留完成标记。`assistant.notified` 使用独立的 `assistant:` 前缀 tag，可与同一段的确认同时保留，公开版只显示 Nocturne 和「已通知」。进入助理页撤销该段的两类提醒，点旧段通知也会撤销旧段提醒并定位到该段。
+
 设置页「通知」（文案与电脑端设置页相同：总开关「通知」，下面「需要确认（权限、提问）」「出错停止」「完成」与「提醒触发时长」，总开关关闭时子项禁用）只存在手机本地 `localStorage`，总开关、attention/error/done 与提醒触发时长缺省直接复用桌面 `NOTIFY_DEFAULTS`，档位复用 `DONE_THRESHOLD_CHOICES`；不改电脑设置。已订阅的持锁会话和主动打开的会话均由 `PhoneSessions` 接收事件，`runtime.sessionsChanged` 带来的新持锁会话订阅后同样覆盖；手机同一时间只连接一台电脑，其他已配对电脑的会话不提醒。`live` 判断沿用桌面 `conversations.ts`：订阅响应前 durable 事件按 `event.time >= subscribeStart` 区分回放窗口期新事件，ephemeral 天然实时；Turn 开始的 epoch 缓存在每会话 Map，完成用时由 `decideNotification` 判定。Activity 在前台且当前显示该会话才算在看（设置覆盖不算），启动时查询原生状态、之后用 pause/resume 更新，不默认前台；在看、回放、恢复补写与中断均不提醒。
 
 Kotlin `SessionNotifications` 使用独立于保活服务的「会话提醒」渠道（`nocturne_sessions_v2`，`IMPORTANCE_HIGH`，因此以悬浮通知从屏幕顶部弹出；渠道级别创建后无法调高，所以换过一次 id，升级后首次发提醒创建新渠道时删除旧的 `nocturne_sessions`）；`NotificationManagerCompat` 用 hostId/sessionId 稳定 tag 与 `sessionId.hashCode()` 派生的 id 替换同一会话通知（tag 保证不同电脑或哈希碰撞的会话不互相覆盖），点击 Intent 的唯一 data URI 与 extras 携带两个 id，暖启动或进程死后冷启动从配对记录切到该电脑、等会话列表加载后打开会话并撤通知。`VISIBILITY_PRIVATE` 的 publicVersion 仅为固定 Nocturne + 类别，不出现会话标题、权限目标或内容；私有正文与桌面同款、只在本地生成。系统通知权限/渠道关闭时不抛错误，不自动为提醒索权；系统通知被关闭时，设置页「通知」一节出现「系统通知已关闭」一行与「打开系统应用设置」入口。网页版 service worker/Web Push 不变。进程被系统杀掉后无法生成新通知，已发出的通知仍可点开。

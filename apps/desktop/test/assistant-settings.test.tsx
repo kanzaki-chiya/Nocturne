@@ -398,7 +398,6 @@ it("待发定时项只允许撤回", () => {
   const now = new Date(2026, 11, 18, 8).toISOString();
   const { container } = render(
     <PendingInputs
-      desktop
       running
       snapshot={{
         items: [

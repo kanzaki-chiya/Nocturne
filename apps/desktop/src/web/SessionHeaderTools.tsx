@@ -24,7 +24,7 @@ type Open = "menu" | "mcp" | "history";
 /** 当前会话发过的消息（旧到新）：带执行方式命令名，不含 Runtime 写入的消息 */
 export function sessionInputHistory(entries: readonly ViewEntry[]): string[] {
   return entries.flatMap((entry) => {
-    if (entry.kind !== "user" || isRuntimeWorkMode(entry.workMode)) return [];
+    if (entry.kind !== "user" || entry.schedule || isRuntimeWorkMode(entry.workMode)) return [];
     const text = workModeDisplayText(userEntryText(entry), entry.workMode);
     return text === "" ? [] : [text];
   });

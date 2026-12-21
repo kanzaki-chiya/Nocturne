@@ -77,6 +77,29 @@ beforeEach(() => {
 });
 
 describe("常驻通知文案", () => {
+  it("助理常驻通知用名称，定时完成不留标记，定时出错保留", async () => {
+    const { calls, background, settle } = fixture();
+    const observer = background.observer;
+    observer.hosts?.([computer]);
+    observer.state?.(computer, "online", "");
+    await settle();
+    const meta = {
+      firstText: "Prepare today's briefing from available connections.",
+      assistant: { name: "小夜", turnOrigin: "schedule" as const },
+    };
+    observer.sessionEvent?.("h", "s", started("s"), true, meta, false);
+    observer.sessions?.("h", [{ id: "s", status: "running" }]);
+    await settle();
+    expect.soft(calls.at(-1)?.notice?.body).toBe("小夜");
+    observer.sessionEvent?.("h", "s", completed("s"), true, meta, false);
+    observer.sessions?.("h", [{ id: "s", status: "idle" }]);
+    await settle();
+    expect.soft(calls.at(-1)?.notice?.promoted).toBe(false);
+    observer.sessionEvent?.("h", "s", completed("s", "error"), true, meta, false);
+    await settle();
+    expect(calls.at(-1)?.notice).toMatchObject({ shortCriticalText: "出错", body: "小夜" });
+    expect(JSON.stringify(calls)).not.toContain("Prepare today's briefing");
+  });
   it("已连接显示电脑名，其余为正在连接", () => {
     expect(connectedText(computer, "online")).toBe("Nocturne 远程：已连接 电脑 1");
     for (const state of ["connecting", "offline", "revoked", "incompatible"] as const)

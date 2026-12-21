@@ -10,7 +10,7 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
-/** 与保活通知分开；同一 host/session 的 tag 固定，下一条替换上一条。 */
+/** 每个会话保留一条常规提醒，助理主动通知单独保留一条。 */
 object SessionNotifications {
   // 渠道级别创建后不能调高：旧渠道是 DEFAULT，换新 id 用 HIGH 以悬浮通知弹出，并删掉旧渠道
   private const val CHANNEL = "nocturne_sessions_v2"
@@ -18,7 +18,20 @@ object SessionNotifications {
   const val HOST = "notification_host_id"
   const val SESSION = "notification_session_id"
 
-  private fun tag(hostId: String, sessionId: String) = "$hostId:$sessionId"
+  internal fun tag(hostId: String, sessionId: String, kind: String) =
+    if (kind == "assistant") "assistant:$hostId:$sessionId" else "$hostId:$sessionId"
+
+  internal fun dismissTags(hostId: String, sessionId: String, cancel: (String) -> Unit) {
+    cancel(tag(hostId, sessionId, "attention"))
+    cancel(tag(hostId, sessionId, "assistant"))
+  }
+
+  internal fun publicCategory(kind: String) = when (kind) {
+    "assistant" -> "已通知"
+    "attention" -> "需要确认"
+    "error" -> "出错停止"
+    else -> "已完成"
+  }
   private fun id(sessionId: String) = sessionId.hashCode()
 
   fun enabled(context: Context): Boolean {
@@ -45,15 +58,10 @@ object SessionNotifications {
       .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     val open = PendingIntent.getActivity(context, 0, intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val publicBody = when (kind) {
-      "attention" -> "需要确认"
-      "error" -> "出错停止"
-      else -> "已完成"
-    }
     val publicVersion = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_nocturne)
       .setContentTitle("Nocturne")
-      .setContentText(publicBody)
+      .setContentText(publicCategory(kind))
       .build()
     val notice: Notification = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_stat_nocturne)
@@ -65,7 +73,7 @@ object SessionNotifications {
       .setPublicVersion(publicVersion)
       .build()
     return try {
-      manager.notify(tag(hostId, sessionId), id(sessionId), notice)
+      manager.notify(tag(hostId, sessionId, kind), id(sessionId), notice)
       true
     } catch (_: SecurityException) {
       false
@@ -73,6 +81,7 @@ object SessionNotifications {
   }
 
   fun dismiss(context: Context, hostId: String, sessionId: String) {
-    NotificationManagerCompat.from(context).cancel(tag(hostId, sessionId), id(sessionId))
+    val manager = NotificationManagerCompat.from(context)
+    dismissTags(hostId, sessionId) { manager.cancel(it, id(sessionId)) }
   }
 }

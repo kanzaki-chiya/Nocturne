@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { ImageViewerCapabilities, SaveFileFn } from "../ImageViewer";
 import type { SessionStatus } from "../session-tree";
+import type { NotifyAssistant, NotifySession } from "../notify";
 import type { ConnectionState, PhoneConnectionLike, PhoneConnectionOptions } from "./connection";
 import type { PairedHost } from "./storage";
 import type { RuntimeEvent } from "@nocturne/core/protocol";
@@ -46,7 +47,7 @@ export interface PhoneObserver {
     sessionId: string,
     event: RuntimeEvent,
     live: boolean,
-    session: { title?: string; firstText?: string },
+    session: NotifySession & { assistant?: NotifyAssistant },
     watching: boolean,
     turnStartedAt?: number,
   ): void;

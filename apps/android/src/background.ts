@@ -197,7 +197,15 @@ export class Background {
     },
     sessionEvent: (hostId, sessionId, event, live, session, watching) => {
       if (this.currentHost && hostId !== this.currentHost.hostId) return;
-      this.trackMark(sessionId, event, live, session, watching);
+      const assistant = session.assistant;
+      if (assistant?.turnOrigin === "schedule" && sessionMarkFor(event) === "done") return;
+      this.trackMark(
+        sessionId,
+        event,
+        live,
+        assistant ? { title: assistant.name } : session,
+        watching,
+      );
       this.sync();
     },
     viewing: (target) => {
