@@ -2116,6 +2116,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   /** 配置整体变化（重载 / updateProviders）：按原有阶段顺序逐会话隔离广播 */
   async function applyConfigToSessions(): Promise<void> {
     externalQuota.retain(configuredExternalAgents().filter((agent) => agent.enabled));
+    externalSessionModels.retainEnabled();
     await broadcast("providers", (hooks) => {
       hooks.markProvidersDirty();
     });
@@ -2154,6 +2155,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     platform,
     nocturneHome,
     connector: options.externalAgents,
+    closeSignal: runtimeCloseController.signal,
     listConfiguredAgents: configuredExternalAgents,
   });
   const residentModels = (groups: ExternalAgentSessionGroup[]): ResidentExternalModel[] =>
@@ -6379,7 +6381,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             isEnsembleMaestroActive() ||
             prepared.workMode?.name === "ensemble"
           ) {
-            const groups = await externalSessionModels.listGroups();
+            const groups = await externalSessionModels.listResidentGroups(ac.signal);
             const local = new Set(
               sessionRegistry
                 .providers()
@@ -7052,6 +7054,63 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 返回值和缓存各自深拷贝，避免调用者改到缓存或持久历史。
     let contextCache: { key: string; value: BuiltContext } | undefined;
     const recoveredAt = new Date().toISOString();
+    const assertModelSwitchAllowed = () => {
+      assertUsable();
+      if (busy() || compactController !== undefined) {
+        throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
+      }
+    };
+    const setExternalModel = async (
+      agent: ExternalAgentSessionController,
+      ref: ModelRef,
+      effort?: ReasoningEffort,
+    ) => {
+      const recipeName = agent.recipe.name;
+      if (ref.provider !== recipeName) {
+        throw new RuntimeCommandError(
+          isResidentChild ? "invalid_input" : "invalid_model",
+          `外部 agent 会话不能切换到 ${ref.provider}/${ref.model}`,
+        );
+      }
+      const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
+      const known = group?.models ?? [];
+      if ((isResidentChild || known.length > 0) && !known.some((m) => m.id === ref.model)) {
+        throw new RuntimeCommandError(
+          isResidentChild ? "invalid_input" : "invalid_model",
+          `${agent.recipe.displayName} 未声明模型 ${ref.model}`,
+        );
+      }
+      if (isResidentChild) assertModelSwitchAllowed();
+      try {
+        await agent.applyModel(ref.model);
+      } catch (e) {
+        throw new RuntimeCommandError("invalid_model", e instanceof Error ? e.message : String(e));
+      }
+      if (effort !== undefined) {
+        // 合奏工具一次提交两个选项。第二项失败时丢弃半更新的进程，接回时重用原配置。
+        try {
+          const available = (await refreshExternalEfforts(recipeName, ref.model)) ?? [];
+          if (!available.includes(effort)) {
+            throw new RuntimeCommandError(
+              "invalid_input",
+              `${ref.provider}/${ref.model}: ${effort} (${available.join(" | ")})`,
+            );
+          }
+          await agent.applyEffort(effort);
+        } catch (error) {
+          await agent.closeProcess();
+          await refreshExternalEfforts(recipeName, session.state().config.model.model);
+          throw error;
+        }
+      }
+      await session.emit("session.config_changed", {
+        model: ref,
+        ...(effort !== undefined ? { reasoningEffort: effort } : {}),
+      });
+      const nextEfforts = await refreshExternalEfforts(recipeName, ref.model);
+      model = makeExternalResolvedModel(ref, nextEfforts);
+      recordRecent(ref);
+    };
     const runtimeSession: RuntimeSession = {
       shellTasks() {
         assertUsable();
@@ -7685,43 +7744,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       pendingInputs: () => pendingInputStore.snapshot(),
       async setModel(input) {
-        assertUsable();
-        if (busy() || compactController !== undefined) {
-          throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
-        }
+        assertModelSwitchAllowed();
         if (externalAgentController !== undefined) {
           const recipeName = externalAgentController.recipe.name;
           const ref: ModelRef =
             typeof input === "string" && !input.includes("/")
               ? { provider: recipeName, model: input }
               : parseModelRef(input);
-          if (ref.provider !== recipeName) {
-            throw new RuntimeCommandError(
-              isResidentChild ? "invalid_input" : "invalid_model",
-              `外部 agent 会话不能切换到 ${ref.provider}/${ref.model}`,
-            );
-          }
-          const group = await externalSessionModels.getGroup(recipeName).catch(() => undefined);
-          const known = group?.models ?? [];
-          if ((isResidentChild || known.length > 0) && !known.some((m) => m.id === ref.model)) {
-            throw new RuntimeCommandError(
-              isResidentChild ? "invalid_input" : "invalid_model",
-              `${externalAgentController.recipe.displayName} 未声明模型 ${ref.model}`,
-            );
-          }
-          try {
-            await externalAgentController.applyModel(ref.model);
-          } catch (e) {
-            throw new RuntimeCommandError(
-              "invalid_model",
-              e instanceof Error ? e.message : String(e),
-            );
-          }
-          await session.emit("session.config_changed", { model: ref });
-          const nextEfforts = await refreshExternalEfforts(recipeName, ref.model);
-          model = makeExternalResolvedModel(ref, nextEfforts);
-          recordRecent(ref);
-          return;
+          return setExternalModel(externalAgentController, ref);
         }
         await rebuildProviders();
         const ref = parseModelRef(input);
@@ -8458,9 +8488,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         },
         setModelAndEffort: async (modelRef, effort) => {
           if (externalAgentController) {
-            await runtimeSession.setModel(modelRef);
-            if (effort !== undefined) await runtimeSession.setReasoningEffort(effort);
-            return;
+            assertModelSwitchAllowed();
+            return setExternalModel(externalAgentController, modelRef, effort);
           }
           await rebuildProviders();
           const resolvedNext = resolveSessionModel(modelRef);

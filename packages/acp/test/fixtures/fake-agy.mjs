@@ -534,6 +534,8 @@ lines.on("line", (line) => {
       } else {
         cwd = params.cwd;
         servers = params.mcpServers;
+        // 模拟远端保留了第一项已接受的模型，但第二项档位被拒。
+        if (flags.includes("--reject-effort")) configOptions[0].currentValue = "fixture-second";
         if (method === "session/load") {
           chunk("message", "Already persisted transcript");
           update("user_message_chunk", { content: { type: "text", text: "Replayed user turn" } });
@@ -543,6 +545,14 @@ lines.on("line", (line) => {
       }
       break;
     case "session/set_config_option":
+      if (flags.includes("--reject-effort") && params.value === "high") {
+        send({ id, error: { code: -32602, message: "Fixture rejected effort" } });
+        break;
+      }
+      if (flags.includes("--reject-model") && params.value === "fixture-second") {
+        send({ id, error: { code: -32602, message: "Fixture rejected model" } });
+        break;
+      }
       configOptions.find((option) => option.id === params.configId).currentValue = params.value;
       if (params.configId === "mode" && recipe === "omp")
         update("current_mode_update", { currentModeId: params.value });

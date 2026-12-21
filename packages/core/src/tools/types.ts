@@ -1202,7 +1202,7 @@ export interface ExternalAgentConnector {
   ): Promise<ExternalAgentOutcome>;
   probe(
     config: ExternalAgentConfig,
-    input: { nocturneHome: string; timeoutMs?: number | undefined },
+    input: { nocturneHome: string; timeoutMs?: number | undefined; signal?: AbortSignal },
   ): Promise<ExternalAgentProbeResult>;
   /** 启动并持有单个外部 agent 会话进程（ADR-0138 §2） */
   openSession?(options: ExternalSessionOpenOptions): Promise<ExternalAgentSessionHandle>;

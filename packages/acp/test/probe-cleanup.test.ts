@@ -4,7 +4,7 @@
  * - finally 各步抛错不产生未处理 rejection、不改写探测结论；
  * - 过期 acp-probe-* 目录的探测前清扫。
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createPlatform,
   type ExternalAgentConfig,
@@ -310,6 +310,17 @@ function createFakePlatform(
 }
 
 describe("probe 清理：rm 重试与结果保护", () => {
+  it("关闭 Runtime 时中止挂起的后台握手并清理探测目录", async () => {
+    const { platform, config, home, state } = createFakePlatform({ kind: "hang" }, {});
+    const controller = new AbortController();
+    const spawn = vi.spyOn(platform.process, "spawnPipe");
+    const pending = probeAgent(platform, config, { nocturneHome: home, signal: controller.signal });
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    controller.abort();
+    await vi.waitFor(() => expect(state.deletedTargets).toHaveLength(1));
+    expect((await pending).ok).toBe(false);
+  });
+
   it("rm 前两次 EBUSY、第三次成功：结果 ok:true，目录已删，重试参数已透传", async () => {
     const { platform, config, home, state, records, diagnostics } = createFakePlatform(
       { kind: "ok" },

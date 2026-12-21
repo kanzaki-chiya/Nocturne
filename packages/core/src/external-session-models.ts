@@ -37,15 +37,20 @@ interface ModelCacheFile {
 }
 
 const CACHE_FILE_NAME = "external-agent-models.json";
+const BACKGROUND_RETRY_MS = 5 * 60_000;
 
 export interface ExternalSessionModelsOptions {
   platform: Platform;
   nocturneHome: string;
   connector: ExternalAgentConnector | undefined;
+  closeSignal?: AbortSignal;
   listConfiguredAgents: () => readonly ExternalAgentConfig[];
 }
 
 export interface ExternalSessionModelsService {
+  /** 常驻工具清单只等本地缓存。缺失的配方在后台独立探测，下一轮重新读取。 */
+  listResidentGroups(signal: AbortSignal): Promise<ExternalAgentSessionGroup[]>;
+  retainEnabled(): void;
   listGroups(options?: {
     refresh?: boolean | undefined;
     cacheOnly?: boolean;
@@ -66,7 +71,8 @@ export function createExternalSessionModelsService(
 ): ExternalSessionModelsService {
   const { platform, nocturneHome } = options;
   const cachePath = platform.paths.join(nocturneHome, CACHE_FILE_NAME);
-  const inflight = new Map<string, Promise<ExternalAgentSessionGroup>>();
+  const inflight = new Map<string, { key: string; promise: Promise<ExternalAgentSessionGroup> }>();
+  const retryAfter = new Map<string, { key: string; time: number }>();
   let cacheWrites = Promise.resolve();
 
   async function fingerprintConfig(config: ExternalAgentConfig): Promise<string> {
@@ -152,8 +158,11 @@ export function createExternalSessionModelsService(
 
   async function resolveForAgent(
     config: ExternalAgentConfig,
-    refresh: boolean,
-    cacheOnly = false,
+    opts: {
+      refresh?: boolean | undefined;
+      cacheOnly?: boolean;
+      background?: { cache: ModelCacheFile; signal: AbortSignal };
+    },
   ): Promise<ExternalAgentSessionGroup | undefined> {
     const recipeName = config.managedAdapter?.recipe;
     if (recipeName === undefined) return undefined;
@@ -162,10 +171,11 @@ export function createExternalSessionModelsService(
     const sessionRecipe = recipe.session;
     const key = await fingerprintConfig(config);
 
-    const cached = (await readCache()).entries[recipe.name];
+    const cached = (opts.background?.cache ?? (await readCache())).entries[recipe.name];
     if (
-      !refresh &&
+      !opts.refresh &&
       cached?.cacheKey === key &&
+      Array.isArray(cached.models) &&
       cached.models.length > 0 &&
       Array.isArray(cached.commands) &&
       typeof cached.fork === "boolean"
@@ -173,11 +183,22 @@ export function createExternalSessionModelsService(
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
     }
 
-    if (cacheOnly) return undefined;
+    if (opts.cacheOnly) return undefined;
     const existing = inflight.get(recipe.name);
-    if (existing !== undefined) return existing;
+    if (existing?.key === key) return opts.background ? undefined : existing.promise;
+    if (opts.background) {
+      const retry = retryAfter.get(recipe.name);
+      if (
+        opts.background.signal.aborted ||
+        options.closeSignal?.aborted ||
+        (retry?.key === key && retry.time > Date.now())
+      )
+        return undefined;
+    }
 
-    const promise = (async (): Promise<ExternalAgentSessionGroup> => {
+    // 选择器探测失败可回退到旧缓存，但旧缓存不能算作新 CLI 探测成功。
+    let succeeded = false;
+    const probeModels = async (): Promise<ExternalAgentSessionGroup> => {
       if (options.connector === undefined) {
         return {
           recipe: recipe.name,
@@ -187,10 +208,14 @@ export function createExternalSessionModelsService(
           error: { code: "external_agent_unavailable", message: "外部 agent 连接器未启用" },
         };
       }
-      const probe = await options.connector.probe(config, { nocturneHome, timeoutMs: 30_000 });
+      const probe = await options.connector.probe(config, {
+        nocturneHome,
+        timeoutMs: 30_000,
+        ...(opts.background && options.closeSignal ? { signal: options.closeSignal } : {}),
+      });
       const derived = deriveExternalAgentModelsFromProbe(sessionRecipe, probe);
       if (!probe.ok || derived.models.length === 0) {
-        if (cached !== undefined && cached.models.length > 0) {
+        if (Array.isArray(cached?.models) && cached.models.length > 0) {
           return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, cached);
         }
         return {
@@ -213,26 +238,59 @@ export function createExternalSessionModelsService(
         commands: probe.commands ?? [],
         fork: probe.fork === true,
       };
-      await recordEntry(entry);
+      if (inflight.get(recipe.name)?.promise === promise) await recordEntry(entry);
+      succeeded = true;
       return buildGroupFromCache(recipe.name, recipe.displayName, sessionRecipe, entry);
-    })();
+    };
 
-    inflight.set(recipe.name, promise);
-    try {
-      return await promise;
-    } finally {
-      if (inflight.get(recipe.name) === promise) inflight.delete(recipe.name);
-    }
+    const promise = probeModels();
+    inflight.set(recipe.name, { key, promise });
+    const finish = () => {
+      if (inflight.get(recipe.name)?.promise !== promise) return;
+      inflight.delete(recipe.name);
+      if (succeeded) retryAfter.delete(recipe.name);
+      else retryAfter.set(recipe.name, { key, time: Date.now() + BACKGROUND_RETRY_MS });
+    };
+    void promise.then(finish, finish);
+    return opts.background ? undefined : promise;
   }
 
+  const enabledAgents = () =>
+    options
+      .listConfiguredAgents()
+      .filter((agent) => agent.enabled && agent.managedAdapter?.recipe !== undefined);
   return {
+    retainEnabled() {
+      const enabled = new Set(enabledAgents().map((a) => a.managedAdapter?.recipe));
+      for (const name of retryAfter.keys()) if (!enabled.has(name)) retryAfter.delete(name);
+      for (const name of inflight.keys()) if (!enabled.has(name)) inflight.delete(name);
+    },
+    async listResidentGroups(signal) {
+      const agents = enabledAgents();
+      if (signal.aborted || !agents.length) return [];
+      const load = async () => {
+        const cache = await readCache();
+        const groups = await Promise.all(
+          agents.map((agent) => resolveForAgent(agent, { background: { cache, signal } })),
+        );
+        return groups.filter((group) => group !== undefined);
+      };
+      return new Promise<ExternalAgentSessionGroup[]>((resolve, reject) => {
+        const onAbort = () => {
+          resolve([]);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        void load()
+          .finally(() => {
+            signal.removeEventListener("abort", onAbort);
+          })
+          .then(resolve, reject);
+      });
+    },
     async listGroups(opts = {}): Promise<ExternalAgentSessionGroup[]> {
-      const enabled = options
-        .listConfiguredAgents()
-        .filter((agent) => agent.enabled && agent.managedAdapter?.recipe !== undefined);
       const groups: ExternalAgentSessionGroup[] = [];
-      for (const agent of enabled) {
-        const group = await resolveForAgent(agent, opts.refresh === true, opts.cacheOnly);
+      for (const agent of enabledAgents()) {
+        const group = await resolveForAgent(agent, opts);
         if (group !== undefined) groups.push(group);
       }
       return groups;
@@ -243,7 +301,7 @@ export function createExternalSessionModelsService(
         .listConfiguredAgents()
         .find((item) => item.enabled && item.managedAdapter?.recipe === recipeName);
       if (agent === undefined) return undefined;
-      return resolveForAgent(agent, opts.refresh === true);
+      return resolveForAgent(agent, opts);
     },
 
     async recordProbe(recipeName, config, probe): Promise<void> {

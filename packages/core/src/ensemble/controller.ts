@@ -1806,6 +1806,12 @@ export function createEnsembleController(deps: EnsembleControllerDeps): Ensemble
       member.changingModel = true;
       try {
         await handle.setModelAndEffort(modelRef, selected.effort);
+      } catch (err) {
+        return {
+          ok: false,
+          code: "ensemble_error",
+          message: err instanceof Error ? err.message : String(err),
+        };
       } finally {
         member.changingModel = false;
       }

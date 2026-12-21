@@ -91,7 +91,7 @@ function pathExtensions(value: string | undefined): string[] {
 export async function probeAgent(
   platform: Platform,
   config: ExternalAgentConfig,
-  input: { nocturneHome: string; timeoutMs?: number | undefined },
+  input: { nocturneHome: string; timeoutMs?: number | undefined; signal?: AbortSignal },
   diagnostics?: Diagnostics,
 ): Promise<ExternalAgentProbeResult> {
   const started = Date.now();
@@ -104,6 +104,10 @@ export async function probeAgent(
   let commandsTimer: ReturnType<typeof setTimeout> | undefined;
   const failed = Promise.withResolvers<never>();
   void failed.promise.catch(() => undefined);
+  const onAbort = () => {
+    failed.reject(input.signal?.reason);
+  };
+  input.signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => {
     failed.reject(
       Object.assign(new Error(`外部 agent ${config.name} 探测超时`), { code: "timeout" }),
@@ -111,6 +115,7 @@ export async function probeAgent(
   }, input.timeoutMs ?? PROBE_TIMEOUT_MS);
   const wait = <T>(promise: Promise<T>): Promise<T> => Promise.race([promise, failed.promise]);
   try {
+    input.signal?.throwIfAborted();
     // 先清扫上次遗留的过期探测目录（best-effort，不阻塞探测）；
     // 在分配本次目录之前执行，不可能误删本次目录。
     await wait(sweepStaleProbeDirs(platform, input.nocturneHome).catch(() => undefined));
@@ -139,6 +144,7 @@ export async function probeAgent(
             break;
           }
         } catch (error) {
+          input.signal?.throwIfAborted();
           if (error instanceof Error && "code" in error && error.code === "timeout") throw error;
         }
       }
@@ -152,6 +158,7 @@ export async function probeAgent(
     // 目录分配必须等待完成，避免超时后迟到的目录无人清理。
     cwd = await platform.fs.mkdtemp(platform.paths.join(input.nocturneHome, "acp-probe-"));
     await wait(Promise.resolve());
+    input.signal?.throwIfAborted();
     proc = platform.process.spawnPipe(command, config.args, { cwd, envMode: "minimal", env });
     const processHandle = proc;
     void processHandle.exited().then(() => {
@@ -362,6 +369,7 @@ export async function probeAgent(
     };
   } finally {
     stopped = true;
+    input.signal?.removeEventListener("abort", onAbort);
     clearTimeout(timer);
     clearTimeout(commandsTimer);
     // 收尾任何一步抛错都不能盖掉探测结果（无论成功还是真实失败原因），

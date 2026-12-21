@@ -16,6 +16,7 @@ import {
   decodeDurableEvent,
   encodeDurableEvent,
   externalAgentSessionRecipe,
+  type ExternalAgentProbeResult,
   reduceSessionView,
   replaySessionView,
 } from "@nocturne/core/protocol";
@@ -208,7 +209,7 @@ function checkCatalog(provider: FakeProvider, toolName: string, key: string) {
   expect(description).not.toContain("External ACP agents cannot be ensemble members");
 }
 
-async function resident(isolated = false, recipe = "antigravity") {
+async function resident(isolated = false, recipe = "antigravity", flags: string[] = []) {
   const scripts = [
     calls(
       ["ensemble_init", { title: "Example" }],
@@ -218,7 +219,8 @@ async function resident(isolated = false, recipe = "antigravity") {
       ],
     ),
   ];
-  const f = await setup(["--resident", "--fork"], false, true, { scripts, recipe });
+  const f = await setup(["--resident", "--fork", ...flags], false, true, { scripts, recipe });
+  await f.runtime.listExternalAgentSessionGroups();
   if (isolated) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: f.cwd });
     git("init", "-b", "main");
@@ -254,6 +256,208 @@ async function resident(isolated = false, recipe = "antigravity") {
   const post = (text: string) => parent.postToEnsemble({ text: `@worker ${text}` });
   return { ...f, parent, child, member, view, post, scripts };
 }
+
+const probeFailure: ExternalAgentProbeResult = { ok: false, durationMs: 0, configOptions: [] };
+function catalogProbe(id: string): ExternalAgentProbeResult {
+  return {
+    ok: true,
+    durationMs: 0,
+    configOptions: [
+      { id: "model", name: "Model", currentValue: id, options: [{ value: id, name: id }] },
+    ],
+  };
+}
+
+async function ordinaryLeader(suite = false, agents: Record<string, unknown>[] = []) {
+  const scripts = suite ? [] : [calls(["ensemble_init", { title: "Test" }])];
+  const f = await setup([], false, true, { scripts, agents, recipe: "opencode" });
+  const model = "fake/fake-1";
+  const leader = suite
+    ? await f.runtime.openSuite(
+        (await f.runtime.createSuite({ name: "Test", model, workspaces: [f.cwd] })).id,
+      )
+    : await f.runtime.createSession({ model });
+  track(leader);
+  const catalog = () =>
+    f.provider.requests
+      .at(-1)
+      ?.tools.find((t) => t.name === (suite ? "thread_start" : "ensemble_add_member"))?.description;
+  const start = () =>
+    leader.submit({ text: "start", ...(!suite ? { workMode: "ensemble" as const } : {}) });
+  return { ...f, leader, catalog, start };
+}
+
+it.each([false, true])(
+  "resident probe does not block ordinary turns or hide warm groups (suite=%s)",
+  async (suite) => {
+    const f = await ordinaryLeader(suite, [
+      {
+        name: "antigravity",
+        command: process.execPath,
+        args: [fixture],
+        enabled: true,
+        managedAdapter: { recipe: "antigravity", adapterVersion: "native" },
+      },
+    ]);
+    f.probe.mockResolvedValueOnce(catalogProbe("warm"));
+    await f.runtime.probeExternalAgent({ name: "antigravity" });
+    f.probe.mockClear();
+    const blocked = Promise.withResolvers<ExternalAgentProbeResult>();
+    f.probe.mockReturnValue(blocked.promise);
+    const turn = f.start();
+    try {
+      await vi.waitFor(() => expect(f.probe).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(f.leader.isIdle()).toBe(true));
+      expect(await turn).toBe("done");
+      expect(f.catalog()).toContain("antigravity/warm");
+      await f.leader.submit({ text: "continue" });
+      expect(f.probe).toHaveBeenCalledTimes(1);
+    } finally {
+      blocked.resolve(probeFailure);
+      await turn;
+    }
+  },
+);
+
+it("resident probe allows interrupt during startup before the provider runs", async () => {
+  const f = await ordinaryLeader();
+  const blocked = Promise.withResolvers<ExternalAgentProbeResult>();
+  f.probe.mockImplementation(() => {
+    f.leader.interrupt();
+    return blocked.promise;
+  });
+  const turn = f.start();
+  try {
+    await vi.waitFor(() => expect(f.probe).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(f.leader.isIdle()).toBe(true));
+    expect(await turn).toBe("aborted");
+    expect(f.provider.requests).toHaveLength(0);
+  } finally {
+    blocked.resolve(probeFailure);
+    await turn;
+  }
+});
+
+it("resident probe backs off failures but permits picker retry and recipe changes", async () => {
+  const f = await ordinaryLeader();
+  f.probe.mockResolvedValue(probeFailure);
+  await f.start();
+  await f.leader.submit({ text: "retry" });
+  await f.leader.submit({ text: "retry again" });
+  expect(f.probe).toHaveBeenCalledOnce();
+  await f.runtime.setExternalAgentEnabled({ name: "opencode", enabled: false });
+  await f.runtime.setExternalAgentEnabled({ name: "opencode", enabled: true });
+  await f.leader.submit({ text: "re-enabled" });
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  f.probe.mockResolvedValue(catalogProbe("retried"));
+  await f.runtime.listExternalAgentSessionGroups();
+  expect(f.probe).toHaveBeenCalledTimes(3);
+  await f.leader.submit({ text: "cached" });
+  expect(f.catalog()).toContain("opencode/retried");
+  await f.runtime.setExternalAgentEnabled({ name: "opencode", enabled: false });
+  await f.leader.submit({ text: "disabled" });
+  expect(f.catalog()).not.toContain("opencode/retried");
+});
+
+it("resident probe populates a cold catalog on later turns and refreshes changed CLI files", async () => {
+  const f = await ordinaryLeader();
+  const binary = path.join(f.cwd, "fixture-cli.cjs");
+  await writeFile(binary, "// first");
+  await f.runtime.saveExternalAgent({
+    mode: "replace",
+    name: "opencode",
+    config: {
+      command: process.execPath,
+      args: [binary],
+      enabled: true,
+      managedAdapter: { recipe: "opencode", adapterVersion: "native" },
+    },
+  });
+  for (const version of ["first", "second"]) {
+    if (version === "second") await writeFile(binary, "// second version");
+    const pending = Promise.withResolvers<ExternalAgentProbeResult>();
+    f.probe.mockReturnValue(pending.promise);
+    const turn = version === "first" ? f.start() : f.leader.submit({ text: "upgrade" });
+    try {
+      await vi.waitFor(() => expect(f.leader.isIdle()).toBe(true));
+      expect(f.catalog()).not.toContain("opencode/");
+    } finally {
+      pending.resolve(catalogProbe(version));
+      await turn;
+    }
+    await vi.waitFor(async () =>
+      expect(await f.runtime.listExternalAgentSessionGroups({ cacheOnly: true })).toMatchObject([
+        { models: [{ id: version }] },
+      ]),
+    );
+    await f.leader.submit({ text: "next" });
+    expect(f.catalog()).toContain(`opencode/${version}`);
+  }
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await writeFile(binary, "// broken upgrade");
+  f.probe.mockResolvedValue(probeFailure);
+  await f.leader.submit({ text: "broken" });
+  await f.leader.submit({ text: "again" });
+  expect(f.catalog()).not.toContain("opencode/second");
+  expect(f.probe).toHaveBeenCalledTimes(3);
+});
+
+it.each(["working", "model", "effort"])(
+  "resident change_model returns a structured error when %s",
+  async (failure) => {
+    const working = failure === "working";
+    const f = await resident(false, "antigravity", working ? [] : [`--reject-${failure}`]);
+    await f.post(working ? "fixture-ask" : "ready");
+    await vi.waitFor(() => expect(f.member()?.status).toBe(working ? "working" : "waiting"));
+    if (working) await vi.waitFor(() => expect(f.member()?.pendingPermissions).toHaveLength(1));
+    else await vi.waitFor(() => expect(f.child.isIdle()).toBe(true));
+    f.scripts.push(
+      calls([
+        "ensemble_change_model",
+        { name: "worker", model: "antigravity/fixture-second", effort: "high" },
+      ]),
+    );
+    try {
+      await f.parent.submit({ text: "change" });
+      const result = f.parent
+        .durableEvents()
+        .filter((e) => e.type === "tool.completed")
+        .find((e) => e.payload.name === "ensemble_change_model");
+      expect(result?.payload).toMatchObject({ status: "error", error: { code: "ensemble_error" } });
+      expect(result?.payload.error?.message).toContain(
+        working ? "会话正忙" : `Fixture rejected ${failure}`,
+      );
+      for (const state of [f.member(), f.child.state().config])
+        expect(state).toMatchObject({
+          model: { provider: "antigravity", model: "fixture-model" },
+          reasoningEffort: "low",
+        });
+      expect(f.parent.durableEvents().some((e) => e.type === "ensemble.member_model_changed")).toBe(
+        false,
+      );
+      if (failure === "effort") {
+        await f.post("continue");
+        await vi.waitFor(() => expect(f.child.isIdle()).toBe(true));
+        const trace = await f.trace();
+        const resumed = trace.find((row) => row.method === "session/resume");
+        assert.isDefined(resumed);
+        const applied = trace.filter(
+          (row) => row.pid === resumed.pid && row.method === "session/set_config_option",
+        );
+        expect(applied.map((row) => row.value)).toEqual(
+          expect.arrayContaining(["fixture-model", "low"]),
+        );
+      }
+    } finally {
+      const permission = f.member()?.pendingPermissions[0];
+      if (permission)
+        await f.child.respondPermission(permission.requestId, {
+          decision: "deny",
+          externalOptionId: "deny",
+        });
+    }
+  },
+);
 
 it.each([false, true])(
   "resident member MCP, cwd and first post (isolated=%s)",
@@ -420,6 +624,7 @@ it.each([true, false])(
   async (defaults) => {
     const scripts: FakeScript[] = [];
     const f = await setup(["--resident", "--fork"], false, true, { scripts });
+    await f.runtime.listExternalAgentSessionGroups();
     const second = path.join(f.cwd, "second");
     await mkdir(second);
     const workspace = await createPlatform().resolveReal(second);
@@ -514,6 +719,7 @@ it("resident admission rejects explore, unsupported effort, agent names and exte
     ),
   ];
   const f = await setup(["--resident"], false, true, { scripts });
+  await f.runtime.listExternalAgentSessionGroups();
   const s = await f.runtime.createSession({ model: "fake/fake-1" });
   const view = track(s);
   await s.submit({ text: "start", workMode: "ensemble" });
