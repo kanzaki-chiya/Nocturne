@@ -2185,16 +2185,7 @@ export function createAcpAgentServer(options: AcpAgentOptions): AcpAgentServer {
           if (p.subagent !== undefined || p.ensemble !== undefined || p.suiteReport !== undefined)
             break;
           if (p.ensembleQuietReminder === true) break;
-          const text = userEntryText({
-            content: p.content,
-            quotes: p.quotes,
-            fileRefs: p.fileRefs,
-            skill: p.skill,
-            delegate: p.delegate,
-            files: p.files,
-            workMode: p.workMode,
-            pageComments: p.pageComments,
-          });
+          const text = userEntryText(p);
           if (text.trim().length === 0) break;
           entry.enqueueUpdate({
             sessionUpdate: "user_message_chunk",

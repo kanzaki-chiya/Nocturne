@@ -178,3 +178,34 @@ it("搜索最多返回指定的 50 条，默认返回 20 条", () => {
   expect(page.hits.at(-1)?.seq).toBe(2);
   expect(page.hasMore).toBe(true);
 });
+
+it("external role history search omits role, quoted text and work mode snapshot", () => {
+  const raw = [
+    event(1, "message.user", {
+      messageId: "visible",
+      externalRolePrompt: true,
+      quotes: [{ text: "cited" }],
+      workMode: { name: "plan", body: "/plan" },
+      content: [
+        { type: "text", text: "coordinator-only" },
+        { type: "text", text: "> cited\n\n" },
+        { type: "text", text: "searchable" },
+        { type: "text", text: "/plan" },
+      ],
+    }),
+  ];
+  expect(searchHistory(raw, { query: "coordinator-only" }).hits).toEqual([]);
+  expect(searchHistory(raw, { query: "searchable" }).hits).toMatchObject([
+    { snippet: "searchable" },
+  ]);
+  expect(foldEvents(raw).history).toMatchObject([
+    {
+      kind: "user",
+      content: [
+        { type: "text", text: "> cited\n\n" },
+        { type: "text", text: "searchable" },
+        { type: "text", text: "/plan" },
+      ],
+    },
+  ]);
+});

@@ -6,6 +6,7 @@ import {
   isHiddenToolResult,
   isImportedTurn,
   isRuntimeWorkMode,
+  userMessageContent,
   userWorkMode,
   workModeDisplayText,
   type CheckpointBefore,
@@ -190,17 +191,18 @@ export async function rewindTargets(
     const workMode = event.payload.workMode;
     const pageComments = event.payload.pageComments;
     const quotes = event.payload.quotes?.length ? event.payload.quotes : undefined;
+    const content = userMessageContent(event.payload);
     const start = quotes ? 1 : 0;
     const end = Math.max(
       start,
-      event.payload.content.length -
+      content.length -
         (event.payload.fileRefs?.filter((ref) => ref.kind !== "image").length ?? 0) -
         // ADR-0076：执行方式说明块在末尾，不回填
         (workMode ? 1 : 0) -
         // ADR-0113：页面评论提示块在末尾，不回填
         (pageComments ? 1 : 0),
     );
-    const typed = event.payload.content
+    const typed = content
       .slice(start, end)
       .filter((b) => b.type === "text")
       .map((b) => b.text)

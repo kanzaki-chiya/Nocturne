@@ -2243,3 +2243,153 @@ it.each(["ensemble", "suite"])(
     ).toHaveLength(1);
   },
 );
+
+async function roleSession(maestro = false) {
+  const f = await setup(["--leader", "--commands=plan,compact,inspect"], false, true, {
+    scripts: [],
+  });
+  await f.runtime.listExternalAgentSessionGroups();
+  const suite = maestro
+    ? undefined
+    : await f.runtime.createSuite({
+        name: "Score",
+        instructions: "initial-role",
+        model: external,
+        workspaces: [f.cwd],
+      });
+  const s = suite ? await f.runtime.openSuite(suite.id) : await f.create();
+  const view = track(s);
+  const latest = async () => {
+    const row = (await f.trace()).findLast((e) => e.method === "session/prompt");
+    const msg = s.durableEvents().findLast((e) => e.type === "message.user");
+    assert.isDefined(msg);
+    const prompt = row?.prompt;
+    assert(Array.isArray(prompt));
+    return { message: msg.payload, blocks: prompt.map((b: { text: string }) => b.text) };
+  };
+  const edit = async () => {
+    assert.isDefined(suite);
+    await f.runtime.updateSuite({ id: suite.id, instructions: "edited-role" });
+  };
+  if (maestro) {
+    await s.submit({ text: "do-init", workMode: "ensemble" });
+    await vi.waitFor(() => expect(s.isIdle()).toBe(true));
+    await s.compact();
+  }
+  return { s, view, latest, edit, runtime: f.runtime };
+}
+
+it.each(["first", "edited", "compact", "maestro"])(
+  "external role mapped command first: %s",
+  async (when) => {
+    const f = await roleSession(when === "maestro");
+    if (when === "edited" || when === "compact") {
+      await f.s.submit({ text: "start" });
+      if (when === "edited") await f.edit();
+      else await f.s.compact();
+    }
+    await f.s.submit({ workMode: "plan", text: "sample" });
+    const { message, blocks } = await f.latest();
+    expect(blocks[0]).toBe("/plan sample");
+    expect(blocks[1]).toContain(
+      when === "maestro" ? "Maestro" : when === "edited" ? "edited-role" : "initial-role",
+    );
+    expect(message.externalRolePrompt).toBe(true);
+    await f.s.submit({ text: "continue" });
+    expect((await f.latest()).blocks).toEqual(["continue"]);
+  },
+);
+
+it.each(["first", "edited", "compact", "maestro"])(
+  "external role reported command defers: %s",
+  async (when) => {
+    const f = await roleSession(when === "maestro");
+    if (when === "edited" || when === "compact") {
+      await f.s.submit({ text: "start" });
+      if (when === "edited") await f.edit();
+      else await f.s.compact();
+    }
+    const text = when === "edited" ? "/inspect sample" : "/plan hello";
+    await f.s.submit({ text });
+    const { message, blocks } = await f.latest();
+    expect(blocks).toEqual([text]);
+    expect(message).not.toHaveProperty("externalRolePrompt");
+    await f.s.submit({ text: "continue" });
+    const next = await f.latest();
+    expect(next.blocks[0]).toContain(
+      when === "maestro" ? "Maestro" : when === "edited" ? "edited-role" : "initial-role",
+    );
+    expect(next.message.externalRolePrompt).toBe(true);
+    expect(next.blocks[1]).toBe("continue");
+  },
+);
+
+it("external role steer keeps reported commands before quotes and defers", async () => {
+  const f = await roleSession();
+  const turn = f.s.submit({ text: "do-hold" });
+  await vi.waitFor(async () => expect((await f.latest()).blocks).toContain("do-hold"));
+  await f.edit();
+  await f.s.enqueueInput("steer", { text: "/inspect check", quotes: [{ text: "quote" }] });
+  await turn;
+  const { message, blocks } = await f.latest();
+  expect(message.steer).toBe(true);
+  expect(blocks).toEqual(["/inspect check", "> quote\n\n"]);
+  expect(message).not.toHaveProperty("externalRolePrompt");
+  await f.s.submit({ text: "continue" });
+  expect((await f.latest()).blocks[0]).toContain("edited-role");
+});
+
+it.each(["plain", "mapped", "quote", "path"])(
+  "external role rewind text and first line: %s",
+  async (kind) => {
+    const f = await roleSession();
+    const text = kind === "path" ? "/plan/notes.txt" : "line one\nline two";
+    const quotes = kind === "quote" ? [{ text: "quoted line" }] : undefined;
+    if (kind === "mapped") {
+      await f.s.submit({ text: "start" });
+      await f.edit();
+    }
+    await f.s.submit({
+      text,
+      ...(kind === "mapped" ? { workMode: "plan" as const } : {}),
+      ...(quotes ? { quotes } : {}),
+    });
+    const { message, blocks } = await f.latest();
+    expect(message.externalRolePrompt).toBe(true);
+    if (kind === "path") expect(blocks[0]).toContain("initial-role");
+    const target = (await f.s.rewindTargets())[0];
+    const shown = kind === "mapped" ? "/plan " + text : text;
+    expect(target).toMatchObject({ text: shown, firstLine: shown.split("\n")[0] });
+    expect(target?.quotes).toEqual(quotes);
+    expect(f.view.entries.filter((e) => e.kind === "user").at(-1)?.content).toContainEqual({
+      type: "text",
+      text,
+    });
+  },
+);
+
+it("external role session search indexes user text but not the reattached maestro prompt", async () => {
+  const f = await roleSession(true);
+  await f.s.submit({ text: "find-this-line" });
+  expect(await f.runtime.searchSessions("find-this-line")).toContainEqual(
+    expect.objectContaining({ sessionId: f.s.id }),
+  );
+  expect(await f.runtime.searchSessions("Delegate file changes to members")).toEqual([]);
+});
+
+it("external role unreported compact name remains plain text", async () => {
+  const f = await setup(["--leader", "--commands=plan"], false, true, { scripts: [] });
+  const suite = await f.runtime.createSuite({
+    name: "Score",
+    model: external,
+    workspaces: [f.cwd],
+  });
+  const s = await f.runtime.openSuite(suite.id);
+  const view = track(s);
+  await s.submit({ text: "/compact" });
+  expect(view.externalCommands?.map((command) => command.name)).toEqual(["plan"]);
+  const messages = () => s.durableEvents().filter((e) => e.type === "message.user");
+  expect(messages()[0]?.payload.externalRolePrompt).toBe(true);
+  await s.submit({ text: "continue" });
+  expect(messages()[1]?.payload.externalRolePrompt).toBeUndefined();
+});

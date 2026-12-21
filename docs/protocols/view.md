@@ -10,7 +10,7 @@
 
 [外部常驻会话](../architecture/subagent.md#外部常驻会话)复用 `SessionView.ensemble` 和 `SessionView.suite`。成员在 `turn.started` 后为 `working`，`external.turn_completed` 正常结束且无后续输入时为 `waiting`，失败时为 `paused` 并记录 `pauseError`。`toolActivity` 使用当前 `tool_call` 标题。待确认成员进入 `awaitingPermissionMembers`。线程汇报使用本轮最后一条 agent 消息的文本。
 
-[外部指挥与协调者](../architecture/subagent.md#外部指挥与协调者)沿用合奏和组曲视图。安静提醒不投影，角色说明按 [消息标记](events.md) 隐去。MCP 转发按[权限层的目标识别规则](../architecture/permissions.md#外部-agent-会话)取工具名，以 `Arguments` 和调用 ID 对应执行记录，合并为一行。
+[外部指挥与协调者](../architecture/subagent.md#外部指挥与协调者)沿用合奏和组曲视图。安静提醒不投影。对话、标题、回退列表、历史搜索和 ACP 回放均通过 `userMessageContent` 按[消息标记](events.md)去掉角色说明，再处理引用和尾部快照。MCP 转发按[权限层的目标识别规则](../architecture/permissions.md#外部-agent-会话)取工具名，以 `Arguments` 和调用 ID 对应执行记录，合并为一行。
 
 合奏之外，`externalCommands` 决定[外部执行方式](../architecture/sessions.md#外部-agent-会话)的可见范围。`message.user` 按普通消息投影技能和执行方式标签，命令快照不重复显示在正文中。
 

@@ -1430,6 +1430,39 @@ describe("session/load 跨进程恢复（ADR-0127 第二阶段）", () => {
     expect(files.filter((f) => f === `${sessionId}.lock`)).toEqual([]);
   });
 
+  it("external role replay omits role and preserves the user message", async () => {
+    const h1 = await startHarness({ scripts: [textScript("ok")] });
+    const sessionId = await initAndCreate(h1, workspaceA, "user words");
+    await h1.conn.agent.request(methods.agent.session.close, { sessionId });
+    const file = path.join(tempRoot, "sessions", sessionId + ".jsonl");
+    const rows = (await fs.readFile(file, "utf8")).trimEnd().split("\n");
+    await fs.writeFile(
+      file,
+      rows
+        .map((line) => {
+          const e = JSON.parse(line) as {
+            type: string;
+            payload: { externalRolePrompt?: true; content: unknown[] };
+          };
+          if (e.type !== "message.user") return line;
+          e.payload.externalRolePrompt = true;
+          e.payload.content.unshift({ type: "text", text: "hidden role" });
+          return JSON.stringify(e);
+        })
+        .join("\n") + "\n",
+    );
+    const h2 = await startHarness();
+    await h2.conn.agent.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION });
+    await h2.conn.agent.request(methods.agent.session.load, {
+      sessionId,
+      cwd: workspaceA,
+      mcpServers: [],
+    });
+    expect(h2.updates.filter((u) => u.update.sessionUpdate === "user_message_chunk")).toMatchObject(
+      [{ update: { content: { text: "user words" } } }],
+    );
+  });
+
   it("恢复后历史恰一份：用户/助手/工具各按协议时序投影一次，无审批重放", async () => {
     // 第一幕：创建会话，跑一轮带工具的对话
     const h1 = await startHarness({

@@ -53,13 +53,20 @@ export interface PreparedInput extends AssistantInput {
   pageCommentScreenshotIndices?: ReadonlySet<number> | undefined;
   /** Open Artifact 评论/请求唤醒快照（ADR-0125） */
   openArtifactWake?: OpenArtifactWakeSnapshot | undefined;
-  /** 引用回复片段（ADR-0116）；首块文本在 prepended 里 */
+  /** 引用回复片段（ADR-0116）；引用文本块在 prepended 里 */
   quotes?: MessageQuote[] | undefined;
 }
 
 /** `message.user` 的 content：首部快照块 + 用户正文 + 尾部快照块（与普通提交同序） */
 export function preparedContent(input: PreparedInput): ContentBlock[] {
   return [...(input.prepended ?? []), ...input.content, ...input.appended];
+}
+
+/** 从落盘内容还原用户消息的块序列，保留引用块和尾部快照供各视图解析。 */
+export function userMessageContent(
+  message: Pick<MessageUserPayload, "content" | "externalRolePrompt">,
+): ContentBlock[] {
+  return message.externalRolePrompt ? message.content.slice(1) : message.content;
 }
 
 export function steerMessage(item: PreparedInput, messageId: string): MessageUserPayload {

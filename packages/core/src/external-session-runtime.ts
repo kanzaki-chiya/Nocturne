@@ -14,6 +14,8 @@ import {
   externalAgentPresetLaunchArgs,
   externalAgentReasoningEfforts,
   externalAgentSessionRecipe,
+  externalAvailableCommands,
+  hasExternalCommand,
   isExternalAgentReasoningEffort,
   parseExternalAgentMcpToolName,
   preparedContent,
@@ -23,6 +25,7 @@ import {
   type Diagnostics,
   type DurableEvent,
   type ExternalAgentConfig,
+  type ExternalAvailableCommand,
   type ExternalAgentRecipe,
   type ExternalAgentSessionRecipe,
   type ExternalQuestionAnswer,
@@ -85,6 +88,7 @@ export interface ExternalAgentSessionControllerOptions {
   interactive: () => boolean;
   tools: ToolRegistry;
   roleTools: () => readonly string[];
+  commands: () => ExternalAvailableCommand[] | undefined;
   withRolePrompt: (input: PreparedInput) => PreparedInput;
   executor: ToolExecutor;
   execEnv: ExecutionEnvironment;
@@ -103,12 +107,9 @@ export interface ExternalAgentSessionController {
   currentReasoningEffort(): ReasoningEffort | undefined;
   readQuota(): Promise<ExternalSessionQuota | null>;
   deliverSteers(): void;
+  startForCommands(signal: AbortSignal): Promise<void>;
   closeProcess(): Promise<void>;
-  runTurn(
-    prepared: PreparedInput,
-    preparedBlocks: ContentBlock[],
-    signal: AbortSignal,
-  ): Promise<TurnEndReason>;
+  runTurn(prepared: PreparedInput, signal: AbortSignal): Promise<TurnEndReason>;
   /**
    * 在本会话的 agent 进程上分叉当前 agent 会话并关闭分叉出的会话，返回它的 id
    * （ADR-0138 2026-12-22 修订 §1）。进程没在运行时先接回。agent 没有声明 fork 时报 invalid_command。
@@ -157,26 +158,38 @@ function stripAgentWrapperArgs(raw: unknown): unknown {
   return copy;
 }
 
+export function externalSlashCommand(input: {
+  content?: readonly ContentBlock[] | undefined;
+  text?: string | undefined;
+}): string | undefined {
+  const first = input.content?.find((block) => block.type === "text" && block.text.length > 0);
+  const text = first?.type === "text" ? first.text : input.text;
+  return text?.match(/^\/\S+/)?.[0];
+}
+
 /**
  * 发给 agent 的正文（ADR-0138 2026-12-22 修订 §3）：选了执行方式时把命令放在最前面，
  * 「命令 + 空格 + 用户文字」；末尾的命令快照块不再重复发送。其余与 message.user 相同。
  */
-export function externalPromptContent(prepared: PreparedInput): ContentBlock[] {
+export function externalPromptContent(
+  prepared: PreparedInput,
+  notes: ContentBlock[] = [],
+): ContentBlock[] {
   const command = prepared.workMode?.body;
   if (
     prepared.workMode === undefined ||
     prepared.workMode.name === "ensemble" ||
     command === undefined
   )
-    return preparedContent(prepared);
+    return [...notes, ...preparedContent(prepared)];
   const text = prepared.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
     .join("");
   return [
-    ...(prepared.externalRolePrompt ? (prepared.prepended?.slice(0, 1) ?? []) : []),
     { type: "text", text: `${command} ${text}` },
     ...prepared.content.filter((block) => block.type !== "text"),
-    ...(prepared.prepended?.slice(prepared.externalRolePrompt ? 1 : 0) ?? []),
+    ...notes,
+    ...(prepared.prepended ?? []),
     ...prepared.appended.slice(0, -1),
   ];
 }
@@ -681,6 +694,21 @@ export function createExternalAgentSessionController(
     return opened;
   }
 
+  // 日志始终按快照顺序保存。发给 agent 时命令必须领先于角色、引用和文件还原说明。
+  function prepareMessage(input: PreparedInput, notes: ContentBlock[] = []) {
+    if (!input.workMode && options.roleTools().length > 0) {
+      const command = externalSlashCommand(input);
+      if (command && hasExternalCommand(options.commands(), command)) {
+        return {
+          prepared: input,
+          blocks: [...input.content, ...notes, ...(input.prepended ?? []), ...input.appended],
+        };
+      }
+    }
+    const prepared = options.withRolePrompt(input);
+    return { prepared, blocks: externalPromptContent(prepared, notes) };
+  }
+
   async function buildPromptBlocks(
     prepared: PreparedInput,
     blocks: ContentBlock[],
@@ -776,14 +804,12 @@ export function createExternalAgentSessionController(
 
     async function stage(item: ReservedSteer): Promise<void> {
       const messageId = randomBytes(12).toString("hex");
-      const input = options.withRolePrompt(item.input);
+      const { prepared: input, blocks } = prepareMessage(item.input);
       const message = steerMessage(input, messageId);
-      const prompt = await buildPromptBlocks(input, externalPromptContent(input)).catch(
-        (error: unknown) => {
-          item.restore();
-          throw error;
-        },
-      );
+      const prompt = await buildPromptBlocks(input, blocks).catch((error: unknown) => {
+        item.restore();
+        throw error;
+      });
       if (
         turnSignal.aborted ||
         !procHandle.alive ||
@@ -865,6 +891,28 @@ export function createExternalAgentSessionController(
 
   return {
     recipe,
+    async startForCommands(signal) {
+      await ensureProcess();
+      // available_commands_update 可晚于 session/new；未实现命令上报的 agent 也能继续收取正文。
+      if (options.commands() !== undefined) return;
+      const stop = AbortSignal.any([signal, options.closeSignal, AbortSignal.timeout(1000)]);
+      if (stop.aborted) return;
+      await new Promise<void>((resolve) => {
+        const off = session.subscribe((event) => {
+          if (
+            event.type === "external.update" &&
+            externalAvailableCommands(event.payload.update) !== undefined
+          )
+            done();
+        });
+        function done() {
+          off();
+          stop.removeEventListener("abort", done);
+          resolve();
+        }
+        stop.addEventListener("abort", done, { once: true });
+      });
+    },
     deliverSteers: () => deliverSteers?.(),
     closeProcess: closeHandle,
     get alive() {
@@ -893,17 +941,21 @@ export function createExternalAgentSessionController(
       return options.quotaReader.read(config, spec, options.closeSignal);
     },
 
-    async runTurn(prepared, preparedBlocks, signal): Promise<TurnEndReason> {
+    async runTurn(input, signal): Promise<TurnEndReason> {
       turnCounter += 1;
       const turnId = `turn-${turnCounter}-${randomBytes(4).toString("hex")}`;
       const messageId = `msg-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
       const rewindNotes = pendingExternalRewindNotes(session.durableEvents());
+      const { prepared, blocks } = prepareMessage(
+        input,
+        rewindNotes.map((text) => ({ type: "text", text })),
+      );
       await session.emit("turn.started", { turnIndex: turnCounter }, { turnId });
       await session.emit(
         "message.user",
         {
           messageId,
-          content: preparedBlocks,
+          content: preparedContent(prepared),
           ...(prepared.ensemble !== undefined ? { ensemble: prepared.ensemble } : {}),
           ...(prepared.ensembleQuietReminder ? { ensembleQuietReminder: true } : {}),
           ...(prepared.suiteReport ? { suiteReport: prepared.suiteReport } : {}),
@@ -936,10 +988,7 @@ export function createExternalAgentSessionController(
       session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
 
       try {
-        const promptBlocks = await buildPromptBlocks(prepared, [
-          ...rewindNotes.map((text): ContentBlock => ({ type: "text", text })),
-          ...externalPromptContent(prepared),
-        ]);
+        const promptBlocks = await buildPromptBlocks(prepared, blocks);
         const procHandle = await ensureProcess();
         const result = await promptTurn(procHandle, promptBlocks, turnId, signal);
         cancelQuestions();

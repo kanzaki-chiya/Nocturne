@@ -238,6 +238,7 @@ import {
 import { createExternalQuotaReader } from "./external-quota-reader.js";
 import {
   createExternalAgentSessionController,
+  externalSlashCommand,
   type ExternalAgentSessionController,
   type SessionMcpCommandSpec,
 } from "./external-session-runtime.js";
@@ -3953,6 +3954,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             return [...ENSEMBLE_MAESTRO_TOOL_NAMES, "apply_subagent_changes"];
           return [];
         },
+        commands: () => currentExternalCommands(),
         withRolePrompt: (input) => withExternalRolePrompt(input),
         reserveSteer: () => {
           const kind =
@@ -5345,6 +5347,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (input.delegate !== undefined) {
           throw new RuntimeCommandError("invalid_command", "外部 agent 会话不支持外部委派");
         }
+        // 首条命令可能早于 agent 的首次上报。仅由正在启动的轮次握手，入队不另开进程。
+        if (
+          isSuiteCoordinator &&
+          signal === controller?.signal &&
+          !externalAgentController.alive &&
+          currentExternalCommands() === undefined
+        ) {
+          if (
+            input.workMode === undefined
+              ? externalSlashCommand(input)
+              : input.workMode !== "ensemble"
+          ) {
+            await externalAgentController.startForCommands(signal);
+          }
+        }
         const commands =
           input.workMode !== undefined || input.skill !== undefined
             ? currentExternalCommands()
@@ -5813,12 +5830,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const withExternalRolePrompt = (input: PreparedInput): PreparedInput => {
       if (!isSuiteCoordinator && !ensembleController?.isActive()) return input;
       const compact = externalAgentController?.recipe.session.compactCommand;
-      const isCompact = (blocks: readonly ContentBlock[]) =>
-        compact !== undefined &&
-        blocks.length === 1 &&
-        blocks[0]?.type === "text" &&
-        blocks[0].text === compact;
-      if (isCompact(input.content)) return input;
       const events = session.durableEvents();
       let prompt = suiteController?.basePrompt(true);
       let afterCompact = false;
@@ -5826,7 +5837,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const ev = events[i];
         if (ev?.type !== "message.user") continue;
         const message = ev.payload;
-        if (isCompact(message.content)) {
+        if (
+          compact !== undefined &&
+          message.content.length === 1 &&
+          message.content[0]?.type === "text" &&
+          message.content[0].text === compact &&
+          hasExternalCommand(currentExternalCommands(), compact)
+        ) {
           afterCompact = true;
           if (prompt) break;
         }
@@ -6369,6 +6386,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       else waiter.reject(outcome.error);
     };
 
+    const refreshResidentTools = async (signal: AbortSignal): Promise<void> => {
+      const groups = await externalSessionModels.listResidentGroups(signal);
+      const local = new Set(
+        sessionRegistry
+          .providers()
+          .flatMap((p) => p.models().map((m) => `${m.ref.provider}/${m.ref.model}`)),
+      );
+      externalResidentModels = residentModels(
+        groups.filter(
+          (group) =>
+            isSuiteCoordinator || externalAgentSessionRecipe(group.recipe)?.session.mcpServerName,
+        ),
+      ).filter((m) => !local.has(`${m.provider}/${m.model}`));
+      if (isSuiteCoordinator) syncSuiteTools();
+      else if (isEnsembleMaestroActive()) syncEnsembleTools();
+    };
+
     /**
      * 设置 Turn 控制器并跑一个或连续多个 Turn（ADR-0070 §3：`done` 结束后取队首
      * 一条排队输入作为新 Turn；其他结束原因把剩余条目全部转排队并暂停）。
@@ -6426,30 +6460,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             const restored = await restoreArchivedForSubmit();
             if (restored) notifySessionsChanged();
           }
+          // 外部协调者首条命令在 prepare 内就可能启动进程，提前装好本轮的线程工具。
+          const earlyTools = isSuiteCoordinator && externalAgentController !== undefined;
+          if (earlyTools) await refreshResidentTools(ac.signal);
           const prepared = await prepare();
           turnOrigin = assistantId ? originFor(prepared) : undefined;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
           if (
-            isSuiteCoordinator ||
-            isEnsembleMaestroActive() ||
-            prepared.workMode?.name === "ensemble"
+            !earlyTools &&
+            (isSuiteCoordinator ||
+              isEnsembleMaestroActive() ||
+              prepared.workMode?.name === "ensemble")
           ) {
-            const groups = await externalSessionModels.listResidentGroups(ac.signal);
-            const local = new Set(
-              sessionRegistry
-                .providers()
-                .flatMap((p) => p.models().map((m) => `${m.ref.provider}/${m.ref.model}`)),
-            );
-            externalResidentModels = residentModels(
-              groups.filter(
-                (group) =>
-                  isSuiteCoordinator ||
-                  externalAgentSessionRecipe(group.recipe)?.session.mcpServerName,
-              ),
-            ).filter((m) => !local.has(`${m.provider}/${m.model}`));
-            if (isSuiteCoordinator) syncSuiteTools();
-            else if (isEnsembleMaestroActive()) syncEnsembleTools();
+            await refreshResidentTools(ac.signal);
           }
           if (!externalAgentController || prepared.workMode?.name === "ensemble")
             await applyWorkModeStart(prepared);
@@ -6466,12 +6490,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                       ...(prepared.prepended ?? []),
                     ],
                   }
-                : withExternalRolePrompt(prepared);
-            reason = await externalAgentController.runTurn(
-              input,
-              preparedContent(input),
-              ac.signal,
-            );
+                : prepared;
+            reason = await externalAgentController.runTurn(input, ac.signal);
             void openArtifactConnector
               ?.setSessionStatus(session.id, currentCwd(), "idle")
               .catch(() => undefined);
