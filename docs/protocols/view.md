@@ -8,6 +8,8 @@
 
 ### 外部 agent 会话
 
+`externalCommands` 决定[外部执行方式](../architecture/sessions.md#外部-agent-会话)的可见范围。`message.user` 按普通消息投影技能和执行方式标签，命令快照不重复显示在正文中。
+
 原生实时助手条目和接收中的外部助手段在本段首个非空正文分片到达时记录 `replyStartedAt`（事件时间，毫秒）。起始时间未知时省略。思考或工具接手时停止本段计时，`replyTextOffset` 记录已收正文长度，后续正文从该位置另计。已结算消息不保留这两个字段。
 
 接收中的外部助手段带 `AssistantEntry.receivingExternal: true`，工具调用开始、用户插话或外部回合结束时移除。`currentExternalAssistant(view)` 返回当前归约器正在追加的条目，等待授权时该条目可能位于工具行之前。

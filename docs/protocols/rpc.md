@@ -40,7 +40,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `searchSessions` | `{ query: string, searchId?: string, includeArchived?: boolean }`（默认不搜归档，本机可显式包含） → 完整 `SessionSearchResult[]`（[ADR-0144](../decisions/ADR-0144-session-search-cache.md)）；`query` 必须为字符串。`searchId` 由客户端为每次查询生成，提供时经 `runtime.sessionSearchProgress` 交付有序增量，省略时不发进度通知。同一连接发起新查询或断线时立即中止上一次扫描、丢弃待发批次（被取代的旧查询返回 `[]`）；完整响应按两批顺序返回，含补齐后的条目 |
 | `createSession` | `CreateSessionOptions` → `SessionOpened`；ADR-0051 新增可选 `cwd` 与 `workspaceRoot`，按该目录加载项目层并把两个值写入 `session.created`。`cwd` 缺省沿用 Runtime 的 cwd；工作区根依次取显式 `workspaceRoot`、显式 `cwd` 的真实路径、Runtime 的 workspaceRoot；[ADR-0085](../decisions/ADR-0085-new-session-branch-picker.md) 新增可选 `branch: { name: string, create?: boolean }`（仅本机连接允许，远程连接携带时报 `remote_not_allowed`），在不切换项目目录分支的前提下将新会话定位或建工作树到 `<repo>-wt/<branch>` 并写 `session.config_changed.worktree`；恢复会话沿用日志记录的工作区，不带参数 |
 | `resumeSession` | `{ sessionId, model?, force? }` → `SessionOpened` |
-| `forkSession` | `{ sessionId, targetSeq? }` → `{ sessionId }`（新会话未打开，用 `resumeSession` 打开） |
+| `forkSession` | `{ sessionId, targetSeq? }` → `{ sessionId }`（新会话未打开，用 `resumeSession` 打开）。[外部会话](../architecture/sessions.md#会话分叉)要求 `fork`，`targetSeq` 省略或指向末轮用户消息，其他位置报 `invalid_command`，忙时报 `session_busy` |
 | `listImportableSessions` | 仅本机。`{ source: "claude-code" \| "codex" }` → `{ id, title, cwd, updatedAt, sessionId? }[]`。`id` 是来源 ID，`updatedAt` 是 Unix 毫秒，`sessionId` 指向已有的本机会话。来源不可用时返回空数组。 |
 | `importSession` | 仅本机。`{ source, sourceId }` → `{ sessionId, skipped }`，`source` 同上。成功后通知 `runtime.sessionsChanged`，用 `resumeSession` 打开。重复导入返回已有 ID 和 `skipped: 0`。见[会话导入](../architecture/sessions.md#会话导入)。 |
 | `renameSession` | `{ sessionId, title }` → `null`；调用 Core 的 `Runtime.renameSession`，成功后通知会话列表变化；参数必须为字符串，标题内容的校验由 Core 负责 |
@@ -66,7 +66,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 
 带 `workspaceRoot` 的运行时级方法（ADR-0051）：`workspaceRoot` 指定按哪个工作区合并项目配置层，缺省为后台启动目录（旧客户端不传不受影响）。上述设置、模型、审查器方法及带该参数的 `provider.*` 方法，RPC 服务端先用 Core 的 `platform.resolveReal` 解析真实路径，再对该路径执行 `forWorkspace` 预加载并转交 Runtime 或配置接口；解析失败则保留客户端传入的原字符串，不因该解析失败拒绝请求。客户端不必预先解析短路径、大小写差异或符号链接。同步读方法依赖服务端已加载的工作区层，写方法也使用同一真实路径校验。该参数解决单后台服务多个项目的场景（桌面端按会话工作区传参），不是跨进程寻址。
 
-`SessionOpened`：`{ sessionId, meta, config, warnings, recovery?, lastSeq }`。打开会话**不推事件**——事件要另行 `session.subscribe`。同一连接里已打开的会话再次 `resumeSession` 报 `session_already_open`。`Runtime.updateProviders` 映射为 `runtime.reloadConfig`：服务端在每个 `provider.*` 变更方法之后已经自动重载配置并推 `runtime.providersChanged`（见 3.3），`reloadConfig` 用于**别的进程**改了配置文件之后让本服务端同步（例如桌面端后台运行期间用户用 CLI 改了 providers.json 或 settings.json）。`updateSettings` / `setDefaultModel` / `setModelRole` / `setShellSetting`（及会话级写设置层的 `session.setShell`）只写设置层，不推 `runtime.providersChanged`，但在成功写入后、响应之前向全部已握手连接（含远程）广播易失通知 `runtime.settingsChanged` `{}`（不写会话日志、不含设置内容，失败写入不发通知；`reloadConfig` 成功后同样广播，客户端封装提供 `onSettingsChanged`，[ADR-0093](../decisions/ADR-0093-appearance-theme-presets.md)）。服务端不追踪重载的来源：多个服务端进程之间协调时，客户端必须自己识别由 `reloadConfig` 引起的那次通知，不再转发，否则会互相触发成环。
+`SessionOpened`：`{ sessionId, meta, config, warnings, recovery?, lastSeq, externalFork? }`。手机打开和只读观察外部会话时，`externalFork: true` 表示[探测缓存](../architecture/sessions.md#会话分叉)声明支持分叉，不开放远程探测。打开会话**不推事件**——事件要另行 `session.subscribe`。同一连接里已打开的会话再次 `resumeSession` 报 `session_already_open`。`Runtime.updateProviders` 映射为 `runtime.reloadConfig`：服务端在每个 `provider.*` 变更方法之后已经自动重载配置并推 `runtime.providersChanged`（见 3.3），`reloadConfig` 用于**别的进程**改了配置文件之后让本服务端同步（例如桌面端后台运行期间用户用 CLI 改了 providers.json 或 settings.json）。`updateSettings` / `setDefaultModel` / `setModelRole` / `setShellSetting`（及会话级写设置层的 `session.setShell`）只写设置层，不推 `runtime.providersChanged`，但在成功写入后、响应之前向全部已握手连接（含远程）广播易失通知 `runtime.settingsChanged` `{}`（不写会话日志、不含设置内容，失败写入不发通知；`reloadConfig` 成功后同样广播，客户端封装提供 `onSettingsChanged`，[ADR-0093](../decisions/ADR-0093-appearance-theme-presets.md)）。服务端不追踪重载的来源：多个服务端进程之间协调时，客户端必须自己识别由 `reloadConfig` 引起的那次通知，不再转发，否则会互相触发成环。
 
 ### 3.2 `session.*`
 
@@ -96,8 +96,8 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `respondPermission` / `respondQuestion` | `{ requestId, reply }` → `null` |
 | `respondSubagentPermission` | `{ childSessionId, requestId, reply }` → `null`；仅路由当前父会话活动转发池中的子代理确认请求（支持嵌套后代冒泡，不打开 child 交互句柄；不匹配、已结束或跨会话树报 `unknown_request`，选项/回复校验失败报 `invalid_reply` 且不清除 pending，见 [ADR-0091](../decisions/ADR-0091-subagent-permission-forward.md)） |
 | `setModel` / `setPermissionPreset` / `setReasoningEffort` / `setShell` | `{ model }` / `{ name }` / `{ level }` / `{ kind }` → `null` |
-| `compact` | → `null`；空闲立即执行，Turn 进行中进入待发列表排队（ADR-0123 修订），请求挂到压缩实际结算：完成返回，失败/被停止/排队中被撤回按相应错误拒绝 |
-| `rewindTargets` / `rewind` | → `RewindTarget[]`；`rewind { targetSeq, mode }` → 文件回退汇总 |
+| `compact` | → `null`。[外部会话](../architecture/sessions.md#外部-agent-会话)发送 `compactCommand`，未声明报 `invalid_command`。普通会话空闲立即执行，Turn 进行中进入待发列表排队（ADR-0123 修订），请求挂到压缩实际结算：完成返回，失败/被停止/排队中被撤回按相应错误拒绝 |
+| `rewindTargets` / `rewind` | → `RewindTarget[]`；`rewind { targetSeq, mode }` → 文件回退汇总。[外部会话](../architecture/sessions.md#回退)仅支持 `files`，其他模式报 `invalid_command` |
 | `turnChanges` | → `TurnChanges[]`；只读，忙时也可调用，轮划分与不可用原因见 [sessions.md](../architecture/sessions.md#每轮文件改动)。`TurnChangeFile.restorable` 表示撤销时该文件能否被还原或删除（与 rewind 的 `action !== "untracked"` 同口径） |
 | `turnChangeDiff` | `{ seq, path }` → `TurnChangeDiff`（`{ diff, approximate? }`）；seq 为正整数、path 非空字符串，形状错误 invalid_params；无可用历史差异 invalid_command |
 | `state` | → `SessionState` 去掉 `history` 与 `unsettledCalls`（历史由持久事件折叠得到；后者是进程内 Map） |
@@ -547,7 +547,7 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 
 | 方法 | 参数 → 结果 |
 |---|---|
-| `session.observe` | `{ sessionId, observeId, afterSeq? }` → `SessionObservationSnapshot`（`{ sessionId, lastSeq, cwd, workspaceRoot, openHere, tailIgnored }`）；全部匹配事件推送完毕后响应 |
+| `session.observe` | `{ sessionId, observeId, afterSeq? }` → `SessionReadSnapshot`（`{ sessionId, lastSeq, cwd, workspaceRoot, openHere, tailIgnored, externalFork?, turnChanges? }`，外部会话附带[每轮改动](../architecture/sessions.md#每轮文件改动)）；全部匹配事件推送完毕后响应 |
 | `session.observeAttachment` | `{ sessionId, file }` → `{ data: base64, mimeType, bytes }`；不打开会话、不取锁读取该顶层会话已登记附件，沿用 3.2 的文件名、真实路径、字节数、SHA-256 及远程字节上限校验 |
 
 | 服务端通知 | 参数 | 说明 |

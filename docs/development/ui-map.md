@@ -13,6 +13,7 @@
 | 搜索 | 侧栏点「搜索」，或按 `Ctrl+K` | `apps/desktop/src/SearchDialog.tsx` | `apps/desktop/test/search-dialog.test.tsx` | `await click('text=搜索'); await waitFor('[role="dialog"][aria-label="搜索"]');` |
 | 定时任务 | 侧栏点「定时任务」 | `apps/desktop/src/SchedulePage.tsx` | `apps/desktop/test/schedule-page.test.tsx` | `await click('text=定时任务'); await waitFor('section[aria-label="定时任务"]');` |
 | 组曲 | 侧栏点「组曲」 | `apps/desktop/src/SuitesPage.tsx` | `apps/desktop/test/suites.test.tsx` | `await click('text=组曲'); await waitFor('section[aria-label="组曲"]');` |
+| 外部会话 | [输入框、末轮分叉与只还原文件](../apps/desktop.md#51-会话打开创建与关闭) | `apps/desktop/src/Composer.tsx`、`apps/desktop/src/Conversation.tsx`、`apps/desktop/src/TurnChangesCard.tsx` | `apps/desktop/test/skills.test.tsx` | `await click('button[aria-label="分叉"]');` |
 | 上下文用量 | 输入框旁点 `aria-label` 以「上下文用量」开头的按钮 | `apps/desktop/src/ContextUsage.tsx` | `apps/desktop/test/context-usage.test.tsx` | `await click('button[aria-label^="上下文用量"]'); await waitFor('.context-usage-popover');` |
 | 会话概览 | 标题栏点「会话概览」图标按钮 | `apps/desktop/src/PanelChrome.tsx` | `apps/desktop/test/panel-host.test.tsx` | `await click('button[aria-label="会话概览"]'); await waitFor('[aria-label="会话概览"][role="dialog"]');` |
 | 右侧面板 · 新标签页 | 标题栏点「右侧面板」，或面板栏点「新标签页」 | `apps/desktop/src/SidePanel.tsx`、`apps/desktop/src/PanelHost.tsx` | `apps/desktop/test/side-panel-ui.test.tsx`、`apps/desktop/test/panel-host.test.tsx` | `await click('button[aria-label="右侧面板"]'); await waitFor('[aria-label="右侧面板"]');` |
@@ -66,6 +67,7 @@
 | Nocturne（欢迎 / 配对） | 未配对电脑时首次打开中继网页，或扫码带入配对链接 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone.test.ts` |
 | 项目 | 已配对电脑时的首页 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-shell.test.tsx` |
 | 助理 | 首页点「助理」、点通知或从定时任务历史打开 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/Conversation.tsx` | `apps/desktop/test/phone-assistant.test.tsx`、`apps/android/test/notifications.test.ts`、`apps/android/test/background.test.ts` |
+| 外部会话 | [手机网页](../apps/desktop.md#8-手机网页) | `apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/web/PhoneComposer.tsx` | `apps/desktop/test/phone-observe.test.tsx` |
 | 项目会话列表 | 首页点任意项目行 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-archive.test.ts` |
 | 会话 | 项目会话列表点任意会话行，或在项目页底部直接发送 | `apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/web/PhoneComposer.tsx`、`apps/desktop/src/web/SessionHeaderTools.tsx` | `apps/desktop/test/phone-session-ui.test.tsx`、`apps/desktop/test/phone-composer.test.tsx`、`apps/desktop/test/session-screen-send.test.tsx` |
 | 侧边栏（上下文 / 变更 / 文件 / 子代理 / 后台任务） | 会话页顶栏右侧点「侧边栏」按钮 | `apps/desktop/src/web/PhoneSidePanel.tsx`、`apps/desktop/src/web/PhoneTasks.tsx` | `apps/desktop/test/phone-side-panel.test.tsx`、`apps/desktop/test/phone-todos.test.tsx` |

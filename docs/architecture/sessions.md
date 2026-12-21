@@ -13,9 +13,11 @@
 
 ### 外部 agent 会话
 
-外部 agent 会话由 `meta.agent.recipe` 标识。只可在新建或空的顶层会话上设定，设定后该会话的配方固定，子代理、合奏成员和组曲线程均不能采用这种会话类型。每个会话在首次发送时启动一个原生 ACP 进程，用 `session/new` 建立会话并记录返回的 `externalSessionId`。关闭时清理进程树。重开、进程退出或切换进程级权限时，用 `session/resume` 接回原会话，恢复失败原样结算。中断先发 `session/cancel`，超过宽限期后清理进程树。
+外部 agent 会话由 `meta.agent.recipe` 标识。只可在新建或空的顶层会话上设定，设定后该会话的配方固定，子代理、合奏成员和组曲线程均不能采用这种会话类型。每个会话在首次发送时启动一个原生 ACP 进程，用 `session/new` 建立会话并记录返回的 `externalSessionId`。关闭时清理进程树。重开、进程退出或切换进程级权限时，按配方用 `session/resume` 或 `session/load` 接回原会话。分叉会话的恢复见[会话分叉](#会话分叉)。中断先发 `session/cancel`，超过宽限期后清理进程树。
 
 外部会话跳过 Nocturne 的上下文构建、压缩、修剪与循环提醒。Nocturne 使用自身工具执行器承载通过 `session/new` 注入的会话级 MCP 服务。细节见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)，投影见 [派生视图](../protocols/view.md#外部-agent-会话)。
+
+外部会话使用用户选中的技能快照，不注册 `skill` 工具。执行方式取配方 `session.workModes` 和本会话最近一次命令列表的交集。发送时用一个空格连接命令与正文。Nocturne 不主动切换预设或设置目标。Antigravity 没有声明模式同步，预设显示可能与 agy 的实际模式不同。声明 `session.compactCommand` 的配方把手动压缩当作一条普通输入。具体映射见 [ADR-0138 修订](../decisions/ADR-0138-external-agent-sessions.md#3-执行方式)。
 
 运行中插话、结构化提问与额度读取由配方声明。参见 [ADR-0138 第 10–12 节](../decisions/ADR-0138-external-agent-sessions.md#10-运行中插话)。
 
@@ -203,9 +205,13 @@ Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服
 
 ## 回退
 
+外部会话仅支持 `files`。按路径收集目标之后尚未撤销的原生工具 diff，在内存中按完成顺序倒推。每一步都要求 `newText` 在当前内容中恰好出现一次，才替换回 `oldText`。省略 `oldText` 时，只有全文等于 `newText` 才删除。任一步不匹配，整个文件保持原样并记 `skipped`。还原结果写入 `session.rewound`。下一次发送前附上与[上下文回退说明](context.md#回退说明)相同的说明，日志中已有后续 `message.user` 时不再附加。
+
 `RuntimeSession.rewindTargets()` 返回有效用户消息（最新优先）、文字、时间、文件状态、未追踪调用数及按类别拆分的 `untrackedByKind`。`rewind(targetSeq, mode)` 仅在空闲时执行；Turn（包括中断未收束）、压缩、回退进行中拒绝 `session_busy`，非法目标或模式拒绝 `invalid_command`。关闭等待回退落盘。回退追加 `session.rewound`，原日志完整保留。还原扫描原日志所有 `seq > targetSeq` 的 before，每路径取最早一条；每文件独立报告结果，绕过权限层但仅写记录路径，缺失或损坏的快照、当前路径变成链接或目录均报告失败。历史、清单、笔记、图片描述按有效事件重建；配置、标题和累计用量保留。详见 ADR-0041 第 2、4 节。
 
 ## 每轮文件改动
+
+外部会话将[回退](#回退)使用的原生 diff 按轮、路径汇总，合并经 MCP 调用的 Nocturne 工具记录。没有 diff 的改动类原生调用按 ACP `kind` 计入未追踪统计，`execute` 归入命令，`fetch` 归入网络请求。
 
 每轮文件改动和回退目标中的未追踪调用数遵循[工具行的显示规则](../protocols/view.md#工具行的显示规则)。
 
@@ -218,6 +224,8 @@ Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服
 turnChangeDiff 仅允许有可用差异的返回轮与路径；非法轮、无该路径或 unavailable 均报 invalid_command。缺失内容只降级显示，不尝试从当前工作区重建历史差异。
 
 ## 会话分叉
+
+外部会话只在空闲时复制整段历史。模型探测把 `sessionCapabilities.fork` 缓存到 `external-agent-models.json`。源进程按需接回会话，调用 `session/fork` 后立即关闭分支。复制日志时保留配方，在末尾写入新的 `externalSessionId`，不追加对话回退。分支首次发送时独立启动进程，`session/resume` 失败且对方声明了加载能力时改用 `session/load`，回放历史不落盘。分叉或写入失败不发布新会话。
 
 `Runtime.forkSession(sessionId, { targetSeq? })` 返回新 id，随后客户端沿用 `/resume` 切换并关闭原会话。复制全部持久事件，仅替换第一行的 id、创建时间与 `forkedFrom: { sessionId, seq }`；其余事件（包括信封）与 seq 原样保留，图片描述、压缩边界和回退引用无需重写。指定有效用户消息时，在复制日志末尾追加只回退对话的事件（带 `fork: true`，客户端不显示回退通知）。附件、检查点复制到新 id，子会话日志不复制，工作区文件保持当前状态。新会话保留标题，列表带「分叉」标记。正在 Turn、压缩、回退或分叉的会话拒绝操作；日志完成落盘后才发布到会话列表。详见 ADR-0041 第 3 节。
 
