@@ -11,6 +11,48 @@ import { cleanupTmp, connectManyWithConfig, MODEL, textScript, until } from "./h
 
 afterEach(cleanupTmp);
 
+it("调度接手：本机与远程连接都收到调度和助理变化", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  try {
+    const a = await connectManyWithConfig({ scheduler: true });
+    await a.client.runtime.createAssistant({
+      name: "日程",
+      model: MODEL,
+      permissionPreset: "default",
+      workspaces: [],
+      instructions: "",
+    });
+    const b = await connectManyWithConfig({ scheduler: true, config: a.config });
+    const phone = await b.add();
+    try {
+      const clients = [b.client, phone.client];
+      const notifications = clients.map((client) => {
+        const schedule = vi.fn();
+        const assistant = vi.fn();
+        client.onNotification("schedule.changed", schedule);
+        client.onNotification("assistant.changed", assistant);
+        return { schedule, assistant };
+      });
+      for (const client of clients)
+        expect((await client.runtime.listSchedules()).scheduler.reason).toBe("locked");
+      await a.client.shutdown();
+      await a.served;
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const { schedule, assistant } of notifications) {
+        await vi.waitFor(() => expect(schedule).toHaveBeenCalledWith({}));
+        expect(assistant).toHaveBeenCalledWith({});
+      }
+      for (const client of clients)
+        expect((await client.runtime.listSchedules()).scheduler).toEqual({ running: true });
+    } finally {
+      await b.client.shutdown();
+      await Promise.all([b.served, phone.served]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("助理常开，远程只读，普通任务列表隔离", async () => {
   const h = await connectManyWithConfig({ scheduler: true });
   const phone = await h.add();

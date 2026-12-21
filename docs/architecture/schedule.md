@@ -12,7 +12,7 @@
 
 - `<NOCTURNE_HOME>/schedules.json`：`{ version: 1, tasks: [...] }`。单条无效只忽略并记 `schedule_config` 警告；整份损坏时，下一次写入前先留 `schedules.json.corrupt-<时间>` 副本。最多 100 个任务。
 - `<NOCTURNE_HOME>/schedules/history/<taskId>.jsonl`：每个任务一份。同一次触发可以写多行（开始、拿到会话、结束），读取时按 `id` 合并，后写的字段覆盖先写的。保留最近 200 条，超过 400 行压实。任务删除后不再写它的历史，已产生的会话留下。
-- `<NOCTURNE_HOME>/schedules/scheduler.lock`：复用会话锁。拿不到锁就不启动调度循环，并发出 `schedule_locked`；增删改照常。进程崩溃后陈旧锁按 pid 接管。
+- `<NOCTURNE_HOME>/schedules/scheduler.lock`：复用会话锁。启用调度的后台首次遇到占用时发一次 `schedule_locked`，等待期间仍可管理任务，每分钟重试取锁。持有者释放锁或留下陈旧锁后，下一次取锁成功的后台先收尾遗留的运行记录，恢复[助理当前段](assistant.md#2-持有与恢复)，再按历史游标[补跑并开始定期检查](#3-调度循环)。接手时广播 `schedule.changed`，停止调度时取消重试。
 
 任务字段：`id`、`name`、`prompt`、`workspace`（`null` 为普通对话）、可选的 `model`（`provider/model`）、`reasoningEffort`、`permissionPreset`、`schedule`、`enabled`、`maxDurationMinutes`（缺省 60，上限 1440）。文件里另有两个不出现在对外类型中的记账时刻：`createdAt`，以及 `anchorAt`（创建、改计划、从暂停恢复时重置；此前的计划时间不算错过）。
 

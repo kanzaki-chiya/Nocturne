@@ -290,7 +290,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `schedule.history` | `{ id }` → `ScheduleHistoryEntry[]`，新的在前，最多 200 条 |
 
 - `ScheduleTaskOverview` 在任务定义之外带服务端算好的 `nextRunAt`（已暂停或 `manual` 缺省）、`lastRun`（最近一次实际运行，跳过的不算）、`running`、`stats.last7Days.{runs, skipped}`，客户端的列表与概况格直接用，不自己算。历史条目的 `denied` 是这次运行中被无人值守规则拒绝（`non_interactive`）的操作数，由 Core 在运行结束时从该会话的结算记录统计，客户端不扫会话日志。
-- `scheduler.running` 为 `false` 时 `reason` 是 `disabled`（本进程没有以 `--scheduler` 启动，只有桌面端后台启用）或 `locked`（同一 `NOCTURNE_HOME` 下另一个 Nocturne 正在调度）。此时任务照常可管理，只是不会自动触发；`schedule.runNow` 在非调度器进程里被拒。
+- `scheduler.running` 为 `false` 时 `reason` 是 `disabled`（本进程未启用调度或已停止）或 `locked`（同一 `NOCTURNE_HOME` 下另一个 Nocturne 正在调度）。`locked` 时，持有者退出后等待的后台会[自动接手](../architecture/schedule.md#1-存什么)，客户端收到 `schedule.changed` 后重读 `schedule.list`。未运行时任务照常可管理，`schedule.runNow` 在本进程里被拒。
 - 字段校验失败报 `-32005 / invalid_field`，`data.field` 为出错的字段（`name`、`prompt`、`workspace`、`model`、`reasoningEffort`、`permissionPreset`、`schedule`、`enabled`、`maxDurationMinutes`），客户端据此标输入框；任务数超上限等整体错误为 `config`，任务不存在或 id 无效为 `id`。`schedule.runNow` 在非调度器进程里报同一错误码，`field: "scheduler"`，运行没能开始为 `field: "run"`。字段级校验放在这里，没有给 `RuntimeCommandError` 的 `detail` 加字段。
 - `runtime.createSession` 的参数**不含** `interactive` 与 `schedule`：前者是进程内会话选项，后者只由调度器写入。服务端只摘取列出的字段，客户端强行带上也会被忽略，不能伪造定时来源或把会话开成无人值守。
 - 远程连接：`schedule.list`、`schedule.history`、`schedule.runNow` 在白名单内，`schedule.save`、`schedule.delete` 只在本机（第 7 节）。

@@ -122,12 +122,16 @@ export function createScheduler(options: SchedulerOptions) {
   let lock: SessionLock | undefined;
   let stopTimer: (() => void) | undefined;
   let lockedByOther = false;
+  let starting: Promise<ScheduleSchedulerStatus> | undefined;
+  let stopped = false;
   let ticking = false;
   const runs = new Map<string, ActiveRun>();
   /** 每个任务已处理到的计划时间（UTC 毫秒） */
   const cursors = new Map<string, number>();
 
   const active = (): boolean => lock !== undefined;
+  // 取锁和恢复期间，stop() 可在任一 await 处取消启动。
+  const isStopped = (): boolean => stopped;
 
   function status(): ScheduleSchedulerStatus {
     if (active()) return { running: true };
@@ -370,36 +374,76 @@ export function createScheduler(options: SchedulerOptions) {
     }
   }
 
-  async function start(): Promise<ScheduleSchedulerStatus> {
-    if (!options.enabled || active()) return status();
-    await fs.mkdir(paths.dirname(lockPath), { mode: 0o700 });
+  async function tryStart(): Promise<ScheduleSchedulerStatus> {
+    const takeover = lockedByOther;
+    if (!takeover) await fs.mkdir(paths.dirname(lockPath), { mode: 0o700 });
+    if (isStopped()) return status();
+    let acquired: SessionLock;
     try {
-      lock = await acquireSessionLock(fs, platform, lockPath);
+      acquired = await acquireSessionLock(fs, platform, lockPath);
     } catch (e) {
       if (!(e instanceof SessionError) || e.code !== "session_locked") throw e;
+      if (isStopped() || takeover) return status();
       lockedByOther = true;
+      stopTimer = clock.setInterval(() => {
+        if (isStopped() || starting) return;
+        void start().catch((error: unknown) => {
+          warn(
+            "schedule_start_failed",
+            `定时任务调度器启动失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }, TICK_MS);
       warn(
         "schedule_locked",
         "另一个 Nocturne 正在调度定时任务，本进程不会触发任务；任务仍可以编辑",
       );
       return status();
     }
+    if (isStopped()) {
+      await acquired.release();
+      return status();
+    }
+    lock = acquired;
+    try {
+      cursors.clear();
+      await recoverStaleRuns();
+      // 启动时先检查一次（补跑），再按固定间隔检查
+      await tick();
+    } catch (error) {
+      lock = undefined;
+      await acquired.release();
+      throw error;
+    }
+    if (isStopped()) return status();
     lockedByOther = false;
-    await recoverStaleRuns();
-    // 启动时先检查一次（补跑），再按固定间隔检查
-    await tick();
+    stopTimer?.();
     stopTimer = clock.setInterval(() => {
       void tick();
     }, TICK_MS);
+    if (takeover) emit();
     return status();
   }
 
+  function start(): Promise<ScheduleSchedulerStatus> {
+    if (starting) return starting;
+    if (!options.enabled || active()) return Promise.resolve(status());
+    stopped = false;
+    starting = tryStart().finally(() => {
+      starting = undefined;
+    });
+    return starting;
+  }
+
   async function stop(): Promise<void> {
+    stopped = true;
+    lockedByOther = false;
     stopTimer?.();
     stopTimer = undefined;
     const held = lock;
-    if (held === undefined) return;
     lock = undefined;
+    if (starting) await starting.catch(() => undefined);
+    if (held === undefined) return;
     const pending = [...runs.values()];
     for (const run of pending) run.controller.abort("stopped");
     await new Promise<void>((resolve) => {

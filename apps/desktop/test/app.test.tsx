@@ -4467,6 +4467,7 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
   /** 带一个助理的假后台：当前段 part 的回放只有一条用户消息 */
   function assistantHost(
     options: {
+      locked?: () => boolean;
       failResume?: () => boolean;
       deferResume?: () => boolean;
     } = {},
@@ -4502,6 +4503,10 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
       undefined,
       false,
       ({ method, params }) => {
+        if (method === "schedule.list" && options.locked?.())
+          return {
+            result: { tasks: [], warnings: [], scheduler: { running: false, reason: "locked" } },
+          };
         if (method === "assistant.get") return { result: overview() };
         if (method === "assistant.listParts") return { result: [part] };
         if (method === "assistant.update") {
@@ -4527,6 +4532,27 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
   const openAssistant = () => {
     fireEvent.click(screen.getByRole("button", { name: /^助理/ }));
   };
+
+  it.each(["定时任务", "助理"])("调度接手：已打开的%s页自动解除占用提示", async (page) => {
+    let locked = true;
+    const host = assistantHost({ locked: () => locked, failResume: () => locked });
+    render(<App host={host} />);
+    const backend = await backendOf(host);
+    await waitFor(() => expect(partCalls(host, "runtime.resumeSession")).toHaveLength(1));
+    if (page === "助理") openAssistant();
+    else fireEvent.click(await screen.findByRole("button", { name: /^定时任务/ }));
+    await screen.findByText(/另一个 Nocturne 正在调度/);
+    locked = false;
+    act(() => {
+      host.providerNotify(backend, "assistant.changed");
+      host.providerNotify(backend, "schedule.changed");
+    });
+    await waitFor(() => expect(screen.queryByText(/另一个 Nocturne 正在调度/)).toBeNull());
+    if (page === "助理") {
+      await within(await screen.findByRole("region", { name: "会话消息" })).findByText("part 正文");
+      expect(partCalls(host, "session.subscribe")).toHaveLength(1);
+    }
+  });
   async function crashAfterSubscribed(host: ReturnType<typeof assistantHost>) {
     await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
     const backend = await backendOf(host);

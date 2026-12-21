@@ -485,6 +485,7 @@ export function App({ host }: { host: DesktopHost }) {
   const [suites, setSuites] = useState<SuiteRecord[]>([]);
   const [suitesVersion, setSuitesVersion] = useState(0);
   const [scheduleTasks, setScheduleTasks] = useState<ScheduleTaskOverview[]>([]);
+  const [scheduleRevision, setScheduleRevision] = useState(0);
   const [scheduleTarget, setScheduleTarget] = useState<{ id: string } | undefined>();
   const [searchOpen, setSearchOpenState] = useState(false);
   const searchOpenRef = useRef(false);
@@ -1083,7 +1084,8 @@ export function App({ host }: { host: DesktopHost }) {
         };
         loadSchedules();
         void refreshSuites(client);
-        const stopSchedules = client.onNotification("schedule.changed", () => {
+        const stopSchedules = client.onNotification("schedule.changed", ({ taskId }) => {
+          if (taskId === undefined) setScheduleRevision((value) => value + 1);
           loadSchedules();
           void refresh();
         });
@@ -2955,6 +2957,7 @@ export function App({ host }: { host: DesktopHost }) {
                 <PaneErrorBoundary key="schedules">
                   <SchedulePage
                     api={pageClient?.runtime}
+                    revision={scheduleRevision}
                     workspaces={scheduleWorkspaces}
                     target={scheduleTarget}
                     onOpenSession={async (sessionId) => {

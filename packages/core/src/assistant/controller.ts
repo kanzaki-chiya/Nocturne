@@ -24,6 +24,7 @@ interface Dependencies<T extends Handle> {
   enabled(): boolean;
   usable(session: T): boolean;
   parts(id: string): Promise<AssistantPartSummary[]>;
+  opened(part: AssistantPartSummary): T | undefined;
   open(config: AssistantConfig, part: number, sessionId?: string): Promise<T>;
   apply(session: T, config: AssistantConfig): Promise<void>;
   expired(session: T, payload: AssistantApprovalExpired): Promise<void>;
@@ -113,10 +114,13 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   async function activate(config: AssistantConfig, fresh: boolean) {
     const previous = (await deps.parts(config.id)).at(-1);
     const part = fresh ? (previous?.part ?? 0) + 1 : (previous?.part ?? 1);
-    const session = await deps.open(config, part, fresh ? undefined : previous?.sessionId);
+    // 等待调度锁时客户端可能已打开当前段。接管原句柄，激活失败也不能关闭客户端的订阅。
+    const opened = !fresh && previous && deps.enabled() ? deps.opened(previous) : undefined;
+    const session =
+      opened ?? (await deps.open(config, part, fresh ? undefined : previous?.sessionId));
     const created = session.durableEvents()[0];
     if (!created) {
-      await session.close();
+      if (!opened) await session.close();
       throw new AssistantError("assistant_unavailable", "助理段缺少创建记录");
     }
     const summary = {
@@ -131,6 +135,8 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         for (const expired of expiredApprovals(session.durableEvents()))
           await deps.expired(session, expired);
         await release();
+        if (opened && !deps.usable(opened))
+          throw new AssistantError("assistant_unavailable", "助理段不可用");
         held = session;
         current = summary;
         unsubscribe = session.subscribe((event) => {
@@ -145,7 +151,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         });
       }
     } finally {
-      if (held !== session) await session.close();
+      if (!opened && held !== session) await session.close();
     }
     changed();
     return summary;

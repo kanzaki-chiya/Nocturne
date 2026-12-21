@@ -111,6 +111,69 @@ describe("助理", () => {
     schedule: { type: "manual" as const },
   });
 
+  it.each([false, true])("调度接手：恢复当前段并投递到点提醒，客户端已打开 %s", async (opened) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date(2026, 10, 4, 8, 59, 30));
+    const { runtime: a, home, ws } = await setup([]);
+    const { id } = await a.createAssistant(config);
+    const part = required(a.currentAssistantSession()).id;
+    const reminder = await a.saveSchedule({
+      ...check(id),
+      kind: "reminder",
+      schedule: { type: "once", at: "2026-11-04T09:00" },
+    });
+    const b = await createRuntime({
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      providers: [new FakeProvider({ scripts: [done, done] })],
+      scheduler: true,
+    });
+    runtimes.push(b);
+    expect((await b.listSchedules()).scheduler.reason).toBe("locked");
+    await a.stopScheduler();
+    const viewer = opened ? await b.resumeSession(part) : undefined;
+    const events: string[] = [];
+    viewer?.subscribe((event) => events.push(event.type));
+    const changed = vi.fn();
+    b.onAssistantChanged(changed);
+    try {
+      expect(b.currentAssistantSession()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(b.currentAssistantSession()?.id).toBe(part));
+      const current = required(b.currentAssistantSession());
+      expect(changed).toHaveBeenCalledWith(current);
+      expect(await waitForHistory(b, reminder.id, "done")).toMatchObject({ sessionId: part });
+      expect(current.durableEvents().filter((e) => e.type === "message.user")).toMatchObject([
+        { payload: { origin: "schedule", schedule: { taskId: reminder.id } } },
+      ]);
+      if (viewer) {
+        expect(current).toBe(viewer);
+        expect(events).toContain("turn.completed");
+        await viewer.submit({ text: "继续" });
+        expect(events.filter((type) => type === "turn.completed")).toHaveLength(2);
+      }
+    } finally {
+      await viewer?.close();
+    }
+  });
+
+  it("调度接手：stopScheduler 停止等待中的后台", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const { runtime: a, home, ws } = await setup([]);
+    const b = await createRuntime({
+      cwd: ws,
+      sessionsDir: path.join(home, "sessions"),
+      scheduler: true,
+    });
+    runtimes.push(b);
+    expect((await b.listSchedules()).scheduler.reason).toBe("locked");
+    await b.stopScheduler();
+    await a.stopScheduler();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect((await b.listSchedules()).scheduler).toEqual({ running: false, reason: "disabled" });
+    expect(existsSync(path.join(home, "schedules", "scheduler.lock"))).toBe(false);
+  });
+
   it("检查轮的后台命令结果继承来源并等待记忆确认", async () => {
     const { runtime, provider, home } = await setup(
       [

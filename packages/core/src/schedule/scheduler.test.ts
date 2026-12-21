@@ -151,7 +151,18 @@ function setup(
       schedule: { type: "daily", time: "09:00" },
       ...patch,
     });
-  return { home, workspace, clock, store, scheduler, make, calls: fake.calls, warnings, changed };
+  return {
+    home,
+    workspace,
+    clock,
+    store,
+    scheduler,
+    make,
+    calls: fake.calls,
+    warnings,
+    changed,
+    platform,
+  };
 }
 
 const history = (s: ReturnType<typeof setup>, id: string): Promise<ScheduleHistoryEntry[]> =>
@@ -653,7 +664,8 @@ describe("单调度器锁", () => {
     // 不触发
     await second.clock.advanceTo(at("2026-10-25T02:00:00Z"));
     expect(second.calls).toHaveLength(0);
-    expect(second.clock.pending()).toBe(0);
+    expect(second.clock.pending()).toBe(1);
+    expect(second.warnings).toHaveLength(1);
     // 能读能改
     expect((await second.scheduler.list()).scheduler).toEqual({ running: false, reason: "locked" });
     expect((await second.scheduler.list()).tasks.map((t) => t.id)).toEqual([task.id]);
@@ -671,6 +683,116 @@ describe("单调度器锁", () => {
     await first.scheduler.stop();
     expect(existsSync(path.join(home, "schedules", "scheduler.lock"))).toBe(false);
     expect(await second.scheduler.start()).toEqual({ running: true });
+    expect(second.clock.pending()).toBe(1);
+  });
+
+  it("调度接手：正常释放后下一分钟通知一次，持锁时不重复警告", async () => {
+    const a = setup();
+    const b = setup({ home: a.home });
+    await a.scheduler.start();
+    expect(await b.scheduler.start()).toEqual({ running: false, reason: "locked" });
+    const alive = vi.spyOn(b.platform, "processAlive");
+    for (let i = 1; i <= 2; i++) {
+      await b.clock.advanceTo(b.clock.now() + MINUTE);
+      await vi.waitFor(() => expect(alive).toHaveBeenCalledTimes(i));
+    }
+    expect(b.warnings).toHaveLength(1);
+    expect(b.warnings[0]).toContain("schedule_locked");
+    expect(b.changed).not.toHaveBeenCalled();
+    expect(a.scheduler.status()).toEqual({ running: true });
+    expect(a.clock.pending()).toBe(1);
+    expect(a.changed).not.toHaveBeenCalled();
+    await a.scheduler.stop();
+    await b.clock.advanceTo(b.clock.now() + MINUTE);
+    await vi.waitFor(() => expect(b.changed).toHaveBeenCalledWith({}));
+    expect(b.scheduler.status()).toEqual({ running: true });
+    await b.clock.advanceTo(b.clock.now() + MINUTE);
+    expect(b.changed).toHaveBeenCalledTimes(1);
+    expect(b.clock.pending()).toBe(1);
+  });
+
+  it("调度接手：同机持锁 pid 退出后回收运行中记录", async () => {
+    const a = setup();
+    const b = setup({ home: a.home });
+    const task = await a.make();
+    await a.scheduler.start();
+    expect((await b.scheduler.start()).reason).toBe("locked");
+    await a.store.appendHistory(task.id, {
+      id: "interrupted",
+      scheduledAt: new Date(a.clock.now()).toISOString(),
+      trigger: "schedule",
+      result: "running",
+    });
+    vi.spyOn(b.platform, "processAlive").mockReturnValue(false);
+    await b.clock.advanceTo(b.clock.now() + MINUTE);
+    await vi.waitFor(() => expect(b.changed).toHaveBeenCalledWith({}));
+    expect(b.scheduler.status()).toEqual({ running: true });
+    expect(await history(b, task.id)).toMatchObject([
+      { result: "aborted", error: "process_exited" },
+    ]);
+  });
+
+  it("调度接手：不重跑已完成的 09:00，只补一次空档里的 09:01", async () => {
+    const a = setup();
+    const ran = await a.make();
+    const due = await a.make({ name: "空档", schedule: { type: "daily", time: "09:01" } });
+    a.clock.jumpTo(at("2026-10-25T01:00:00Z"));
+    await a.scheduler.start();
+    await waitFor(() => a.calls.length === 1);
+    const b = setup({ home: a.home, start: "2026-10-25T01:00:15Z" });
+    expect((await b.scheduler.start()).reason).toBe("locked");
+    a.calls[0]?.finish();
+    await waitFor(async () => (await history(a, ran.id))[0]?.result === "done");
+    a.clock.jumpTo(at("2026-10-25T01:00:30Z"));
+    await a.scheduler.stop();
+    await b.clock.advanceTo(b.clock.now() + MINUTE);
+    await vi.waitFor(() => expect(b.calls).toHaveLength(1));
+    b.calls[0]?.finish();
+    await waitFor(async () => (await history(b, due.id))[0]?.result === "done");
+    await b.scheduler.tick();
+    expect(b.calls.map((call) => call.ctx.scheduledAt)).toEqual([at("2026-10-25T01:01:00Z")]);
+    expect(await history(b, ran.id)).toHaveLength(1);
+    expect(await history(b, due.id)).toHaveLength(1);
+  });
+
+  it("调度接手：等待时 stop 取消重试，释放后不再取锁", async () => {
+    const a = setup();
+    const b = setup({ home: a.home });
+    await a.scheduler.start();
+    await b.scheduler.start();
+    expect(b.clock.pending()).toBe(1);
+    const acquire = vi.spyOn(b.platform.fs, "createExclusive");
+    await b.scheduler.stop();
+    await a.scheduler.stop();
+    await b.clock.advanceTo(b.clock.now() + 2 * MINUTE);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(b.clock.pending()).toBe(0);
+    expect(b.scheduler.status().running).toBe(false);
+  });
+
+  it("调度接手：取锁尚未返回时 stop 等待并释放迟到的锁", async () => {
+    const a = setup();
+    const b = setup({ home: a.home });
+    await a.scheduler.start();
+    await b.scheduler.start();
+    await a.scheduler.stop();
+    const gate = Promise.withResolvers<undefined>();
+    const create = b.platform.fs.createExclusive;
+    const acquire = vi
+      .spyOn(b.platform.fs, "createExclusive")
+      .mockImplementation(async (...args) => {
+        await gate.promise;
+        await create(...args);
+      });
+    await b.clock.advanceTo(b.clock.now() + MINUTE);
+    const stopped = b.scheduler.stop();
+    gate.resolve(undefined);
+    await stopped;
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(b.changed).not.toHaveBeenCalled();
+    expect(b.scheduler.status().running).toBe(false);
+    expect(b.clock.pending()).toBe(0);
+    expect(existsSync(path.join(a.home, "schedules", "scheduler.lock"))).toBe(false);
   });
 
   it("上一个进程崩溃留下的陈旧锁会被接管", async () => {
@@ -697,7 +819,11 @@ describe("单调度器锁", () => {
   it("本进程没启用调度器：start 返回 disabled，不拿锁，不触发；任务可管理", async () => {
     const s = setup({ enabled: false });
     const task = await s.make();
+    const acquire = vi.spyOn(s.platform.fs, "createExclusive");
     expect(await s.scheduler.start()).toEqual({ running: false, reason: "disabled" });
+    await s.clock.advanceTo(s.clock.now() + 2 * MINUTE);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(s.clock.pending()).toBe(0);
     await s.scheduler.tick();
     expect(existsSync(path.join(s.home, "schedules", "scheduler.lock"))).toBe(false);
     expect((await s.scheduler.list()).tasks).toHaveLength(1);

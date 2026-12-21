@@ -8627,6 +8627,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         )
         .sort((a, b) => a.part - b.part);
     },
+    opened({ sessionId, assistantId, part }) {
+      const entry = dispatchSessions.get(sessionId);
+      if (!entry?.usable()) return undefined;
+      const meta = entry.runtime.state().meta.assistant;
+      return meta?.assistantId === assistantId && meta.part === part ? entry.runtime : undefined;
+    },
     open: (config, part, id) =>
       id
         ? runtime.resumeSession(id, {

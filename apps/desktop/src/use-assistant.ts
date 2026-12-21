@@ -100,7 +100,7 @@ export function useAssistant(pool: BackendPool, conversations: Conversations): A
     return () => {
       alive = false;
     };
-  }, [conversations, currentId, client, openNonce, model]);
+  }, [conversations, currentId, client, openNonce, model, state.scheduler?.running]);
 
   return {
     ...state,
