@@ -205,13 +205,13 @@ Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服
 
 ## 回退
 
-外部会话仅支持 `files`。按路径收集目标之后尚未撤销的原生工具 diff，在内存中按完成顺序倒推。每一步都要求 `newText` 在当前内容中恰好出现一次，才替换回 `oldText`。省略 `oldText` 时，只有全文等于 `newText` 才删除。任一步不匹配，整个文件保持原样并记 `skipped`。还原结果写入 `session.rewound`。下一次发送前附上与[上下文回退说明](context.md#回退说明)相同的说明，日志中已有后续 `message.user` 时不再附加。
+外部会话仅支持 `files`。按 [ADR-0138 修订第 5 节](../decisions/ADR-0138-external-agent-sessions.md#5-只还原文件与每轮改动)，预览和还原只收集改动发生时位于会话工作区、当前工作树或通过 ACP `additionalDirectories` 交给 agent 的目录内的原生工具 diff。按路径收集目标之后尚未撤销的改动，在内存中按完成顺序倒推。每一步都要求 `newText` 在当前内容中恰好出现一次，才替换回 `oldText`。省略 `oldText` 时，只有全文等于 `newText` 才删除。任一步不匹配，整个文件保持原样并记 `skipped`。还原结果写入 `session.rewound`。下一次发送前附上与[上下文回退说明](context.md#回退说明)相同的说明，日志中已有后续 `message.user` 时不再附加。
 
 `RuntimeSession.rewindTargets()` 返回有效用户消息（最新优先）、文字、时间、文件状态、未追踪调用数及按类别拆分的 `untrackedByKind`。`rewind(targetSeq, mode)` 仅在空闲时执行；Turn（包括中断未收束）、压缩、回退进行中拒绝 `session_busy`，非法目标或模式拒绝 `invalid_command`。关闭等待回退落盘。回退追加 `session.rewound`，原日志完整保留。还原扫描原日志所有 `seq > targetSeq` 的 before，每路径取最早一条；每文件独立报告结果，绕过权限层但仅写记录路径，缺失或损坏的快照、当前路径变成链接或目录均报告失败。历史、清单、笔记、图片描述按有效事件重建；配置、标题和累计用量保留。详见 ADR-0041 第 2、4 节。
 
 ## 每轮文件改动
 
-外部会话将[回退](#回退)使用的原生 diff 按轮、路径汇总，合并经 MCP 调用的 Nocturne 工具记录。没有 diff 的改动类原生调用按 ACP `kind` 计入未追踪统计，`execute` 归入命令，`fetch` 归入网络请求。
+外部会话将[回退](#回退)使用的原生 diff 按轮、路径汇总，合并经 MCP 调用的 Nocturne 工具记录。范围外的 diff 不列出，包含这类 diff 的每次调用在 `untrackedByKind` 中计一次 `other`，同一调用的范围内文件仍列出。没有 diff 的改动类原生调用按 ACP `kind` 计入未追踪统计，`execute` 归入命令，`fetch` 归入网络请求。
 
 每轮文件改动和回退目标中的未追踪调用数遵循[工具行的显示规则](../protocols/view.md#工具行的显示规则)。
 

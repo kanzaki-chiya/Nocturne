@@ -7052,7 +7052,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (session.state().meta.agent === undefined) return targets;
         const events = session.durableEvents();
         return targets.then((base) =>
-          withExternalRewindTargets(base, events, currentCwd(), platform),
+          withExternalRewindTargets(base, events, projectCwd, platform),
         );
       },
       turnChanges() {
@@ -7060,7 +7060,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const turns = changes.changes();
         if (session.state().meta.agent === undefined) return turns;
         const events = session.durableEvents();
-        return turns.then((base) => withExternalTurnChanges(base, events, currentCwd(), platform));
+        return turns.then((base) => withExternalTurnChanges(base, events, projectCwd, platform));
       },
       async turnChangeDiff(seq, path) {
         assertUsable();
@@ -7068,7 +7068,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           (await changes.diff(seq, path)) ??
           (session.state().meta.agent === undefined
             ? undefined
-            : externalTurnDiff(session.durableEvents(), currentCwd(), platform, seq, path));
+            : externalTurnDiff(session.durableEvents(), projectCwd, platform, seq, path));
         if (!result) throw new RuntimeCommandError("invalid_command", "这一轮没有可用的文件差异");
         return result;
       },
@@ -7111,7 +7111,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               : await restoreExternalSessionFiles(
                   checkpointFiles,
                   session.durableEvents(),
-                  currentCwd(),
+                  projectCwd,
                   targetSeq,
                   platform,
                 );
@@ -10982,7 +10982,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
         const snapshot = { id: input.sessionId, durableEvents: () => events };
         const base = await createTurnChanges(snapshot, platform, sessionsDir).changes();
-        turnChanges = withExternalTurnChanges(base, events, first.payload.cwd, platform);
+        const projectCwd = await platform
+          .resolveReal(first.payload.cwd)
+          .catch(() => first.payload.cwd);
+        turnChanges = withExternalTurnChanges(base, events, projectCwd, platform);
         if (isAborted()) throw abortError();
       }
       return {

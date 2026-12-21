@@ -54,8 +54,8 @@ interface ToolCallState {
   kind?: string | undefined;
   diffs?: RawDiff[] | undefined;
   completed: boolean;
-  /** 完成时带着 diff：计入改动，不计未追踪 */
-  edited: boolean;
+  /** 同一调用的多份越界 diff 只计一次，范围内的仍逐份收集。 */
+  outside: boolean;
 }
 
 function updateDiffs(update: Record<string, unknown>): RawDiff[] | undefined {
@@ -116,7 +116,7 @@ function untrackedKind(kind: string | undefined): UntrackedCallKind | undefined 
  */
 export function collectExternalChanges(
   events: readonly DurableEvent[],
-  cwd: string,
+  projectCwd: string,
   platform: Platform,
   excludeUndone = true,
 ): { edits: ExternalEdit[]; untracked: ExternalUntrackedCall[]; rounds: number[] } {
@@ -131,7 +131,24 @@ export function collectExternalChanges(
   const rounds: number[] = [];
   let edits: ExternalEdit[] = [];
   let round = 0;
+  const { paths } = platform;
+  const created = events[0]?.type === "session.created" ? events[0].payload : undefined;
+  const workspace = created?.workspaceRoot ?? projectCwd;
+  let directory = created?.cwd ?? projectCwd;
+  // ACP 可收到 Windows 短路径。仅当真实执行目录属于工作区时才认可它的日志拼写。
+  const roots = [workspace];
+  const inWorkspace = paths.isWithin(workspace, projectCwd);
+  if (inWorkspace && !paths.isWithin(workspace, directory)) roots.push(directory);
+  let worktree: string | undefined;
   for (const event of events) {
+    if (event.type === "session.config_changed" && event.payload.worktree !== undefined) {
+      // current 是工作树中对应的执行目录，项目从子目录打开时需映射回工作区根。
+      directory = event.payload.worktree.current;
+      worktree = inWorkspace
+        ? paths.resolve(directory, paths.relative(projectCwd, workspace))
+        : directory;
+      continue;
+    }
     if (event.type === "message.user") {
       if (event.payload.steer === true) continue;
       round = event.seq;
@@ -157,7 +174,7 @@ export function collectExternalChanges(
     if (id === undefined || linked.has(id)) continue;
     let state = calls.get(id);
     if (state === undefined) {
-      state = { firstSeq: event.seq, round, completed: false, edited: false };
+      state = { firstSeq: event.seq, round, completed: false, outside: false };
       calls.set(id, state);
     }
     if (state.completed) continue;
@@ -167,14 +184,20 @@ export function collectExternalChanges(
     if (update.status !== "completed") continue;
     state.completed = true;
     if (state.diffs === undefined) continue;
-    state.edited = true;
     for (const diff of state.diffs) {
-      const path = normalizeExternalDiffPath(diff.path, cwd, platform);
+      const path = normalizeExternalDiffPath(diff.path, directory, platform);
+      if (
+        !roots.some((root) => paths.isWithin(root, path)) &&
+        (worktree === undefined || !paths.isWithin(worktree, path))
+      ) {
+        state.outside = true;
+        continue;
+      }
       edits.push({
         seq: event.seq,
         round: state.round,
         path,
-        key: platform.paths.canonicalize(path),
+        key: paths.canonicalize(path),
         ...(diff.oldText !== undefined ? { oldText: diff.oldText } : {}),
         newText: diff.newText,
       });
@@ -182,8 +205,8 @@ export function collectExternalChanges(
   }
   const untracked: ExternalUntrackedCall[] = [];
   for (const state of calls.values()) {
-    if (state.edited || !state.completed) continue;
-    const category = untrackedKind(state.kind);
+    if (!state.completed || (state.diffs !== undefined && !state.outside)) continue;
+    const category = state.outside ? "other" : untrackedKind(state.kind);
     if (category === undefined) continue;
     untracked.push({ seq: state.firstSeq, round: state.round, kind: category });
   }

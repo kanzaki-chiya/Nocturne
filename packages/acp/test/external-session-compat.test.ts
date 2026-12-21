@@ -420,6 +420,38 @@ describe("压缩", () => {
 });
 
 describe("只还原文件与每轮改动", () => {
+  it("工作区外新建和修改只计入 other，改动、预览与实际还原只包含工作区内文件", async () => {
+    const f = await setup();
+    const session = await f.create();
+    const inside = path.join(f.cwd, "inside.txt");
+    const created = path.join(f.cwd + "2", "plan.txt");
+    const modified = path.join(path.dirname(f.cwd), "outside.txt");
+    for (const file of [inside, modified]) await writeFile(file, "old");
+    const ops = [
+      { path: created, newText: "plan", content: "plan" },
+      { path: modified, oldText: "old", newText: "updated", content: "updated" },
+      { path: inside, oldText: "old", newText: "new", content: "new" },
+    ];
+    await session.submit({ text: "fs " + JSON.stringify({ ops }) });
+    const seq = lastUserSeq(session);
+    assert(seq !== undefined);
+    const summary = {
+      seq,
+      files: [{ path: inside }],
+      untrackedCalls: 2,
+      untrackedByKind: [{ kind: "other", count: 2 }],
+    };
+    expect.soft(await session.turnChanges()).toMatchObject([summary]);
+    expect.soft(await session.rewindTargets()).toMatchObject([summary]);
+    expect.soft(await session.rewind(seq, "files")).toEqual([{ path: inside, result: "restored" }]);
+    expect.soft(await readFile(inside, "utf8")).toBe("old");
+    expect.soft(await readFile(modified, "utf8")).toBe("updated");
+    expect(await readFile(created, "utf8")).toBe("plan");
+    await expect(session.turnChangeDiff(seq, modified)).rejects.toMatchObject({
+      code: "invalid_command",
+    });
+  });
+
   it("跨两轮撤销整份和片段编辑，仅跳过歧义、漂移和内容已变的新文件", async () => {
     const f = await setup();
     const session = await f.create();

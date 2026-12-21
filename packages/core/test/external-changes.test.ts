@@ -11,6 +11,7 @@ import {
   externalRewindFiles,
   normalizeExternalDiffPath,
   restoreExternalFiles,
+  restoreExternalSessionFiles,
   undoExternalEdits,
   withExternalTurnChanges,
   type ExternalEdit,
@@ -30,7 +31,9 @@ async function workspace(): Promise<string> {
 }
 
 function acpPath(file: string): string {
-  return process.platform === "win32" ? "/" + file.replaceAll("\\", "/") : file;
+  return process.platform === "win32" && path.isAbsolute(file)
+    ? "/" + file.replaceAll("\\", "/")
+    : file;
 }
 
 let seq = 0;
@@ -120,6 +123,104 @@ describe("外部会话的逆向替换（ADR-0138 2026-12-22 修订 §5）", () =
 });
 
 describe("外部会话的只还原文件与每轮改动", () => {
+  it("混合调用只保留工作区内的 diff，同前缀兄弟目录与越界路径合计一次 other", async () => {
+    const ws = await workspace();
+    const inside = path.join(ws, "a b.txt");
+    const uri = pathToFileURL(inside).href.replace(
+      /\/([A-Za-z]):\//,
+      (_, drive: string) =>
+        `/${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}:/`,
+    );
+    const first = user();
+    const events = [
+      first,
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "mixed",
+        kind: "execute",
+        status: "completed",
+        content: [uri, acpPath(path.join(ws + "2", "b.txt")), "../outside.txt"].map((file) => ({
+          type: "diff",
+          path: file,
+          newText: "new",
+        })),
+      }),
+    ];
+    const [turn] = withExternalTurnChanges([], events, ws, platform);
+    expect(turn?.files.map((file) => platform.paths.canonicalize(file.path))).toEqual([
+      platform.paths.canonicalize(inside),
+    ]);
+    expect(turn?.untrackedCalls).toBe(1);
+    expect(turn?.untrackedByKind).toEqual([{ kind: "other", count: 1 }]);
+  });
+
+  it("按改动当时的工作树解析相对路径，保留原工作区并排除当时未启用的工作树", async () => {
+    const ws = await workspace();
+    const cwd = path.join(ws, "src");
+    const tree = path.join(path.dirname(ws), "branch");
+    const branchCwd = path.join(tree, "src");
+    await mkdir(branchCwd, { recursive: true });
+    const local = path.join(branchCwd, "local.txt");
+    const peer = path.join(tree, "peer.txt");
+    const original = path.join(ws, "original.txt");
+    const outside = path.join(tree, "outside.txt");
+    for (const file of [local, peer, original, outside]) await writeFile(file, "new");
+    const events: DurableEvent[] = [
+      {
+        seq: ++seq,
+        type: "session.created",
+        time: "",
+        sessionId: "s",
+        payload: {
+          cwd,
+          workspaceRoot: ws,
+          formatVersion: 1,
+          nocturneVersion: "test",
+          model: { provider: "fixture", model: "test" },
+          permissionPreset: "default",
+        },
+      },
+    ];
+    const first = user();
+    events.push(first, ...edit("before", outside, "new"), {
+      seq: ++seq,
+      type: "session.config_changed",
+      time: "",
+      sessionId: "s",
+      payload: { worktree: { previous: cwd, current: branchCwd } },
+    });
+    const second = user();
+    events.push(
+      second,
+      ...edit("local", "local.txt", "new", "old"),
+      ...edit("peer", peer, "new"),
+      ...edit("original", original, "new", "old"),
+      {
+        seq: ++seq,
+        type: "session.config_changed",
+        time: "",
+        sessionId: "s",
+        payload: { worktree: { previous: branchCwd, current: cwd } },
+      },
+    );
+    events.push(user(), ...edit("after", outside, "new"));
+    const result = await restoreExternalSessionFiles([], events, cwd, first.seq, platform);
+    expect(result).toEqual([
+      { path: local, result: "restored" },
+      { path: peer, result: "deleted" },
+      { path: original, result: "restored" },
+    ]);
+    expect(await readFile(local, "utf8")).toBe("old");
+    expect(await readFile(original, "utf8")).toBe("old");
+    expect(await readFile(outside, "utf8")).toBe("new");
+    const turns = withExternalTurnChanges([], events, cwd, platform);
+    expect(turns.map((turn) => [turn.files.length, turn.untrackedCalls])).toEqual([
+      [0, 1],
+      [3, 0],
+      [0, 1],
+    ]);
+  });
+
   it("还原整份与片段改动、删除新建文件，对不上的文件 skipped 且不改动", async () => {
     const ws = await workspace();
     const whole = path.join(ws, "whole.txt");
