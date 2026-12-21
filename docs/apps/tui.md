@@ -66,7 +66,7 @@ v0.4 起主对话运行在**全屏模式**（[ADR-0021](../decisions/ADR-0021-tu
 
 ### 合奏状态块与留言板
 
-[外部常驻会话](../architecture/subagent.md#外部常驻会话)复用成员和线程视图，`/model` 只列出当前配方的模型。
+[外部常驻会话](../architecture/subagent.md#外部常驻会话)复用成员和线程视图。[外部指挥与协调者](../architecture/subagent.md#外部指挥与协调者)在 TUI 和 CLI 仅可查看。成员和线程的`/model` 只列出当前配方的模型。
 
 合奏活动期间，输入框下方、状态栏上方固定一块状态（[ADR-0089](../decisions/ADR-0089-ensemble.md)，内部标识 `ensemble`）：首行是强调色 `◆` 加合奏标题、最近一帖的 `#n 作者: 首行`（单行截断）和淡色的 `N 条`；其下每行一名 `working`、`paused` 或有待确认请求的成员，状态点分别是强调色 `●` 与警告色 `●`，名字按最长名字对齐，后接淡色模型名与活动摘要。`tool` 活动用工具行标签加 `detail`，`permission` 是「等待确认：target」，`paused` 显示 Runtime 错误原文首行。行数不设上限：终端高度不足时 `frameBudget` 先压缩对话区，仍放不下时最后一行写 `+N`。合奏结束或不存在时整块撤去；`--inline` 同样显示状态块。
 

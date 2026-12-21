@@ -66,7 +66,7 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 
 带 `workspaceRoot` 的运行时级方法（ADR-0051）：`workspaceRoot` 指定按哪个工作区合并项目配置层，缺省为后台启动目录（旧客户端不传不受影响）。上述设置、模型、审查器方法及带该参数的 `provider.*` 方法，RPC 服务端先用 Core 的 `platform.resolveReal` 解析真实路径，再对该路径执行 `forWorkspace` 预加载并转交 Runtime 或配置接口；解析失败则保留客户端传入的原字符串，不因该解析失败拒绝请求。客户端不必预先解析短路径、大小写差异或符号链接。同步读方法依赖服务端已加载的工作区层，写方法也使用同一真实路径校验。该参数解决单后台服务多个项目的场景（桌面端按会话工作区传参），不是跨进程寻址。
 
-`SessionOpened`：`{ sessionId, meta, config, warnings, recovery?, lastSeq, externalFork?, residentModels? }`。远程打开外部常驻会话时，`residentModels` 从缓存提供当前配方的模型及档位，供手机切换。手机打开和只读观察外部会话时，`externalFork: true` 表示[探测缓存](../architecture/sessions.md#会话分叉)声明支持分叉，不开放远程探测。打开会话**不推事件**——事件要另行 `session.subscribe`。同一连接里已打开的会话再次 `resumeSession` 报 `session_already_open`。`Runtime.updateProviders` 映射为 `runtime.reloadConfig`：服务端在每个 `provider.*` 变更方法之后已经自动重载配置并推 `runtime.providersChanged`（见 3.3），`reloadConfig` 用于**别的进程**改了配置文件之后让本服务端同步（例如桌面端后台运行期间用户用 CLI 改了 providers.json 或 settings.json）。`updateSettings` / `setDefaultModel` / `setModelRole` / `setShellSetting`（及会话级写设置层的 `session.setShell`）只写设置层，不推 `runtime.providersChanged`，但在成功写入后、响应之前向全部已握手连接（含远程）广播易失通知 `runtime.settingsChanged` `{}`（不写会话日志、不含设置内容，失败写入不发通知；`reloadConfig` 成功后同样广播，客户端封装提供 `onSettingsChanged`，[ADR-0093](../decisions/ADR-0093-appearance-theme-presets.md)）。服务端不追踪重载的来源：多个服务端进程之间协调时，客户端必须自己识别由 `reloadConfig` 引起的那次通知，不再转发，否则会互相触发成环。
+`SessionOpened`：`{ sessionId, meta, config, warnings, recovery?, lastSeq, externalFork?, residentModels? }`。远程打开外部指挥、协调者、成员或线程时，`residentModels` 从缓存提供当前配方的模型及档位，供手机切换。手机打开和只读观察外部会话时，`externalFork: true` 表示[探测缓存](../architecture/sessions.md#会话分叉)声明支持分叉，不开放远程探测。打开会话**不推事件**——事件要另行 `session.subscribe`。同一连接里已打开的会话再次 `resumeSession` 报 `session_already_open`。`Runtime.updateProviders` 映射为 `runtime.reloadConfig`：服务端在每个 `provider.*` 变更方法之后已经自动重载配置并推 `runtime.providersChanged`（见 3.3），`reloadConfig` 用于**别的进程**改了配置文件之后让本服务端同步（例如桌面端后台运行期间用户用 CLI 改了 providers.json 或 settings.json）。`updateSettings` / `setDefaultModel` / `setModelRole` / `setShellSetting`（及会话级写设置层的 `session.setShell`）只写设置层，不推 `runtime.providersChanged`，但在成功写入后、响应之前向全部已握手连接（含远程）广播易失通知 `runtime.settingsChanged` `{}`（不写会话日志、不含设置内容，失败写入不发通知；`reloadConfig` 成功后同样广播，客户端封装提供 `onSettingsChanged`，[ADR-0093](../decisions/ADR-0093-appearance-theme-presets.md)）。服务端不追踪重载的来源：多个服务端进程之间协调时，客户端必须自己识别由 `reloadConfig` 引起的那次通知，不再转发，否则会互相触发成环。
 
 ### 3.2 `session.*`
 
@@ -405,7 +405,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | 方法 | 参数 → 结果 |
 |---|---|
 | `suites.list` | `{ includeArchived?: boolean }` → `SuiteRecord[]` |
-| `suites.create` | `CreateSuiteInput`（`{ name, workspaces, goal?, instructions?, threadDefaults?, model?, permissionPreset?, reasoningEffort? }`） → `SuiteRecord`；远程创建时对每个 `workspaces` 项执行与 `runtime.createSession` 相同的工作区校验 |
+| `suites.create` | `CreateSuiteInput`（`{ name, workspaces, goal?, instructions?, threadDefaults?, model?, permissionPreset?, reasoningEffort? }`） → `SuiteRecord`；本机创建可用 `model` 指定[外部协调者](../architecture/subagent.md#外部指挥与协调者)，远程只可创建普通协调者。远程创建时对每个 `workspaces` 项执行与 `runtime.createSession` 相同的工作区校验 |
 | `suites.update` | `UpdateSuiteInput`（`{ id, name?, goal?, workspaces?, instructions?, threadDefaults? }`） → `SuiteRecord`；远程修改 `workspaces` 时同样校验工作区 |
 | `suites.archive` | `{ id: string }` → `null`；指挥或任意线程忙时报 `session_busy` |
 | `suites.open` | `{ id: string, model?: string \| ModelRef, force?: boolean }` → `SessionOpened`；经 Hub 共享打开对应组曲的指挥会话，同一连接内已打开时直接返回当前 `SessionOpened` |

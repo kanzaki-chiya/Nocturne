@@ -13,11 +13,13 @@
 
 ### 外部 agent 会话
 
-外部 agent 会话由 `meta.agent.recipe` 标识。新建或空的顶层会话可以选择配方，[合奏成员和组曲线程](subagent.md#外部常驻会话)在创建时选择。配方一经设定即固定。每个会话在首次发送时启动一个原生 ACP 进程，用 `session/new` 建立会话并记录返回的 `externalSessionId`。关闭时清理进程树。重开、进程退出或切换进程级权限时，按配方用 `session/resume` 或 `session/load` 接回原会话。分叉会话的恢复见[会话分叉](#会话分叉)。中断先发 `session/cancel`，超过宽限期后清理进程树。
+外部 agent 会话由 `meta.agent.recipe` 标识。新建或空的顶层会话、空的组曲协调者会话可以选择配方，[合奏成员和组曲线程](subagent.md#外部常驻会话)在创建时选择。配方一经设定即固定。每个会话在首次发送时启动一个原生 ACP 进程，用 `session/new` 建立会话并记录返回的 `externalSessionId`。关闭时清理进程树。重开、进程退出或切换进程级权限时，按配方用 `session/resume` 或 `session/load` 接回原会话。分叉会话的恢复见[会话分叉](#会话分叉)。中断先发 `session/cancel`，超过宽限期后清理进程树。
 
 外部会话跳过 Nocturne 的上下文构建、压缩、修剪与循环提醒。Nocturne 使用自身工具执行器承载通过 `session/new` 注入的会话级 MCP 服务。细节见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)，投影见 [派生视图](../protocols/view.md#外部-agent-会话)。
 
-外部会话使用用户选中的技能快照，不注册 `skill` 工具。执行方式取配方 `session.workModes` 和本会话最近一次命令列表的交集。发送时用一个空格连接命令与正文。Nocturne 不主动切换预设或设置目标。Antigravity 没有声明模式同步，预设显示可能与 agy 的实际模式不同。声明 `session.compactCommand` 的配方把手动压缩当作一条普通输入。agy 报告 `/boost` 后，`fugue` 映射到该命令，`/teamwork` 和 `/swarm` 不参与映射。其余映射见 [ADR-0138 修订](../decisions/ADR-0138-external-agent-sessions.md#3-执行方式)。
+外部会话使用用户选中的技能快照，不注册 `skill` 工具。[外部指挥与协调者](subagent.md#外部指挥与协调者)的角色说明随用户消息发送。开始或结束合奏后，下一次发送前若已提供的工具名集合有变，先关闭进程并按原 ID 接回。模型清单变化不触发重启。
+
+合奏之外的执行方式取配方 `session.workModes` 和本会话最近一次命令列表的交集。发送时用一个空格连接命令与正文。Nocturne 不主动切换预设或设置目标。Antigravity 没有声明模式同步，预设显示可能与 agy 的实际模式不同。声明 `session.compactCommand` 的配方把手动压缩当作一条普通输入。agy 报告 `/boost` 后，`fugue` 映射到该命令，`/teamwork` 和 `/swarm` 不参与映射。其余映射见 [ADR-0138 修订](../decisions/ADR-0138-external-agent-sessions.md#3-执行方式)。
 
 运行中插话、结构化提问与额度读取由配方声明。参见 [ADR-0138 第 10–12 节](../decisions/ADR-0138-external-agent-sessions.md#10-运行中插话)。
 

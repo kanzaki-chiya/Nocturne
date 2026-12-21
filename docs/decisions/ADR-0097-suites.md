@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-11-19
-- 外部模型线程：[ADR-0138 2026-12-23 修订](ADR-0138-external-agent-sessions.md#修订2026-12-23合奏成员组曲线程与多代理攻坚)允许 `thread_start` 和 `threadDefaults.model` 选择已启用配方的外部模型，协调者仍用普通模型。
+- 外部模型按 [ADR-0138 指挥与协调者修订](ADR-0138-external-agent-sessions.md#修订2026-12-23外部模型做指挥与协调者)用于组曲协调者和线程。
 - 参照：Claude Code Projects（https://code.claude.com/docs/en/claude-projects）
 - 复用：[ADR-0089](ADR-0089-ensemble.md) 合奏、[ADR-0073](ADR-0073-background-subagents.md) 后台子代理、[ADR-0075](ADR-0075-worktree-isolation.md) 工作树隔离、[ADR-0064](ADR-0064-scheduled-tasks.md) 定时任务
 

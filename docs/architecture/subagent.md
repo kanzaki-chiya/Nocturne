@@ -189,9 +189,17 @@ launch(request, ctx)
 - 非交互宿主（`interactive: false`、定时任务、`nctrn -p`）与外部 ACP agent（[ADR-0049](../decisions/ADR-0049-external-agent-subagent.md)）保持原非交互语义不变；`ask_user` 工具（[ADR-0032](../decisions/ADR-0032-ask-user-tool.md)）仍不向子代理暴露、也不参与转发。
 - **修订（[ADR-0089](../decisions/ADR-0089-ensemble.md) §8、[ADR-0097](../decisions/ADR-0097-suites.md) §3.4：常驻子会话权限确认）**：合奏常驻成员与组曲线程除了冒泡到父会话（经 `respondSubagentPermission` 确认），其请求也原样保留在自身 `SessionView.pendingPermission` 上，并分别通过 `ensemble.member_updated` 与 `suite.thread_updated` 汇报给指挥与总览；用户可直接打开线程或成员会话确认，也可经父会话转发池确认；桌面端对合奏成员只在指挥主会话显示待确认提示行、点击进入成员会话标签确认（见 [desktop.md](../apps/desktop.md)），TUI 只在成员 / 线程视图确认，见 [tui.md](../apps/tui.md)。
 
+#### 外部指挥与协调者
+
+[ADR-0138 指挥与协调者修订](../decisions/ADR-0138-external-agent-sessions.md#修订2026-12-23外部模型做指挥与协调者)允许提供会话 MCP 的配方做指挥、协调者和成员。没有该服务的配方仅可做组曲线程。合奏期间和协调者开始对话后，普通会话保留普通模型，外部会话只在原配方内切换。成员或线程沿用外部模型时同样拒绝 `explore`。
+
+指挥首轮的 `workMode.body` 要求把文件修改交给成员，协调者首条消息前置概况、说明与协作规则，线程列表按需用 `thread_list` 查询。组曲名称、目标、说明或工作区变化后，下一条消息重新附上说明。经 Nocturne 压缩后，下一条消息也会带上当前角色说明。外部工具自行压缩时无法感知。两种角色均保留原生工具。
+
+留言、安静提醒和汇报复用普通会话的投递、空闲判定与恢复逻辑，运行中按配方插话或排队。重开时未送达的留言和汇报补为暂停输入，发送时才接回。外部指挥从末轮分叉不复制合奏，协调者不提供分叉。
+
 #### 外部常驻会话
 
-`ensemble_add_member`、`thread_start` 和 `threadDefaults.model` 可以指定已启用配方的 `配方名/模型 ID`。合奏指挥与组曲协调者使用普通模型。工具清单列出外部模型时省略价格。外部会话沿用父会话权限预设，不接受 `explore`，档位必须由所选模型声明。`ensemble_change_model` 和直接切换都限同一配方，跨类型或配方返回 `invalid_input`。
+`ensemble_add_member`、`thread_start` 和 `threadDefaults.model` 可以指定已启用配方的 `配方名/模型 ID`。工具清单列出外部模型时省略价格。外部会话沿用父会话权限预设，不接受 `explore`，档位必须由所选模型声明。`ensemble_change_model` 和直接切换都限同一配方，跨类型或配方返回 `invalid_input`。
 
 指挥和协调者每轮用已启用配方的有效缓存生成工具清单，不等待外部进程。缓存缺失或 CLI 指纹变化时，各配方独立在后台探测，成功后从下一轮起列出模型。同一配方和指纹复用进行中的探测，失败后 5 分钟内不自动重试。停用后重新启用、CLI 指纹变化或打开模型选择器主动探测不受这段等待时间限制。中断轮次不会取消其他会话共享的探测，关闭 Runtime 时取消后台探测。
 

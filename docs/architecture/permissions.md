@@ -21,7 +21,7 @@
 
 ACP 权限或提问等待期间，外部插话暂留队列，待答复写入连接后发送。参见 [ADR-0138 第 10–11 节](../decisions/ADR-0138-external-agent-sessions.md#10-运行中插话)。
 
-外部 agent 会话中，agy 原生工具的改动不经过 Nocturne 权限层。agy 使用自身设置决定是否确认。Nocturne 将 `read-only`、`default`、`auto-edit` 分别映射为 agy 的 `plan`、`default`、`accept-edits`，`bypass` 通过启动参数生效，进出该档重启进程并恢复会话。`guarded` 和 `smart` 不可选。agy 原生确认卡使用 agy 提供的选项，选择原样回传且不写 Nocturne Grant。由 Nocturne 注入的 MCP 工具在 agy 侧自动允许，执行时仍经过 Nocturne 的权限与 Hook 管线。见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
+外部 agent 会话中，agy 原生工具的改动不经过 Nocturne 权限层。agy 使用自身设置决定是否确认。Nocturne 将 `read-only`、`default`、`auto-edit` 分别映射为 agy 的 `plan`、`default`、`accept-edits`，`bypass` 通过启动参数生效，进出该档重启进程并恢复会话。`guarded` 和 `smart` 不可选。agy 原生确认卡使用 agy 提供的选项，选择原样回传且不写 Nocturne Grant。权限层核对配方的服务名和会话当前提供的工具名后，自动允许直接调用或 `call_mcp_tool` 转发。转发从 `ServerName` 和 `ToolName` 识别目标，其他服务、未提供的工具照常询问。执行时仍经过 Nocturne 的权限与 Hook 管线。见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
 
 opencode、Oh My Pi 与 Pi 的原生工具同样由各自实现控制。
 
