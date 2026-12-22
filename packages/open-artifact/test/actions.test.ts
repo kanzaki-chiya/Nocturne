@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPlatform, createRuntime, FakeProvider, type ToolContext } from "@nocturne/core";
 import { startFakeDaemon } from "@openartifactsai/harness-kit/testing";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createOpenArtifactConnector } from "../src/index.js";
 import { deriveSessionArtifacts } from "@nocturne/core/protocol";
 
@@ -32,7 +32,7 @@ const remove = [
   { action: "delete", url },
 ];
 
-it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不再出现在会话中", async () => {
+async function realConnector() {
   const root = await mkdtemp(join(tmpdir(), "nct-artifact-roundtrip-"));
   const children: ChildProcess[] = [];
   const connector = createOpenArtifactConnector({
@@ -50,6 +50,70 @@ it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不�
       },
     },
   });
+  onTestFinished(async () => {
+    connector.close();
+    for (const child of children)
+      if (child.exitCode === null && child.signalCode === null) {
+        const done = new Promise((resolve) => child.once("exit", resolve));
+        child.kill();
+        await done;
+      }
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  return { connector, root };
+}
+
+it("真实 daemon 读回的文件和文档原样保留本机地址", async () => {
+  const { connector, root } = await realConnector();
+  const tools = connector.tools({ mainSession: true });
+  const ctx = {
+    sessionId: "local-source",
+    cwd: root,
+    signal: AbortSignal.timeout(20000),
+  } as ToolContext;
+  async function run(name: string, args: Record<string, unknown>) {
+    const tool = tools.find((entry) => entry.name === name);
+    if (!tool) throw Error(name);
+    const result = await tool.execute(args, ctx);
+    expect(result.status).toBe("ok");
+    return result;
+  }
+  const created = await run("Artifact", {
+    action: "publish",
+    type_url: "open-artifacts://type/page",
+    title: "Local source",
+    capabilities: { db: true },
+    open: "never",
+  });
+  expect(created.modelContent).not.toMatch(/- view it: http|"view_url"|"embed_url"/i);
+  const { url, root: folder } = created.output as { url: string; root: string };
+  const files = {
+    "index.html":
+      '<a href="http://localhost:3000/x">Open</a>\nconst r = await fetch("http://localhost:3000/api").then(x=>x.json());',
+    "notes.txt": "http://localhost:3000 begins this file\n",
+  };
+  await run("Artifact", { action: "publish", url, files, open: "never" });
+  const paths = Object.keys(files);
+  const many = await run("Artifact", { action: "read", url, paths });
+  for (const [path, original] of Object.entries(files)) {
+    const fromDisk = await readFile(join(folder, path), "utf8");
+    expect(fromDisk).toBe(original);
+    const one = await run("Artifact", { action: "read", url, path });
+    expect.soft(JSON.parse(one.modelContent).content).toBe(fromDisk);
+    expect.soft(one.output).toMatchObject({ content: fromDisk });
+    expect
+      .soft(JSON.parse(many.modelContent).files)
+      .toContainEqual(expect.objectContaining({ path, content: fromDisk }));
+  }
+  const data = { hook: "http://localhost:3000/hook", view_url: "http://localhost:3000/value" };
+  await run("ArtifactData", { action: "set", url, path: "links/local", data });
+  const doc = await run("ArtifactData", { action: "get", url, path: "links/local" });
+  expect(JSON.parse(doc.modelContent).data).toEqual(data);
+  expect(doc.output).toMatchObject({ data });
+});
+
+it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不再出现在会话中", async () => {
+  const { connector, root } = await realConnector();
   let link = "";
   let index = 0;
   const provider = new FakeProvider({
@@ -95,6 +159,11 @@ it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不�
     const events = session.durableEvents();
     const results = events.filter((e) => e.type === "tool.completed");
     expect(results.map((e) => e.payload.status)).toEqual(["ok", "ok", "ok", "ok"]);
+    expect(
+      /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/a\/|"(?:embed_url|embedUrl)"/i.test(
+        JSON.stringify(events),
+      ),
+    ).toBe(false);
     expect(link).toMatch(/^open-artifact:\/\/artifact\/[^#/?]+$/);
     for (const e of results) expect(e.payload.artifact?.url).toBe(link);
     expect(opened).toContain(link);
@@ -109,13 +178,6 @@ it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不�
     expect(deriveSessionArtifacts(events)).toEqual([]);
   } finally {
     await runtime.close();
-    for (const child of children)
-      if (child.exitCode === null && child.signalCode === null) {
-        const done = new Promise((resolve) => child.once("exit", resolve));
-        child.kill();
-        await done;
-      }
-    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

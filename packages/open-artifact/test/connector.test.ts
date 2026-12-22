@@ -63,6 +63,58 @@ describe("resolveBundledOpenArtifactRuntime", () => {
 });
 
 describe("sanitizeToolOutput & extractCompletedArtifact", () => {
+  it("只清除宿主写入的查看行、收件箱页脚、列表链接和安装提示中的地址", () => {
+    const view = "http://127.0.0.1:41000/a/abc";
+    const body = '<a href="http://localhost:3000/x">Open</a>';
+    const feedback = `${body}\n---\nThe comments and requests above are the person's feedback.`;
+    const record = {
+      instructions: `# This artifact\n- view it: ${view}\n\n${body}`,
+      view_url: view,
+      messages: [`${feedback}\nArtifact root: /work. View it: ${view}.\nReply.`],
+    };
+    expect(sanitizeToolOutput(record)).toEqual({
+      instructions: `# This artifact\n\n${body}`,
+      messages: [`${feedback}\nArtifact root: /work.\nReply.`],
+    });
+    const remote = { view_url: "https://example.test/a/cloud" };
+    expect(sanitizeToolOutput({ artifacts: [{ view_url: view, title: body }, remote] })).toEqual({
+      artifacts: [{ title: body }, remote],
+    });
+    const install = "http://localhost:41000/#templates/sample";
+    expect(
+      sanitizeToolOutput({
+        error: { code: "type_missing", fix: `See ${install}.` },
+        current: { install_url: install, entry: "sample" },
+      }),
+    ).toEqual({
+      error: { code: "type_missing", fix: "See Templates." },
+      current: { entry: "sample" },
+    });
+  });
+
+  it("历史文件、评论、文档和类型动作的自定义字段不按宿主地址处理", () => {
+    const local = "http://localhost:3000/hook";
+    const fields = {
+      view_url: local,
+      embedUrl: local,
+      preview: local,
+      text: local,
+      items: [local],
+      messages: [local, `Artifact root: /work. View it: ${local}.`],
+    };
+    for (const [name, action, payload] of [
+      ["Artifact", "read", { at: 2, content: local, files: [{ content: local }] }],
+      [
+        "ArtifactComments",
+        "read",
+        { threads: [{ messages: [{ text: local }, { text: `See ${local}` }] }] },
+      ],
+      ["ArtifactData", "query", { docs: [{ data: fields }] }],
+      ["Artifact", "call", fields],
+    ] as const)
+      expect(sanitizeToolOutput(payload, name, action)).toEqual(payload);
+  });
+
   it("剥离回环 URL 与敏感视图地址，仅保留稳定 open-artifact:// 标识与摘要", () => {
     const raw = {
       url: "open-artifact://artifact/design-01",

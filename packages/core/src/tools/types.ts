@@ -784,7 +784,7 @@ export interface OpenArtifactWakeResult {
 
 /**
  * RuntimeOptions.openArtifact 注入点（ADR-0125）：
- * Core 不依赖 @open-artifact/harness-kit；packages/open-artifact 提供实现，由 CLI/桌面后台装配。
+ * Core 不依赖 @openartifactsai/harness-kit；packages/open-artifact 提供实现，由 CLI/桌面后台装配。
  */
 export interface OpenArtifactConnector {
   tools(scope: { mainSession: boolean }): ToolDefinition[];

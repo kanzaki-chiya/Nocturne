@@ -17,9 +17,9 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 | `zod` | 4.6.5 | MIT |
 | `@modelcontextprotocol/sdk` | 1.30.0 | MIT |
 | `@agentclientprotocol/sdk` | 1.7.0 | Apache-2.0 |
-| `@open-artifact/cli` | 0.19.2 | Apache-2.0 |
-| `@open-artifact/harness-kit` | 0.19.2 | Apache-2.0 |
-| `@open-artifact/protocol` | 0.19.2 | Apache-2.0 |
+| `@openartifactsai/cli` | 0.34.1 | Apache-2.0 |
+| `@openartifactsai/harness-kit` | 0.34.1 | Apache-2.0 |
+| `@openartifactsai/protocol` | 0.34.1 | Apache-2.0 |
 | `@csstools/css-tokenizer` | 4.0.2 | MIT |
 | `es-module-lexer` | 2.3.2 | MIT |
 | `parse5` | 8.0.1 | MIT |

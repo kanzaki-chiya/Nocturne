@@ -279,7 +279,7 @@ export function createOpenArtifactTools(
         };
       }
 
-      const sanitized = sanitizeToolOutput(rawResult) as Record<string, unknown>;
+      const sanitized = sanitizeToolOutput(rawResult, name, args.action);
       const errObj =
         rawResult.error && typeof rawResult.error === "object" ? rawResult.error : undefined;
       if (errObj !== undefined) {

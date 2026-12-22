@@ -7,45 +7,97 @@ import {
 
 const LOOPBACK_URL_RE =
   /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|[^/]+\.localhost)(?::\d+)?(?:\/|$)/i;
-const INLINE_LOOPBACK_VIEW_RE =
-  /\s*View it:\s*https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|[^/\s]+\.localhost)(?::\d+)?[^\s]*\.?/gi;
-const INLINE_LOOPBACK_URL_RE =
-  /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|[^/\s]+\.localhost)(?::\d+)?[^\s]*/gi;
-const SENSITIVE_URL_KEYS = new Set(["view_url", "viewUrl", "embed_url", "embedUrl"]);
+const VIEW_KEYS = new Set(["view_url", "viewUrl", "embed_url", "embedUrl"]);
+
+function stripViewFooter(text: string): string {
+  return text.replace(
+    /^(Artifact root: .+\.) View it: (\S+)\.$/gm,
+    (line: string, root: string, url: string) => (LOOPBACK_URL_RE.test(url) ? root : line),
+  );
+}
+
+// daemon 会在任意工具结果的 messages 中捎带收件箱消息。只处理上游页脚，
+// 不碰分隔线前的评论或作品动作自己返回的消息。
+function sanitizeInboxMessage(item: unknown): unknown {
+  if (typeof item !== "string") return item;
+  const split = item.lastIndexOf("\n---\n");
+  if (split < 0) return item;
+  const footer = item.slice(split);
+  if (
+    !footer.startsWith("\n---\nThe comments and requests above") &&
+    !item.startsWith("The first request for the artifact ")
+  )
+    return item;
+  return item.slice(0, split) + stripViewFooter(footer);
+}
 
 /** 剥离唤醒消息中的宿主回环 URL，避免进入持久事件日志或泄露给远端客户端（ADR-0125） */
 export function sanitizeWakeText(text: string): string {
-  return text
+  return stripViewFooter(text)
+    .replace(/(?:^|\r?\n)View it: (\S+)\.?$/gm, (line: string, url: string) =>
+      LOOPBACK_URL_RE.test(url) ? "" : line,
+    )
     .replaceAll("open-artifacts://artifact/", OPEN_ARTIFACT_URL_PREFIX)
-    .replace(INLINE_LOOPBACK_VIEW_RE, "")
-    .replace(INLINE_LOOPBACK_URL_RE, "")
     .replace(/[ \t]+\n/g, "\n")
     .trim();
 }
 
-/**
- * 清除工具输出中的宿主回环 URL（ADR-0125：事件日志仅保存稳定的 open-artifact:// 标识，
- * 不向远程设备或持久日志写入 127.0.0.1 / localhost 链接）。
- */
-export function sanitizeToolOutput(value: unknown): unknown {
-  if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeToolOutput(item));
-  }
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (SENSITIVE_URL_KEYS.has(key)) {
-        continue;
-      }
-      if (typeof val === "string" && LOOPBACK_URL_RE.test(val.trim())) {
-        continue;
-      }
-      out[key] = sanitizeToolOutput(val);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function withoutViewLinks(record: Record<string, unknown>): Record<string, unknown> {
+  const out = Object.fromEntries(
+    Object.entries(record).filter(
+      ([key, value]) =>
+        !VIEW_KEYS.has(key) || typeof value !== "string" || !LOOPBACK_URL_RE.test(value),
+    ),
+  );
+  const view = record.view_url;
+  if (typeof view === "string" && LOOPBACK_URL_RE.test(view)) {
+    if (typeof out.instructions === "string") {
+      out.instructions = out.instructions.replace(`- view it: ${view}\n`, "");
     }
-    return out;
+    // 兼容同一个宿主端口下的预览链接，作品自己的预览字段不变。
+    const port = URL.parse(view)?.port;
+    for (const [key, item] of Object.entries(out)) {
+      if (!port || !isRecord(item) || typeof item.preview !== "string") continue;
+      if (LOOPBACK_URL_RE.test(item.preview) && URL.parse(item.preview)?.port === port) {
+        const copy = { ...item };
+        delete copy.preview;
+        out[key] = copy;
+      }
+    }
   }
-  return typeof value === "string" ? value.replace(INLINE_LOOPBACK_URL_RE, "") : value;
+  return out;
+}
+
+/** ADR-0125 只过滤宿主生成的元数据。作品动作可返回任意对象，包括与宿主同名的字段。 */
+export function sanitizeToolOutput(value: unknown, name = "Artifact", action?: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const out = { ...value };
+  if (Array.isArray(out.messages)) {
+    out.messages = out.messages.map(sanitizeInboxMessage);
+  }
+  if (name !== "Artifact" || action === "call") return out;
+
+  if (Array.isArray(out.artifacts)) {
+    out.artifacts = out.artifacts.map((item: unknown) =>
+      isRecord(item) ? withoutViewLinks(item) : item,
+    );
+  }
+  if (isRecord(out.error) && out.error.code === "type_missing" && isRecord(out.current)) {
+    const link = out.current.install_url;
+    if (typeof link === "string" && LOOPBACK_URL_RE.test(link)) {
+      const current = { ...out.current };
+      delete current.install_url;
+      out.current = current;
+      if (typeof out.error.fix === "string") {
+        out.error = { ...out.error, fix: out.error.fix.replaceAll(link, "Templates") };
+      }
+    }
+  }
+  return withoutViewLinks(out);
 }
 
 export interface KnownArtifactMeta {
