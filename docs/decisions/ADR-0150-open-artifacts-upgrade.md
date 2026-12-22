@@ -17,7 +17,7 @@
 | 连接时发现正在运行的 daemon 比自己随包的版本旧，就停掉它再启动新的 | [`daemon.ts`](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/packages/harness-kit/src/daemon.ts) |
 | 用新协议名连接时，返回的链接是 `open-artifacts://`；传入旧的 `open-artifact://` 仍然有效 | [`legacy-wire.ts`](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/packages/protocol/src/legacy-wire.ts) |
 | 声明 `update: "bundled"` 的运行时先复制到 `<home>/runtime/<版本>/` 再启动，不再从安装目录运行 | [运行时说明](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/docs/integrating/runtime.md) |
-| 连接没升级的站点时，先请求新路径，返回 404 后改用旧路径 | [`legacy-wire.ts`](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/packages/protocol/src/legacy-wire.ts) |
+| 连接没升级的站点时，先请求新路径，只有返回 404 才改用旧路径。`0.19.2` 站点对带登录的新路径请求返回 401，因此不会改用旧路径 | [`legacy-wire.ts`](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/packages/protocol/src/legacy-wire.ts) |
 | 作品最后由更新的类型版本写入时，旧版运行时只读打开，并提示升级 | [工具说明](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/docs/integrating/tools.md#artifacts-written-by-a-newer-release) |
 | 编辑器的「分享」面板多了官方站点 `open-artifacts.ai`，要用户自己登录后才能用 | [分享说明](https://github.com/openartifactsai/open-artifacts/blob/v0.34.1/docs/sharing.md) |
 
@@ -58,7 +58,7 @@
 
 - 站点的连接、断开和默认站点继续走原来的接口，「设置 › 连接 › Open Artifact」不变。
 - 「分享」面板保留上游提供的官方站点，由用户自己决定是否登录。模型不能触发分享。
-- 用户的站点可以晚于桌面端升级。能否互通以第 7 节的实测为准。
+- 用户自己的站点要先升级到 `0.34.1`，再升级桌面端。实测（2026-12-23）：新版本机程序连接 `0.19.2` 站点时，已有登录会丢失，重新批准后也只能用到 daemon 下次重启；先升级站点，`0.19.2` 本机版和升级后的本机版都不用重新批准。
 
 ### 6. 退出时停止 daemon（Windows 桌面端）
 
@@ -68,7 +68,7 @@
 
 ### 7. 发布前验收
 
-- 在本机回环地址上运行上游 `v0.19.2` 的站点，用升级后的 Nocturne 连接、发布、更新、收评论和取消发布。
+- 在本机回环地址上把上游站点从 `v0.19.2` 升级到 `v0.34.1`，保留原数据和登录，再用升级后的 Nocturne 发布、更新、收评论和取消发布。
 - 合并后由用户用自己的站点再试一次。
 - 在装有 `0.80.0` 且作品视图刚用过的 Windows 上执行应用内更新，确认能装完，作品、评论和站点连接都在。
 
