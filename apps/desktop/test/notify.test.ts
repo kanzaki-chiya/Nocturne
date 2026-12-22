@@ -5,7 +5,14 @@ import type { NotifyAssistant } from "../src/notify";
  * 正文格式（用时、单题/多题、subject 截断）与标题回退链。
  */
 import { describe, expect, it } from "vitest";
-import type { PermissionSubject, QuestionItem, RuntimeEvent } from "@nocturne/core/protocol";
+import {
+  replaySessionView,
+  type DurableEvent,
+  type MessageUserPayload,
+  type PermissionSubject,
+  type QuestionItem,
+  type RuntimeEvent,
+} from "@nocturne/core/protocol";
 
 import {
   decideNotification,
@@ -828,4 +835,98 @@ it.each([
       body: mode === "正文为空" ? "分页 已完成" : "修复 分页",
     });
   else expect(result).toBeFalsy();
+});
+
+describe("助理轮次处理的回报都无需提醒时", () => {
+  const base = { sessionId: "a", turnId: "t", time: new Date(TURN_START).toISOString() };
+  const report = { dispatchId: "d", targetSessionId: "s1", kind: "final", status: "idle" } as const;
+  function message(seq: number, fields: Partial<MessageUserPayload>): DurableEvent {
+    return {
+      ...base,
+      type: "message.user",
+      seq,
+      payload: { messageId: String(seq), content: [], origin: "user", ...fields },
+    };
+  }
+
+  function decide(
+    events: DurableEvent[],
+    {
+      watchingTarget = false,
+      ...overrides
+    }: Pick<NotifyInput, "seen"> & { prefs?: NotifyPrefs; watchingTarget?: boolean } = {},
+  ) {
+    const view = replaySessionView(events);
+    return decideNotification(
+      input({
+        event: {
+          ...completed({ reason: "done", seconds: 90 }),
+          turnId: base.turnId,
+          sessionId: base.sessionId,
+        },
+        assistant: {
+          name: "小夜",
+          turnOrigin: view.turnOrigins?.[base.turnId],
+          view: () => view,
+          target: () => ({ watching: watchingTarget, pending: false }),
+        },
+        ...overrides,
+      }),
+    );
+  }
+
+  const user = message(1, { content: [{ type: "text", text: "整理周报" }] });
+  const inserted = message(2, { steer: true, sessionReport: report });
+  const seen = new Map([["s1", new Set(["done"])]]);
+  const done = { kind: "done", title: "小夜", body: "已完成，用时 1 分钟，54 步" };
+
+  it("目标已提醒，用户长轮次仍发完成通知", () => {
+    expect(decide([user, inserted], { seen })).toEqual(done);
+  });
+  it("正在看目标，用户长轮次仍发完成通知", () => {
+    expect(decide([user, inserted], { watchingTarget: true })).toEqual(done);
+  });
+  it("关闭出错提醒不影响用户轮次的完成通知", () => {
+    const failed = message(2, { steer: true, sessionReport: { ...report, status: "error" } });
+    expect(decide([user, failed], { prefs: { ...NOTIFY_DEFAULTS, error: false } })).toEqual(done);
+  });
+  it("确认已处理，用户长轮次仍发完成通知", () => {
+    const resolved = message(2, {
+      steer: true,
+      sessionReport: { ...report, kind: "permission", status: "waiting_for_permission" },
+    });
+    expect(decide([user, resolved])).toEqual(done);
+  });
+  it("用户轮次不到自定义阈值或关闭完成提醒时静默", () => {
+    for (const prefs of [
+      { ...NOTIFY_DEFAULTS, doneAfterSeconds: 91 },
+      { ...NOTIFY_DEFAULTS, done: false },
+    ]) {
+      expect(decide([user, inserted], { seen, prefs })).toBeNull();
+    }
+  });
+  it("回报发起的轮次即使继承 user 也静默", () => {
+    expect(decide([message(1, { sessionReport: report })], { seen })).toBeNull();
+  });
+  it("定时轮次中途插入用户派发的回报仍静默", () => {
+    const scheduled = message(1, {
+      origin: "schedule",
+      schedule: { taskId: "check", scheduledAt: base.time, trigger: "schedule", kind: "check" },
+    });
+    expect(decide([scheduled, inserted], { seen })).toBeNull();
+  });
+  it("后台命令或子代理结果发起的轮次不补发完成通知", () => {
+    const shell = message(1, { backgroundShell: { callId: "c", taskId: "b", status: "exited" } });
+    const child = message(1, { subagent: { callId: "c", childSessionId: "b", status: "ok" } });
+    for (const first of [shell, child]) expect(decide([first, inserted], { seen })).toBeNull();
+  });
+  it("用户长轮次已调用 notify_user 时不再提醒", () => {
+    const notified: DurableEvent = {
+      ...base,
+      type: "assistant.notified",
+      seq: 3,
+      payload: { title: "进度", body: "周报已整理" },
+    };
+    expect(decide([user, inserted, notified], { seen })).toBeNull();
+  });
 });

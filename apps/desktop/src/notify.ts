@@ -26,6 +26,7 @@ import type {
 import { Lexer, type Token, type Tokens } from "marked";
 import { userEntryText } from "@nocturne/core/protocol";
 import { parseSessionReport } from "./session-report-ui";
+import { isTurnStartEntry } from "./turn-rail";
 import type { SettingItem } from "./rpc-types";
 import type { RemoteStatus, RpcClient } from "@nocturne/rpc/client";
 import type { SessionMark } from "./session-tree";
@@ -386,7 +387,9 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
           { attention: "待确认", done: "已完成", error: "出错" }[kind];
         return { kind, title, body: ellipsize(reply || fallback) };
       }
-      return null;
+      // 回报也会继承 user 来源。只有用户发起、途中收到回报的轮次才继续按完成阈值判断。
+      const start = entries.find(isTurnStartEntry);
+      if (!start || start.dispatch || start.openArtifactWake) return null;
     }
   }
   // 助理的定时轮次（简报、检查、提醒）完成不提醒，需要告诉用户的由 notify_user 发
