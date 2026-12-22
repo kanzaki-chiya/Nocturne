@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { AssistantFigure } from "../AssistantFigure";
+import "../assistant-page.css";
+import { assistantMood, assistantSessionRow, reportOutcomes } from "../assistant-activity";
 import { displayPart, useAssistantHistory, type AssistantHistory } from "../assistant-history";
 import { createPortal } from "react-dom";
 
@@ -20,7 +23,7 @@ import { isCompactionInterrupted } from "../compaction-feedback";
 import type { ComposerSubmit } from "../Composer";
 import { validateDraftAttachments } from "../draft-attachments";
 import { localTurnEntries, mergePending } from "../outgoing";
-import { Conversation, PermissionCard, QuestionCard } from "../Conversation";
+import { type AssistantChat, Conversation, PermissionCard, QuestionCard } from "../Conversation";
 import { phoneWarningText } from "../open-warnings";
 import { sessionWorkModes, useDraftControls, useSessionControls } from "../session-controls";
 import { PhoneComposer } from "./PhoneComposer";
@@ -32,6 +35,7 @@ import { TodoPanel } from "../TodoList";
 import { loadTodosCollapsed, saveTodosCollapsed } from "./local";
 import { checkSubmitSize, submitOversizeMessage } from "./phone-images";
 import {
+  phoneStatus,
   bindPhoneOutgoing,
   failPhoneOutgoing,
   phoneSubmitBody,
@@ -47,11 +51,12 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 export function AssistantScreen({
   target,
+  onOpenSession,
   ...props
 }: Pick<
   ComponentProps<typeof SessionScreen>,
   "sessions" | "connected" | "images" | "openUrl" | "onError" | "onOpenEnsemble"
-> & { target: string | undefined }) {
+> & { target: string | undefined; onOpenSession: (id: string) => void }) {
   const { sessions, connected } = props;
   const overview = sessions.assistant;
   const current = overview?.current;
@@ -63,7 +68,29 @@ export function AssistantScreen({
     [target, initialPart, current?.sessionId],
   );
   const history = useAssistantHistory(sessions.client?.runtime, overview, true, hit);
-  if (!current || !entry || entry.replaying || (connected && entry.dead))
+  const [photo, setPhoto] = useState<{ name: string; url: string }>();
+  const file = overview?.avatar?.figure === "image" ? overview.avatar.image : undefined;
+  const id = overview?.id;
+  useEffect(() => {
+    if (!file || !id || !connected) return;
+    let live = true;
+    void sessions.avatarImage(id, file).then((url) => {
+      if (live && url) setPhoto({ name: file, url });
+    });
+    return () => {
+      live = false;
+    };
+  }, [sessions, connected, file, id]);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      tick((n) => n + 1);
+    }, 60000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
+  if (!overview || !current || !entry || entry.replaying || (connected && entry.dead))
     return (
       <section className="phone-body">
         {connected &&
@@ -85,17 +112,57 @@ export function AssistantScreen({
           ))}
       </section>
     );
+  const now = Date.now();
+  const statuses = Object.fromEntries(
+    [...sessions.opened].map(([key, value]) => [key, phoneStatus(value)]),
+  );
+  const source = {
+    sessions: sessions.list,
+    statuses,
+    now,
+    outcomes: reportOutcomes([
+      ...history.parts.map((part) => part.view.entries),
+      entry.view.entries,
+    ]),
+  };
+  const sessionRow = (key: string) => assistantSessionRow(key, source);
+  const mood = assistantMood({
+    now,
+    waiting:
+      overview.awaitingApproval ||
+      overview.awaitingAnswer ||
+      phoneStatus(entry) === "pending" ||
+      (Array.isArray(overview.dispatched) &&
+        overview.dispatched.some((key) => sessionRow(key)?.tone === "warn")),
+    running: phoneStatus(entry) === "running",
+    activeAt: Date.parse([...(entry.assistantTimes?.values() ?? [])].at(-1) ?? current.createdAt),
+  });
+  const image = file && photo?.name === file ? photo.url : undefined;
   return (
-    <SessionScreen
-      {...props}
-      key={entry.session.id}
-      entry={entry}
-      assistantHistory={{ ...history, current, times: entry.assistantTimes }}
-      assistantDraft={draft}
-      onChanged={() => {
-        void sessions.refresh().catch(() => undefined);
-      }}
-    />
+    <>
+      <h1 className="assistant-face">
+        <AssistantFigure
+          avatar={overview.avatar?.figure === "image" && !image ? undefined : overview.avatar}
+          image={image}
+          mood={mood}
+          size={56}
+        />
+        <span className="assistant-name">
+          <span>{overview.name}</span>
+        </span>
+      </h1>
+      <SessionScreen
+        {...props}
+        assistantChat={{ phone: true, name: overview.name, sessionRow, onOpenSession }}
+        key={entry.session.id}
+        entry={entry}
+        assistantHistory={{ ...history, current, times: entry.assistantTimes }}
+        assistantDraft={draft}
+        onChanged={() => {
+          void sessions.refresh().catch(() => undefined);
+        }}
+      />
+    </>
   );
 }
 
@@ -122,6 +189,7 @@ export function mcpText(
 export function SessionScreen({
   entry,
   assistantHistory,
+  assistantChat,
   assistantDraft,
   connected,
   images,
@@ -145,6 +213,7 @@ export function SessionScreen({
   suiteThread,
 }: {
   assistantHistory?: AssistantHistory;
+  assistantChat?: AssistantChat;
   assistantDraft?: { current: ComposerSubmit };
   panel?: PhonePanelPage | undefined;
   onPanel?: ((panel: PhonePanelPage) => void) | undefined;
@@ -557,6 +626,8 @@ export function SessionScreen({
       <Conversation
         session={session}
         assistantHistory={assistantHistory}
+        assistantChat={assistantChat}
+        onOpenSession={assistantChat?.onOpenSession}
         view={assistantHistory ? displayPart(view) : view}
         skills={skills}
         openWarnings={entry.warnings.map(phoneWarningText)}

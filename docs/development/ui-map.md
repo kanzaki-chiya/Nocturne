@@ -9,7 +9,7 @@
 | 界面名 | 进入方式 | 主组件文件 | 测试文件 | `pnpm shot` 步骤 / CDP 定位 |
 |---|---|---|---|---|
 | 新会话 | 侧栏点「新会话」，或无选中会话时的默认页 | `apps/desktop/src/App.tsx`、`apps/desktop/src/Composer.tsx` | `apps/desktop/test/app.test.tsx`、`apps/desktop/test/composer.test.tsx` | `await click('text=新会话'); await waitFor('.hero-composer');` |
-| 桌面助理 | 侧栏点「助理」，名称按钮打开面板 | `apps/desktop/src/App.tsx`、`apps/desktop/src/Conversation.tsx`、`apps/desktop/src/AssistantFace.tsx`、`apps/desktop/src/AssistantPanel.tsx` | `apps/desktop/test/app.test.tsx`、`apps/desktop/test/assistant-chat.test.ts`、`apps/desktop/test/assistant-settings.test.tsx` | `await click('text=助理'); await click('.assistant-name'); await waitFor('.assistant-panel');` |
+| 桌面助理 | 侧栏点「助理」，名称按钮打开面板，设置中可改始终允许 | `apps/desktop/src/App.tsx`、`apps/desktop/src/Conversation.tsx`、`apps/desktop/src/AssistantFace.tsx`、`apps/desktop/src/AssistantPanel.tsx` | `apps/desktop/test/app.test.tsx`、`apps/desktop/test/assistant-chat.test.ts`、`apps/desktop/test/assistant-settings.test.tsx` | `await click('text=助理'); await click('.assistant-name'); await waitFor('.assistant-panel');` |
 | 会话 | 侧栏点任意会话行 | `apps/desktop/src/Conversation.tsx`、`apps/desktop/src/ConversationHeader.tsx` | `apps/desktop/test/conversation.test.tsx`、`apps/desktop/test/conversation-header.test.tsx` | `await click('.side .tree button.item'); await waitFor('[aria-label="会话消息"]');` |
 | 搜索 | 侧栏点「搜索」，或按 `Ctrl+K` | `apps/desktop/src/SearchDialog.tsx` | `apps/desktop/test/search-dialog.test.tsx` | `await click('text=搜索'); await waitFor('[role="dialog"][aria-label="搜索"]');` |
 | 定时任务 | 侧栏点「定时任务」 | `apps/desktop/src/SchedulePage.tsx` | `apps/desktop/test/schedule-page.test.tsx` | `await click('text=定时任务'); await waitFor('section[aria-label="定时任务"]');` |
@@ -67,7 +67,7 @@
 |---|---|---|---|
 | Nocturne（欢迎 / 配对） | 未配对电脑时首次打开中继网页，或扫码带入配对链接 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone.test.ts` |
 | 项目 | 已配对电脑时的首页 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-shell.test.tsx` |
-| 助理 | 首页点「助理」、点通知或从定时任务历史打开 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/Conversation.tsx` | `apps/desktop/test/phone-assistant.test.tsx`、`apps/android/test/notifications.test.ts`、`apps/android/test/background.test.ts` |
+| 助理 | 首页点「助理」、点通知或从定时任务历史打开，点会话行后返回原位置 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/Conversation.tsx` | `apps/desktop/test/phone-assistant.test.tsx`、`apps/android/test/notifications.test.ts`、`apps/android/test/background.test.ts` |
 | 外部会话 | [手机网页](../apps/desktop.md#8-手机网页) | `apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/web/PhoneComposer.tsx` | `apps/desktop/test/phone-observe.test.tsx` |
 | 项目会话列表 | 首页点任意项目行 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-archive.test.ts` |
 | 会话 | 项目会话列表点任意会话行，或在项目页底部直接发送 | `apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/web/PhoneComposer.tsx`、`apps/desktop/src/web/SessionHeaderTools.tsx` | `apps/desktop/test/phone-session-ui.test.tsx`、`apps/desktop/test/phone-composer.test.tsx`、`apps/desktop/test/session-screen-send.test.tsx` |

@@ -71,6 +71,9 @@ export function createAssistantStore(platform: Platform, home: string) {
     workspaces: z.array(z.string().refine((dir) => paths.isAbsolute(dir))),
     instructions: z.string(),
     // 形象只影响显示：不认识的标识逐项丢弃，不让整条配置失效
+    alwaysAllow: z
+      .object({ start: z.boolean().optional(), send: z.boolean().optional() })
+      .optional(),
     avatar: z.unknown().transform(normalizeAssistantAvatar).optional(),
     openingPending: z.literal(true).optional().catch(undefined),
     movedFrom: z.string().nullable().optional().catch(undefined),
@@ -188,6 +191,7 @@ export function createAssistantStore(platform: Platform, home: string) {
     update({
       id,
       avatar,
+      alwaysAllow,
       addWorkspaces,
       removeWorkspaces,
       ...input
@@ -209,6 +213,8 @@ export function createAssistantStore(platform: Platform, home: string) {
             if (!dirs.some((old) => paths.equals(old, dir))) dirs.push(dir);
           merged.workspaces = dirs;
         }
+        if (alwaysAllow !== undefined)
+          merged.alwaysAllow = { ...before.alwaysAllow, ...alwaysAllow };
         merged.avatar = mergeAvatar(before.avatar, avatar);
         const next = await checked(merged, before.workspaces);
         const origin =

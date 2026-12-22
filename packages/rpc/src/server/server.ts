@@ -246,6 +246,7 @@ export const REMOTE_METHODS = [
   // schedule.save / schedule.delete 改持久配置（含启停），只在本机
   "assistant.get",
   "assistant.listParts",
+  "assistant.readAvatarImage",
   "schedule.list",
   "schedule.history",
   "schedule.runNow",

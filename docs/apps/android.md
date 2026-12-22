@@ -152,7 +152,7 @@ Git Bash 同理，用 `export JAVA_HOME=...`。产物在 `apps/android/src-tauri
 
 ## 7. 本地通知
 
-助理当前段由[手机网页共用层](desktop.md#8-手机网页)常开，只有前台显示助理页才算在看。`sessionEvent` 传入助理名称和轮次来源，提醒沿用[桌面规则](../decisions/ADR-0056-session-notifications.md#助理通知修订)，子代理转发的确认按请求去重。常驻通知显示助理名称，定时轮次成功结束不留完成标记。`assistant.notified` 使用独立的 `assistant:` 前缀 tag，可与同一段的确认同时保留，公开版只显示 Nocturne 和「已通知」。进入助理页撤销该段的两类提醒，点旧段通知也会撤销旧段提醒并定位到该段。
+助理当前段由[手机网页共用层](desktop.md#8-手机网页)常开，只有前台显示助理页才算在看。`sessionEvent` 提供助理名称、轮次来源和按需读取回报的函数，本地按电脑、目标和提醒类别去重，提醒沿用[桌面规则](../decisions/ADR-0056-session-notifications.md#助理通知修订)，子代理转发的确认按请求去重。常驻通知显示助理名称，定时轮次成功结束不留完成标记。`assistant.notified` 使用独立的 `assistant:` 前缀 tag，可与同一段的确认同时保留，公开版只显示 Nocturne 和「已通知」。进入助理页撤销该段的两类提醒，点旧段通知也会撤销旧段提醒并定位到该段。
 
 设置页「通知」（文案与电脑端设置页相同：总开关「通知」，下面「需要确认（权限、提问）」「出错停止」「完成」与「提醒触发时长」，总开关关闭时子项禁用）只存在手机本地 `localStorage`，总开关、attention/error/done 与提醒触发时长缺省直接复用桌面 `NOTIFY_DEFAULTS`，档位复用 `DONE_THRESHOLD_CHOICES`；不改电脑设置。已订阅的持锁会话和主动打开的会话均由 `PhoneSessions` 接收事件，`runtime.sessionsChanged` 带来的新持锁会话订阅后同样覆盖；手机同一时间只连接一台电脑，其他已配对电脑的会话不提醒。`live` 判断沿用桌面 `conversations.ts`：订阅响应前 durable 事件按 `event.time >= subscribeStart` 区分回放窗口期新事件，ephemeral 天然实时；Turn 开始的 epoch 缓存在每会话 Map，完成用时由 `decideNotification` 判定。Activity 在前台且当前显示该会话才算在看（设置覆盖不算），启动时查询原生状态、之后用 pause/resume 更新，不默认前台；在看、回放、恢复补写与中断均不提醒。
 

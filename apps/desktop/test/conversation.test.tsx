@@ -91,7 +91,7 @@ it("助理将定时消息和无轮次提醒放在正确位置，旧段只读且�
   });
   const text = container.textContent;
   expect(text).toMatch(
-    /第一段内容.*12-18 08:00.*每日简报 · 08:00.*已通知 · 08:00.*到期.*完整正文.*任务回报/s,
+    /第一段内容.*12-18.*每日简报 · 08:00.*已通知 · 08:00.*到期.*完整正文.*任务回报/s,
   );
   expect(text).not.toContain("private instructions");
   const part = container.querySelector(".assistant-part");

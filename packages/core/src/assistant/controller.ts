@@ -39,6 +39,7 @@ interface Dependencies<T extends Handle> {
   defaultModel(): string;
   /** 新建后请助理先开口，不等它说完 */
   greet(session: T): void;
+  recoverReports?(session: T): void;
   /** 空闲且没有待发输入、等待中的确认或提问、未结清的派发和后台任务 */
   settled(session: T): boolean;
   /** 占住旧段执行换段。期间提交的输入等换段结束后送到新段。 */
@@ -215,6 +216,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         moving = !fresh && config.movedFrom !== undefined;
         await old?.close();
         if (greet) deps.greet(session);
+        else if (!fresh) deps.recoverReports?.(session);
       }
       if (fresh && config.movedFrom !== undefined) await deps.store.settle(config.id);
     } finally {

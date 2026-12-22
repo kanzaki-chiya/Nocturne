@@ -78,11 +78,13 @@ export interface AssistantConfig {
   workspaces: string[];
   instructions: string;
   avatar?: AssistantAvatar | undefined;
+  alwaysAllow?: { start?: boolean | undefined; send?: boolean | undefined } | undefined;
 }
 
 /** assistant.create 的入参：省略的字段由 Core 取默认，权限默认固定为 `default` */
 export type AssistantCreate = {
-  [K in keyof Omit<AssistantConfig, "id" | "avatar">]?: AssistantConfig[K] | undefined;
+  [K in keyof Omit<AssistantConfig, "id" | "avatar" | "alwaysAllow">]?:
+    AssistantConfig[K] | undefined;
 };
 
 /**

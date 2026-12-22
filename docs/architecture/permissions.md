@@ -274,6 +274,12 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 页面调用以 `page` 主体进入权限层。`bypass` 默认允许，其余预设默认确认。用户规则可允许或拒绝，项目规则只收紧，`--yes` 不批准页面请求。项目 Grant 按 `<sessionId>/<page>` 精确匹配，只有本机客户端可保存。回退使页面失去全部有效版本时，清除该页面的项目 Grant。分叉会生成新的会话 ID，原页面的项目 Grant 只在源会话有效。见 [ADR-0111](../decisions/ADR-0111-page-storage-and-model.md)。
 
+### 助理的始终允许
+
+权限层只对用户直接提交或排队开启的助理轮次读取两个[配置开关](assistant.md#整理派发与回报)。开场、简报、检查、提醒、目标续跑、派发回报、后台命令和子代理结果都不算。安全点接收回报或后台结果时，本轮剩余时间停用开关，记忆和工具可见性仍取原来源。
+
+代答限制、只读预设、拒绝规则及提权检查优先。普通 `start:*` 和 `send:*` 在精确 Grant 检查处可按类别放行，跳过 smart 审查。PreToolUse 强制询问时跳过两种授权。仅符合条件的纯新建或发送请求可选 `allow_always`，按涉及的类别保存，不产生项目或会话 Grant。写入失败只放行本次并发出 `grant_persist_failed`。仅本机可修改，工具和远程确认都不能写入。
+
 ### 5.9 跨会话代答（ADR-0136）
 
 `answer:*`、`approve:*` 在规则求值之前要求 `ownDispatch === true`：目标的 `session.created.client` 必须是 `{ kind: "session", sessionId: <发起方> }`，子代理转发确认按其父目标会话归属计算，不能用被转发子会话的来源代替。缺失或为 false 一律 `permission_denied`。
@@ -316,7 +322,7 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 1. 宽规则（按上表，如 `default` 的 `read ** where=workspace → allow`）；
 2. **本会话落盘目录与同项目面板页面可读**：`read <sessionsDir>/attachments/<sessionId>/** → allow`——放行**当前会话**的落盘输出（包含图片、文件附件与工具落盘输出，模型回读不触发确认，见 [ADR-0072](../decisions/ADR-0072-file-attachments.md)）；此外，同项目其他顶层会话中面板页面（`display === "panel"`）的各版本 HTML 附件路径也按文件精确生成 `read <path> → allow`（`label` 为"同项目面板页面"，见 [ADR-0114](../decisions/ADR-0114-project-page-library.md) 第 5 节），只放行这些具体 HTML 文件，不放行整个目录，其他会话的非面板页面附件或跨项目页面附件仍走正常求值（`default` 下即 `ask`）；
 3. **受保护路径**：对 `.git/` 内部与 `.nocturne/` 配置目录的 `edit` 保证"至少 ask"——在 `read-only`（`edit` 一律 `deny`）中不生成这两条 ask 规则，受保护路径保持 `deny`；其余预设中生成 `ask` 且排在宽 `allow` 之后；`bypass` 只保留 `.nocturne/` 的保护，不生成 `.git/` 的 ask；
-4. **Nocturne 授权数据**：对 `<NOCTURNE_HOME>/config.json`、`settings.json`（ADR-0034）、`trust.json`、`grants/**`、`providers.json`（v0.2）、`mcp.json`（ADR-0047）、`external-agents.json`（ADR-0049 第 2 步）、`acp-adapters/**`（ADR-0130，受管适配器是会以宿主权限执行的可执行代码）的 `edit` 保证"至少 ask"（同上，`read-only` 保持 `deny`），`label` 为"修改 Nocturne 授权配置"，命中时出现在确认提示与 `permission.resolved.rule` 中。`<NOCTURNE_HOME>/schedules.json` 与 `schedules/**` 的 `edit` 同样至少 ask（`label` 为"修改定时任务"，`userOnly`）：直接改文件会绕过 `schedule` 主体的确认。**如实说明**：这是提示而非安全边界——`--yes` 会把这类 `ask` 提升为 `allow`，`guarded` 预设下的 `shell` 也可以绕过（权限不是沙箱，见第 1 节）；
+4. **Nocturne 授权数据**：对 `<NOCTURNE_HOME>/config.json`、`settings.json`（ADR-0034）、`trust.json`、`assistants.json`、`grants/**`、`providers.json`（v0.2）、`mcp.json`（ADR-0047）、`external-agents.json`（ADR-0049 第 2 步）、`acp-adapters/**`（ADR-0130，受管适配器是会以宿主权限执行的可执行代码）的 `edit` 保证"至少 ask"（同上，`read-only` 保持 `deny`），`label` 为"修改 Nocturne 授权配置"，命中时出现在确认提示与 `permission.resolved.rule` 中。`<NOCTURNE_HOME>/schedules.json` 与 `schedules/**` 的 `edit` 同样至少 ask（`label` 为"修改定时任务"，`userOnly`）：直接改文件会绕过 `schedule` 主体的确认。命令中指向助理配置或无法判定位置的同名路径按凭据路径片段规则至少询问。**如实说明**：这是提示而非安全边界——`--yes` 会把这类 `ask` 提升为 `allow`，`guarded` 预设下的 `shell` 也可以绕过（权限不是沙箱，见第 1 节）；
 5. **可能读取凭据的命令**（v0.2，全部预设含 `bypass`）：满足以下任一条件的 `shell` 至少 `ask`（`userOnly`，不交审查器），`label` 为"可能读取 Nocturne 凭据"（5.3、[provider-setup.md](provider-setup.md) 第 4 节）：
    - **后端命令**：命中系统凭据后端调用（macOS `security …-generic-password` 族、Linux `secret-tool`、Windows `ProtectedData`）；
    - **真实凭据路径**：在命令文本中找到每一处凭据文件名（`credentials.json` 或生效 `external-file` 文件名，大小写按平台 `caseSensitive`），向两侧扩到最近的分隔符（空白、引号、反引号、逗号、括号及 `;|&<>=`，保留 `${…}`、`$(…)`），得到绝对路径片段且规范化（支持 `\` 与 `/`；Windows 下 `/c/…`、`/mnt/c/…`、`/cygdrive/c/…` 按盘符路径比对）后等于 `protectedPaths` 或 `externalCredentialPaths` 中的任一项；
@@ -348,7 +354,7 @@ PermissionGate.check(subjects, signal)
 | 拒绝               | `deny`             | 工具结果为拒绝，可附带反馈给模型，Turn 继续                                                                        |
 | 拒绝并停止         | `deny_stop`        | 工具结果为拒绝，并中止当前 Turn                                                                                    |
 
-选项集由权限层计算：任一主体声明内置写入、为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
+[助理的始终允许](#助理的始终允许)由权限层追加。选项集由权限层计算：任一主体声明内置写入、为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
 
 **把命令改成规则（`ruleSuggestion` 与 `remember: "pattern"`，[ADR-0106](../decisions/ADR-0106-command-rule-from-confirm.md)）**：不新增 `PermissionOption` 枚举值，改为在 `permission.requested` 附可选 `ruleSuggestion?: { pattern: string }`，旧客户端忽略该字段。仅当以下六个条件**全部满足**时附带 `ruleSuggestion`（预填模式由 `@nocturne/core/protocol` 的 `suggestShellRulePattern(command, dialect)` 生成）：
 

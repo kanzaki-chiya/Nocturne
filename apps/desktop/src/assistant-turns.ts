@@ -153,5 +153,5 @@ export function chatDateLabel(at: Date, now: Date): string {
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (at.toDateString() === now.toDateString()) return "今天";
   if (at.toDateString() === yesterday.toDateString()) return "昨天";
-  return dateSeparatorLabel(at, undefined, now);
+  return dateSeparatorLabel(at, now);
 }

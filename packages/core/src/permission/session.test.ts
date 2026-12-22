@@ -72,6 +72,7 @@ function setup(
   };
   return {
     gate,
+    warnings: turn.events.emitEphemeral,
     policy,
     reviewer,
     requests,
@@ -429,5 +430,124 @@ describe("ADR-0136 §5 delegated reply hard boundaries", () => {
       expect(s.events.filter((type) => type === "permission.resolved")).toHaveLength(1);
       expect(s.grants).toHaveLength(0);
     },
+  );
+});
+
+describe("助理整理与始终允许", () => {
+  it.each(matrix)("%s 整理会话遵循预设与显式拒绝", (preset) => {
+    for (const action of ["rename", "archive", "unarchive"]) {
+      const subjects = [subject("send", { target: action + ":id" })];
+      expect(setup(preset).policy.evaluate(subjects).decision.action).toBe(
+        preset === "read-only" ? "deny" : "allow",
+      );
+      expect(
+        setup(preset, {
+          rules: [{ origin: "user", rule: { kind: "session", pattern: "*", action: "deny" } }],
+        }).policy.evaluate(subjects).decision.action,
+      ).toBe("deny");
+    }
+  });
+  it("按类记住，撤销、非用户轮次、混合主体与提权时恢复询问", async () => {
+    let direct = true;
+    const flags = { send: false, start: false };
+    const s = setup(
+      "default",
+      {},
+      {
+        assistantPermissions: () => (direct ? flags : undefined),
+        saveAssistantPermissions: async (patch) => {
+          Object.assign(flags, patch);
+        },
+      },
+    );
+    const first = s.check([subject()]);
+    const request = await s.request();
+    expect(request.options).toContain("allow_always");
+    await s.gate.respondDetailed?.(request.requestId, { decision: "allow", remember: "always" });
+    await first;
+    expect(flags).toEqual({ send: true, start: false });
+    expect(s.grants).toHaveLength(0);
+    expect((await s.check([subject("send", { target: "send:other" })])).decision.source).toBe(
+      "grant",
+    );
+    let n = 1;
+    async function ask(ss: PermissionSubject[], always = false) {
+      const checking = s.check(ss);
+      const req = await s.request(++n);
+      expect(req.options.includes("allow_always")).toBe(always);
+      if (!always)
+        expect(
+          await s.gate.respondDetailed?.(req.requestId, { decision: "allow", remember: "always" }),
+        ).toBe("invalid_reply");
+      await s.gate.respondDetailed?.(req.requestId, { decision: "deny" });
+      await checking;
+    }
+    await ask([subject("start")], true);
+    await ask([subject("send", { elevated: true })]);
+    await ask([subject("start"), subject("interrupt")]);
+    direct = false;
+    await ask([subject()]);
+    direct = true;
+    flags.send = false;
+    await ask([subject()], true);
+  });
+  it("smart 已授权操作不审查，拒绝、提权、代答和强制询问优先", async () => {
+    const opts = { assistantPermissions: () => ({ send: true, start: true }) };
+    const s = setup("smart", {}, opts);
+    expect((await s.check([subject()])).decision.source).toBe("grant");
+    expect(s.reviewer.review).not.toHaveBeenCalled();
+    const ev = { assistantPermissions: opts.assistantPermissions() };
+    expect(s.policy.evaluate([subject()], { ...ev, skipApprovals: true }).decision.action).toBe(
+      "ask",
+    );
+    expect(s.policy.evaluate([subject("send", { elevated: true })], ev).decision.action).toBe(
+      "ask",
+    );
+    expect(s.policy.evaluate([subject("answer", { ownDispatch: false })], ev).decision.action).toBe(
+      "deny",
+    );
+    expect(setup("read-only").policy.evaluate([subject()], ev).decision.action).toBe("deny");
+    expect(
+      setup("default", {
+        rules: [{ origin: "user", rule: { kind: "session", pattern: "*", action: "deny" } }],
+      }).policy.evaluate([subject()], ev).decision.action,
+    ).toBe("deny");
+  });
+});
+it.each(["default", "auto-edit", "smart", "bypass"] as const)(
+  "%s 编辑或命令修改助理配置进入授权数据确认",
+  (preset) => {
+    const s = setup(preset, { presetContext: { ...context, nocturneHome: "C:/home" } });
+    for (const item of [
+      { kind: "edit", resolved: "C:/home/assistants.json", target: "C:/home/assistants.json" },
+      { kind: "shell", target: "echo x > C:/home/assistants.json" },
+    ] as const) {
+      const evaluation = s.policy.evaluate([item]);
+      expect(evaluation.decision.action).toBe("ask");
+      expect(evaluation.userOnly).toBe(true);
+    }
+  },
+);
+it("写入失败时只放行一次并告警", async () => {
+  const s = setup(
+    "default",
+    {},
+    {
+      assistantPermissions: () => ({}),
+      saveAssistantPermissions: async () => {
+        throw new Error("disk full");
+      },
+    },
+  );
+  const pending = s.check([subject()]);
+  const req = await s.request();
+  expect(req.options).toContain("allow_always");
+  await s.gate.respondDetailed?.(req.requestId, { decision: "allow", remember: "always" });
+  expect((await pending).decision.action).toBe("allow");
+  expect(s.grants).toEqual([]);
+  expect(s.warnings).toHaveBeenCalledWith(
+    "runtime.warning",
+    expect.objectContaining({ code: "grant_persist_failed" }),
+    expect.anything(),
   );
 });

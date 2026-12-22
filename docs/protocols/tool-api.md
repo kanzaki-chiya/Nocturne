@@ -323,3 +323,9 @@ const read: ToolDefinition<{ path: string; offset?: number; limit?: number }> = 
 `packages/mcp` 的受信运行时来源（不是服务器自报的 annotations）在 tools/call 的 `_meta["nocturne/caller"]` 注入 `ToolContext.sessionId/turnId/callId`；模型 schema 无这些字段，用户参数不能覆盖。这是连接器绑定和审计元数据，用来绑定会话和区分 actor，不改变 permissionSubjects 纯函数约束。子会话复用同连接、用自身 ctx 区分 actor，不发明新的权限类别或人工确认路径。手机发起的 Turn 也可以用这组工具，权限照常处理。
 
 图片仍使用第 3 节现有 ToolResult.attachments，不改变结果形状。MCP 连接器对所有 MCP image 做通用、受预算的解码与映射，不按工具名特殊处理；执行器/模型能力/客户端沿现有附件通道，origin=mcp。见 [mcp.md 第 6 节](../architecture/mcp.md#6-调用与结果映射)。
+
+## 整理会话
+
+顶层助理段在用户来源轮次提供 `session_manage({ action, sessionId, title? })`。仅 `rename` 需要标题，`archive` 和 `unarchive` 不接受标题。主体为 `session`，目标为动作加冒号和会话 id，不计提权。只读预设拒绝，其余预设允许，显式规则可收紧。不能整理助理段和子会话，忙时不能归档。调用 Runtime 后返回会话 id 和动作或原始失败原因，成功时通知列表刷新。
+
+所有提供 `session_list` 的会话均接受 `archived?: boolean`。默认排除归档，传 true 则在取前 limit 条之前只保留已归档项。

@@ -706,6 +706,23 @@ export function AssistantPanel({
           (permissionPreset) => ({ permissionPreset }),
         )}
       </SettingsGroup>
+      <SettingsGroup title="始终允许">
+        {(
+          [
+            ["start", "新建会话"],
+            ["send", "发送消息"],
+          ] as const
+        ).map(([field, label]) => (
+          <SettingsRow key={field} label={label} error={errors[field]}>
+            <Switch
+              aria-label={label}
+              checked={overview.alwaysAllow?.[field] === true}
+              disabled={saving.includes(field)}
+              onChange={(value) => void patch(field, { alwaysAllow: { [field]: value } })}
+            />
+          </SettingsRow>
+        ))}
+      </SettingsGroup>
       <SettingsGroup>
         {taskRow("briefing")}
         {taskRow("check")}

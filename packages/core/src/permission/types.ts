@@ -6,6 +6,7 @@
  */
 
 import type {
+  AssistantConfig,
   DurablePayload,
   HookContextEntry,
   HookPoint,
@@ -52,6 +53,7 @@ export interface SubjectEvaluation {
 
 /** evaluate 的可选行为开关 */
 export interface EvaluateOptions {
+  assistantPermissions?: AssistantConfig["alwaysAllow"];
   /**
    * Hook 强制 ask 时置真（hooks.md / permissions.md 5.5）：跳过 Grant 与
    * autoApproveAsk——Hook 要求的确认不能被既有授权或 --yes 自动放行；

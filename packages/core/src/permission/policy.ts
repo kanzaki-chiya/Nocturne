@@ -339,6 +339,23 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       ...[...externalPaths].map((p) => p.split("/").at(-1) ?? "").filter((n) => n !== ""),
     ]),
   ];
+  const assistantFiles = new Set<string>();
+  if (options.presetContext?.nocturneHome)
+    assistantFiles.add(
+      normalizePathText(options.presetContext.nocturneHome + "/assistants.json", caseSensitive),
+    );
+  const isAssistantCommand = (s: PermissionSubject) =>
+    assistantFiles.size > 0 &&
+    extractCredentialFragments(s.target, ["assistants.json"], caseSensitive).some((fragment) =>
+      isSensitiveCredentialFragment(
+        fragment,
+        s.target,
+        s.shellCwd,
+        assistantFiles,
+        dirNamePatterns,
+        caseSensitive,
+      ),
+    );
   const isCredentialCommand = (s: PermissionSubject): boolean => {
     if (isCredentialBackendCommand(s.target)) return true;
     return extractCredentialFragments(s.target, credentialFileNames, caseSensitive).some(
@@ -757,8 +774,11 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       };
     }
 
+    const assistantFile = s.kind === "shell" && isAssistantCommand(s);
+    if (assistantFile && action === "allow") action = "ask";
     const presetHit = lastMatch(preset, s);
     const userOnly =
+      assistantFile ||
       smartDirect ||
       (s.kind === "shell" && isCredentialCommand(s)) ||
       presetHit?.rule?.userOnly === true ||
@@ -766,6 +786,14 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       (hit.rule?.action === "ask" && hit.origin !== "preset" && hit.origin !== "default");
 
     if (action === "ask" && skipApprovals !== true) {
+      const permissions = evalOptions?.assistantPermissions;
+      if (
+        s.kind === "session" &&
+        presetName !== "read-only" &&
+        ((permissions?.start && s.target.startsWith("start:")) ||
+          (permissions?.send && s.target.startsWith("send:")))
+      )
+        return { action: "allow", hit: { origin: "grant", description: "始终允许" } };
       const sessionGrants = resolveGrants(grantsOpt?.session);
       const projectGrants = s.kind === "session" ? [] : resolveGrants(grantsOpt?.project);
       const sessionHit =
@@ -829,7 +857,8 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
         (subject) =>
           isProtected(subject) ||
           isExternalCredential(subject) ||
-          (subject.kind === "shell" && isCredentialCommand(subject)) ||
+          (subject.kind === "shell" &&
+            (isCredentialCommand(subject) || isAssistantCommand(subject))) ||
           (isPathKind(subject.kind) &&
             authData.some((pattern) =>
               matchPattern(pattern, subject, workspaceRoot, caseSensitive),

@@ -162,6 +162,8 @@ import type { DesktopHost } from "./host";
 import { NodeHelp } from "./NodeHelp";
 import {
   decideNotification,
+  recordNotification,
+  reportTarget,
   decideEnsembleMemberNotification,
   decideSubagentPermissionNotification,
   NOTIFY_DEFAULTS,
@@ -584,6 +586,7 @@ export function App({ host }: { host: DesktopHost }) {
     prefs: NOTIFY_DEFAULTS,
     /** 会话标题来源（treeSessions：会话标题 ?? 首条用户消息首行） */
     sessions: [] as SessionSummary[],
+    seen: new Map<string, Set<string>>(),
     turnStarts: new Map<string, number>(),
     ensembleSeenRequests: new Map<string, Set<string>>(),
     subagentSeenRequests: new Map<string, Set<string>>(),
@@ -731,6 +734,18 @@ export function App({ host }: { host: DesktopHost }) {
       const source = isAssistant
         ? {
             name: context.overview?.name ?? "助理",
+            view: () => assistantView,
+            target: (id: string) =>
+              reportTarget(
+                conversations.opened.get(id)?.view,
+                state.focused &&
+                  state.page === null &&
+                  !state.schedulesOpen &&
+                  !state.pagesOpen &&
+                  !state.suitesOpen &&
+                  !context.assistantVisible &&
+                  state.selectedId === id,
+              ),
             turnOrigin: event.turnId ? assistantView?.turnOrigins?.[event.turnId] : undefined,
           }
         : undefined;
@@ -783,6 +798,7 @@ export function App({ host }: { host: DesktopHost }) {
         setPagesVersion((v) => v + 1);
       }
       if (event.type === "turn.started") {
+        if (live) state.seen.delete(sessionId);
         const started = Date.parse(event.time);
         if (!Number.isNaN(started)) state.turnStarts.set(sessionId, started);
         // 新 Turn 开始：旧的出错 / 已完成留痕已过时，直接清掉（跑起来后也不再显示旧标签）
@@ -856,6 +872,7 @@ export function App({ host }: { host: DesktopHost }) {
         seenRequestIds: subagentSeen,
       });
       if (subagentDecision !== null) {
+        recordNotification(state.seen, sessionId, "attention");
         state.ensembleNotifyMember.delete(sessionId);
         void host.notify({
           sessionId,
@@ -868,6 +885,7 @@ export function App({ host }: { host: DesktopHost }) {
         return;
       }
       const decision = decideNotification({
+        seen: state.seen,
         assistant: source,
         event,
         prefs: state.prefs,
@@ -877,6 +895,7 @@ export function App({ host }: { host: DesktopHost }) {
         turnStartedAt: state.turnStarts.get(sessionId),
       });
       if (decision === null) return;
+      recordNotification(state.seen, sessionId, decision.kind);
       state.ensembleNotifyMember.delete(sessionId);
       void host.notify({
         sessionId,

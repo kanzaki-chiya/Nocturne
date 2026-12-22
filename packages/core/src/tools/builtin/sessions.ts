@@ -58,13 +58,61 @@ function permissionSubject(
   ];
 }
 
+interface ManageInput {
+  action: "rename" | "archive" | "unarchive";
+  sessionId: string;
+  title?: string;
+}
+export function createSessionManageTool(
+  manage: (input: ManageInput) => Promise<void>,
+): ToolDefinition<ManageInput> {
+  return {
+    name: "session_manage",
+    description: "按用户要求重命名、归档或恢复顶层会话。只有 rename 需要 title。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["rename", "archive", "unarchive"] },
+        sessionId: stringProp,
+        title: { type: "string" },
+      },
+      required: ["action", "sessionId"],
+      additionalProperties: false,
+    },
+    traits: { ...sessionMutation, externalAgentExposed: false, userTurnOnly: true },
+    validateInput: ({ action, title }) =>
+      (action === "rename") === (title !== undefined) ? undefined : "只有 rename 需要 title",
+    permissionSubjects: ({ action, sessionId, title }) => [
+      {
+        kind: "session",
+        target: action + ":" + sessionId,
+        ...(title !== undefined ? { detail: title } : {}),
+      },
+    ],
+    async execute(input) {
+      try {
+        await manage(input);
+        return result({ sessionId: input.sessionId, action: input.action });
+      } catch (error) {
+        return failure(
+          error instanceof Error && "code" in error ? String(error.code) : "invalid_input",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+  };
+}
 const sessionList: ToolDefinition = {
   name: "session_list",
   description:
     "列出最近的顶层会话及其状态、来源与权限预设。派发工作后结束本轮并等待自动回报，不要轮询。",
   inputSchema: {
     type: "object",
-    properties: { cwd: stringProp, limit: { type: "integer", minimum: 1, maximum: 100 } },
+    properties: {
+      cwd: stringProp,
+      archived: { type: "boolean", description: "为 true 时只列已归档的会话。" },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+    },
     additionalProperties: false,
   },
   traits: common,
@@ -72,7 +120,7 @@ const sessionList: ToolDefinition = {
   async execute(input, ctx) {
     const sessions = need(ctx);
     return sessions
-      ? result(await sessions.list(input as { cwd?: string; limit?: number }))
+      ? result(await sessions.list(input as { cwd?: string; limit?: number; archived?: boolean }))
       : failure("unavailable", "会话工具不可用");
   },
 };

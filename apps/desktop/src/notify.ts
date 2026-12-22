@@ -16,12 +16,16 @@
  * 按 `ensemble.member_updated` 的实时差量单独判定（ADR-0089 §8）。
  */
 import type {
+  SessionView,
   PermissionSubject,
   QuestionItem,
   RuntimeEvent,
   SubjectKind,
 } from "@nocturne/core/protocol";
 
+import { Lexer, type Token, type Tokens } from "marked";
+import { userEntryText } from "@nocturne/core/protocol";
+import { parseSessionReport } from "./session-report-ui";
 import type { SettingItem } from "./rpc-types";
 import type { RemoteStatus, RpcClient } from "@nocturne/rpc/client";
 import type { SessionMark } from "./session-tree";
@@ -90,11 +94,54 @@ export interface NotifySession {
  * `turnOrigins[turnId]`，为 schedule 的轮次完成不提醒（出错照常提醒）。
  */
 export interface NotifyAssistant {
+  view?: () => Pick<SessionView, "entries" | "assistantRecords"> | undefined;
+  target?: (id: string) => { watching: boolean; pending: boolean | undefined };
   name: string;
   turnOrigin?: "user" | "schedule" | undefined;
 }
 
+export type NotificationHistory = Map<string, Set<string>>;
+export function recordNotification(seen: NotificationHistory, id: string, kind: NotifyKind) {
+  const kinds = seen.get(id) ?? new Set<string>();
+  kinds.add(kind);
+  seen.set(id, kinds);
+}
+function plainText(tokens: readonly Token[]): string {
+  return tokens
+    .map((token) => {
+      if (token.type === "html") return "";
+      if (token.type === "list")
+        return (token.items as Token[]).map((item) => plainText([item])).join(" ");
+      if (token.type === "table") {
+        const t = token as Tokens.Table;
+        return [t.header, ...t.rows]
+          .flat()
+          .map((cell) => plainText(cell.tokens))
+          .join(" ");
+      }
+      if (token.type === "space" || token.type === "br" || token.type === "hr") return " ";
+      const text =
+        "tokens" in token && token.tokens.length
+          ? plainText(token.tokens)
+          : "text" in token && typeof token.text === "string"
+            ? token.text
+            : "";
+      return ["heading", "paragraph", "code", "blockquote"].includes(token.type)
+        ? text + " "
+        : text;
+    })
+    .join("");
+}
+export function reportTarget(view: SessionView | undefined, watching: boolean) {
+  return {
+    watching,
+    pending:
+      view &&
+      !!(view.pendingPermission ?? view.pendingQuestion ?? view.pendingSubagentPermissions.length),
+  };
+}
 export interface NotifyInput {
+  seen?: NotificationHistory;
   event: RuntimeEvent;
   /** 该会话是助理段时传入 */
   assistant?: NotifyAssistant | undefined;
@@ -297,6 +344,51 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
     };
   }
 
+  const assistant = input.assistant;
+  const view = assistant?.view?.();
+  if (payload.reason === "done" && assistant && view && event.turnId) {
+    const entries = view.entries.filter(
+      (entry) => "turnId" in entry && entry.turnId === event.turnId,
+    );
+    const reports = entries.filter((entry) => entry.kind === "user" && entry.sessionReport);
+    if (reports.length) {
+      if (
+        view.assistantRecords?.some(
+          (e) => e.type === "assistant.notified" && e.turnId === event.turnId,
+        ) ||
+        entries.some((e) => e.kind === "tool" && (e.target?.name ?? e.name) === "notify_user")
+      )
+        return null;
+      for (const entry of reports) {
+        if (entry.kind !== "user" || !entry.sessionReport) continue;
+        const { kind: reportKind, targetSessionId: id, status, turnOutcome } = entry.sessionReport;
+        const kind =
+          reportKind !== "final"
+            ? "attention"
+            : status === "error" || turnOutcome === "error"
+              ? "error"
+              : "done";
+        const target = assistant.target?.(id);
+        if (
+          !prefs[kind] ||
+          target?.watching ||
+          input.seen?.get(id)?.has(kind) ||
+          (kind === "attention" && target?.pending === false)
+        )
+          continue;
+        const last = entries.findLast((e) => e.kind === "assistant");
+        const reply = last?.text.trim()
+          ? plainText(Lexer.lex(last.text)).replace(/\s+/g, " ").trim()
+          : "";
+        const fallback =
+          (parseSessionReport(userEntryText(entry))?.title ?? id) +
+          " " +
+          { attention: "待确认", done: "已完成", error: "出错" }[kind];
+        return { kind, title, body: ellipsize(reply || fallback) };
+      }
+      return null;
+    }
+  }
   // 助理的定时轮次（简报、检查、提醒）完成不提醒，需要告诉用户的由 notify_user 发
   if (input.assistant?.turnOrigin === "schedule") return null;
   if (!prefs.done) return null;

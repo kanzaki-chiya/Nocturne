@@ -9,6 +9,7 @@
  * 会话 Grant 并发出 runtime.warning（permissions.md 5.4）。
  */
 import type {
+  AssistantConfig,
   Grant,
   PermissionOption,
   PermissionReply,
@@ -82,6 +83,10 @@ export interface PolicyGateOptions extends ReviewInputSources {
   newRequestId?: (callId: string) => string;
   /** Grant 落点与授权键大小写规则 */
   grants?: GateGrantSink | undefined;
+  assistantPermissions?: () => AssistantConfig["alwaysAllow"];
+  saveAssistantPermissions?: (
+    permissions: NonNullable<AssistantConfig["alwaysAllow"]>,
+  ) => Promise<void>;
   saveAppPermissions?: ((subjects: PermissionSubject[]) => Promise<void>) | undefined;
   caseSensitive?: boolean | undefined;
   /** PermissionRequest Hook 执行器（hooks.md）；缺省时与未启用一致 */
@@ -200,6 +205,17 @@ export function createPolicyGate(
     return p;
   }
 
+  function assistantActions(subjects: PermissionSubject[]) {
+    if (!subjects.length || !options.assistantPermissions?.()) return;
+    const patch: NonNullable<AssistantConfig["alwaysAllow"]> = {};
+    for (const subject of subjects) {
+      if (subject.kind !== "session" || subject.elevated) return;
+      if (subject.target.startsWith("start:")) patch.start = true;
+      else if (subject.target.startsWith("send:")) patch.send = true;
+      else return;
+    }
+    return patch;
+  }
   function confirmationOptions(subjects: PermissionSubject[]): PermissionOption[] {
     // 提权会话操作的一次性约束优先于混合主体（包括 unresolved app）的选项。
     if (
@@ -223,6 +239,8 @@ export function createPolicyGate(
     );
     if (once || subjects.some((s) => s.kind === "memory" || s.kind === "assistant"))
       return ["allow_once", "deny", "deny_stop"];
+    if (assistantActions(subjects))
+      return ["allow_once", "allow_session", "allow_always", "deny", "deny_stop"];
     // ADR-0064：Grant 只按 target（动作:任务名）精确匹配、不看指令内容；定时任务会留下
     // 以后无人值守执行的东西，所以不提供落盘的项目级授权，只给本次与本会话
     if (subjects.some((s) => s.kind === "schedule" || s.kind === "session")) {
@@ -364,6 +382,7 @@ export function createPolicyGate(
       await options.beforeEvaluate(subjects);
     }
     const evaluation = policy.evaluate(subjects, {
+      assistantPermissions: options.assistantPermissions?.(),
       ...(forceAsk ? { skipApprovals: true } : {}),
       session: {
         cwd: options.cwd,
@@ -721,6 +740,24 @@ export function createPolicyGate(
             sink?.session.push(...grants);
             remember = "session";
           }
+        } else if (reply.remember === "always" && p.subjects[0]?.kind === "session") {
+          const patch = assistantActions(p.subjects);
+          if (!patch || !options.saveAssistantPermissions) return "invalid_reply";
+          try {
+            await options.saveAssistantPermissions(patch);
+            remember = "always";
+          } catch (error) {
+            if (pending.get(requestId) !== p) return "unknown_request";
+            p.turn.events.emitEphemeral(
+              "runtime.warning",
+              {
+                code: "grant_persist_failed",
+                message: `始终允许保存失败：${error instanceof Error ? error.message : String(error)}`,
+              },
+              { turnId: p.turn.turnId },
+            );
+          }
+          if (pending.get(requestId) !== p) return "unknown_request";
         } else if (reply.remember === "always") {
           try {
             if (options.saveAppPermissions === undefined) throw new Error("用户规则存储不可用");
@@ -777,7 +814,9 @@ export function createPolicyGate(
               source: "user",
               reason:
                 remember === "always"
-                  ? "用户允许：始终允许（已写入用户规则）"
+                  ? p.subjects[0]?.kind === "session"
+                    ? "始终允许"
+                    : "用户允许：始终允许（已写入用户规则）"
                   : remember === "project" || remember === "pattern"
                     ? "用户允许：本项目始终允许（已写入授权）"
                     : remember === "session"

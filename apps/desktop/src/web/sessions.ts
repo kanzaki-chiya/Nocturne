@@ -315,6 +315,19 @@ export class PhoneSessions {
   private pinnedId: string | undefined;
   assistant: AssistantOverview | null | undefined;
   assistantError: string | undefined;
+  private avatarCache = new Map<string, Promise<string | undefined>>();
+  avatarImage(id: string, name: string) {
+    const api = this.client?.runtime;
+    if (!api) return Promise.resolve(undefined);
+    const cached = this.avatarCache.get(name);
+    if (cached) return cached;
+    const read = Promise.resolve()
+      .then(() => api.readAssistantImage(id))
+      .then((image) => (image ? "data:" + image.mimeType + ";base64," + image.data : undefined))
+      .catch(() => undefined);
+    this.avatarCache.set(name, read);
+    return read;
+  }
   private assistantReload: { requests: number; done: Promise<void> } | undefined;
   private unsubscribeAssistant: (() => void) | undefined;
 
@@ -582,6 +595,7 @@ export class PhoneSessions {
   }
   clear(): void {
     this.generation++;
+    this.avatarCache.clear();
     this.assistant = undefined;
     this.assistantError = undefined;
     for (const entry of this.opened.values()) entry.dead = true;
@@ -710,7 +724,14 @@ export class PhoneSessions {
         session,
         (_view, event) => {
           if (entry.dead || this.opened.get(session.id) !== entry) return;
-          if (event.type === "message.user") entry.assistantTimes?.set(event.seq, event.time);
+          if (
+            entry.assistantTimes &&
+            (event.type === "message.user" ||
+              event.type === "message.assistant" ||
+              event.type === "tool.started" ||
+              event.type === "session.created")
+          )
+            entry.assistantTimes.set(event.seq, event.time);
           // 待发输入快照（ADR-0070）：临时事件，订阅后再取一次当前快照对齐
           if (event.type === "input.pending") {
             pendingRevision += 1;

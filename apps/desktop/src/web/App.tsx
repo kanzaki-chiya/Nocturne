@@ -9,6 +9,7 @@ import { createAttachmentImageSource, type AttachmentImageSource } from "../atta
 import type { ComposerSubmit } from "../Composer";
 import { PaneErrorBoundary } from "../ErrorBoundary";
 import { projectKey } from "../session-tree";
+import { reportTarget } from "../notify";
 import { assistantPending } from "../assistant-ui";
 import { Icon } from "../ui/Icon";
 import "../assistant.css";
@@ -95,6 +96,7 @@ type Page =
   | { kind: "project"; hostId: string; path: string }
   | {
       kind: "session";
+      fromAssistant?: Extract<Page, { kind: "assistant" }>;
       hostId: string;
       sessionId: string;
       suiteId?: string;
@@ -193,6 +195,14 @@ export function PhoneApp({
             ? {
                 assistant: {
                   name: assistant.name,
+                  view: () => entry.view,
+                  target: (id) =>
+                    reportTarget(
+                      store.opened.get(id)?.view,
+                      platformRef.current.isForeground?.() === true &&
+                        !current.covered &&
+                        current.sessionId === id,
+                    ),
                   turnOrigin: event.turnId ? entry.view.turnOrigins?.[event.turnId] : undefined,
                 },
               }
@@ -926,6 +936,8 @@ export function PhoneApp({
     }
   })();
 
+  const assistantPage =
+    page.kind === "assistant" ? page : page.kind === "session" ? page.fromAssistant : undefined;
   let body: ReactNode;
   if (offer) {
     body = (
@@ -1190,24 +1202,7 @@ export function PhoneApp({
       </>
     );
   } else if (page.kind === "assistant") {
-    body = (
-      <AssistantScreen
-        key={sessions.assistant?.id}
-        sessions={sessions}
-        connected={connected}
-        target={page.target}
-        images={images}
-        openUrl={openAssistantUrl}
-        onError={(message) => {
-          if (pageRef.current === page) setError(message);
-        }}
-        onOpenEnsemble={(options) => {
-          if (!assistantId) return;
-          boardNavStamp.current = options?.board ? Date.now() : 0;
-          navigate({ kind: "ensemble", hostId: page.hostId, sessionId: assistantId });
-        }}
-      />
-    );
+    body = null;
   } else if (page.kind === "session") {
     const isSuiteCoordinator = page.suiteId !== undefined || entry?.view.suite !== undefined;
     const openSuiteThread = (thread: SuiteThreadView) => {
@@ -1749,7 +1744,7 @@ export function PhoneApp({
                 </p>
               )}
             </div>
-          ) : page.kind === "ensemble" && !offer ? (
+          ) : assistantHeader ? null : page.kind === "ensemble" && !offer ? (
             <div className="phone-ensemble-head-title">
               {ensembleHeaderDot !== undefined && (
                 <span className={`sp-ensemble-dot ${ensembleHeaderDot}`} aria-hidden="true" />
@@ -1815,6 +1810,41 @@ export function PhoneApp({
             请在 Safari
             分享菜单选择「添加到主屏幕」。添加后需在主屏幕应用里再配对一次，用电脑上的「复制链接」粘贴即可。
           </aside>
+        )}
+        {assistantPage && !offer && sameHost && (
+          <PaneErrorBoundary key={assistantPage.hostId + ":" + (sessions.assistant?.id ?? "")}>
+            <div className="phone-assistant" inert={!assistantHeader}>
+              <AssistantScreen
+                sessions={sessions}
+                connected={connected}
+                target={assistantPage.target}
+                images={images}
+                openUrl={openAssistantUrl}
+                onOpenSession={(id) => {
+                  if (!sessions.list.some((item) => item.id === id)) return;
+                  navigate({
+                    kind: "session",
+                    sessionId: id,
+                    hostId: assistantPage.hostId,
+                    fromAssistant: assistantPage,
+                  });
+                  openSession(id);
+                }}
+                onError={(message) => {
+                  if (pageRef.current.kind === "assistant") setError(message);
+                }}
+                onOpenEnsemble={(options) => {
+                  if (!assistantId) return;
+                  boardNavStamp.current = options?.board ? Date.now() : 0;
+                  navigate({
+                    kind: "ensemble",
+                    hostId: assistantPage.hostId,
+                    sessionId: assistantId,
+                  });
+                }}
+              />
+            </div>
+          </PaneErrorBoundary>
         )}
         <PaneErrorBoundary
           key={JSON.stringify(page.kind === "session" ? { ...page, panel: undefined } : page)}

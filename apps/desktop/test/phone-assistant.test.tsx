@@ -60,7 +60,7 @@ const request = {
     requestId: "r",
     callId: "c",
     subjects: [{ kind: "shell", target: "pwd" }],
-    options: ["allow_once", "deny"],
+    options: ["allow_once", "allow_session", "allow_always", "deny"],
   },
 } as Extract<RuntimeEvent, { type: "permission.requested" }>;
 const user = (id: string, seq: number, text: string) =>
@@ -77,7 +77,7 @@ const user = (id: string, seq: number, text: string) =>
     },
   }) as RuntimeEvent;
 const clients: ReturnType<typeof createRpcClient>[] = [];
-function computer(queued = false, futureReplay = false) {
+function computer(queued = false, futureReplay = false, active = false) {
   const [transport, server] = createMemoryTransportPair();
   const client = createRpcClient(transport, { clientName: "phone" });
   clients.push(client);
@@ -87,7 +87,11 @@ function computer(queued = false, futureReplay = false) {
     get.mockResolvedValue(overview(n));
     server.send(JSON.stringify({ jsonrpc: "2.0", method: "assistant.changed", params: {} }));
   };
-  vi.spyOn(api, "listSessions").mockResolvedValue([summary(0), summary(1), summary(2)]);
+  vi.spyOn(api, "listSessions").mockResolvedValue([
+    { ...summary(0), locked: active },
+    summary(1),
+    summary(2),
+  ]);
   vi.spyOn(api, "listAssistantParts").mockResolvedValue([part(1), part(2)]);
   vi.spyOn(api, "observeSession").mockImplementation(async ({ sessionId }, options) => {
     options.onEvent(user(sessionId, 1, "早先的消息") as Parameters<typeof options.onEvent>[0]);
@@ -131,6 +135,15 @@ function computer(queued = false, futureReplay = false) {
     });
     vi.spyOn(session, "subscribe").mockImplementation(async (fn) => {
       calls.set(id, fn);
+      if (active && id === "normal")
+        fn({
+          type: "turn.started",
+          seq: 1,
+          sessionId: id,
+          turnId: "other",
+          time,
+          payload: { turnIndex: 1 },
+        } as RuntimeEvent);
       if (id === "p2") {
         fn(user(id, 1, instruction));
         fn({
@@ -301,11 +314,17 @@ it("切换电脑丢弃旧连接迟到的概览", async () => {
   expect([...s.opened.keys()]).toEqual(["p5"]);
   expect(c.resume).not.toHaveBeenCalled();
 });
-it("虚拟列表按事件顺序插入触发、通知和跨日分隔，待发只可撤回，输入框历史不泄露", async () => {
+it("助理聊天隐藏触发、保留通知和跨日分隔，待发只可撤回，输入框历史不泄露", async () => {
   const p = await phone(computer(true));
   await p.open("p2");
   expect(p.container.querySelector(".conversation-virtual-list")?.textContent).toMatch(
-    /每日简报 · 08:00.*已通知 · 08:00.*12-19.*收到/s,
+    /已通知 · 08:00.*收到/s,
+  );
+  expect(p.container.querySelector(".assistant-chat")).toBeTruthy();
+  expect(p.container.querySelector(".assistant-face svg")).toBeTruthy();
+  expect(p.container.querySelector(".assistant-name")?.tagName).toBe("SPAN");
+  expect(p.container.querySelector(".conversation-virtual-list")?.textContent).not.toContain(
+    "每日简报 ·",
   );
   expect(p.container.querySelector(".pi-row")?.textContent).toContain("每日简报 · 08:00");
   expect(p.container.querySelectorAll(".pi-row button")).toHaveLength(1);
@@ -355,6 +374,7 @@ it("普通会话与侧边栏不出现助理确认，安卓入口直达助理并�
   expect(push.mock.calls.map(([state]) => state.kind)).toEqual(["assistant"]);
   expect(p.dismiss).toHaveBeenCalledWith("h", "p2");
   expect(screen.getByLabelText("权限面板")).toBeTruthy();
+  expect(screen.queryByText("始终允许")).toBeNull();
   expect(p.container.querySelector("h1")?.textContent).toBe("小夜");
   act(() => p.calls.get("p2")?.({ ...request, seq: 7 }));
   expect(p.event.mock.lastCall?.[5]).toBe(true);
@@ -376,7 +396,7 @@ it("电脑时钟快时，助理打开前的通知仍是回放，订阅后的才�
   act(() => p.calls.get("p2")?.({ ...record, seq: 4 }));
   expect(p.event.mock.lastCall?.[3]).toBe(true);
 });
-it("助理开场不进手机消息流，仍显示触发行和用户消息", async () => {
+it("助理开场不进手机消息流，隐藏触发行并显示用户消息", async () => {
   const p = await phone();
   await p.open("p2");
   const hidden = user("p2", 4, "内部开场正文");
@@ -390,7 +410,7 @@ it("助理开场不进手机消息流，仍显示触发行和用户消息", asyn
   });
   expect(await screen.findByText("下一条可见")).toBeTruthy();
   expect(p.container.textContent).not.toContain("内部开场正文");
-  expect(p.container.textContent).toContain("每日简报 · 08:00");
+  expect(p.container.textContent).not.toContain("每日简报 · 08:00");
 });
 it("助理 /review 在当前段提交内联审查", async () => {
   const p = await phone();
@@ -516,4 +536,112 @@ it("短段触屏下拉追加旧段，按原段坐标校正，旧段无修改操�
       '.assistant-part [aria-label*="编辑"],.assistant-part [aria-label*="回退"],.assistant-part [aria-label*="分叉"]',
     ),
   ).toBeNull();
+});
+it("形象按文件名合并请求，失败不重试，换电脑不复用", async () => {
+  const store = new PhoneSessions(vi.fn());
+  const a = computer();
+  store.client = a.client;
+  const read = vi
+    .spyOn(a.client.runtime, "readAssistantImage")
+    .mockResolvedValue({ mimeType: "image/png", data: "AA==" });
+  const image = () => store.avatarImage("a", "same.png");
+  expect(await Promise.all([image(), image()])).toEqual([
+    "data:image/png;base64,AA==",
+    "data:image/png;base64,AA==",
+  ]);
+  expect(read).toHaveBeenCalledOnce();
+  store.clear();
+  const b = computer();
+  store.client = b.client;
+  const old = vi
+    .spyOn(b.client.runtime, "readAssistantImage")
+    .mockRejectedValue(new Error("remote_not_allowed"));
+  expect(await image()).toBeUndefined();
+  expect(await image()).toBeUndefined();
+  expect(old).toHaveBeenCalledOnce();
+});
+it("手机收到会话链接，打开后返回原位置", async () => {
+  const p = await phone();
+  await p.open("p2");
+  act(() =>
+    p.calls.get("p2")?.({
+      type: "message.assistant",
+      turnId: "t",
+      sessionId: "p2",
+      seq: 5,
+      time,
+      payload: {
+        messageId: "m",
+        model: { provider: "p", model: "m" },
+        content: [
+          { type: "text", text: "[查看](nocturne://session/normal)" },
+          { type: "reasoning", text: "隐藏思考" },
+        ],
+        toolCalls: [],
+        finishReason: "stop",
+      },
+    } as RuntimeEvent),
+  );
+  await screen.findByText("常规");
+  expect(p.container.textContent).not.toContain("隐藏思考");
+  const stream = screen.getByRole("region", { name: "会话消息" });
+  Object.defineProperties(stream, { scrollHeight: { value: 1200 }, clientHeight: { value: 820 } });
+  stream.scrollTop = 71;
+  fireEvent.wheel(stream, { deltaY: -50 });
+  fireEvent.scroll(stream);
+  fireEvent.click(await screen.findByText("常规"));
+  await screen.findByLabelText("侧边栏");
+  history.back();
+  await waitFor(() => expect(history.state.kind).toBe("assistant"));
+  expect(screen.getByRole("region", { name: "会话消息" })).toBe(stream);
+  expect(stream.scrollTop).toBe(71);
+});
+it("手机等待回复时显示气泡，未导航的目标会话实时变为待确认", async () => {
+  const p = await phone(computer(false, false, true));
+  await p.open("p2");
+  const emit = (type: string, seq: number, payload: object) =>
+    p.calls.get("p2")?.({ type, seq, sessionId: "p2", turnId: "t", time, payload } as RuntimeEvent);
+  act(() => emit("turn.started", 4, { turnIndex: 1 }));
+  await waitFor(() =>
+    expect(p.container.querySelector(".assistant-replying")?.textContent).toContain("正在回复…"),
+  );
+  act(() => {
+    emit("tool.started", 5, {
+      callId: "send",
+      name: "session_send",
+      input: { sessionId: "normal", prompt: "继续" },
+      subjects: [],
+      permission: { action: "allow", source: "user" },
+    });
+    emit("tool.completed", 6, {
+      callId: "send",
+      name: "session_send",
+      status: "ok",
+      output: { sessionId: "normal" },
+    });
+  });
+  const row = () => p.container.querySelector(".assistant-session")?.textContent;
+  await waitFor(() => expect(row()).toContain("运行中"));
+  act(() => p.calls.get("normal")?.({ ...request, sessionId: "normal", turnId: "other", seq: 2 }));
+  await waitFor(() => expect(row()).toContain("待确认"));
+  expect(history.state.kind).toBe("assistant");
+});
+it.each([false, true])("手机加载上传图片或用默认形象，拒绝读取=%s", async (fail) => {
+  const c = computer();
+  c.get.mockResolvedValue({
+    ...overview(2),
+    avatar: { figure: "image", image: "0123456789abcdef.png" },
+  });
+  const get = vi.spyOn(c.client.runtime, "readAssistantImage");
+  if (fail) get.mockRejectedValue(new Error("remote_not_allowed"));
+  else get.mockResolvedValue({ mimeType: "image/png", data: "AA==" });
+  const p = await phone(c);
+  await p.open("p2");
+  await waitFor(() => expect(get).toHaveBeenCalledOnce());
+  await waitFor(() =>
+    expect(
+      p.container.querySelector(fail ? ".assistant-face svg" : ".assistant-face img"),
+    ).toBeTruthy(),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
 });

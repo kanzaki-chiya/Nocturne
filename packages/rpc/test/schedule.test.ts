@@ -79,6 +79,7 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   expect(REMOTE_METHODS.filter((m) => m.startsWith("assistant.")).sort()).toEqual([
     "assistant.get",
     "assistant.listParts",
+    "assistant.readAvatarImage",
   ]);
   expect(await api.getAssistant()).toBeNull();
   const config = {
@@ -143,15 +144,24 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   });
   await api.updateAssistant({ id, name: "助理" });
   expect((await other.getAssistant())?.name).toBe("助理");
-  // 头像的上传和读取只在本机可用
+  // 远程只能读取头像。
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
   await expect(other.setAssistantImage({ id, data: png })).rejects.toMatchObject({
     code: "remote_not_allowed",
   });
-  await expect(other.readAssistantImage(id)).rejects.toMatchObject({
+  await expect(other.readAssistantImage(id)).resolves.toBeNull();
+  await expect(other.updateAssistant({ id, alwaysAllow: { start: true } })).rejects.toMatchObject({
     code: "remote_not_allowed",
   });
   expect((await api.getAssistant(id))?.avatar).toBeUndefined();
+  const bytes = Buffer.alloc(24);
+  Buffer.from(png, "base64").copy(bytes);
+  bytes.write("IHDR", 12);
+  bytes.writeUInt32BE(32, 16);
+  bytes.writeUInt32BE(32, 20);
+  const data = bytes.toString("base64");
+  await api.setAssistantImage({ id, data });
+  expect(await other.readAssistantImage(id)).toMatchObject({ data });
   await openingSettled(api, id);
   const second = await api.newAssistantPart(id);
   expect(second.part).toBe(2);

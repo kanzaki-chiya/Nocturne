@@ -64,18 +64,10 @@ function notified(seq: number, time: Date, turnId?: string): DurableEvent {
 
 describe("dateSeparatorLabel", () => {
   it("今年写 MM-DD", () => {
-    expect(dateSeparatorLabel(local(2026, 12, 18, 8), undefined, NOW)).toBe("12-18");
+    expect(dateSeparatorLabel(local(2026, 12, 18, 8), NOW)).toBe("12-18");
   });
   it("不是今年写 YYYY-MM-DD", () => {
-    expect(dateSeparatorLabel(local(2025, 12, 18, 8), undefined, NOW)).toBe("2025-12-18");
-  });
-  it("与上一条分隔同一天时加时刻", () => {
-    expect(dateSeparatorLabel(local(2026, 12, 18, 14, 20), local(2026, 12, 18, 8), NOW)).toBe(
-      "12-18 14:20",
-    );
-    expect(dateSeparatorLabel(local(2026, 12, 18, 14, 20), local(2026, 12, 17, 8), NOW)).toBe(
-      "12-18",
-    );
+    expect(dateSeparatorLabel(local(2025, 12, 18, 8), NOW)).toBe("2025-12-18");
   });
 });
 
@@ -115,8 +107,7 @@ describe("触发行与通知行文字", () => {
 });
 
 describe("buildTimeline", () => {
-  it("段开头一条分隔；通知按 seq 插入，没有 turnId 的直接提醒也独立成行", () => {
-    const start = local(2026, 12, 18, 7, 0);
+  it("首条内容前显示日期；通知按 seq 插入，没有 turnId 的直接提醒也独立成行", () => {
     const entries = [
       user(2, {
         taskId: "b",
@@ -135,10 +126,9 @@ describe("buildTimeline", () => {
         notified(10, local(2026, 12, 18, 9, 0)),
       ],
       userTimes: new Map([[9, local(2026, 12, 18, 9, 0).toISOString()]]),
-      partStart: start.toISOString(),
       now: NOW,
     });
-    expect(timeline.head).toEqual([{ kind: "date", key: "date:start", label: "12-18" }]);
+    expect(timeline.before.get(0)).toEqual([{ kind: "date", key: "date:e2", label: "12-18" }]);
     expect(timeline.before.get(2)?.map((mark) => mark.key)).toEqual(["notified:6"]);
     expect(timeline.before.get(3)?.map((mark) => mark.key)).toEqual(["notified:10"]);
     expect(timeline.tail).toEqual([]);
@@ -152,10 +142,9 @@ describe("buildTimeline", () => {
         reply(8, local(2026, 12, 19, 0, 10)),
       ],
       userTimes: new Map([[7, local(2026, 12, 19, 0, 5).toISOString()]]),
-      partStart: local(2026, 12, 18, 22).toISOString(),
       now: NOW,
     });
-    expect(timeline.before.get(0)).toBeUndefined();
+    expect(timeline.before.get(0)?.map((mark) => mark.kind)).toEqual(["date"]);
     expect(timeline.before.get(1)).toEqual([{ kind: "date", key: "date:e7", label: "12-19" }]);
     expect(timeline.before.get(2)).toBeUndefined();
   });
@@ -164,7 +153,6 @@ describe("buildTimeline", () => {
     const timeline = buildTimeline({
       entries: [reply(3, local(2026, 12, 18, 9))],
       records: [notified(4, local(2026, 12, 19, 8, 0))],
-      partStart: local(2026, 12, 18, 8).toISOString(),
       now: NOW,
     });
     expect(timeline.tail.map((mark) => (mark.kind === "date" ? mark.label : mark.key))).toEqual([
@@ -173,19 +161,14 @@ describe("buildTimeline", () => {
     ]);
   });
 
-  it("与上一段最后一条分隔同一天时写时刻；lastSeparator 给下一段用", () => {
-    const first = buildTimeline({
-      entries: [],
-      partStart: local(2026, 12, 18, 8).toISOString(),
-      now: NOW,
-    });
+  it("同一天换段不增加分隔", () => {
+    const first = buildTimeline({ entries: [reply(1, local(2026, 12, 18, 8))], now: NOW });
     const second = buildTimeline({
-      entries: [],
-      partStart: local(2026, 12, 18, 14, 20).toISOString(),
+      entries: [reply(1, local(2026, 12, 18, 14, 20))],
       previousSeparator: first.lastSeparator,
       now: NOW,
     });
-    expect(second.head[0]).toEqual({ kind: "date", key: "date:start", label: "12-18 14:20" });
+    expect(second.before.size).toBe(0);
   });
 
   it("approval_expired 不重复生成行", () => {
@@ -199,10 +182,9 @@ describe("buildTimeline", () => {
     const timeline = buildTimeline({
       entries: [reply(5, local(2026, 12, 18, 9, 1))],
       records: [expired],
-      partStart: local(2026, 12, 18, 8).toISOString(),
       now: NOW,
     });
-    expect(timeline.before.get(0)).toBeUndefined();
+    expect(timeline.before.get(0)?.map((mark) => mark.kind)).toEqual(["date"]);
     expect(timeline.tail).toEqual([]);
   });
 });

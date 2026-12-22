@@ -16,6 +16,7 @@ import {
   assistantInstructions,
   assistantPrompt,
 } from "./assistant/prompts.js";
+import { createSessionManageTool } from "./tools/builtin/sessions.js";
 import { createAssistantSettingsTool } from "./tools/builtin/assistant-settings.js";
 import type {
   AssistantAvatarImage,
@@ -1908,7 +1909,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       assertSafeSessionId(id);
       return (await readLogReadonly(fs, paths.join(sessionsDir, `${id}.jsonl`), id)).events;
     },
-    list: (cwd) => store.list({ cwd, includeSuiteCoordinators: true }),
+    list: async (cwd, archived = false) => {
+      const list = await store.list({
+        cwd,
+        includeSuiteCoordinators: true,
+        includeArchived: archived,
+      });
+      return archived ? list.filter((item) => item.archivedAt !== undefined) : list;
+    },
     open: async (id) => {
       await runtime.resumeSession(id);
     },
@@ -2452,6 +2460,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       : {};
     let turnOrigin: PreparedInput["origin"];
     let openingTurn = false;
+    let directAssistantTurn = false;
+    let assistantPermissions: AssistantConfig["alwaysAllow"];
+    const spokenInputs = new WeakSet<PreparedInput>();
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
       ? () => turnOrigin ?? "schedule"
       : undefined;
@@ -2536,6 +2547,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       options.instructions ?? (await sessionInstructions(meta.workspaceRoot, meta.cwd));
     let instructions = baseInstructions;
     function applyAssistantInstructions(config: AssistantConfig) {
+      assistantPermissions = config.alwaysAllow;
       contextCache = undefined;
       instructions = {
         ...baseInstructions,
@@ -3046,6 +3058,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         caseSensitive: platform.caseSensitivePaths,
         grants: { session: sessionGrants, project: ws?.grants },
         saveAppPermissions,
+        ...(assistantId
+          ? {
+              assistantPermissions: () =>
+                directAssistantTurn ? (assistantPermissions ?? {}) : undefined,
+              saveAssistantPermissions: async (
+                alwaysAllow: NonNullable<AssistantConfig["alwaysAllow"]>,
+              ) => {
+                await assistants.save({ id: assistantId, alwaysAllow });
+              },
+            }
+          : {}),
         hooks: hookRunner,
         worktrees: activeWorktrees,
         ...(residentChild?.permissions !== undefined
@@ -3111,6 +3134,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       );
       tools.register(
         createAssistantSettingsTool((input) => assistants.save({ ...input, id: assistantId })),
+      );
+      tools.register(
+        createSessionManageTool(async ({ sessionId, action, title }) => {
+          await dispatchManager.checkManageTarget(sessionId, session.id);
+          if (action === "rename") {
+            await runtime.renameSession(sessionId, title ?? "");
+            notifySessionsChanged();
+          } else if (action === "archive") await runtime.archiveSession(sessionId);
+          else await runtime.unarchiveSession(sessionId);
+        }),
       );
     }
     // ADR-0064 第 7 节：定时任务发起的会话不提供改写定时任务的工具（按特性，不按名字）
@@ -5666,6 +5699,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
       if (workMode !== undefined && externalWorkModeCommand === undefined)
         workModeStarts.add(prepared);
+      if (assistantId && origin === "user" && !input.openArtifactWake) spokenInputs.add(prepared);
       return prepared;
     };
     // ── 目标模式（ADR-0076 §4）：状态在 config_changed.goal，由这里写入 ──
@@ -6498,6 +6532,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           if (earlyTools) await refreshResidentTools(ac.signal);
           const prepared = await prepare();
           turnOrigin = assistantId ? originFor(prepared) : undefined;
+          directAssistantTurn = spokenInputs.has(prepared);
           openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
@@ -6596,7 +6631,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               userSteerBoundary = pendingInputStore
                 .snapshot()
                 .items.some((item) => item.mode === "steer" && !item.paused);
-              return pendingInputStore.takeSteers();
+              const steers = pendingInputStore.takeSteers();
+              if (
+                steers.some(
+                  (input) => input.sessionReport ?? input.backgroundShell ?? input.subagent,
+                )
+              )
+                directAssistantTurn = false;
+              return steers;
             },
             afterSteers: async (signal) => {
               const refresh = userSteerBoundary;
@@ -6729,6 +6771,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return reason;
       } finally {
         turnOrigin = undefined;
+        directAssistantTurn = false;
         openingTurn = false;
         finishScheduled(consuming, { result: "error", error: "turn_failed" });
         activeTurnTools = undefined;
@@ -8814,6 +8857,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             runtimeHooks.applyFailed("dispatch", error);
           });
         },
+        ...(assistantId
+          ? {
+              reportsReady() {
+                if (assistants.session()?.id === session.id)
+                  void pumpQueue().catch(() => {
+                    pendingInputStore.pauseAll();
+                  });
+              },
+            }
+          : {}),
         report: (input, paused) => {
           if (closing || session.health !== "ok") return;
           pendingInputStore.add("session", input, paused);
@@ -8871,7 +8924,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (dispatchSessions.get(session.id) === dispatchSession)
           dispatchSessions.delete(session.id);
       });
-      teardown.push(dispatchManager.attach(dispatchHandle, resume !== undefined));
+      teardown.push(dispatchManager.attach(dispatchHandle, !assistantId && resume !== undefined));
       teardown.push(
         session.subscribe((event) => {
           dispatchManager.event(session.id, event);
@@ -9175,6 +9228,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const ref = runtime.defaultModel();
       if (!ref) throw new AssistantError("no_model", "没有可用模型", "model");
       return `${ref.provider}/${ref.model}`;
+    },
+    recoverReports: (session) => {
+      dispatchManager.recoverAssistant(session.id);
     },
     greet: (session) => {
       controlsFor(session).greet();

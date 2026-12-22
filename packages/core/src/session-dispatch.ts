@@ -35,6 +35,7 @@ export interface DispatchSessionHandle {
   record(dispatch: SessionDispatch): Promise<void>;
   deliver(prompt: string, source: SessionDispatchSource): Promise<void>;
   report(input: PreparedInput, paused: boolean): void;
+  reportsReady?(): void;
   dropReports(keepDispatchIds: ReadonlySet<string>): void;
   pendingDispatches(): { source: SessionDispatchSource; paused: boolean }[];
   interrupt(): void;
@@ -47,7 +48,7 @@ export interface DispatchSessionHandle {
 
 interface DispatchEnvironment {
   read(id: string): Promise<readonly DurableEvent[]>;
-  list(cwd?: string): Promise<{ id: string; mtimeMs: number }[]>;
+  list(cwd?: string, archived?: boolean): Promise<{ id: string; mtimeMs: number }[]>;
   open(id: string): Promise<void>;
   create(input: {
     cwd: string;
@@ -479,6 +480,13 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         });
     }
   }
+  async function recoverBatch(h: DispatchSessionHandle) {
+    try {
+      await recover(h);
+    } finally {
+      h.reportsReady?.();
+    }
+  }
   async function recover(h: DispatchSessionHandle): Promise<void> {
     for (const dispatch of view(h).dispatches) {
       const source = { fromSessionId: h.id, dispatchId: dispatch.dispatchId };
@@ -585,7 +593,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
   function access(h: DispatchSessionHandle): SessionToolsAccess {
     return {
       async list(input) {
-        const list = await env.list(input.cwd);
+        const list = await env.list(input.cwd, input.archived);
         const output = [];
         for (const item of list.slice(0, input.limit ?? 20)) {
           const events = await read(item.id);
@@ -713,6 +721,15 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
   }
   return {
     access,
+    async checkManageTarget(id: string, from: string) {
+      const first = (await read(id, from))[0];
+      if (first?.type === "session.created" && first.payload.assistant)
+        throw new DispatchError("invalid_input", "不能整理助理会话");
+    },
+    recoverAssistant(id: string) {
+      const h = handles.get(id);
+      if (h) enqueue(id, () => recoverBatch(h));
+    },
     event,
     cancelPending(id: string, source: SessionDispatchSource) {
       const events = handles.get(id)?.events() ?? [];
@@ -725,7 +742,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
       const off = h.onIdle(() => {
         maybeClose(h.id);
       });
-      if (recovering) enqueue(h.id, () => recover(h));
+      if (recovering) enqueue(h.id, () => recoverBatch(h));
       return () => {
         off();
         if (handles.get(h.id) === h) handles.delete(h.id);

@@ -80,7 +80,9 @@ export function GrantedTag({
           .replace("/", "-");
   const tooltip =
     grant === undefined
-      ? "已授权"
+      ? permission.rule === "始终允许"
+        ? permission.rule
+        : "已授权"
       : grant.match === "pattern"
         ? [`命令规则 · ${time}`, grant.pattern ?? target].filter(Boolean).join("\n")
         : [
@@ -96,7 +98,7 @@ export function GrantedTag({
       data-tooltip={tooltip}
       title={tooltip}
     >
-      已授权
+      {permission.rule === "始终允许" ? permission.rule : "已授权"}
     </span>
   );
 }
@@ -327,6 +329,7 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
 
 /** 桌面助理对话页（ADR-0147 修订第 6 节）；手机不传，仍按普通消息流显示 */
 export interface AssistantChat {
+  phone?: boolean;
   name: string;
   /** 会话的实时状态；已删除时没有 */
   sessionRow: (sessionId: string) => AssistantSessionRowData | undefined;
@@ -1453,7 +1456,7 @@ function MarkdownFileLink({
   );
 }
 
-/** 指向会话的链接：只有桌面助理页能点，其他地方和目标已删除时显示为普通文字 */
+/** 指向会话的链接：只有助理页能点，其他地方和目标已删除时显示为普通文字 */
 function SessionLink({ id, children }: { id: string; children: ReactNode }) {
   const chat = useContext(AssistantChatContext);
   const row = chat?.sessionRow(id);
@@ -2255,6 +2258,7 @@ function UserMessage({
   onJumpQuote?: ((quote: MessageQuote) => void) | undefined;
   quotable?: boolean;
 }) {
+  const phoneChat = useContext(AssistantChatContext)?.phone;
   const bubble = useRef<HTMLDivElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
@@ -2587,7 +2591,7 @@ function UserMessage({
               : ""}
         </span>
       )}
-      <div className="u-body">
+      <div className="u-body" tabIndex={phoneChat ? 0 : undefined}>
         {editing ? (
           <div
             className={`u-edit${dragOver ? " drop" : ""}`}
@@ -4658,11 +4662,13 @@ function EntryView({
   pageRow,
   ensembleRow,
   hideThink = false,
+  phoneChat = false,
   card,
 }: {
   entry: ViewEntry;
   /** 助理对话页：思考已收起 */
   hideThink?: boolean | undefined;
+  phoneChat?: boolean;
   /** 助理对话页：每日简报的卡片 */
   card?: { clock: string } | undefined;
   /** Snapshots are captured as props before the mutable reducer runs again. */
@@ -4937,6 +4943,7 @@ function EntryView({
           className={`a${card ? " assistant-card" : ""}${searchHit ? " search-hit" : ""}${quoteFlash && quoteFlashMode === "message" ? " quote-flash" : ""}`}
           data-session-seq={streaming ? undefined : entry.seq}
           data-quote-flash={quoteFlash ? (quoteFlashMode ?? "message") : undefined}
+          tabIndex={phoneChat ? 0 : undefined}
           aria-label={streaming ? "助手实时回复" : "助手消息"}
         >
           {!hideThink && (
@@ -6508,6 +6515,7 @@ function triggerRow(entry: UserEntry, hit: boolean) {
 function ConversationContent({
   assistantHistory: history,
   assistantChat: chat,
+  remote,
   session,
   view,
   openUrl,
@@ -6597,8 +6605,8 @@ function ConversationContent({
   const older = useMemo(() => {
     let previous: Date | undefined;
     const rows = history?.parts.map((snapshot) => {
-      const { part, view: old, session: source, times } = snapshot;
-      const line = partTimeline(part, old, times, previous, dayLabel);
+      const { view: old, session: source, times } = snapshot;
+      const line = partTimeline(old, times, previous, dayLabel);
       const replyKeys = replyActionKeysOf(old.entries, old.currentTurn);
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
@@ -6620,7 +6628,6 @@ function ConversationContent({
         >
           <ShellSessionContext.Provider value={undefined}>
             <FrozenContext.Provider value={true}>
-              {line.head.map(mark)}
               {old.entries.map((entry, index) => {
                 const found = matchesSearchSeq(entry, hit);
                 const tail = plan?.tails.get(entry.key);
@@ -6628,7 +6635,9 @@ function ConversationContent({
                   <Fragment key={entry.key}>
                     {line.before.get(index)?.map(mark)}
                     {isDeliveredNotifyTool(entry) ||
-                    plan?.hidden.has(entry.key) ? null : entry.kind === "user" && entry.schedule ? (
+                    plan?.hidden.has(entry.key) ||
+                    (remote && entry.kind === "user" && entry.schedule) ? null : entry.kind ===
+                        "user" && entry.schedule ? (
                       triggerRow(entry, found)
                     ) : (
                       <MemoEntryView
@@ -6645,6 +6654,8 @@ function ConversationContent({
                         searchHit={found}
                         searchExpand={found}
                         hideThink={chatting}
+                        phoneChat={!!remote && chatting}
+                        onOpenSession={remote ? onOpenSession : undefined}
                         card={plan?.cards.get(entry.key)}
                       />
                     )}
@@ -6664,9 +6675,19 @@ function ConversationContent({
       );
     });
     return { rows, previous };
-  }, [history?.parts, history?.hit, images, openUrl, fileLinks, chatting, toggled]);
+  }, [
+    history?.parts,
+    history?.hit,
+    images,
+    openUrl,
+    fileLinks,
+    chatting,
+    toggled,
+    remote,
+    onOpenSession,
+  ]);
   const timeline = history
-    ? partTimeline(history.current, view, history.times, older.previous, dayLabel)
+    ? partTimeline(view, history.times, older.previous, dayLabel)
     : undefined;
   const anchorBefore = useRef<{ element: Element; top: number } | null>(null);
   const touchStart = useRef<number | undefined>(undefined);
@@ -6675,7 +6696,8 @@ function ConversationContent({
     if (!history || !el || el.scrollTop > 1) return;
     // 对话页的日期可能随旧段一起变化，按正在看的第一条内容对齐
     const first =
-      (chat && el.querySelector("[data-session-seq]")) ?? el.querySelector("[data-part]");
+      (chat && !remote ? el.querySelector("[data-session-seq]") : null) ??
+      el.querySelector("[data-part]");
     if (first) anchorBefore.current = { element: first, top: first.getBoundingClientRect().top };
     void history.load();
   };
@@ -7793,7 +7815,6 @@ function ConversationContent({
             ref={content}
           >
             {chat?.hero}
-            {timeline?.head.map(chatMark)}
             {openWarningsToShow(openWarnings, view.notices).map((warning, index) => (
               <div
                 key={`open-warning:${index}`}
@@ -7963,7 +7984,8 @@ function ConversationContent({
                 return (
                   <>
                     {(history && isDeliveredNotifyTool(entry)) ||
-                    chatPlan?.hidden.has(entry.key) ? null : history && user?.schedule ? (
+                    chatPlan?.hidden.has(entry.key) ||
+                    (remote && history && user?.schedule) ? null : history && user?.schedule ? (
                       triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
                     ) : (
                       <Row
@@ -8069,6 +8091,7 @@ function ConversationContent({
                           compacted ? pendingMatchedSucceededSeq : undefined
                         }
                         hideThink={chatting}
+                        phoneChat={!!remote && chatting}
                         card={chatPlan?.cards.get(entry.key)}
                         showReplyActions={!chatting && replyActionKeys.has(entry.key)}
                         onApprovePlan={
@@ -8222,7 +8245,7 @@ function ConversationContent({
                           >
                             {marks ? (
                               <>
-                                {marks.map(renderMark)}
+                                {marks.map(chatMark)}
                                 {block}
                               </>
                             ) : (

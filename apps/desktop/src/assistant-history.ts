@@ -159,7 +159,6 @@ export function useAssistantHistory(
   return { parts, load, error, hit };
 }
 export function partTimeline(
-  part: AssistantPartSummary,
   view: SessionView,
   times: ReadonlyMap<number, string> | undefined,
   previousSeparator?: Date,
@@ -167,7 +166,6 @@ export function partTimeline(
 ) {
   return buildTimeline({
     dayLabel,
-    partStart: part.createdAt,
     entries: view.entries,
     userTimes: times,
     records: view.assistantRecords,

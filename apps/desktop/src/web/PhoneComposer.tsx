@@ -706,7 +706,9 @@ export function PhoneComposer({
   const inlineTools = assistantDraft && !selectedWorkMode;
   const toolbar = (
     <div className="phone-tools" role="toolbar" aria-label="会话控件">
-      {(allowWorkMode || skills.length > 0) && tool("plus", "添加", <Icon name="add" />)}
+      {!assistantDraft &&
+        (allowWorkMode || skills.length > 0) &&
+        tool("plus", "添加", <Icon name="add" />)}
       {allowAttachments && tool("attach", "添加文件", <IconPaperclip />)}
       {!assistantDraft &&
         !controls?.preset.hidden &&

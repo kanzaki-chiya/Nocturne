@@ -290,7 +290,11 @@ export interface ProjectPagesAccess {
 
 /** Runtime 注入的会话间工具能力；tools 只依赖此契约，不依赖 session 模块。 */
 export interface SessionToolsAccess {
-  list(input: { cwd?: string | undefined; limit?: number | undefined }): Promise<unknown>;
+  list(input: {
+    cwd?: string | undefined;
+    archived?: boolean | undefined;
+    limit?: number | undefined;
+  }): Promise<unknown>;
   read(input: { sessionId: string; turns?: number | undefined }): Promise<unknown>;
   models(): Promise<unknown>;
   start(input: {

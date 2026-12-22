@@ -35,16 +35,9 @@ function parse(time: string | undefined): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-/**
- * 日期分隔的文字：`12-18`；不是今年的写 `2025-12-18`；与上一条分隔同一天的加上时刻
- * `12-18 14:20`。
- */
-export function dateSeparatorLabel(time: Date, previous: Date | undefined, now: Date): string {
-  const day = `${pad(time.getMonth() + 1)}-${pad(time.getDate())}`;
-  const dated = time.getFullYear() === now.getFullYear() ? day : `${time.getFullYear()}-${day}`;
-  return previous !== undefined && localDayKey(previous) === localDayKey(time)
-    ? `${dated} ${formatLocalClock(time)}`
-    : dated;
+export function dateSeparatorLabel(time: Date, now: Date): string {
+  const day = pad(time.getMonth() + 1) + "-" + pad(time.getDate());
+  return time.getFullYear() === now.getFullYear() ? day : `${time.getFullYear()}-${day}`;
 }
 
 const KIND_LABELS: Record<AssistantTaskKind, string> = {
@@ -94,17 +87,14 @@ export interface TimelineInput {
   /** 用户消息的事件时间（seq → ISO）；UserEntry 本身不带时间 */
   userTimes?: ReadonlyMap<number, string> | undefined;
   records?: readonly DurableEvent[] | undefined;
-  /** 本段开始时间（段摘要的 createdAt） */
-  partStart: string | undefined;
   /** 上一段最后一条日期分隔的时间；第一段没有 */
   previousSeparator?: Date | undefined;
   now: Date;
-  /** 桌面：段与段之间不留痕迹，只在跨到新的一天时加日期，文字由它给出 */
+  /** 只有日期变化时才插入分隔。 */
   dayLabel?: ((at: Date, now: Date) => string) | undefined;
 }
 
 export interface Timeline {
-  head: TimelineMark[];
   /** 条目下标 → 插在它前面的分隔与通知行 */
   before: Map<number, TimelineMark[]>;
   /** 排在全部条目之后的通知行 */
@@ -124,7 +114,7 @@ function entryTime(
 }
 
 /**
- * 一段的时间线装饰：段开头一条日期分隔；同一段里跨到新的一天（本地时间）时，在当天第一条
+ * 时间线装饰：跨到新的一天（本地时间）时，在当天第一条
  * 内容前再加一条；`assistant.notified` 按 seq 插到对应位置（忙时直接提醒没有 turnId，
  * 也只按 seq 定位，不并入正在运行的轮次）。`assistant.approval_expired` 已经生成 notice，
  * 这里不重复。
@@ -132,19 +122,16 @@ function entryTime(
 export function buildTimeline(input: TimelineInput): Timeline {
   let lastSeparator = input.previousSeparator;
   const { dayLabel } = input;
-  const start = dayLabel ? undefined : parse(input.partStart);
-  const head: TimelineMark[] = [];
-  let currentDay = dayLabel && lastSeparator ? localDayKey(lastSeparator) : undefined;
+  let currentDay = lastSeparator ? localDayKey(lastSeparator) : undefined;
   const separate = (at: Date, key: string, into: TimelineMark[]) => {
     into.push({
       kind: "date",
       key,
-      label: dayLabel?.(at, input.now) ?? dateSeparatorLabel(at, lastSeparator, input.now),
+      label: dayLabel?.(at, input.now) ?? dateSeparatorLabel(at, input.now),
     });
     lastSeparator = at;
     currentDay = localDayKey(at);
   };
-  if (start !== undefined) separate(start, "date:start", head);
   const records = (input.records ?? [])
     .filter((event): event is AssistantNotifiedEvent => event.type === "assistant.notified")
     .slice()
@@ -166,18 +153,14 @@ export function buildTimeline(input: TimelineInput): Timeline {
     const marks: TimelineMark[] = [];
     placeRecords(entry.seq, marks);
     const at = parse(entryTime(entry, input.userTimes));
-    if (
-      at !== undefined &&
-      localDayKey(at) !== currentDay &&
-      (start === undefined || at >= start)
-    ) {
+    if (at !== undefined && localDayKey(at) !== currentDay) {
       separate(at, `date:e${entry.seq}`, marks);
     }
     if (marks.length > 0) before.set(index, marks);
   });
   const tail: TimelineMark[] = [];
   placeRecords(Number.POSITIVE_INFINITY, tail);
-  return { head, before, tail, lastSeparator };
+  return { before, tail, lastSeparator };
 }
 
 // ── 设置页 ──

@@ -197,10 +197,79 @@
   min-width: 0;
 }
 .phone-header.assistant {
-  border-bottom: 1px solid var(--a-border);
+  position: absolute;
+  top: env(safe-area-inset-top);
+  left: 0;
+  z-index: 3;
+  pointer-events: none;
 }
-.phone-header.assistant h1 {
-  text-align: left;
+.phone-header.assistant .phone-icon-button {
+  pointer-events: auto;
+}
+.phone-assistant {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  position: relative;
+}
+.phone-assistant[inert] {
+  position: absolute;
+  inset: env(safe-area-inset-top) 0 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.phone-assistant .assistant-face {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  pointer-events: none;
+  user-select: none;
+}
+.phone-assistant .assistant-face .assistant-name {
+  min-width: 0;
+  pointer-events: none;
+  padding-inline: var(--space-3);
+}
+.phone-assistant .assistant-chat .conversation-scroll {
+  --conversation-scroll-top: calc(2 * var(--space-12) + var(--space-3));
+  mask-image: linear-gradient(transparent, currentColor var(--space-12));
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: none;
+  padding-block: var(--conversation-scroll-top) 0;
+}
+.phone-assistant .phone-card {
+  padding: var(--space-1);
+  gap: var(--space-1);
+  border-radius: var(--radius-pill);
+}
+.phone-assistant .phone-composer {
+  max-height: 45%;
+  overflow: auto;
+}
+.phone-assistant .phone-sheet {
+  position: relative;
+  inset: auto;
+  transform: none;
+  flex: none;
+  max-height: 60%;
+}
+.phone-assistant:has(.phone-sheet) .phone-composer {
+  display: none;
+}
+@media (max-height: 480px) {
+  .phone-assistant .assistant-face {
+    grid-template-columns: auto minmax(0, auto);
+    align-items: center;
+    max-width: 60%;
+  }
+  .phone-assistant .assistant-face :is(svg, img) {
+    width: var(--space-8);
+    height: var(--space-8);
+  }
+  .phone-assistant .assistant-chat .conversation-scroll {
+    --conversation-scroll-top: var(--space-12);
+  }
 }
 .phone-header-title h1 {
   display: block;
@@ -1763,4 +1832,81 @@
 .phone-usage .usage-table-note,
 .phone-usage .usage-notice {
   margin: var(--space-1) 0 0;
+}
+.phone-assistant .assistant-chat .u-bubble {
+  background: var(--a-btn);
+  border-radius: var(--radius-dialog) var(--radius-dialog) var(--radius-1) var(--radius-dialog);
+}
+.phone-assistant .assistant-chat .u-actions {
+  display: none;
+  position: static;
+}
+.phone-assistant .assistant-chat .u:focus-within .u-actions {
+  display: flex;
+}
+.phone-assistant .assistant-chat .chat-tail .assistant-actions:not(.on) {
+  position: static;
+  display: none;
+}
+.phone-assistant .assistant-chat .chat-tail:focus-within .assistant-actions,
+.phone-assistant .assistant-chat .a:focus-within + .chat-tail .assistant-actions {
+  display: flex;
+  opacity: 1;
+}
+.phone-assistant .assistant-chat .chat-tail:focus-within,
+.phone-assistant .assistant-chat .a:focus-within + .chat-tail {
+  height: auto;
+  --tail-space: 0px;
+}
+.phone-assistant .assistant-chat .conversation-transcript {
+  flex: none;
+  margin-top: auto;
+  gap: var(--space-2-5);
+}
+.phone-assistant .conversation-virtual-item {
+  gap: var(--space-2-5);
+  padding-bottom: var(--space-2-5);
+}
+.phone-assistant
+  .assistant-chat
+  .a:not(.assistant-card)
+  > .conversation-markdown:not(:has(pre, table, img, iframe)) {
+  width: fit-content;
+  max-width: 88%;
+  font-size: var(--fs-3);
+}
+.phone-assistant .assistant-chat .assistant-card :is(h1, h2, h3) {
+  color: var(--a-muted);
+  font-size: var(--fs-2);
+}
+.phone-assistant .assistant-chat .u-body {
+  max-width: 84%;
+}
+.phone-assistant .conversation .assistant-card :is(h1, h2, h3, p) {
+  font-size: var(--fs-3);
+  line-height: var(--lh-base);
+  margin-block: var(--space-1);
+}
+.phone-assistant .conversation button.assistant-link:not(.input-label-button) {
+  padding: 0;
+  min-height: var(--space-7);
+  min-width: 0;
+}
+.phone-assistant .assistant-chat .chat-tail {
+  --tail-space: 0px;
+}
+.phone-assistant
+  .assistant-chat
+  .chat-tail:has(> .assistant-actions:only-child:not(.on)):not(:focus-within) {
+  --tail-space: calc(-1 * var(--space-2-5));
+}
+.phone-assistant .assistant-chat .a:focus:not(:focus-visible),
+.phone-assistant .assistant-chat .u-body:focus:not(:focus-visible) {
+  outline: none;
+}
+.phone-assistant .conversation .assistant-session {
+  border-radius: var(--radius-card);
+}
+.phone-assistant .conversation-virtual-item:empty {
+  display: none;
 }

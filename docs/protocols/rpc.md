@@ -305,9 +305,9 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 |---|---|
 | `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`awaitingAnswer`、`started`（已有用户消息）、`dispatched`（各段派发目标 id 去重）、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
 | `assistant.create` | `{ name?, model?, reasoningEffort?, permissionPreset?, workspaces?, instructions? }` → 带 id 的配置，默认值和开场见[助理](../architecture/assistant.md) |
-| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 逐项合并 |
+| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 和 [始终允许](../architecture/assistant.md#整理派发与回报)的 `alwaysAllow` 逐项合并 |
 | `assistant.setAvatarImage` | 仅本机，`{ id, data }`（Base64）→ 更新后的配置 |
-| `assistant.readAvatarImage` | 仅本机，`{ id }` → `{ mimeType, data }` 或 `null` |
+| `assistant.readAvatarImage` | 本机和远程，`{ id }` → `{ mimeType, data }` 或 `null` |
 | `assistant.delete` | `{ id }` → `null` |
 | `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
 | `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
@@ -316,7 +316,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 助理命令拒绝通过 `error.data.code` 区分 `no_model`、`assistant_busy`、`assistant_not_found`、`assistant_exists` 和 `assistant_unavailable`。配置校验失败返回 `invalid_field`，`error.data.field` 给出配置字段名。
 
-`assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get` 和 `assistant.listParts` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
+`assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get`、`assistant.listParts` 和 `assistant.readAvatarImage` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
 
 ### 3.11 `grants.*` 与会话授权（ADR-0068、ADR-0106）
 
@@ -638,7 +638,7 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 | `session.describeContext`、`session.describeSkills`、`session.describeExternalAgents`、`session.mcpServers`、`session.listShells`、`session.shellInfo`、`session.reasoningEffortInfo`、`session.visionInfo`、`session.fileIndex`、`session.resolveFiles` | 允许（只读） |
 | `session.readAttachment` | 允许；附件原始字节超过远程上限报 `attachment_too_large` |
 | `session.readInputHistory`、`session.recordInputHistory` | 允许 |
-| `assistant.get`、`assistant.listParts` | 允许，其他 `assistant.*` 仅本机 |
+| `assistant.get`、`assistant.listParts`、`assistant.readAvatarImage` | 允许，其他 `assistant.*` 仅本机 |
 | `schedule.list`、`schedule.history`、`schedule.runNow` | `runNow` 仅限普通任务。允许（ADR-0064）。前两者只读；`runNow` 不改任务、不留下撤销手机后仍生效的东西，等同会话内操作（它跑的是电脑上已有的、用户在本机写好的指令，权限仍按任务的预设，无人值守时越权操作被直接拒绝） |
 | `grants.workspaces`、`grants.list`、`grants.revoke`、`grants.revokeAll`、`session.listGrants`、`session.revokeGrant`、`session.revokeAllGrants` | 允许：查看和收紧授权，不允许新增项目授权 |
 | `grants.setTrusted`、`grants.describeProject` | 拒绝且不调用 Core；信任会放宽，项目命令无需发送手机 |

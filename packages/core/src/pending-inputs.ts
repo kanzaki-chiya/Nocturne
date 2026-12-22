@@ -135,12 +135,13 @@ export class PendingInputs {
   /** 追加一条到队尾；调用方决定空闲时是否改走普通提交 */
   add(mode: PendingInputMode, input: PreparedInput, forcePaused = false): string {
     if (this.assistantOrigin) input.origin ??= this.assistantOrigin(input);
+    const automatic = !!input.schedule || (!!this.assistantOrigin && mode === "session");
     const entry: Entry = {
       id: this.newId(),
       mode,
       input,
       paused:
-        !input.schedule &&
+        !automatic &&
         (forcePaused ||
           ((mode === "subagent" ||
             mode === "shell" ||
@@ -150,7 +151,7 @@ export class PendingInputs {
             this.paused)),
       createdAt: new Date().toISOString(),
     };
-    if (forcePaused && !input.schedule) this.paused = true;
+    if (forcePaused && !automatic) this.paused = true;
     this.entries.push(entry);
     this.publish();
     return entry.id;
@@ -212,7 +213,7 @@ export class PendingInputs {
       input: entry.input,
       restore: () => {
         if (this.entries.includes(entry)) return;
-        if (this.paused) {
+        if (this.paused && !(this.assistantOrigin && entry.mode === "session")) {
           entry.paused = true;
           if (entry.mode === "steer") entry.mode = "queue";
         }
@@ -300,7 +301,7 @@ export class PendingInputs {
     this.paused = true;
     if (this.entries.length === 0) return;
     for (const entry of this.entries) {
-      if (entry.input?.schedule) continue;
+      if (entry.input?.schedule || (this.assistantOrigin && entry.mode === "session")) continue;
       if (
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&

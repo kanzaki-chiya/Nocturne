@@ -473,3 +473,12 @@ it("初始不观察，加载上一段及换段只用 observe，附件走只读�
     expect(h.result.current.parts.map((p) => p.part.sessionId)).toEqual(["first", "second"]),
   );
 });
+it("始终允许开关从概览读取，只提交变化项", async () => {
+  const f = await fixture({ ...base, alwaysAllow: { send: true } });
+  expect(toggle("发送消息").getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle("新建会话"));
+  await waitFor(() =>
+    expect(f.updateAssistant).toHaveBeenCalledWith({ id: base.id, alwaysAllow: { start: true } }),
+  );
+  expect(f.reload).toHaveBeenCalled();
+});

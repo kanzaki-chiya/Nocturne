@@ -1,6 +1,8 @@
 import type { RuntimeEvent } from "@nocturne/core/protocol";
 import {
   decideNotification,
+  recordNotification,
+  type NotificationHistory,
   decideSubagentPermissionNotification,
   type NotifyAssistant,
   NOTIFY_DEFAULTS,
@@ -45,6 +47,7 @@ export function saveNotifyPrefs(prefs: NotifyPrefs): void {
 }
 
 export class LocalNotifications {
+  private readonly histories = new Map<string, NotificationHistory>();
   private readonly seenRequests = new Set<string>();
   prefs = readNotifyPrefs();
   constructor(private readonly host: AppHost) {}
@@ -58,7 +61,11 @@ export class LocalNotifications {
     watching: boolean,
     turnStartedAt?: number,
   ): void {
+    const seen = this.histories.get(hostId) ?? new Map<string, Set<string>>();
+    this.histories.set(hostId, seen);
+    if (live && event.type === "turn.started") seen.delete(sessionId);
     const input = {
+      seen,
       assistant: session.assistant,
       event,
       live,
@@ -72,6 +79,7 @@ export class LocalNotifications {
       (session.assistant &&
         decideSubagentPermissionNotification({ ...input, seenRequestIds: this.seenRequests }));
     if (!decision) return;
+    recordNotification(seen, sessionId, decision.kind);
     // 失败（未授权、渠道被关）静默，不把权限弹窗放在事件路径上。
     const { kind, title, body } = decision;
     void this.host
