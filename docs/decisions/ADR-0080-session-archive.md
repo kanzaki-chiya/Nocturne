@@ -20,7 +20,7 @@
 
 - `Runtime.archiveSession(id)`、`Runtime.unarchiveSession(id)`，RPC 为 `runtime.archiveSession`、`runtime.unarchiveSession`，参数 `{ sessionId }`，结果 `null`，成功后通知会话列表变化。
 - `listSessions` 增加 `includeArchived?: boolean`，缺省 `false`。`searchSessions` 的选项同样增加，缺省 `false`。`SessionSummary` 增加 `archivedAt?: string`。
-- 远程连接不能调用这两个方法，`includeArchived` 对远程连接一律按 `false` 处理。这两个方法也不开放给 agent host 和对外 MCP，模型不能归档会话。
+- 远程连接不能调用这两个方法，`includeArchived` 对远程连接一律按 `false` 处理。这两个方法也不开放给 agent host 和对外 MCP，模型不能归档会话。助理例外，见 [ADR-0147](ADR-0147-assistant.md)「修订（2026-12-22）」第 9 节。
 - 判定目录是否用过等内部逻辑不能因为归档改变结果，要显式包含已归档的会话。
 
 ### 3. 什么时候能归档
