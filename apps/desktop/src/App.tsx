@@ -4289,6 +4289,7 @@ function SessionPane({
   const large = unstarted && !view.entries.some((entry) => entry.kind === "user");
   const { onSubmit } = composer;
   const chat: AssistantChat | undefined = assistant && {
+    name: assistant.overview.name,
     sessionRow: assistant.sessionRow,
     onOpenSession: (sessionId) => onOpenSession?.(sessionId),
     hero: large ? assistant.face?.(true) : undefined,

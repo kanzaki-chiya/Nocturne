@@ -97,13 +97,17 @@ it("完成的简报只保留回复卡和成功派发的唯一会话，失败行�
   expect(p.groups[0]?.sessions).toEqual(["run"]);
   expect(p.cards.get("r")?.clock).toBe("08:00");
   expect([...p.hidden]).toEqual(["q", "a", "b"]);
-  expect(p.noThink.has("r")).toBe(true);
+  expect(p.groups[0]?.process).toBe(true);
   const expanded = planChat({ ...input, toggled: { "p:1": true } });
   expect([...expanded.hidden]).toEqual(["q"]);
-  expect(expanded.noThink.size).toBe(0);
+  expect(planChat({ ...input, targets: [5] }).hidden.has("b")).toBe(true);
+  expect(planChat({ ...input, targets: [3], toggled: { "p:1": false } }).hidden.has("b")).toBe(
+    false,
+  );
   const active = planChat({ ...input, running: true, entries: entries.slice(0, 3) });
   expect(active.hidden.has("a")).toBe(true);
-  expect(active.hidden.has("b")).toBe(false);
+  expect(active.hidden.has("b")).toBe(true);
+  expect(active.active?.process).toBe(false);
   expect(active.cards.size).toBe(0);
 });
 it("会话链接只接受单个非空标识，删除后不再生成行", () => {

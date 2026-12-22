@@ -25,7 +25,7 @@ const toolName = (entry: ToolEntry) => entry.target?.name ?? entry.name;
 /** 工具行里带有给用户看的内容（内嵌页面、作品、提问的回答），不算过程，始终显示 */
 function showsContent(entry: ToolEntry): boolean {
   return (
-    toolName(entry) === "ask_user" ||
+    (toolName(entry) === "ask_user" && entry.status === "ok") ||
     inlineFilesOfTool(entry).length > 0 ||
     entry.result?.artifact !== undefined
   );
@@ -47,7 +47,6 @@ function dispatchedSession(entry: ToolEntry): string | undefined {
 
 export interface ChatGroup {
   key: string;
-  seqs: ReadonlySet<number>;
   turnIds: ReadonlySet<string>;
   running: boolean;
   /** 有可以收起的过程 */
@@ -65,8 +64,6 @@ export interface ChatPlan {
   groups: ChatGroup[];
   /** 不显示的条目 */
   hidden: ReadonlySet<string>;
-  /** 思考块不显示的助理条目 */
-  noThink: ReadonlySet<string>;
   /** 放进简报卡片的条目 → 时刻 */
   cards: ReadonlyMap<string, { clock: string }>;
   /** 条目 key → 排在它后面的那一组的尾部 */
@@ -79,8 +76,6 @@ export function planChat(input: {
   part: string;
   entries: readonly ViewEntry[];
   running: boolean;
-  /** 已经有正在接收的回复或工具调用：前面的步骤都不再是当前这一步 */
-  live?: boolean | undefined;
   /** 用户手动展开或收起过的组 */
   toggled: Readonly<Record<string, boolean>>;
   /** 搜索命中的条目：所在的组自动展开 */
@@ -89,7 +84,7 @@ export function planChat(input: {
   const { entries, toggled } = input;
   const slices: { key: string; items: ViewEntry[] }[] = [];
   for (const entry of entries) {
-    if (entry.kind === "user" || slices.length === 0)
+    if ((entry.kind === "user" && !entry.steer) || slices.length === 0)
       slices.push({
         key: `${input.part}:${entry.kind === "user" ? entry.seq : "start"}`,
         items: [],
@@ -98,7 +93,6 @@ export function planChat(input: {
   }
   if (slices.length === 0 && input.running) slices.push({ key: `${input.part}:start`, items: [] });
   const hidden = new Set<string>();
-  const noThink = new Set<string>();
   const cards = new Map<string, { clock: string }>();
   const tails = new Map<string, ChatGroup>();
   const groups: ChatGroup[] = [];
@@ -108,14 +102,8 @@ export function planChat(input: {
   if (seed?.kind === "notice" && seed.subtype === "compacted") hidden.add(seed.key);
   slices.forEach(({ key, items }, index) => {
     const running = input.running && index === slices.length - 1;
-    const seqs = new Set<number>();
-    for (const item of items) {
-      seqs.add(item.seq);
-      if (item.kind === "tool" && item.completedSeq !== undefined) seqs.add(item.completedSeq);
-    }
     const tools = items.filter((item) => item.kind === "tool");
     const replies = items.filter((item) => item.kind === "assistant");
-    const thinking = replies.filter((item) => item.reasoning !== "");
     const steps = tools.filter(
       (item) =>
         item.status !== "error" &&
@@ -123,17 +111,19 @@ export function planChat(input: {
         !isDeliveredNotifyTool(item) &&
         !isHiddenToolResult(item.status, item.result?.error?.code),
     );
-    const expanded =
-      toggled[key] ?? input.targets?.some((seq) => seq !== undefined && seqs.has(seq)) ?? false;
+    const hit = input.targets?.some(
+      (seq) =>
+        seq !== undefined && steps.some((tool) => tool.seq === seq || tool.completedSeq === seq),
+    );
+    const expanded = !running && (hit === true || toggled[key] === true);
     const reply = replies.findLast((item) => item.text.trim() !== "");
     const head = items[0];
     const schedule = head?.kind === "user" ? head.schedule : undefined;
     const group: ChatGroup = {
       key,
-      seqs,
       turnIds: new Set(replies.map((item) => item.turnId)),
       running,
-      process: steps.length > 0 || thinking.length > 0,
+      process: !running && steps.length > 0,
       expanded,
       reply,
       sessions: [
@@ -149,22 +139,14 @@ export function planChat(input: {
       cards.set(reply.key, group.briefing);
       hidden.add(head.key);
     }
-    if (!expanded) {
-      // 进行中只留当前这一步：正在运行的工具，或刚刚结束、后面还没有新内容的那一步
-      const last = running && !input.live ? items.at(-1) : undefined;
-      for (const step of steps)
-        if (step !== last && !(running && ["running", "awaiting_permission"].includes(step.status)))
-          hidden.add(step.key);
-      for (const item of thinking)
-        if (item !== last || item.text.trim() !== "") noThink.add(item.key);
-    }
+    if (!expanded) for (const step of steps) hidden.add(step.key);
     if (running) active = group;
     else {
       const end = items.at(-1);
       if (end) tails.set(end.key, group);
     }
   });
-  return { groups, hidden, noThink, cards, tails, active };
+  return { groups, hidden, cards, tails, active };
 }
 
 /** 对话页的日期：今天、昨天，其余沿用日期分隔的写法 */

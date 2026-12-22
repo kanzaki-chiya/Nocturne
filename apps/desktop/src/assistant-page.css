@@ -153,6 +153,15 @@
   background: var(--a-bg);
   z-index: 1;
 }
+.assistant-replying {
+  display: flex;
+  color: var(--a-muted);
+  white-space: nowrap;
+}
+.assistant-replying > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .assistant-chat .a:not(.assistant-card) > .conversation-markdown {
   width: fit-content;
   max-width: 78%;

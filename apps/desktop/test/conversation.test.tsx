@@ -599,6 +599,227 @@ function tool(overrides: Partial<ToolEntry> = {}): ToolEntry {
   };
 }
 
+describe("桌面助理正在回复", () => {
+  const chat = { name: "小满", sessionRow: () => undefined, onOpenSession: vi.fn() };
+  const active = () => {
+    const view = createSessionView();
+    view.currentTurn = { turnId: "turn-1", turnIndex: 1 };
+    view.status = "thinking";
+    return view;
+  };
+  function display(view: SessionView) {
+    const props = conversationProps({ ...sessionFixture(), openUrl: vi.fn() });
+    const page = (name = chat.name) => (
+      <Conversation {...props} assistantChat={{ ...chat, name }} view={view} />
+    );
+    const result = render(page());
+    return { container: result.container, update: (name?: string) => result.rerender(page(name)) };
+  }
+  const thinking = {
+    kind: "assistant" as const,
+    messageId: "message-1",
+    turnId: "turn-1",
+    text: "",
+    reasoning: "隐藏的思路",
+  };
+  it("开场和只有思考时只有一个气泡，改名后跟随，正文复用同一气泡", () => {
+    const view = active();
+    const { container, update } = display(view);
+    const initial = container.querySelector(".a");
+    expect(initial?.textContent).toBe("小满正在回复…");
+    view.live.assistants = [{ ...thinking }];
+    update("云朵");
+    expect(initial?.textContent).toBe("云朵正在回复…");
+    expect(container.querySelector(".think")).toBeNull();
+    view.live.assistants = [{ ...thinking, text: "已经找到了" }];
+    update();
+    expect(container.querySelectorAll(".a")).toHaveLength(1);
+    expect(container.querySelector(".a")).toBe(initial);
+    expect(initial?.textContent).toBe("已经找到了");
+    expect(container.textContent).not.toContain("隐藏的思路");
+    view.live.tools = [
+      { kind: "tool", turnId: "turn-1", name: "shell", callId: "live", inputText: "" },
+    ];
+    update();
+    expect(container.querySelectorAll(".a")).toHaveLength(2);
+    expect(container.querySelector(".a:last-of-type")?.textContent).toBe("小满正在回复…");
+    expect(container.querySelector(".tool")).toBeNull();
+  });
+  it("正文后调用工具不显示工具行，继续输出不重复播报，完成后过程只含工具", () => {
+    const view = active();
+    const { container, update } = display(view);
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("小满正在回复…");
+    view.entries = [
+      assistant({ text: "查到了", finishReason: "tool_calls" }),
+      tool({ status: "running", result: undefined }),
+    ];
+    view.status = "running_tool";
+    update();
+    expect(container.textContent).toContain("查到了");
+    expect(container.querySelectorAll(".a")).toHaveLength(2);
+    expect(container.querySelector(".tool,.think,.chat-process")).toBeNull();
+    view.entries[1] = tool();
+    view.live.assistants = [{ ...thinking, messageId: "second", text: "下一条" }];
+    view.status = "thinking";
+    update();
+    expect(container.querySelector(".a:last-of-type")?.textContent).toBe("下一条");
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    view.live.tools = [
+      { kind: "tool", turnId: "turn-1", name: "read", callId: "more", inputText: "" },
+    ];
+    update();
+    expect(container.querySelector(".assistant-replying")?.textContent).toBe("小满正在回复…");
+    expect(status?.textContent).toBe("");
+    view.live.tools = [];
+    view.currentTurn = undefined;
+    view.status = "idle";
+    view.live.assistants = [];
+    update();
+    expect(container.textContent).not.toContain("正在回复");
+    expect(container.querySelector(".tool")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "过程" }));
+    expect(screen.getByRole("article", { name: "工具 edit" })).toBeTruthy();
+    expect(container.querySelector(".think")).toBeNull();
+  });
+  it("只有工具时只显示等待，发生错误时保留错误和提示", () => {
+    const view = active();
+    view.status = "running_tool";
+    view.entries = [tool({ status: "running", result: undefined })];
+    const { container, update } = display(view);
+    expect(container.querySelectorAll(".assistant-replying")).toHaveLength(1);
+    expect(container.querySelector(".tool,.chat-process")).toBeNull();
+    const failed = tool({ status: "error" });
+    if (!failed.result) throw Error("fixture");
+    failed.result.status = "error";
+    failed.result.error = { code: "not_found", message: "没有找到文件" };
+    view.entries = [failed];
+    view.notices.push({ level: "warning", code: "warning", message: "稍后重试", afterEntry: 1 });
+    update();
+    expect(container.querySelector(".tool,.chat-process")).toBeNull();
+    expect(container.textContent).toContain("没有找到文件");
+    expect(container.textContent).toContain("稍后重试");
+  });
+  it("只有思考的消息不留空行和过程，只有工具的轮次结束后可展开", () => {
+    const view = createSessionView();
+    view.entries = [assistant({ text: "" })];
+    const { container, update } = display(view);
+    expect(container.querySelector(".think,.chat-tail,.a")).toBeNull();
+    view.entries = [tool()];
+    update();
+    fireEvent.click(screen.getByRole("button", { name: "过程" }));
+    expect(container.querySelector(".tool")).toBeTruthy();
+  });
+  it.each(["permission", "question"])("等待 %s 保留卡片且不出现过程、工具或占位", (kind) => {
+    const view = active();
+    const ask = kind === "question";
+    view.live.assistants = [{ ...thinking }];
+    if (ask) view.pendingQuestion = question();
+    else view.pendingPermission = permission();
+    view.entries = [
+      tool({
+        name: ask ? "ask_user" : "edit",
+        callId: ask ? "ask-1" : "call-1",
+        status: ask ? "running" : "awaiting_permission",
+        result: undefined,
+      }),
+    ];
+    const { container } = mount(view, { assistantChat: chat });
+    expect(container.querySelector(".a,.tool,.think,.chat-process")).toBeNull();
+    expect(container.textContent).not.toContain("正在回复");
+    if (ask) expect(container.textContent).toContain("选择数据库");
+    else expect(container.querySelector(".conversation-requests")).toBeTruthy();
+  });
+  it.each(["error", "aborted", "done"])("%s 后清理气泡并保留提示", (reason) => {
+    const view = active();
+    const { container, update } = display(view);
+    expect(container.querySelector(".a")).toBeTruthy();
+    view.status = reason === "error" ? "failed" : "idle";
+    view.currentTurn = undefined;
+    if (reason === "error")
+      view.notices.push({
+        level: "error",
+        code: "session_failed",
+        message: "连接出错",
+        afterEntry: 0,
+      });
+    if (reason === "aborted") view.entries = [assistant({ text: "", finishReason: "aborted" })];
+    update();
+    expect(container.textContent).not.toContain("正在回复");
+    expect(container.querySelector(".a .conversation-markdown,.think,.chat-process")).toBeNull();
+    if (reason !== "done")
+      expect(container.textContent).toContain(reason === "error" ? "连接出错" : "回复已中断");
+  });
+  it("旧段搜索命中工具自动展开，思考始终隐藏", ({ onTestFinished }) => {
+    if (!Object.hasOwn(Element.prototype, "scrollIntoView")) {
+      Element.prototype.scrollIntoView = vi.fn();
+      onTestFinished(() => {
+        Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      });
+    }
+    const old = createSessionView();
+    old.entries = [assistant(), tool()];
+    const current = {
+      assistantId: "a",
+      sessionId: "now",
+      part: 2,
+      createdAt: "2026-12-22T00:00:00Z",
+    };
+    const { container } = mount(createSessionView(), {
+      assistantChat: chat,
+      assistantHistory: {
+        current,
+        load: vi.fn(),
+        times: undefined,
+        error: undefined,
+        hit: { sessionId: "old", seq: 3, nonce: 1 },
+        parts: [
+          {
+            part: { ...current, sessionId: "old", part: 1 },
+            view: old,
+            session: { readOnly: true, id: "old", readAttachment: vi.fn() },
+            times: new Map(),
+          },
+        ],
+      },
+    });
+    expect(
+      container.querySelector(".assistant-part .chat-process")?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(container.querySelector(".assistant-part .tool")).toBeTruthy();
+    expect(container.querySelector(".think")).toBeNull();
+  });
+  it.each(["普通", "手机", "定时任务"])("%s 会话仍能展开思考", (kind) => {
+    const view = createSessionView();
+    view.entries = [assistant()];
+    const current = {
+      assistantId: "a",
+      sessionId: "now",
+      part: 1,
+      createdAt: "2026-12-22T00:00:00Z",
+    };
+    const { container } = mount(
+      view,
+      kind === "手机"
+        ? {
+            assistantHistory: {
+              current,
+              load: vi.fn(),
+              times: undefined,
+              error: undefined,
+              hit: null,
+              parts: [],
+            },
+          }
+        : kind === "定时任务"
+          ? { scheduleSource: { name: "每日简报", trigger: "catchup", preface: "这是一次补跑。" } }
+          : {},
+    );
+    fireEvent.click(screen.getByRole("button", { name: "思考" }));
+    expect(container.textContent).toContain("先检查文件");
+  });
+});
+
 describe("桌面主对话条目更新", () => {
   const ephemeral = {
     sessionId: "session-1",
@@ -853,6 +1074,7 @@ function mount(
       | "openWarnings"
       | "scheduleSource"
       | "assistantHistory"
+      | "assistantChat"
     >
   > & { resolveFilesImpl?: RpcSession["resolveFiles"] } = {},
 ) {

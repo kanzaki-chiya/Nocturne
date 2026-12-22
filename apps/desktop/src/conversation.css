@@ -843,6 +843,7 @@
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion]) .conversation .tool.shim .tool-name,
   :root:not([data-reduce-motion]) .conversation .tool.shim .tool-arg,
+  :root:not([data-reduce-motion]) .conversation .assistant-replying,
   :root:not([data-reduce-motion]) .conversation .think .shim {
     background: linear-gradient(
       90deg,

@@ -327,6 +327,7 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
 
 /** 桌面助理对话页（ADR-0147 修订第 6 节）；手机不传，仍按普通消息流显示 */
 export interface AssistantChat {
+  name: string;
   /** 会话的实时状态；已删除时没有 */
   sessionRow: (sessionId: string) => AssistantSessionRowData | undefined;
   onOpenSession: (sessionId: string) => void;
@@ -1493,7 +1494,7 @@ function ChatTail({
       ))}
       {(reply !== undefined || group.process) && (
         <div
-          className={`assistant-actions${group.running || group.expanded || !reply ? " on" : ""}`}
+          className={`assistant-actions${group.expanded || !reply ? " on" : ""}`}
           role="group"
           aria-label="回复操作"
         >
@@ -4228,6 +4229,51 @@ function ToolRow({
   );
 }
 
+function AssistantStream({
+  name,
+  text,
+  waiting,
+  openUrl,
+  fileLinks,
+}: {
+  name: string;
+  text: string;
+  waiting: boolean;
+  openUrl: OpenUrl;
+  fileLinks?: FileLinkHooks | undefined;
+}) {
+  // 同一轮里工具和正文可反复交替。仅首次进入等待状态时更新读屏区域。
+  const announced = useRef(false);
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    if (waiting && !announced.current) {
+      announced.current = true;
+      setAnnouncement(name + "正在回复…");
+    } else if (!waiting) setAnnouncement("");
+  }, [name, waiting]);
+  const placeholder = (
+    <div className="conversation-markdown" aria-hidden="true">
+      <div className="assistant-replying">
+        <span>{name}</span>正在回复…
+      </div>
+    </div>
+  );
+  const body = text.trim() !== "";
+  return (
+    <>
+      <span className="sr-only" role="status">
+        {announcement}
+      </span>
+      {(body || waiting) && (
+        <article className="a" aria-label="助手实时回复">
+          {body ? <Markdown text={text} openUrl={openUrl} fileLinks={fileLinks} /> : placeholder}
+        </article>
+      )}
+      {body && waiting && <article className="a">{placeholder}</article>}
+    </>
+  );
+}
+
 /**
  * 实时流式助手回复：合成与正式 AssistantEntry 同形且共用 key（`a:<messageId>`）的条目，
  * 交由 EntryView 渲染，使 message.assistant 到达交接时 React 原地复用 DOM 节点与选区（ADR-0128）。
@@ -4908,7 +4954,8 @@ function EntryView({
               <time>{card.clock}</time>
             </div>
           )}
-          {(streaming || entry.receivingExternal) && !showPartial ? (
+          {hideThink && !entry.text.trim() ? null : (streaming || entry.receivingExternal) &&
+            !showPartial ? (
             !generatingToolInput &&
             reasoningPart?.active !== true &&
             entry.text.length > (entry.replyTextOffset ?? 0) && (
@@ -6568,7 +6615,7 @@ function ConversationContent({
                         showReplyActions={!plan && replyKeys.has(entry.key)}
                         searchHit={found}
                         searchExpand={found}
-                        hideThink={plan?.noThink.has(entry.key)}
+                        hideThink={chatting}
                         card={plan?.cards.get(entry.key)}
                       />
                     )}
@@ -6753,6 +6800,18 @@ function ConversationContent({
   const liveAssistants = view.live.assistants.filter(
     (assistant) => !entryKeys.has(`a:${assistant.messageId}`),
   );
+  const liveReply = chatting ? liveAssistants.at(-1) : undefined;
+  const waitingForReply =
+    chatting &&
+    !externalWaiting &&
+    view.pendingSubagentPermissions.length === 0 &&
+    (view.live.tools.length > 0 ||
+      (liveReply
+        ? !liveReply.text.trim() || liveReply.replyTextOffset === liveReply.text.length
+        : lastEntry?.kind !== "assistant" ||
+          lastEntry.turnId !== view.currentTurn?.turnId ||
+          lastEntry.finishReason === "tool_calls" ||
+          (lastEntry.finishReason !== "aborted" && !lastEntry.text.trim())));
   const liveAssistantKeys = liveAssistants.map((assistant) => `a:${assistant.messageId}`);
   const liveAssistantKeysRef = useRef(liveAssistantKeys);
   liveAssistantKeysRef.current = liveAssistantKeys;
@@ -7473,7 +7532,6 @@ function ConversationContent({
         part: session.id,
         entries: view.entries,
         running: view.currentTurn !== undefined,
-        live: liveAssistants.length > 0 || view.live.tools.length > 0,
         toggled,
         targets: [activeFindSeq, searchTarget?.seq],
       })
@@ -7876,7 +7934,14 @@ function ConversationContent({
                 return (
                   <>
                     {(history && isDeliveredNotifyTool(entry)) ||
-                    chatPlan?.hidden.has(entry.key) ? null : history && user?.schedule ? (
+                    chatPlan?.hidden.has(entry.key) ? null : chatting &&
+                      view.currentTurn &&
+                      tool?.status === "error" &&
+                      tool.turnId === view.currentTurn.turnId ? (
+                      <div className="conversation-notice conversation-notice-error">
+                        {toolErrorSummary(tool, cwd) || tool.result?.error?.code}
+                      </div>
+                    ) : history && user?.schedule ? (
                       triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
                     ) : (
                       <Row
@@ -7981,7 +8046,7 @@ function ConversationContent({
                         compactionPendingSucceededSeq={
                           compacted ? pendingMatchedSucceededSeq : undefined
                         }
-                        hideThink={chatPlan?.noThink.has(entry.key)}
+                        hideThink={chatting}
                         card={chatPlan?.cards.get(entry.key)}
                         showReplyActions={!chatting && replyActionKeys.has(entry.key)}
                         onApprovePlan={
@@ -8031,10 +8096,6 @@ function ConversationContent({
                     onResubmit={onResubmit}
                     fileLinks={fileLinks}
                     showReplyActions={false}
-                    hideThink={
-                      chatPlan?.active?.expanded === false &&
-                      (entry.text.trim() !== "" || view.live.tools.length > 0)
-                    }
                     streaming
                     showPartial={paused}
                     generatingToolInput={view.live.tools.some(
@@ -8150,7 +8211,7 @@ function ConversationContent({
                       }),
                       // 虚拟列表下将实时助手放在同一个子数组中、共用 key a:<messageId> 与包裹节点：
                       // 交接为正式条目时 React 原地复用 DOM，不卸载重挂、不丢选区（ADR-0128）。
-                      ...liveAssistants.map((assistant) => {
+                      ...(chatting ? [] : liveAssistants).map((assistant) => {
                         const entry = liveAssistantEntry(assistant);
                         return (
                           <div
@@ -8208,7 +8269,7 @@ function ConversationContent({
                     )),
                     // 非虚拟列表下与正式条目同在这一个数组、共用 key a:<messageId> 与同一组件树：
                     // message.assistant 到达时 React 原地复用节点，不卸载重挂（ADR-0128）。
-                    ...(virtualize
+                    ...(virtualize || chatting
                       ? []
                       : liveAssistants.map((assistant) => {
                           const entry = liveAssistantEntry(assistant);
@@ -8218,7 +8279,7 @@ function ConversationContent({
                         })),
                     // 实时工具行与正式条目同在这一个数组、同用 key t:<callId>、同一组件树：
                     // reducer 提升条目时 React 只移动节点，不卸载重挂。
-                    ...view.live.tools
+                    ...(chatting ? [] : view.live.tools)
                       .filter((tool) => !entryKeys.has(`t:${tool.callId}`))
                       .map((tool) => {
                         const entry = preparingEntry(tool);
@@ -8243,6 +8304,16 @@ function ConversationContent({
                           </Fragment>
                         );
                       }),
+                    chat && view.currentTurn && !paused && view.status !== "failed" && (
+                      <AssistantStream
+                        key={view.currentTurn.turnId}
+                        name={chat.name}
+                        text={liveReply?.text ?? ""}
+                        waiting={waitingForReply}
+                        openUrl={openUrl}
+                        fileLinks={fileLinks}
+                      />
+                    ),
                     ...(chatPlan?.active ? [renderTail(chatPlan.active)] : []),
                   ]}
                   {ensembleEndedTrailing && ensembleEnded !== undefined ? (
