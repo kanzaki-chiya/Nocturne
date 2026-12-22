@@ -9,15 +9,18 @@ import { effectiveEvents } from "./rewind.js";
 export const OPEN_ARTIFACT_URL_PREFIX = "open-artifact://artifact/";
 
 export function isOpenArtifactUrl(url: string): boolean {
-  return typeof url === "string" && url.trim().startsWith(OPEN_ARTIFACT_URL_PREFIX);
+  return openArtifactIdFromUrl(url) !== undefined;
 }
 
 export function openArtifactIdFromUrl(url: string): string | undefined {
-  if (!isOpenArtifactUrl(url)) return undefined;
-  const raw = url.trim().slice(OPEN_ARTIFACT_URL_PREFIX.length);
-  const cut = raw.search(/[/?#]/);
-  const id = (cut === -1 ? raw : raw.slice(0, cut)).trim();
-  return id.length > 0 ? id : undefined;
+  if (typeof url !== "string") return undefined;
+  const id = /^open-artifacts?:\/\/artifact\/([^/?#]+)/.exec(url.trim())?.[1]?.trim();
+  return id === "" ? undefined : id;
+}
+
+export function stableOpenArtifactUrl(url: string): string {
+  const id = openArtifactIdFromUrl(url);
+  return id ? OPEN_ARTIFACT_URL_PREFIX + id : url;
 }
 
 export function formatOpenArtifactOriginKey(id: string): string {
@@ -180,9 +183,7 @@ export function appendSessionArtifactFromCompletion(
     if (idx >= 0) artifacts.splice(idx, 1);
     return;
   }
-  const url = isOpenArtifactUrl(artifact.url)
-    ? artifact.url.trim()
-    : `${OPEN_ARTIFACT_URL_PREFIX}${id}`;
+  const url = OPEN_ARTIFACT_URL_PREFIX + id;
   const existing = idx >= 0 ? artifacts[idx] : undefined;
   const trimmedTitle = artifact.title.trim();
   const trimmedType = artifact.type.trim();

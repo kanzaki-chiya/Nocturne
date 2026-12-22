@@ -1,7 +1,7 @@
 /**
  * Open Artifact 缩略图缓存（ADR-0134）：
  *
- * - 上游 `@open-artifact/harness-kit` 仅提供 `saveThumbnail(url, jpeg)`，无自动生成预览图接口；
+ * - 上游 `@openartifactsai/harness-kit` 仅提供 `saveThumbnail(url, jpeg)`，无自动生成预览图接口；
  * - 桌面端在子 webview 加载完成后经 `artifact_view_capture` 截取 PNG，按 `artifactId + updatedAt`
  *   落盘至 `<nocturneHome>/cache/artifact-thumbs/` 并在内存维护 ObjectURL 缓存；
  * - 同一作品 `updatedAt` 变化时缓存键自然失效。

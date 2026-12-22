@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Harness, HarnessOptions } from "@open-artifact/harness-kit";
-import { startFakeDaemon } from "@open-artifact/harness-kit/testing";
-import type { WakeDeliverParams } from "@open-artifact/protocol";
+import type { Harness, HarnessOptions } from "@openartifactsai/harness-kit";
+import { startFakeDaemon } from "@openartifactsai/harness-kit/testing";
+import type { WakeDeliverParams } from "@openartifactsai/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenArtifactHostEvent, OpenArtifactWakeDelivery, ToolContext } from "@nocturne/core";
+import { isOpenArtifactUrl, openArtifactIdFromUrl } from "@nocturne/core/protocol";
 import {
   createOpenArtifactConnector,
   extractCompletedArtifact,
@@ -33,7 +34,7 @@ describe("resolveBundledOpenArtifactRuntime", () => {
     const makeRuntime = (name: string, version: string) => {
       const dir = path.join(base, name);
       mkdirSync(path.join(dir, "scripts"), { recursive: true });
-      writeFileSync(path.join(dir, "scripts", "open-artifact.mjs"), "// runtime\n");
+      writeFileSync(path.join(dir, "scripts", "open-artifacts.mjs"), "// runtime\n");
       writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version }));
       return dir;
     };
@@ -109,6 +110,25 @@ describe("sanitizeToolOutput & extractCompletedArtifact", () => {
 });
 
 describe("createOpenArtifactConnector", () => {
+  it.each(["open-artifact", "open-artifacts"])(
+    "%s 链接写入旧版可读的作品卡，保留模型结果",
+    (prefix) => {
+      const url = `${prefix}://artifact/art_one#fragment`;
+      const raw = { url, type_url: `${prefix}://type/slides`, title: "Sample" };
+      expect(isOpenArtifactUrl(url)).toBe(true);
+      expect(openArtifactIdFromUrl(url)).toBe("art_one");
+      expect(
+        extractCompletedArtifact("Artifact", { action: "publish" }, raw, new Map()),
+      ).toMatchObject({
+        url: "open-artifact://artifact/art_one",
+        id: "art_one",
+        type: "slides",
+        open: true,
+      });
+      expect(sanitizeToolOutput(raw)).toEqual(raw);
+      expect(sanitizeWakeText(url)).toBe("open-artifact://artifact/art_one#fragment");
+    },
+  );
   it("校验本地来源过滤、wake 队列/身份映射、以及普通关闭不停止 daemon", async () => {
     let capturedOpts: HarnessOptions | undefined;
     const listeners = new Map<string, ((arg: unknown) => void)[]>();
@@ -203,7 +223,38 @@ describe("createOpenArtifactConnector", () => {
     });
     expect(ticket.embedUrl).toBe("http://127.0.0.1:41234/a/abc?ticket=t1");
     expect(ticket.allowedOrigins).toEqual(["http://127.0.0.1:41234"]);
+    const caller = { sessionId: "s-1", workspace: "/repo" };
+    await connector.readSelectionContext("open-artifact://artifact/abc#slide", caller);
+    expect(fakeHarness.context).toHaveBeenCalledWith("open-artifacts://artifact/abc", {
+      session: "s-1",
+      workspace: "/repo",
+    });
+    expect(await connector.resolveLocalUrl("open-artifacts://artifact/abc#slide")).toMatchObject({
+      url: "open-artifact://artifact/abc",
+      viewUrl: "http://127.0.0.1:41234/a/abc",
+    });
     expect(capturedOpts?.embed).toMatchObject({ mode: "view", remote: "deny" });
+    for (const listener of listeners.get("shell") ?? [])
+      listener({
+        view: "view-1",
+        event: {
+          openArtifacts: "shell_hello",
+          artifact: "open-artifacts://artifact/abc",
+          title: "看板",
+          type: "page",
+        },
+      });
+    expect(shellCommand).toHaveBeenCalledWith(
+      "view-1",
+      expect.objectContaining({ openArtifacts: "host_hello", theme: { scheme: "dark" } }),
+    );
+    expect(hostEvents).toContainEqual(
+      expect.objectContaining({
+        kind: "shell",
+        artifactUrl: "open-artifact://artifact/abc",
+        event: expect.objectContaining({ type: "ready" }),
+      }),
+    );
 
     // wake 回调：queued 应向 daemon 报告 delivered，且保留相同内容的稳定 dedupeKey
     const wakeParams: WakeDeliverParams = {
@@ -213,7 +264,7 @@ describe("createOpenArtifactConnector", () => {
       artifactId: "abc",
       text: "把标题字号调大",
       source: {
-        kind: "open-artifact.event",
+        kind: "open-artifacts.event",
         artifactId: "abc",
         url: "open-artifact://artifact/abc",
         viewUrl: "http://127.0.0.1:41234/a/abc",
@@ -273,7 +324,7 @@ describe("createOpenArtifactConnector", () => {
         '> {"comment":{"id":"c_a609ec3086","where":"Detail › h1 \\"Service Detail\\"","location":{"kind":"element","artboard":"Detail.dc.html","element":"Detail.dc.html#4:1/0/0"},"messages":[{"from":"user","name":"You","text":"把标题改成 Service Metrics"}]}}',
       ].join("\n"),
       source: {
-        kind: "open-artifact.event",
+        kind: "open-artifacts.event",
         artifactId: "abc",
         url: "open-artifact://artifact/abc",
         viewUrl: "http://127.0.0.1:41234/a/abc",
@@ -303,6 +354,27 @@ describe("createOpenArtifactConnector", () => {
       },
     ]);
     expect(wakes[3]?.summary).toBe("把标题改成 Service Metrics");
+    await capturedOpts?.wake?.({
+      ...designElementCommentWake,
+      artifact: "open-artifacts://artifact/abc",
+      text: "Request: req_el_2\nLabel: Comment: 封面\nComment: #3 (thread c_2)\nWhere: 封面\n\n放大标题",
+      source: {
+        ...designElementCommentWake.source,
+        requests: [
+          {
+            id: "req_el_2",
+            label: "Comment: 封面",
+            text: "放大标题\n\n(The person wrote this in the comment thread.)",
+            userText: "放大标题",
+          },
+        ],
+      },
+    });
+    expect(wakes[4]).toMatchObject({
+      artifactUrl: "open-artifact://artifact/abc",
+      threads: [{ id: "c_2", where: "封面", text: "放大标题" }],
+      summary: "放大标题",
+    });
 
     // 文件写入通知
     await connector.notifyFilesWritten(["/repo/a.html"], { sessionId: "s-1", workspace: "/repo" });
@@ -358,12 +430,15 @@ describe("createOpenArtifactConnector", () => {
       embedMode: "view",
     });
     const receivedWakes: OpenArtifactWakeDelivery[] = [];
+    const origins: string[][] = [];
     connector.bindRuntime?.({
       onWake: async (delivery) => {
         receivedWakes.push(delivery);
         return { status: "delivered", session: delivery.sessionId ?? undefined };
       },
-      onHostEvent: () => undefined,
+      onHostEvent: (event) => {
+        if (event.kind === "origins") origins.push(event.allowedOrigins);
+      },
     });
     try {
       await connector.syncSession(
@@ -382,6 +457,17 @@ describe("createOpenArtifactConnector", () => {
       });
       expect(ticket.url).toBe("open-artifact://artifact/art_ws1");
       expect(ticket.embedUrl).toContain("/a/art_ws1");
+      fake.drop();
+      await vi.waitFor(
+        () => {
+          expect(origins).toContainEqual([]);
+          expect(origins.at(-1)).toContain(fake.url);
+        },
+        { timeout: 4000 },
+      );
+      const reopened = await connector.openView("open-artifacts://artifact/art_ws1#part");
+      expect(reopened.url).toBe(ticket.url);
+      expect(reopened.view).not.toBe(ticket.view);
 
       const wakeResult = await fake.wake({
         session: "sess-ws-1",
@@ -390,7 +476,7 @@ describe("createOpenArtifactConnector", () => {
         artifactId: "art_ws1",
         text: "改一下配色",
         source: {
-          kind: "open-artifact.event",
+          kind: "open-artifacts.event",
           artifactId: "art_ws1",
           url: "open-artifact://artifact/art_ws1",
           viewUrl: ticket.viewUrl,

@@ -1,13 +1,13 @@
 import {
   actionKindOf,
   artifactIdOf,
-  ARTIFACT_ACTIONS,
+  type ARTIFACT_ACTIONS,
   TOOL_DESCRIPTIONS,
   TOOL_SCHEMAS,
   typeIdOf,
   type ToolCallResult,
   type ToolName,
-} from "@open-artifact/protocol";
+} from "@openartifactsai/protocol";
 import type {
   JsonSchema,
   SubjectRequest,
@@ -37,6 +37,32 @@ export interface OpenArtifactToolBackend {
 }
 
 const TOOL_NAMES: readonly ToolName[] = ["Artifact", "ArtifactData", "ArtifactComments"];
+const LOCAL_ACTIONS = [
+  "quickstart",
+  "list",
+  "publish",
+  "move",
+  "read",
+  "history",
+  "open",
+  "call",
+  "adopt",
+  "import",
+  "delete",
+] satisfies (typeof ARTIFACT_ACTIONS)[number][];
+const allowedActions = new Set<string>(LOCAL_ACTIONS);
+
+function sourceUrl(input: Record<string, unknown>): URL | null | undefined {
+  const args = input.args;
+  let source: unknown;
+  if (input.action === "import") source = input.source;
+  else if (input.action === "call" && input.name === "capture") {
+    source = args && typeof args === "object" && "source" in args ? args.source : undefined;
+  } else return undefined;
+  if (typeof source !== "string" || !/^https?:\/\//i.test(source.trim())) return null;
+  const url = URL.parse(source);
+  return url && !url.username && !url.password ? url : null;
+}
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
@@ -93,6 +119,17 @@ function collectSubjects(
       kind: "edit",
       target: folder ? scope.paths.resolve(scope.cwd, folder) : scope.workspaceRoot,
     });
+    const source = sourceUrl(input);
+    if (source) subjects.push({ kind: "network", target: source.host, detail: source.href });
+    if (
+      action === "call" &&
+      input.name === "media" &&
+      input.args !== null &&
+      typeof input.args === "object" &&
+      "kind" in input.args
+    ) {
+      subjects.push({ kind: "mcp", target: "open-artifact/Artifact/media", readOnly: false });
+    }
   } else {
     subjects.push({ kind: "edit", target: scope.workspaceRoot });
   }
@@ -123,7 +160,7 @@ function buildToolDescription(name: ToolName): string {
   if (name === "Artifact") {
     const local = base
       .split("\n")
-      .filter((line) => !line.startsWith("- share "))
+      .filter((line) => !line.startsWith("- ") || allowedActions.has(line.split(" ")[1] ?? ""))
       .join("\n")
       .replace(
         'panel "share" or "export" opens its Share panel or Export tab for them.',
@@ -136,12 +173,12 @@ function buildToolDescription(name: ToolName): string {
 
 function toolSchema(name: ToolName): JsonSchema {
   const schema = TOOL_SCHEMAS[name];
-  if (name !== "Artifact") return schema as unknown as JsonSchema;
+  if (name !== "Artifact") return { ...schema };
   const properties = { ...schema.properties };
   delete properties.cloud;
   properties.action = {
     type: "string",
-    enum: ARTIFACT_ACTIONS.filter((action) => action !== "share"),
+    enum: [...LOCAL_ACTIONS],
   };
   properties.panel = { type: "string", enum: ["export"] };
   return { ...schema, properties };
@@ -158,10 +195,11 @@ async function externalDependencyNotice(
     return "";
   }
   try {
-    // Only the create, adopt and record-read responses carry a daemon-owned root.
+    // Only use a root supplied by the daemon, never a type action's return value.
     const recordResult =
       (action === "publish" && !args.url) ||
       action === "adopt" ||
+      action === "import" ||
       (action === "read" && !args.path && !args.paths);
     if (recordResult) {
       const type = nonEmptyString(result.type) ?? typeIdOf(result.type_url);
@@ -202,15 +240,25 @@ export function createOpenArtifactTools(
         input && typeof input === "object" ? { ...(input as Record<string, unknown>) } : {};
       if (
         name === "Artifact" &&
-        (args.action === "share" ||
-          args.action === "unpublish" ||
+        ((args.action !== undefined &&
+          (typeof args.action !== "string" || !allowedActions.has(args.action))) ||
           "cloud" in args ||
-          args.panel === "share")
+          "lan" in args ||
+          "role" in args ||
+          (args.panel !== undefined && args.panel !== "export"))
       ) {
         return {
           status: "error",
           modelContent: "Site sharing is managed by the person.",
           error: { code: "not_granted", message: "Site sharing is managed by the person." },
+        };
+      }
+      if (name === "Artifact" && sourceUrl(args) === null) {
+        const message = "Expected an HTTP or HTTPS source URL without credentials.";
+        return {
+          status: "error",
+          modelContent: message,
+          error: { code: "invalid_input", message },
         };
       }
       let rawResult: ToolCallResult;

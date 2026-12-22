@@ -3,23 +3,23 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 /**
- * 复制随包交付的固定版本 @open-artifact/cli 运行时以及上游 LICENSE/NOTICE 声明。
- * 保留 @open-artifact/cli 原样目录结构（scripts/、vendor/、reference/、SKILL.md、package.json、
- * LICENSE、NOTICE）并在 LICENSES/ 补充 @open-artifact/harness-kit 与 @open-artifact/protocol
+ * 复制随包交付的固定版本 @openartifactsai/cli 运行时以及上游 LICENSE/NOTICE 声明。
+ * 保留 @openartifactsai/cli 原样目录结构（scripts/、vendor/、reference/、SKILL.md、package.json、
+ * LICENSE、NOTICE）并在 LICENSES/ 补充 @openartifactsai/harness-kit 与 @openartifactsai/protocol
  * 的 LICENSE / NOTICE（ADR-0125）。
  */
 export function copyOpenArtifactRuntimeToDir(openArtifactPkgJsonPath, destRuntimeDir) {
   const req = createRequire(openArtifactPkgJsonPath);
-  const cliPkgPath = req.resolve("@open-artifact/cli/package.json");
+  const cliPkgPath = req.resolve("@openartifactsai/cli/package.json");
   const cliDir = dirname(cliPkgPath);
-  const entry = join(cliDir, "scripts", "open-artifact.mjs");
+  const entry = join(cliDir, "scripts", "open-artifacts.mjs");
   if (!existsSync(entry)) {
-    throw new Error(`找不到 @open-artifact/cli 入口脚本：${entry}`);
+    throw new Error(`找不到 @openartifactsai/cli 入口脚本：${entry}`);
   }
 
   for (const file of ["LICENSE", "NOTICE"]) {
     if (!existsSync(join(cliDir, file))) {
-      throw new Error(`@open-artifact/cli 缺少 ${file}`);
+      throw new Error(`@openartifactsai/cli 缺少 ${file}`);
     }
   }
 
@@ -35,8 +35,8 @@ export function copyOpenArtifactRuntimeToDir(openArtifactPkgJsonPath, destRuntim
 
   // 同时随包携带 harness-kit 与 protocol 的 LICENSE / NOTICE 声明
   const extraPkgs = [
-    ["harness-kit", "@open-artifact/harness-kit/package.json"],
-    ["protocol", "@open-artifact/protocol/package.json"],
+    ["harness-kit", "@openartifactsai/harness-kit/package.json"],
+    ["protocol", "@openartifactsai/protocol/package.json"],
   ];
   for (const [label, spec] of extraPkgs) {
     const pkgDir = dirname(req.resolve(spec));
@@ -57,7 +57,7 @@ export function copyBundledOpenArtifactRuntimeFromDir(srcDir, destDir) {
   if (!existsSync(srcRuntime) || !statSync(srcRuntime).isDirectory()) {
     return false;
   }
-  const entry = join(srcRuntime, "scripts", "open-artifact.mjs");
+  const entry = join(srcRuntime, "scripts", "open-artifacts.mjs");
   if (!existsSync(entry)) {
     throw new Error(`bundle 旁 open-artifact-runtime 缺少入口脚本：${entry}`);
   }

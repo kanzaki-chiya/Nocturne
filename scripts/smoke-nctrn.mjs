@@ -37,7 +37,7 @@ function packageRoot(prefix) {
 function assertBundledOpenArtifactRuntime(prefix) {
   const pkgDir = packageRoot(prefix);
   const required = [
-    join("open-artifact-runtime", "scripts", "open-artifact.mjs"),
+    join("open-artifact-runtime", "scripts", "open-artifacts.mjs"),
     join("open-artifact-runtime", "package.json"),
     join("open-artifact-runtime", "LICENSE"),
     join("open-artifact-runtime", "NOTICE"),

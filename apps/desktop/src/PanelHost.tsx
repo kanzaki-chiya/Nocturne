@@ -17,7 +17,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { ArtifactPaneApi } from "./ArtifactPane";
-import { deriveSessionArtifacts, sessionViewDurableEvents } from "@nocturne/core/protocol";
+import {
+  deriveSessionArtifacts,
+  sessionViewDurableEvents,
+  stableOpenArtifactUrl,
+} from "@nocturne/core/protocol";
 import type {
   ApplicationTarget,
   BackgroundShellTask,
@@ -1453,6 +1457,7 @@ export function useSidePanel({
         sessionId?: string | undefined;
       },
     ) => {
+      url = stableOpenArtifactUrl(url);
       const target = meta?.sessionId ?? sessionId;
       if (target === null) return;
       const applyTo = (panel: SessionPanel): SessionPanel => {
@@ -1499,6 +1504,7 @@ export function useSidePanel({
   );
 
   const closeArtifactByUrl = useCallback((url: string) => {
+    url = stableOpenArtifactUrl(url);
     setPanels((map) => {
       let changed = false;
       const next = new Map(map);
@@ -1533,6 +1539,7 @@ export function useSidePanel({
 
   const updateArtifactMetaByUrl = useCallback(
     (url: string, meta: { title?: string | undefined; artifactType?: string | undefined }) => {
+      url = stableOpenArtifactUrl(url);
       setPanels((map) => {
         let changed = false;
         const next = new Map(map);

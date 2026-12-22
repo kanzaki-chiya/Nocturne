@@ -84,7 +84,10 @@ export default defineConfig({
     env: { NODE_ENV: "test" },
     include: ["test/**/*.test.ts"],
     environment: "node",
-    globalSetup: ["test/global-setup-run-id.ts"],
+    globalSetup: [
+      "test/global-setup-run-id.ts",
+      path.resolve(here, "../../scripts/lib/open-artifact-test-home.mjs"),
+    ],
     setupFiles: ["test/setup-isolated-home.ts"],
     // 同 packages/core：仅在 CI 放宽单测超时，本地保持默认 5s
     testTimeout: process.env.CI === "true" ? 30_000 : 5_000,

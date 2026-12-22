@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@nocturne/core";
-import type { ToolCallResult } from "@open-artifact/protocol";
+import type { ToolCallResult } from "@openartifactsai/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { createOpenArtifactTools, type OpenArtifactToolBackend } from "../src/tools.js";
 
@@ -73,6 +73,24 @@ it("appends the import map and referenced resources to modelContent only", async
   }
   expect(result.modelContent).toContain("relative paths");
   expect(result.modelContent).toContain("license notices");
+});
+
+it("keeps import results intact except for local addresses and appends the advisory only to model text", async () => {
+  const root = await makeFolder();
+  await writeFile(join(root, "index.html"), '<img src="https://example.test/photo.jpg">');
+  const record = {
+    url: `open-artifacts://artifact/${id}`,
+    type_url: "open-artifacts://type/page",
+    root,
+  };
+  const result = await runArtifact(
+    { ...record, view_url: "http://localhost:4100/a/art_page" },
+    { action: "import", source: "https://example.test/page" },
+  );
+  expect(result.output).toEqual(record);
+  expect(result.artifact).toMatchObject({ id, url, type: "page" });
+  expect(result.modelContent).toContain(notice);
+  expect(result.modelContent).not.toContain("localhost");
 });
 
 it("looks up an existing artifact with a publish result that only has its URL", async () => {

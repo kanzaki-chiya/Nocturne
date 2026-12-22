@@ -186,8 +186,11 @@ describe("pack-npm", () => {
     mkdirSync(join(oaDir, "LICENSES", "harness-kit"), { recursive: true });
     mkdirSync(join(oaDir, "LICENSES", "protocol"), { recursive: true });
     mkdirSync(join(oaDir, "node_modules", "ignored"), { recursive: true });
-    writeFileSync(join(oaDir, "package.json"), '{"name":"@open-artifact/cli","version":"0.16.3"}');
-    writeFileSync(join(oaDir, "scripts", "open-artifact.mjs"), "// daemon entry\n");
+    writeFileSync(
+      join(oaDir, "package.json"),
+      '{"name":"@openartifactsai/cli","version":"0.34.1"}',
+    );
+    writeFileSync(join(oaDir, "scripts", "open-artifacts.mjs"), "// daemon entry\n");
     writeFileSync(join(oaDir, "LICENSE"), "Apache-2.0\n");
     writeFileSync(join(oaDir, "NOTICE"), "Open Artifact\n");
     writeFileSync(join(oaDir, "LICENSES", "harness-kit", "LICENSE"), "Apache-2.0\n");
@@ -197,7 +200,7 @@ describe("pack-npm", () => {
     const tgz = packNpm({ bundleFile: bundle, out: join(dir, "out") });
     const files = untar(tgz);
     expect(files.has("package/open-artifact-runtime/package.json")).toBe(true);
-    expect(files.has("package/open-artifact-runtime/scripts/open-artifact.mjs")).toBe(true);
+    expect(files.has("package/open-artifact-runtime/scripts/open-artifacts.mjs")).toBe(true);
     expect(files.has("package/open-artifact-runtime/LICENSE")).toBe(true);
     expect(files.has("package/open-artifact-runtime/NOTICE")).toBe(true);
     expect(files.has("package/open-artifact-runtime/LICENSES/harness-kit/LICENSE")).toBe(true);

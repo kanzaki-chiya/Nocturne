@@ -125,6 +125,7 @@ export function ArtifactPane({
   const slot = useRef<HTMLDivElement>(null);
   const viewIdRef = useRef<number | null>(null);
   const ticketViewRef = useRef<string | undefined>(undefined);
+  const needsTicket = useRef(false);
   const visibleRef = useRef(visible);
   const movingRef = useRef(moving);
   const coverState = useRef<CoverState>("live");
@@ -300,6 +301,13 @@ export function ArtifactPane({
   useEffect(() => {
     const id = viewIdRef.current;
     if (id === null || host === undefined || latestOrigins === undefined || originsVersion === 0) {
+      return;
+    }
+    // A restarted daemon can reuse the port, but not the previous view ticket.
+    if (latestOrigins.length === 0) needsTicket.current = true;
+    else if (needsTicket.current) {
+      needsTicket.current = false;
+      setReloadNonce((n) => n + 1);
       return;
     }
     void host.setOrigins(id, [...latestOrigins]).catch(() => undefined);

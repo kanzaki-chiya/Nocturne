@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { createRuntime, FakeProvider, type OpenArtifactHostEvent } from "@nocturne/core";
 import type { DurableEvent } from "@nocturne/core/protocol";
-import { startFakeDaemon } from "@open-artifact/harness-kit/testing";
+import { startFakeDaemon } from "@openartifactsai/harness-kit/testing";
 import { expect, it, vi } from "vitest";
 import { createOpenArtifactConnector, resolveBundledOpenArtifactRuntime } from "../src/index.js";
 import type { SiteApi } from "../src/sites.js";
@@ -259,14 +259,16 @@ it.each(["idle", "pending", "rejected"])(
   20_000,
 );
 
-it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布", async ({ onTestFinished }) => {
+it("三个随包版本一致，实际 daemon 与模型 shell 拒绝发布、分享、管理站点和改设置", async ({
+  onTestFinished,
+}) => {
   const require = createRequire(import.meta.url);
-  const installed = require.resolve("@open-artifact/cli/package.json");
+  const installed = require.resolve("@openartifactsai/cli/package.json");
   const bundled = resolveBundledOpenArtifactRuntime(dirname(installed));
   if (!bundled) throw new Error("Bundled CLI unavailable");
   for (const name of ["cli", "harness-kit", "protocol"]) {
-    const manifest = require(`@open-artifact/${name}/package.json`) as { version: string };
-    expect(manifest.version).toBe("0.19.2");
+    const manifest = require(`@openartifactsai/${name}/package.json`) as { version: string };
+    expect(manifest.version).toBe("0.34.1");
   }
   onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -286,6 +288,7 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
   const home = join(root, "oa-home");
   vi.stubEnv("NOCTURNE_HOME", join(root, "nocturne"));
   vi.stubEnv("OPEN_ARTIFACT_HOME", home);
+  vi.stubEnv("OPEN_ARTIFACTS_HOME", home);
   const daemonProcesses: ChildProcess[] = [];
   const connector = createOpenArtifactConnector({
     embedMode: "none",
@@ -296,9 +299,7 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
       timeoutMs: 6_000,
       env: {
         ...process.env,
-        OPEN_ARTIFACT_PORT: "0",
-        OPEN_ARTIFACT_BROWSER: "none",
-        OPEN_ARTIFACT_REMOTE: "",
+        OPEN_ARTIFACTS_REMOTE: "",
       },
       spawn(start) {
         const child = spawn(process.execPath, [start.bin, ...start.args], {
@@ -311,11 +312,22 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
     },
   });
   let calls = 0;
+  const cases = [
+    ["publish art_test --remote app", "Publishing an artifact to a site"],
+    ["share art_test --site local", "Sharing an artifact to the web"],
+    ["site remove app", "Removing a site"],
+    ["config set location home", "Changing an Open Artifacts setting"],
+  ] as const;
   const prefix =
     process.platform === "win32"
-      ? `& { $env:OPEN_ARTIFACT_HOME='${home}'; & `
-      : `OPEN_ARTIFACT_HOME='${home}' `;
-  const command = `${prefix}"${process.execPath}" "${bundled.entry}" publish art_test --remote app${process.platform === "win32" ? " }" : ""}`;
+      ? `& { $env:OPEN_ARTIFACTS_HOME='${home}'; & `
+      : `OPEN_ARTIFACTS_HOME='${home}' `;
+  const command = cases
+    .map(
+      ([args]) =>
+        `${prefix}"${process.execPath}" "${bundled.entry}" ${args}${process.platform === "win32" ? " }" : ""}`,
+    )
+    .join("; ");
   const provider = new FakeProvider({
     handler: async () =>
       calls++ === 0
@@ -352,13 +364,17 @@ it("三个随包版本一致，实际 daemon 与模型 shell 拒绝站点发布"
           const completed = session
             .durableEvents()
             .find((event) => event.type === "tool.completed" && event.payload.name === "shell");
-          expect(completed).toMatchObject({
-            payload: {
-              modelContent: expect.stringMatching(
-                /Publishing an artifact to a site[^\n]*agent session \(nocturne: NOCTURNE_SESSION_ID is set\)/,
-              ),
-            },
-          });
+          for (const [, reason] of cases) {
+            expect(completed).toMatchObject({
+              payload: {
+                modelContent: expect.stringMatching(
+                  new RegExp(
+                    `${reason}[^\\n]*agent session \\(nocturne: NOCTURNE_SESSION_ID is set\\)`,
+                  ),
+                ),
+              },
+            });
+          }
         },
         { timeout: 10_000 },
       );

@@ -10,7 +10,7 @@ export interface ResolvedOpenArtifactRuntime {
   entry: string;
 }
 
-const RUNTIME_ENTRY_REL = join("scripts", "open-artifact.mjs");
+const RUNTIME_ENTRY_REL = join("scripts", "open-artifacts.mjs");
 const BUNDLED_RUNTIME_SUBDIR = "open-artifact-runtime";
 
 function readRuntimeDir(dir: string): ResolvedOpenArtifactRuntime | undefined {
@@ -33,12 +33,12 @@ function readRuntimeDir(dir: string): ResolvedOpenArtifactRuntime | undefined {
 }
 
 /**
- * 解析随包或本地安装的 @open-artifact/cli 运行时目录。
+ * 解析随包或本地安装的 @openartifactsai/cli 运行时目录。
  * 优先级：
  * 1. 显式 runtimeDir；
  * 2. NOCTURNE_OPEN_ARTIFACT_RUNTIME_DIR；
  * 3. 入口文件（process.argv[1]）或模块目录旁边的 open-artifact-runtime/（桌面/单文件随包布局）；
- * 4. node_modules/@open-artifact/cli（开发态或独立安装）。
+ * 4. node_modules/@openartifactsai/cli（开发态或独立安装）。
  */
 export function resolveBundledOpenArtifactRuntime(
   explicitDir?: string,
@@ -77,11 +77,11 @@ export function resolveBundledOpenArtifactRuntime(
   }
   try {
     const req = createRequire(import.meta.url);
-    const pkgJson = req.resolve("@open-artifact/cli/package.json");
+    const pkgJson = req.resolve("@openartifactsai/cli/package.json");
     const found = readRuntimeDir(dirname(pkgJson));
     if (found !== undefined) return found;
   } catch {
-    // 未随包安装时允许退回到系统/共享 OPEN_ARTIFACT_HOME 已有运行时
+    // 未随包安装时允许退回到系统/共享 OPEN_ARTIFACTS_HOME 已有运行时
   }
   return undefined;
 }

@@ -12,10 +12,11 @@ import {
   type Harness,
   type HarnessOptions,
   type OpenRequest,
-} from "@open-artifact/harness-kit";
+} from "@openartifactsai/harness-kit";
 import {
   HOST_PROTOCOL,
   LIBRARY_ROUTES,
+  artifactUrl,
   type ArtifactDetail,
   type AttachParams,
   type EmbedOriginsResult,
@@ -25,8 +26,9 @@ import {
   type ToolName,
   type WakeDeliverParams,
   type WakeDeliverResult,
-} from "@open-artifact/protocol";
+} from "@openartifactsai/protocol";
 import {
+  stableOpenArtifactUrl,
   openArtifactIdFromUrl,
   type OpenArtifactConnector,
   type OpenArtifactHostEvent,
@@ -45,9 +47,9 @@ import { sanitizeWakeText, type KnownArtifactMeta } from "./sanitize.js";
 import { createOpenArtifactTools } from "./tools.js";
 
 export interface OpenArtifactConnectorOptions {
-  /** 覆盖 Open Artifact home 目录（默认读取 OPEN_ARTIFACT_HOME 或 ~/.agents/open-artifact） */
+  /** 覆盖 Open Artifact home 目录（默认读取 OPEN_ARTIFACTS_HOME 或 ~/.agents/open-artifacts） */
   home?: string | undefined;
-  /** 随包交付的 @open-artifact/cli 运行时目录（缺省自动从环境或依赖解析） */
+  /** 随包交付的 @openartifactsai/cli 运行时目录（缺省自动从环境或依赖解析） */
   runtimeDir?: string | undefined;
   /**
    * 视图嵌入模式：
@@ -71,6 +73,11 @@ export interface OpenArtifactConnectorOptions {
 interface RuntimeHandlers {
   onWake: (wake: OpenArtifactWakeDelivery) => Promise<OpenArtifactWakeResult>;
   onHostEvent: (event: OpenArtifactHostEvent) => void;
+}
+
+function upstreamUrl(url: string): string {
+  const id = openArtifactIdFromUrl(url);
+  return id ? artifactUrl(id) : url;
 }
 
 function localOriginsFromResult(result: EmbedOriginsResult | undefined): string[] {
@@ -115,7 +122,13 @@ function toAttachParams(access: OpenArtifactSessionAccess): AttachParams {
 
 function extractCommentThreadFromWakeText(
   text: string,
+  userText?: string,
 ): { id: string; where?: string; text: string } | undefined {
+  // 0.34 sends thread metadata as lines. Older daemons used a quoted JSON selection.
+  const header = /^Comment: (?:#\d+ \()?thread ([\w-]+)\)?\r?$(?:\nWhere: ([^\r\n]+))?/m.exec(text);
+  if (header?.[1]) {
+    return { id: header[1], ...(header[2] ? { where: header[2] } : {}), text: userText ?? "" };
+  }
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith("> {")) continue;
@@ -170,18 +183,22 @@ function toWakeDelivery(params: WakeDeliverParams): OpenArtifactWakeDelivery {
       : undefined;
   let summary = params.source.summary;
   if (threads === undefined) {
-    const extracted = extractCommentThreadFromWakeText(params.text);
+    const request = params.source.requests[0];
+    const extracted = extractCommentThreadFromWakeText(
+      params.text,
+      fromKind === "owner" ? request?.userText : undefined,
+    );
     if (extracted !== undefined) {
       threads = [extracted];
       if (extracted.text !== "") {
-        summary = extracted.text;
+        summary = sanitizeWakeText(extracted.text);
       }
     }
   }
   return {
     sessionId: params.session ?? null,
     workspace: params.workspace ?? null,
-    artifactUrl: params.artifact || params.source.url,
+    artifactUrl: stableOpenArtifactUrl(params.artifact || params.source.url),
     artifactId: params.artifactId || params.source.artifactId,
     title: params.source.title,
     text: sanitizeWakeText(params.text),
@@ -195,7 +212,7 @@ function toWakeDelivery(params: WakeDeliverParams): OpenArtifactWakeDelivery {
 }
 
 function toShellEvent(event: ShellEventParams["event"]): OpenArtifactShellEvent | undefined {
-  switch (event.openArtifact) {
+  switch (event.openArtifacts) {
     case "shell_hello":
       return {
         type: "ready",
@@ -292,7 +309,7 @@ export function createOpenArtifactConnector(
   let closed = false;
 
   const hostHelloCommand = (theme: HostTheme) => ({
-    openArtifact: "host_hello" as const,
+    openArtifacts: "host_hello" as const,
     caps: {
       sessions: true,
       toolbar: true,
@@ -344,10 +361,10 @@ export function createOpenArtifactConnector(
     const id = openArtifactIdFromUrl(request.url) ?? request.url;
     const cached = knownArtifacts.get(id);
     if (request.view) {
-      activeViews.set(request.view, request.url);
+      activeViews.set(request.view, stableOpenArtifactUrl(request.url));
     }
     return {
-      url: request.url,
+      url: stableOpenArtifactUrl(request.url),
       id,
       ...(request.title !== undefined
         ? { title: request.title }
@@ -420,7 +437,7 @@ export function createOpenArtifactConnector(
                   h !== undefined
                     ? await buildTicket(h, request)
                     : {
-                        url: request.url,
+                        url: stableOpenArtifactUrl(request.url),
                         id: openArtifactIdFromUrl(request.url) ?? request.url,
                         ...(request.title !== undefined ? { title: request.title } : {}),
                         embedUrl: request.embedUrl,
@@ -429,7 +446,7 @@ export function createOpenArtifactConnector(
                         allowedOrigins: allowedOrigins(),
                       };
                 if (request.view) {
-                  activeViews.set(request.view, request.url);
+                  activeViews.set(request.view, stableOpenArtifactUrl(request.url));
                 }
                 emitHostEvent({
                   kind: "open",
@@ -463,6 +480,12 @@ export function createOpenArtifactConnector(
       harnessInstance = harness;
 
       harness.on("state", (state) => {
+        if (state === "disconnected" && !closed) {
+          cachedLocalOrigins = [];
+          cachedSiteOrigins = [];
+          activeViews.clear();
+          emitHostEvent({ kind: "origins", allowedOrigins: [] });
+        }
         if (state === "connected") {
           void Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]).then(() => {
             emitHostEvent({ kind: "origins", allowedOrigins: allowedOrigins() });
@@ -480,11 +503,11 @@ export function createOpenArtifactConnector(
 
       harness.on("shell", (params) => {
         const artifactUrl =
-          params.event.openArtifact === "shell_hello"
-            ? params.event.artifact
+          params.event.openArtifacts === "shell_hello"
+            ? stableOpenArtifactUrl(params.event.artifact)
             : (activeViews.get(params.view) ?? "");
-        if (params.event.openArtifact === "shell_hello") {
-          activeViews.set(params.view, params.event.artifact);
+        if (params.event.openArtifacts === "shell_hello") {
+          activeViews.set(params.view, artifactUrl);
           knownArtifacts.set(params.event.id, {
             title: params.event.title,
             type: params.event.type,
@@ -492,10 +515,10 @@ export function createOpenArtifactConnector(
           void harness
             .shellCommand(params.view, hostHelloCommand(currentTheme))
             .catch(() => undefined);
-        } else if (params.event.openArtifact === "close") {
+        } else if (params.event.openArtifacts === "close") {
           activeViews.delete(params.view);
         }
-        if (params.event.openArtifact === "open_external" && openApprovalLink(params.event.url))
+        if (params.event.openArtifacts === "open_external" && openApprovalLink(params.event.url))
           return;
         const mapped = toShellEvent(params.event);
         if (mapped !== undefined) {
@@ -520,7 +543,7 @@ export function createOpenArtifactConnector(
         emitHostEvent({
           kind: "artifact_changed",
           sessionId: report.session ?? null,
-          url: report.artifact.url,
+          url: stableOpenArtifactUrl(report.artifact.url),
           id: report.artifact.id,
           title: report.artifact.title,
           artifactType: report.artifact.type,
@@ -580,7 +603,11 @@ export function createOpenArtifactConnector(
   };
 
   const findArtifact = async (id: string, signal: AbortSignal) => {
-    const daemon = await readDaemon(options.home ?? options.daemon?.env?.OPEN_ARTIFACT_HOME);
+    const daemon = await readDaemon(
+      options.home ??
+        options.daemon?.env?.OPEN_ARTIFACTS_HOME ??
+        options.daemon?.env?.OPEN_ARTIFACT_HOME,
+    );
     if (!daemon || signal.aborted) return undefined;
     const detail = await api<Partial<ArtifactDetail> | null>(
       daemon,
@@ -670,7 +697,7 @@ export function createOpenArtifactConnector(
       const harness = harnessInstance;
       if (!harness?.connected) return undefined;
       try {
-        const ctx = await harness.context(url, {
+        const ctx = await harness.context(upstreamUrl(url), {
           session: caller.sessionId,
           workspace: caller.workspace,
         });
@@ -692,7 +719,7 @@ export function createOpenArtifactConnector(
         };
       }
       const harness = await ensureHarness();
-      const request = await harness.view(url);
+      const request = await harness.view(upstreamUrl(url));
       return await buildTicket(harness, request);
     },
 
@@ -703,14 +730,14 @@ export function createOpenArtifactConnector(
       type?: string | undefined;
     }> {
       const harness = await ensureHarness();
-      const viewUrl = await harness.viewUrl(url);
+      const viewUrl = await harness.viewUrl(upstreamUrl(url));
       if (viewUrl === null) {
         throw new Error(`未找到本地 Open Artifact 作品：${url}`);
       }
       const id = openArtifactIdFromUrl(url);
       const cached = id !== undefined ? knownArtifacts.get(id) : undefined;
       return {
-        url,
+        url: stableOpenArtifactUrl(url),
         viewUrl,
         ...(cached?.title !== undefined ? { title: cached.title } : {}),
         ...(cached?.type !== undefined ? { type: cached.type } : {}),

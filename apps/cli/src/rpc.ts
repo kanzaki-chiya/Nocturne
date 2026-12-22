@@ -135,6 +135,9 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
           },
           openArtifact: createOpenArtifactConnector({
             embedMode: "view",
+            ...(process.platform === "win32" && computerBootstrap !== undefined
+              ? { daemon: { endWithApp: true } }
+              : {}),
             ...(debugEnabled
               ? {
                   log: (line) => {

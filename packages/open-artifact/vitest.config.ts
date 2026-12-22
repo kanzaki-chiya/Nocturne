@@ -19,6 +19,7 @@ export default defineConfig({
     ],
   },
   test: {
+    globalSetup: path.resolve(here, "../../scripts/lib/open-artifact-test-home.mjs"),
     env: { NODE_ENV: "test" },
     include: ["src/**/*.test.ts", "test/**/*.test.ts"],
     environment: "node",

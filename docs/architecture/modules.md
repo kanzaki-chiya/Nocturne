@@ -286,7 +286,7 @@ Phase 4 增补的客户端共享入口（已验收，[apps/tui.md](../apps/tui.m
 
 ### packages/open-artifact（独立于 Core 的包，[ADR-0125](../decisions/ADR-0125-open-artifact-replaces-cadenza.md)）
 
-`@nocturne/open-artifact` 封装上游 `@open-artifact/harness-kit`、`@open-artifact/protocol` 与随包交付的 `@open-artifact/cli` 运行时：按 Core 定义的 `OpenArtifactConnector` 接口提供 `Artifact` / `ArtifactData` / `ArtifactComments` 工具、按需发现或启动本地 daemon、会话权限/状态同步、文件写入通知（`agent.wrote`）、评论唤醒投递与去重、短期编辑器视图票据及精确来源列表。Page 作品的外部依赖由包内的语法解析器静态检查，见 [Open Artifact 工具](tools.md#open-artifact-工具)。包间依赖仅使用 `@nocturne/core` 的公开入口（depcheck `open-artifact-deps` 强制），由 `apps/cli` 装配后经 `RuntimeOptions.openArtifact` 注入 Core。
+`@nocturne/open-artifact` 封装上游 `@openartifactsai/harness-kit`、`@openartifactsai/protocol` 与随包交付的 `@openartifactsai/cli` 运行时：按 Core 定义的 `OpenArtifactConnector` 接口提供 `Artifact` / `ArtifactData` / `ArtifactComments` 工具、按需发现或启动本地 daemon、会话权限/状态同步、文件写入通知（`agent.wrote`）、评论唤醒投递与去重、短期编辑器视图票据及精确来源列表。Page 作品的外部依赖由包内的语法解析器静态检查，见 [Open Artifact 工具](tools.md#open-artifact-工具)。包间依赖仅使用 `@nocturne/core` 的公开入口（depcheck `open-artifact-deps` 强制），由 `apps/cli` 装配后经 `RuntimeOptions.openArtifact` 注入 Core。三个上游包锁定为 `0.34.1`，由上游在首次访问时迁移本机目录，搬迁失败时继续使用旧目录，见 [ADR-0150](../decisions/ADR-0150-open-artifacts-upgrade.md)。
 
 ## 4. 客户端
 

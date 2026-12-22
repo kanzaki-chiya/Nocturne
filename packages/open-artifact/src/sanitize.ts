@@ -16,6 +16,7 @@ const SENSITIVE_URL_KEYS = new Set(["view_url", "viewUrl", "embed_url", "embedUr
 /** 剥离唤醒消息中的宿主回环 URL，避免进入持久事件日志或泄露给远端客户端（ADR-0125） */
 export function sanitizeWakeText(text: string): string {
   return text
+    .replaceAll("open-artifacts://artifact/", OPEN_ARTIFACT_URL_PREFIX)
     .replace(INLINE_LOOPBACK_VIEW_RE, "")
     .replace(INLINE_LOOPBACK_URL_RE, "")
     .replace(/[ \t]+\n/g, "\n")
@@ -44,7 +45,7 @@ export function sanitizeToolOutput(value: unknown): unknown {
     }
     return out;
   }
-  return value;
+  return typeof value === "string" ? value.replace(INLINE_LOOPBACK_URL_RE, "") : value;
 }
 
 export interface KnownArtifactMeta {
@@ -59,15 +60,7 @@ function asNonEmptyString(value: unknown): string | undefined {
 
 function inferTypeFromTypeUrl(typeUrl: string | undefined): string | undefined {
   if (!typeUrl) return undefined;
-  const trimmed = typeUrl.trim();
-  const marker = "open-artifact://type/";
-  if (trimmed.startsWith(marker)) {
-    const rest = trimmed.slice(marker.length);
-    const cut = rest.search(/[/?#]/);
-    const id = (cut === -1 ? rest : rest.slice(0, cut)).trim();
-    return id || undefined;
-  }
-  return undefined;
+  return asNonEmptyString(/^open-artifacts?:\/\/type\/([^/?#]+)/.exec(typeUrl.trim())?.[1]);
 }
 
 function summarizeArtifactResult(result: Record<string, unknown>): string | undefined {

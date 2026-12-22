@@ -66,7 +66,7 @@ describe("bundle-nctrn --out-dir", () => {
     });
     expect(done).toMatchObject({ type: "done", ok: true, value: "42" });
     expect(existsSync(join(out, "plugins"))).toBe(true);
-    expect(existsSync(join(out, "open-artifact-runtime", "scripts", "open-artifact.mjs"))).toBe(
+    expect(existsSync(join(out, "open-artifact-runtime", "scripts", "open-artifacts.mjs"))).toBe(
       true,
     );
     expect(existsSync(join(out, "open-artifact-runtime", "LICENSE"))).toBe(true);

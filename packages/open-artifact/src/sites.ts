@@ -1,5 +1,5 @@
-import { api, readDaemon } from "@open-artifact/harness-kit";
-import { httpAllowance } from "@open-artifact/protocol";
+import { api, readDaemon } from "@openartifactsai/harness-kit";
+import { httpAllowance } from "@openartifactsai/protocol";
 import type {
   OpenArtifactSite,
   OpenArtifactSitesRequest,

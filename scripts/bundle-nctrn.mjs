@@ -139,7 +139,7 @@ try {
   copyImageWasmToDir(join(coreDir, "package.json"), join(targetDir, "wasm"));
   // Tauri bundle.resources 要求 resources/plugins/ 存在，源目录缺失时建空目录
   copyBuiltinPluginsDir(pluginsSrcDir, join(targetDir, "plugins"), { ensureDestDir: true });
-  // ADR-0125：桌面随包交付匹配固定版的 @open-artifact/cli 运行时与上游 LICENSE/NOTICE
+  // ADR-0125：桌面随包交付匹配固定版的 @openartifactsai/cli 运行时与上游 LICENSE/NOTICE
   copyOpenArtifactRuntimeToDir(
     join(openArtifactDir, "package.json"),
     join(targetDir, "open-artifact-runtime"),

@@ -117,9 +117,11 @@ Nocturne 自身按仓库根目录 [LICENSE](LICENSE) 中的 GPL-3.0-only 发布�
 
 ## Open Artifact 运行时与 SDK
 
-桌面包与 `nctrn` npm 包均随附锁定版本的 `@open-artifact/cli` `0.19.2`、`@open-artifact/harness-kit` `0.19.2` 与 `@open-artifact/protocol` `0.19.2`（均为 Apache-2.0，Copyright 2026 Jim Liu 宝玉，原名 `baoyu-design`），用于本地 Open Artifact daemon、内置作品编辑器与宿主协议通信（ADR-0125）。
+桌面包与 `nctrn` npm 包使用 `@openartifactsai/cli`、`@openartifactsai/harness-kit` 与 `@openartifactsai/protocol`，均为 `0.34.1`（Apache-2.0，Copyright 2026 openartifactsai，原名 `baoyu-design`）。`open-artifact-runtime/` 原样随附 CLI，与后台通过独立进程通信。根目录保留 `LICENSE` 和 `NOTICE`，`LICENSES/` 保留 harness-kit 与 protocol 各自的 `LICENSE` 和 `NOTICE`。
 
-桌面发行包与 `nctrn` npm 包将 `@open-artifact/cli` 原样放入 `open-artifact-runtime/` 资源目录，并保留其根目录的 `LICENSE`、`NOTICE`、内置编辑器随附字体的 SIL OFL 许可文本与 `vendor/type-server/pdf-cmaps/LICENSE`，同时在 `open-artifact-runtime/LICENSES/` 下附带 `@open-artifact/harness-kit` 与 `@open-artifact/protocol` 的 `LICENSE` 与 `NOTICE`。`nctrn` 后台与该运行时的关系为按需连接或独立子进程启动，未修改上游源码。
+Motion 使用 Google 的 YAMNet 参数（Copyright The TensorFlow Authors，Apache-2.0）。上游保留 Music 输出，将归一化并入滤波器，按输出通道量化卷积权重。陆地轮廓来自公有领域的 Natural Earth 1:110m 5.1.2。来源和修改声明见运行时 `NOTICE`。
+
+编辑器字体的 SIL OFL 文本随字体保留。`vendor/type-server/pdf-cmaps/LICENSE` 保留 PDF 字符映射表许可，`vendor/type-server/editors/slides/font-decoder-licenses.txt` 保留 woff2-encoder（Kyedo）、WOFF2 和 Brotli 的版权与许可文本。
 
 ### Page 依赖检查的解析器
 

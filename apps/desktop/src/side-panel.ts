@@ -2,7 +2,11 @@
  * 右侧面板的纯逻辑（ADR-0060 第 1–4 节及修订）：标签模型、按会话持久化与恢复、
  * 旧全局标签迁移、宽度上下限、快速打开排名、变更汇总、终端默认 shell。界面在 SidePanel.tsx。
  */
-import type { TurnChanges } from "@nocturne/core/protocol";
+import {
+  isOpenArtifactUrl,
+  stableOpenArtifactUrl,
+  type TurnChanges,
+} from "@nocturne/core/protocol";
 import type { AgentTabInfo } from "./host";
 
 /** runtime.listShells 的一项（Core platform/shells.ts DetectedShell 的结构） */
@@ -474,19 +478,16 @@ export function parseStoredTabs(value: unknown): StoredPanelTab[] {
       pages.add(raw.page);
       ids.add(raw.id);
       tabs.push({ id: raw.id, kind: "page", page: raw.page });
-    } else if (
-      raw.kind === "artifact" &&
-      str(raw.url) &&
-      raw.url.startsWith("open-artifact://") &&
-      !artifacts.has(raw.url)
-    ) {
-      artifacts.add(raw.url);
+    } else if (raw.kind === "artifact" && str(raw.url) && isOpenArtifactUrl(raw.url)) {
+      const url = stableOpenArtifactUrl(raw.url);
+      if (artifacts.has(url)) continue;
+      artifacts.add(url);
       ids.add(raw.id);
       tabs.push({
         id: raw.id,
         kind: "artifact",
-        url: raw.url,
-        title: str(raw.title) ? raw.title : raw.url,
+        url,
+        title: str(raw.title) ? raw.title : url,
         artifactType: str(raw.artifactType) ? raw.artifactType : "artifact",
       });
     } else if (
@@ -630,7 +631,7 @@ export function storedTabs(tabs: readonly PanelTab[]): StoredPanelTab[] {
         {
           id: tab.id,
           kind: "artifact",
-          url: tab.url,
+          url: stableOpenArtifactUrl(tab.url),
           title: tab.title,
           artifactType: tab.artifactType,
         },

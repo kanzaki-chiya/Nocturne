@@ -147,6 +147,23 @@ describe("标签恢复", () => {
       { id: "out", kind: "file", absolutePath: "D:\\notes\\x.md" },
     ]);
   });
+  it("旧作品标签原样恢复，两种前缀及片段按编号去重", () => {
+    const old = {
+      id: "first",
+      kind: "artifact",
+      url: "open-artifact://artifact/a1",
+      title: "One",
+      artifactType: "slides",
+    };
+    const other = { ...old, id: "next", url: "open-artifacts://artifact/a2#slide-4" };
+    expect(
+      parseStoredTabs([
+        old,
+        { ...old, id: "dup", url: "open-artifacts://artifact/a1#slide-2" },
+        other,
+      ]),
+    ).toEqual([old, { ...other, url: "open-artifact://artifact/a2" }]);
+  });
   it("拖动排序与关闭后的选中项", () => {
     const tabs = [file("a", "a"), file("b", "b"), file("c", "c")];
     expect(moveTab(tabs, "c", "a").map((t) => t.id)).toEqual(["c", "a", "b"]);
