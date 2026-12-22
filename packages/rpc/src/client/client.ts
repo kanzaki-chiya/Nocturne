@@ -413,6 +413,8 @@ export interface RpcRuntime {
   /** 定时任务（ADR-0064）；变化经 `onNotification("schedule.changed")` 通知 */
   getAssistant: Runtime["getAssistant"];
   createAssistant: Runtime["createAssistant"];
+  setAssistantImage: Runtime["setAssistantImage"];
+  readAssistantImage: Runtime["readAssistantImage"];
   updateAssistant: Runtime["updateAssistant"];
   deleteAssistant: Runtime["deleteAssistant"];
   newAssistantPart: Runtime["newAssistantPart"];
@@ -1301,6 +1303,8 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     getAssistant: (id) => call("assistant.get", id ? { id } : {}),
     createAssistant: (input) => call("assistant.create", input),
     updateAssistant: (input) => call("assistant.update", input),
+    setAssistantImage: (input) => call("assistant.setAvatarImage", input),
+    readAssistantImage: (id) => call("assistant.readAvatarImage", { id }),
     deleteAssistant: async (id) => {
       await call("assistant.delete", { id });
     },

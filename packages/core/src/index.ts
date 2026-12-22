@@ -5,13 +5,17 @@ import {
   approvalRecord,
   createAssistantController,
   expiredApprovals,
+  type AssistantHandoverSummary,
 } from "./assistant/controller.js";
 import { inheritedOrigin } from "./assistant/origin.js";
 export { AssistantError } from "./assistant/store.js";
-import { createAssistantStore } from "./assistant/store.js";
-import { assistantPrompt } from "./assistant/prompts.js";
+import { AssistantError, createAssistantStore } from "./assistant/store.js";
+import { ASSISTANT_OPENING, assistantInstructions, assistantPrompt } from "./assistant/prompts.js";
+import { createAssistantSettingsTool } from "./tools/builtin/assistant-settings.js";
 import type {
+  AssistantAvatarImage,
   AssistantConfig,
+  AssistantCreate,
   AssistantOverview,
   AssistantPartSummary,
   AssistantApprovalExpired,
@@ -40,6 +44,7 @@ import {
   isExternalAgentReasoningEffort,
   replaySessionView,
   subjectKindSchema,
+  type ContextCompactedPayload,
   type ExternalAvailableCommand,
   type ExternalAgentSessionGroup,
   type ExternalSessionQuota,
@@ -1101,8 +1106,12 @@ export interface Runtime {
   onGrantsChanged(listener: (payload: GrantsChangedPayload) => void): () => void;
   /** 助理设置、任务概览及当前段的待确认状态。 */
   getAssistant(id?: string): Promise<AssistantOverview | null>;
-  createAssistant(input: Omit<AssistantConfig, "id">): Promise<AssistantConfig>;
+  /** 省略的字段取默认；新建后助理先开口。没有可用模型时报 `no_model`。 */
+  createAssistant(input: AssistantCreate): Promise<AssistantConfig>;
   updateAssistant(input: AssistantUpdate): Promise<AssistantConfig>;
+  /** 保存上传的形象图片（base64），并把形象切到图片 */
+  setAssistantImage(input: { id: string; data: string }): Promise<AssistantConfig>;
+  readAssistantImage(id: string): Promise<AssistantAvatarImage | null>;
   deleteAssistant(id: string): Promise<void>;
   newAssistantPart(id: string): Promise<AssistantPartSummary>;
   listAssistantParts(id: string): Promise<AssistantPartSummary[]>;
@@ -2518,14 +2527,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let instructions = baseInstructions;
     function applyAssistantInstructions(config: AssistantConfig) {
       contextCache = undefined;
-      const content = [
-        `You are the user's personal assistant, ${config.name}.`,
-        ...config.workspaces.map((dir) => `Workspace: ${dir}`),
-        config.instructions,
-      ].join("\n");
       instructions = {
         ...baseInstructions,
-        project: [...baseInstructions.project, { source: "assistants.json", content }],
+        project: [
+          ...baseInstructions.project,
+          { source: "assistants.json", content: assistantInstructions(config) },
+        ],
       };
     }
     const resolved = ws?.resolved;
@@ -2871,7 +2878,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 审查输入的来源（ADR-0057 §7）：gate 在送审时取值并按预算裁剪
     const userMessages = () =>
       session.state().history.flatMap((entry) => {
-        if (entry.kind !== "user") return [];
+        if (entry.kind !== "user" || entry.opening) return [];
         // @ 引用的文件/目录快照附在消息尾部，引用块在首部；审查只读取用户亲自输入的部分。
         const start = entry.quotes?.length ? 1 : 0;
         const snapshots =
@@ -3078,14 +3085,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // MCP 服务器在会话打开时并行启动；list_changed / 重连带来的工具集变化
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
     const tools: ToolRegistry = createToolRegistry(
-      (tool) => turnOrigin !== "schedule" || tool.traits.mutatesSchedule !== true,
+      (tool) =>
+        turnOrigin !== "schedule" ||
+        (tool.traits.mutatesSchedule !== true && tool.traits.userTurnOnly !== true),
     );
-    if (assistantId)
+    if (assistantId) {
       tools.register(
         createNotifyUserTool(async (notification, turnId) => {
           await session.emit("assistant.notified", notification, { turnId });
         }),
       );
+      tools.register(
+        createAssistantSettingsTool((input) => assistants.save({ ...input, id: assistantId })),
+      );
+    }
     // ADR-0064 第 7 节：定时任务发起的会话不提供改写定时任务的工具（按特性，不按名字）
     for (const tool of builtinTools()) {
       if (meta.parent !== undefined && tool.traits.topLevelOnly === true) continue;
@@ -6243,6 +6256,73 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
 
     /**
+     * 用一次模型调用生成当前历史的 L2 摘要，不写事件。压缩和助理换段共用。
+     */
+    const summarizeHistory = async (signal: AbortSignal): Promise<ContextCompactedPayload> => {
+      await rebuildProviders();
+      // ADR-0054：会话模型被停用时压缩同样不可用（与 submit 同一说明，不发 HTTP）
+      try {
+        model = resolveSessionModel(session.state().config.model);
+      } catch {
+        // 保留旧解析；解析失败由下方 unavailable 检查或请求路径报告
+      }
+      if (model.model.unavailable !== undefined) {
+        throw invalidModelError(model.model.unavailable.reason, model.model);
+      }
+      const events = session.durableEvents();
+      const state = session.state();
+      const history = state.history;
+      const attachmentData = new Map<string, string>();
+      for (const ref of attachmentsToLoad(history, model.model, events)) {
+        const bytes = await execEnv.attachments?.load(ref);
+        if (bytes !== undefined)
+          attachmentData.set(ref.sha256, Buffer.from(bytes).toString("base64"));
+      }
+      const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
+      const plan = buildContext({
+        ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
+        ...(gitPreferences !== undefined ? { gitPreferences } : {}),
+        skills: catalog,
+        ...(state.hookContext !== undefined ? { hookContext: state.hookContext } : {}),
+        history,
+        todos: state.todos,
+        notes: state.notes,
+        model: model.model,
+        tools: tools.specs(model.model.capabilities.editTool),
+        instructions,
+        environment,
+        events,
+        attachmentData,
+        // ADR-0063：压缩计划的预算与 Turn 内一致（只影响说明的计入）
+        loopGuard: turnConfig.loopGuard,
+        compactionState: { force: true, summaryOnly: true },
+      }).compaction;
+      if (plan?.summaryRequest === undefined) {
+        throw new RuntimeCommandError(
+          "compaction_failed",
+          "没有可行的压缩边界（历史为空、最新摘要之后没有新内容，或摘要请求在任何边界下都装不进窗口）",
+        );
+      }
+      // context.md 6.6：沿用前缀失败（非中断）时以同一 throughSeq 退回文本转录再试一次，不嵌套压缩
+      const summaryResult = await runSummaryWithFallback({
+        model,
+        plan,
+        history,
+        sessionId: session.id,
+        signal,
+        firstEventTimeoutMs: turnConfig.firstEventTimeoutMs,
+        idleTimeoutMs: turnConfig.idleTimeoutMs,
+        diagnostics,
+      });
+      return {
+        kind: "summary",
+        throughSeq: plan.throughSeq,
+        ...summaryResult,
+        model: model.model.ref,
+      };
+    };
+
+    /**
      * 压缩主体（context.md 6.2/6.6）：一次模型调用生成 L2 摘要并写
      * context.compacted(kind="summary")。调用方负责占用 compactController
      * 与状态事件；本函数只按传入的 signal 执行并在失败时抛错
@@ -6250,71 +6330,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      */
     const executeCompaction = async (signal: AbortSignal): Promise<void> => {
       try {
-        await rebuildProviders();
-        // ADR-0054：会话模型被停用时压缩同样不可用（与 submit 同一说明，不发 HTTP）
-        try {
-          model = resolveSessionModel(session.state().config.model);
-        } catch {
-          // 保留旧解析；解析失败由下方 unavailable 检查或请求路径报告
-        }
-        if (model.model.unavailable !== undefined) {
-          throw invalidModelError(model.model.unavailable.reason, model.model);
-        }
-        const events = session.durableEvents();
-        const state = session.state();
-        const history = state.history;
-        const attachmentData = new Map<string, string>();
-        for (const ref of attachmentsToLoad(history, model.model, events)) {
-          const bytes = await execEnv.attachments?.load(ref);
-          if (bytes !== undefined)
-            attachmentData.set(ref.sha256, Buffer.from(bytes).toString("base64"));
-        }
-        const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
-        const plan = buildContext({
-          ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
-          ...(gitPreferences !== undefined ? { gitPreferences } : {}),
-          skills: catalog,
-          ...(state.hookContext !== undefined ? { hookContext: state.hookContext } : {}),
-          history,
-          todos: state.todos,
-          notes: state.notes,
-          model: model.model,
-          tools: tools.specs(model.model.capabilities.editTool),
-          instructions,
-          environment,
-          events,
-          attachmentData,
-          // ADR-0063：压缩计划的预算与 Turn 内一致（只影响说明的计入）
-          loopGuard: turnConfig.loopGuard,
-          compactionState: { force: true, summaryOnly: true },
-        }).compaction;
-        if (plan?.summaryRequest === undefined) {
-          throw new RuntimeCommandError(
-            "compaction_failed",
-            "没有可行的压缩边界（历史为空、最新摘要之后没有新内容，或摘要请求在任何边界下都装不进窗口）",
-          );
-        }
-        // context.md 6.6：沿用前缀失败（非中断）时以同一 throughSeq 退回文本转录再试一次，不嵌套压缩
-        const summaryResult = await runSummaryWithFallback({
-          model,
-          plan,
-          history,
-          sessionId: session.id,
-          signal,
-          firstEventTimeoutMs: turnConfig.firstEventTimeoutMs,
-          idleTimeoutMs: turnConfig.idleTimeoutMs,
-          diagnostics,
-        });
-        await session.emit(
-          "context.compacted",
-          {
-            kind: "summary",
-            throughSeq: plan.throughSeq,
-            ...summaryResult,
-            model: model.model.ref,
-          },
-          {},
-        );
+        await session.emit("context.compacted", await summarizeHistory(signal), {});
         await runHookContextSnapshot(
           session,
           hookRunner,
@@ -6643,7 +6659,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             prepared.openArtifactWake,
             prepared.dispatch,
             prepared.sessionReport,
-            assistantId ? { origin: turnOrigin, schedule: prepared.schedule } : undefined,
+            assistantId
+              ? { origin: turnOrigin, schedule: prepared.schedule, opening: prepared.opening }
+              : undefined,
           );
           if (prepared.schedule) {
             const completed = session.durableEvents().findLast((e) => e.type === "turn.completed");
@@ -7697,6 +7715,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (compacting()) {
           // 压缩不占 Turn：等它收尾后按普通提交立即开始（ADR-0070 §1 空闲路径）
           await compactSettled;
+          // 助理换段期间提交的输入送到新段，附件也落在新段
+          const next = assistantId ? assistants.session() : undefined;
+          if (next && next.id !== session.id) return next.enqueueInput(mode, input);
           assertUsable();
           if (busy() || compacting()) {
             const prepared = await prepareInput(input, new AbortController().signal, "user");
@@ -8645,6 +8666,68 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await session.emit("assistant.notified", { title, body });
         },
         instructions: applyAssistantInstructions,
+        greet() {
+          const ac = new AbortController();
+          const input: PreparedInput = {
+            origin: "schedule",
+            opening: true,
+            content: [{ type: "text", text: ASSISTANT_OPENING }],
+            appended: [],
+          };
+          void startTurns(ac, () => Promise.resolve(input)).catch((error: unknown) => {
+            session.emitEphemeral("runtime.warning", {
+              code: "assistant_opening_failed",
+              message: error instanceof Error ? error.message : String(error),
+            });
+          });
+        },
+        settled() {
+          return (
+            isIdle() &&
+            !busy() &&
+            !compacting() &&
+            session.health === "ok" &&
+            pendingInputStore.size === 0 &&
+            session.state().goal?.status !== "active" &&
+            replaySessionView(session.durableEvents()).dispatches.length === 0
+          );
+        },
+        async handover(swap) {
+          const ac = new AbortController();
+          let settle!: () => void;
+          compactController = ac;
+          compactSettled = new Promise<void>((resolve) => {
+            settle = resolve;
+          });
+          session.emitEphemeral("runtime.status", { status: "compacting" });
+          try {
+            await swap(async () => {
+              try {
+                return await summarizeHistory(ac.signal);
+              } catch {
+                // 上次压缩后没有新内容或请求失败：沿用已有的摘要，没有就不带
+                const last = session
+                  .durableEvents()
+                  .findLast((e) => e.type === "context.compacted" && e.payload.kind === "summary");
+                return last?.type === "context.compacted"
+                  ? { kind: "summary", summary: last.payload.summary }
+                  : undefined;
+              }
+            });
+          } finally {
+            compactController = undefined;
+            compactSettled = undefined;
+            settle();
+            if (!closing) session.emitEphemeral("runtime.status", { status: "idle" });
+          }
+        },
+        async seed(summary) {
+          await session.emit(
+            "context.compacted",
+            { ...summary, throughSeq: session.state().lastSeq },
+            {},
+          );
+        },
         deliver(input, signal) {
           assertUsable();
           if (signal.aborted) return Promise.resolve({ result: "aborted" });
@@ -8689,6 +8772,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           );
         },
         deliver: async (prompt, source) => {
+          if (assistantId && compacting()) {
+            await compactSettled;
+            assertSubmittableSession();
+          }
           assertUsable();
           const prepared = await prepareInput(
             { text: prompt },
@@ -8982,6 +9069,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       busy(): boolean;
       notify(title: string, body: string): Promise<void>;
       instructions(config: AssistantConfig): void;
+      greet(): void;
+      settled(): boolean;
+      handover(
+        swap: (summarize: () => Promise<AssistantHandoverSummary | undefined>) => Promise<void>,
+      ): Promise<void>;
+      seed(summary: AssistantHandoverSummary): Promise<void>;
       deliver(input: PreparedInput, signal: AbortSignal): Promise<RunOutcome>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
     }
@@ -8991,6 +9084,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     if (!controls) throw new RuntimeCommandError("invalid_command", "助理段不可用");
     return controls;
   }
+  const partDispatches = new Map<string, string[]>();
   const assistants = createAssistantController<RuntimeSession>({
     store: assistantStore,
     enabled: (): boolean => scheduler.status().running,
@@ -9030,7 +9124,53 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             workspaceRoot: config.workspaces[0] ?? workspaceRoot,
             assistant: { assistantId: config.id, part },
           }),
-    async apply(session, assistant) {
+    defaultModel() {
+      const ref = runtime.defaultModel();
+      if (!ref) throw new AssistantError("no_model", "没有可用模型", "model");
+      return `${ref.provider}/${ref.model}`;
+    },
+    greet: (session) => {
+      controlsFor(session).greet();
+    },
+    settled: (session) => controlsFor(session).settled(),
+    handover: (session, swap) => controlsFor(session).handover(swap),
+    seed: (session, summary) => controlsFor(session).seed(summary),
+    async dispatched(parts, held) {
+      const ids = new Set<string>();
+      for (const part of parts) {
+        let targets = held?.id === part.sessionId ? undefined : partDispatches.get(part.sessionId);
+        if (!targets) {
+          const events =
+            held?.id === part.sessionId
+              ? held.durableEvents()
+              : await readLogReadonly(
+                  fs,
+                  paths.join(sessionsDir, `${part.sessionId}.jsonl`),
+                  part.sessionId,
+                ).then(
+                  (log) => log.events,
+                  () => [],
+                );
+          targets = effectiveEvents(events).flatMap((e) =>
+            e.type === "session.dispatched" ? [e.payload.targetSessionId] : [],
+          );
+          // 旧段不再写入，读过一次就够；最后一段可能由另一个进程继续写
+          if (held && held.id !== part.sessionId) partDispatches.set(part.sessionId, targets);
+        }
+        for (const id of targets) ids.add(id);
+      }
+      return [...ids];
+    },
+    warn(error) {
+      const warning = { code: "assistant_part_failed", message: String(error) };
+      sinkWarnings.push(warning);
+      diagnostics.record("schedule.warning", warning);
+    },
+    async apply(session, assistant, promptOnly) {
+      if (promptOnly) {
+        controlsFor(session).instructions(assistant);
+        return;
+      }
       const ref = session.state().config.model;
       if (`${ref.provider}/${ref.model}` !== assistant.model)
         await session.setModel(assistant.model);
@@ -9084,7 +9224,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   async function runScheduledTask(task: ScheduledTask, ctx: RunContext): Promise<RunOutcome> {
     if (task.target) {
-      const session = assistants.session();
+      const session = await assistants.settledSession();
       if (!session || session.state().meta.assistant?.assistantId !== task.target.assistantId)
         throw new Error("assistant_unavailable");
       const controls = controlsFor(session);
@@ -9429,16 +9569,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       };
     },
     getAssistant: assistants.get,
-    createAssistant: ({
-      name,
-      model,
-      workspaces,
-      permissionPreset,
-      reasoningEffort,
-      instructions,
-    }) =>
-      assistants.save({ name, model, workspaces, permissionPreset, reasoningEffort, instructions }),
+    createAssistant: assistants.create,
     updateAssistant: assistants.save,
+    setAssistantImage: ({ id, data }) => assistants.setImage(id, data),
+    readAssistantImage: assistants.readImage,
     deleteAssistant: assistants.remove,
     newAssistantPart: assistants.newPart,
     listAssistantParts: assistants.parts,

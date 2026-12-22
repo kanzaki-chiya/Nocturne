@@ -125,7 +125,9 @@ export function createHistoryAccess(source: {
       const end = events.at(-1)?.seq ?? 0;
       return readHistory(
         events,
-        source.state().history.filter((entry) => entry.seq <= end),
+        source
+          .state()
+          .history.filter((entry) => entry.seq <= end && !(entry.kind === "user" && entry.opening)),
         input,
       );
     },

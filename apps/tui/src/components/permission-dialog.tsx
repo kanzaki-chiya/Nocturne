@@ -107,7 +107,7 @@ function wrapRow(text: string, width: number): string[] {
 }
 
 /**
- * schedule 主体的 detail 是多行纯文本（名称、计划、工作区、模型 · 档位 · 权限、指令全文）：
+ * schedule 与 assistant 主体的 detail 是多行纯文本（名称、计划、工作区、模型 · 档位 · 权限、指令全文）：
  * 逐行换行显示，不截断。超过折叠行数时默认折叠，`expanded` 为真则给全文。
  */
 export function scheduleDetailRows(
@@ -116,7 +116,7 @@ export function scheduleDetailRows(
   expanded: boolean,
 ): { rows: string[]; foldable: boolean } {
   const all = pending.subjects
-    .filter((s) => s.kind === "schedule" && s.detail !== undefined)
+    .filter((s) => (s.kind === "schedule" || s.kind === "assistant") && s.detail !== undefined)
     .flatMap((s) =>
       (s.detail ?? "")
         .replace(/\r\n?/g, "\n")
@@ -261,7 +261,7 @@ export function PermissionDialog({
     ...(source !== undefined ? [sourceLine(source)] : []),
     subjectText(pending),
     ...pending.subjects.flatMap((s) =>
-      s.detail === undefined || s.kind === "schedule"
+      s.detail === undefined || s.kind === "schedule" || s.kind === "assistant"
         ? []
         : [truncateMiddle(s.detail, Math.max(1, width - 4), g.ellipsis)],
     ),
@@ -361,7 +361,7 @@ export function PermissionDialog({
         {truncateLine(boxSafe(subjectText(pending)), width - 8, g.ellipsis)}
       </Text>
       {pending.subjects.flatMap((s, i) =>
-        s.detail === undefined || s.kind === "schedule"
+        s.detail === undefined || s.kind === "schedule" || s.kind === "assistant"
           ? []
           : [
               <Text key={`detail:${i}`} wrap="truncate">

@@ -424,7 +424,7 @@ function permissionSubjectLines(
   const resolved = s.resolved !== undefined && s.resolved !== s.target ? ` → ${s.resolved}` : "";
   const head = `  ${s.kind}: ${s.target}${resolved}`;
   if (s.detail === undefined) return [head];
-  if (s.kind === "schedule") {
+  if (s.kind === "schedule" || s.kind === "assistant") {
     return [
       head,
       ...s.detail

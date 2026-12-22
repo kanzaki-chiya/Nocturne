@@ -172,6 +172,8 @@ export function operationForSubjectKind(kind: SubjectKind | undefined, fallback 
       return "启动子代理";
     case "schedule":
       return "定时任务";
+    case "assistant":
+      return "助理设置";
     case "session":
       return "会话";
     case "app":
@@ -189,7 +191,7 @@ function subjectTarget(subject: PermissionSubject | undefined): string | undefin
   if (subject === undefined) return undefined;
   // schedule 的 detail 是多行任务说明，通知只用短 target（动作:任务名）
   const raw =
-    subject.kind === "schedule" || subject.kind === "session"
+    subject.kind === "schedule" || subject.kind === "assistant" || subject.kind === "session"
       ? subject.target
       : (subject.detail ?? subject.target);
   const target = raw.trim();

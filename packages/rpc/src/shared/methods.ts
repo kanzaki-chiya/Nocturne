@@ -832,6 +832,15 @@ export interface RpcMethods {
     params: Parameters<Runtime["updateAssistant"]>[0];
     result: Awaited<ReturnType<Runtime["updateAssistant"]>>;
   };
+  /** 上传的形象图片：`data` 是 base64，不超过 1 MB，只收 PNG、JPEG、WebP。读写都只在本机可用。 */
+  "assistant.setAvatarImage": {
+    params: Parameters<Runtime["setAssistantImage"]>[0];
+    result: Awaited<ReturnType<Runtime["setAssistantImage"]>>;
+  };
+  "assistant.readAvatarImage": {
+    params: { id: string };
+    result: Awaited<ReturnType<Runtime["readAssistantImage"]>>;
+  };
   "assistant.delete": { params: { id: string }; result: null };
   "assistant.newPart": {
     params: { id: string };
@@ -1460,6 +1469,8 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "assistant.get": true,
   "assistant.create": true,
   "assistant.update": true,
+  "assistant.setAvatarImage": true,
+  "assistant.readAvatarImage": true,
   "assistant.delete": true,
   "assistant.newPart": true,
   "assistant.listParts": true,

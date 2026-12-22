@@ -378,6 +378,17 @@ export function createScheduleStore(deps: ScheduleStoreDeps) {
           throw new ScheduleError("id", `任务不存在：${input.id}`);
         if (existing === undefined && tasks.length >= MAX_TASKS)
           throw new ScheduleError("config", `最多 ${MAX_TASKS} 个任务`);
+        // 每个助理的简报和检查各只有一个，界面开关和 schedule 工具才指向同一任务
+        const twin =
+          existing === undefined &&
+          input.target &&
+          (input.kind === "briefing" || input.kind === "check")
+            ? tasks.find(
+                (t) => t.kind === input.kind && t.target?.assistantId === input.target?.assistantId,
+              )
+            : undefined;
+        if (twin)
+          throw new ScheduleError("kind", `${twin.name}已存在，id 为 ${twin.id}，请修改这个任务`);
         const id = existing?.id ?? `t${randomUUID().replace(/-/g, "").slice(0, 10)}`;
         const task = await normalize(input, id, {
           checkWorkspace: true,

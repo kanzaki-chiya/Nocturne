@@ -1,6 +1,74 @@
 import type { ReasoningEffort } from "./types.js";
 import type { ScheduleTaskOverview } from "./schedule.js";
 
+/** 助理形象的标识（ADR-0147 修订 2026-12-22 第 8 节）。只存标识，图形和颜色值在客户端。 */
+export const ASSISTANT_FIGURES = ["moon", "owl", "cat", "cloud", "bat"] as const;
+export type AssistantFigure = (typeof ASSISTANT_FIGURES)[number];
+export const ASSISTANT_DEFAULT_FIGURE: AssistantFigure = "cloud";
+
+export const ASSISTANT_LOOK_OPTIONS = {
+  color: ["sky", "yellow", "orange", "pink", "purple", "blue", "teal", "green", "brown", "ink"],
+  eyes: ["round", "bean", "slit", "watery", "curved", "star"],
+  glasses: ["none", "round", "square", "shades", "monocle", "heart"],
+  acc: ["none", "nightcap", "wizard", "crown", "bow", "sprout", "flower", "stars", "halo"],
+  pattern: ["none", "spots", "stripes", "stars", "hearts", "grid"],
+} as const;
+export type AssistantLookKey = keyof typeof ASSISTANT_LOOK_OPTIONS;
+export type AssistantLook = {
+  [K in AssistantLookKey]?: (typeof ASSISTANT_LOOK_OPTIONS)[K][number] | undefined;
+};
+
+export interface AssistantAvatar {
+  /** 缺省为默认形象；`image` 为上传的图片 */
+  figure?: AssistantFigure | "image" | undefined;
+  /** 每个形象各自的搭配，缺的项用该形象的默认值 */
+  looks?: Partial<Record<AssistantFigure, AssistantLook>> | undefined;
+  /** 上传图片的文件名（内容哈希加扩展名），只由 `assistant.setAvatarImage` 写入 */
+  image?: string | undefined;
+}
+
+/** 简报与检查的固定名称，界面和 `schedule` 工具共用 */
+export const ASSISTANT_TASK_NAMES = { briefing: "每日简报", check: "定期检查" } as const;
+
+/** 上传图片的字节上限 */
+export const ASSISTANT_IMAGE_MAX_BYTES = 1024 * 1024;
+
+export interface AssistantAvatarImage {
+  mimeType: "image/png" | "image/jpeg" | "image/webp";
+  /** base64 */
+  data: string;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** 逐项取认识的标识，不认识的那一项丢弃，按默认值显示 */
+export function normalizeAssistantAvatar(value: unknown): AssistantAvatar | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  const avatar: AssistantAvatar = {};
+  const figure = [...ASSISTANT_FIGURES, "image" as const].find((id) => id === raw.figure);
+  if (figure) avatar.figure = figure;
+  if (typeof raw.image === "string" && /^[0-9a-f]{16}\.(png|jpg|webp)$/.test(raw.image))
+    avatar.image = raw.image;
+  const looks = record(raw.looks);
+  for (const id of ASSISTANT_FIGURES) {
+    const given = record(looks?.[id]);
+    if (!given) continue;
+    const look = Object.fromEntries(
+      Object.entries(ASSISTANT_LOOK_OPTIONS).flatMap(([key, values]) => {
+        const known = (values as readonly string[]).find((v) => v === given[key]);
+        return known === undefined ? [] : [[key, known]];
+      }),
+    ) as AssistantLook;
+    if (Object.keys(look).length > 0) (avatar.looks ??= {})[id] = look;
+  }
+  return Object.keys(avatar).length > 0 ? avatar : undefined;
+}
+
 export interface AssistantConfig {
   id: string;
   name: string;
@@ -9,12 +77,26 @@ export interface AssistantConfig {
   permissionPreset: string;
   workspaces: string[];
   instructions: string;
+  avatar?: AssistantAvatar | undefined;
 }
 
-/** assistant.update 的入参：省略的字段保持原值，reasoningEffort 为 null 时清除 */
-export type AssistantUpdate = Partial<Omit<AssistantConfig, "id" | "reasoningEffort">> & {
+/** assistant.create 的入参：省略的字段由 Core 取默认，权限默认固定为 `default` */
+export type AssistantCreate = {
+  [K in keyof Omit<AssistantConfig, "id" | "avatar">]?: AssistantConfig[K] | undefined;
+};
+
+/**
+ * assistant.update 的入参：省略的字段保持原值，reasoningEffort 为 null 时清除。
+ * 工作目录用 `addWorkspaces` / `removeWorkspaces` 增删，与并发的其他保存不互相覆盖；
+ * `avatar` 按形象和选项逐项合并，`image` 不接受写入。
+ */
+export type AssistantUpdate = {
+  [K in keyof Omit<AssistantConfig, "id" | "reasoningEffort">]?: AssistantConfig[K] | undefined;
+} & {
   id: string;
   reasoningEffort?: ReasoningEffort | null | undefined;
+  addWorkspaces?: string[] | undefined;
+  removeWorkspaces?: string[] | undefined;
 };
 
 export interface AssistantPart {
@@ -30,6 +112,10 @@ export interface AssistantPartSummary extends AssistantPart {
 export interface AssistantOverview extends AssistantConfig {
   current?: AssistantPartSummary | undefined;
   awaitingApproval: boolean;
+  /** 当前段正在等用户回答提问 */
+  awaitingAnswer: boolean;
+  /** 助理全部段新开或发过消息的会话 */
+  dispatched: string[];
   memoryCount: number;
   tasks: ScheduleTaskOverview[];
 }

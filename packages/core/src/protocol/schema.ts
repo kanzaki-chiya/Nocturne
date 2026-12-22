@@ -61,6 +61,7 @@ export const subjectKindSchema = z.enum([
   "mcp",
   "subagent",
   "schedule",
+  "assistant",
   "memory",
   "session",
   "app",
@@ -410,6 +411,7 @@ const payloadSchemas = {
         kind: z.enum(["briefing", "check", "reminder"]),
       })
       .optional(),
+    opening: z.literal(true).optional(),
     messageId: z.string(),
     content: z.array(contentBlockSchema),
     attachments: z.array(imageAttachmentSchema).optional(),

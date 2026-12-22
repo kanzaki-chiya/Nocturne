@@ -810,6 +810,8 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         view.todos = [];
       // ADR-0089 修订：Runtime 安静提醒写进指挥日志供模型唤醒与重放，不在对话视图显示
       if (event.payload.ensembleQuietReminder === true) break;
+      // ADR-0147：开场输入不显示，来源仍记入 turnOrigins
+      if (event.payload.opening) break;
       if (
         event.payload.origin !== "schedule" &&
         view.firstTitle === undefined &&
@@ -1164,7 +1166,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
     }
     case "context.compacted": {
       const p = event.payload;
-      if (p.kind === "summary") pushNotice(view, event.seq, "compacted", compactedNoticeText(), p);
+      // 助理换段时摘要写在新段开头，不是一次可见的压缩
+      if (p.kind === "summary" && !(view.meta?.assistant && view.entries.length === 0))
+        pushNotice(view, event.seq, "compacted", compactedNoticeText(), p);
       break;
     }
     case "turn.completed": {

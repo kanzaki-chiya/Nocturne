@@ -1,0 +1,704 @@
+/**
+ * ADR-0147 修订（2026-12-22）：自动创建与开场、说话改设置、保存时机、自动换段、形象。
+ * 隔离的 NOCTURNE_HOME，FakeProvider 脚本化模型。
+ */
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { loadConfig } from "../src/config/index.js";
+import {
+  createRuntime,
+  replaySessionView,
+  type AssistantConfig,
+  type Runtime,
+  type RuntimeSession,
+} from "../src/index.js";
+import { createPlatform } from "../src/platform/index.js";
+import { FakeProvider, type FakeScript } from "../src/provider/index.js";
+import { normalizeAssistantAvatar } from "../src/protocol/index.js";
+
+const roots: string[] = [];
+const runtimes: Runtime[] = [];
+afterEach(async () => {
+  for (const r of runtimes.splice(0)) await r.close().catch(() => undefined);
+  vi.unstubAllEnvs();
+  for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
+});
+const tmp = (prefix: string): string => {
+  const d = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
+  roots.push(d);
+  return d;
+};
+function required<T>(value: T | undefined | null): T {
+  if (value == null) throw new Error("缺少预期记录");
+  return value;
+}
+
+const OPENING = "opened their assistant for the first time";
+const text = (value: string): FakeScript => [
+  { type: "text_delta", text: value },
+  { type: "finish", reason: "stop" },
+];
+const call = (name: string, input: Record<string, unknown>): FakeScript => [
+  { type: "tool_call", toolCallId: name, name, input },
+  { type: "finish", reason: "tool_calls" },
+];
+const existing: AssistantConfig = {
+  id: "existing-assistant",
+  name: "日程",
+  model: "fake/fake-1",
+  permissionPreset: "bypass",
+  workspaces: [],
+  instructions: "Prioritize deadlines.",
+};
+
+/** 依次消费 queue，用完后回一句话 */
+function scripted(id = "fake") {
+  const queue: (FakeScript | (() => Promise<FakeScript>))[] = [];
+  const provider = new FakeProvider({
+    id,
+    handler: () => {
+      const next = queue.shift();
+      return typeof next === "function" ? next() : (next ?? text("ok"));
+    },
+  });
+  return { queue, provider };
+}
+
+async function setup(
+  options: {
+    assistant?: Partial<AssistantConfig> | undefined;
+    settings?: Record<string, unknown> | undefined;
+    providers?: FakeProvider[] | undefined;
+    home?: string | undefined;
+    background?: boolean | undefined;
+  } = {},
+) {
+  const home = options.home ?? tmp("nct-as-home-");
+  const ws = tmp("nct-as-ws-");
+  vi.stubEnv("NOCTURNE_HOME", home);
+  const file = path.join(home, "assistants.json");
+  writeFileSync(
+    path.join(home, "settings.json"),
+    JSON.stringify({ model: "fake/fake-1", ...options.settings }),
+  );
+  if (options.assistant)
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, assistants: [{ ...existing, ...options.assistant }] }),
+    );
+  const { queue, provider } = scripted();
+  const runtime = await createRuntime({
+    cwd: ws,
+    sessionsDir: path.join(home, "sessions"),
+    providers: options.providers ?? [provider],
+    config: await loadConfig(createPlatform(), { nocturneHome: home }),
+    interactive: true,
+    scheduler: true,
+    ...(options.background ? { shell: { background: true } } : {}),
+    turn: { retryBaseDelayMs: 1 },
+  });
+  runtimes.push(runtime);
+  return { runtime, home, ws, file, queue, provider };
+}
+
+const idle = (session: RuntimeSession) =>
+  vi.waitFor(() => expect(session.isIdle()).toBe(true), { timeout: 5_000, interval: 10 });
+const inputs = (session: RuntimeSession) =>
+  session.durableEvents().filter((e) => e.type === "message.user");
+const toolNames = (provider: FakeProvider, index: number) =>
+  provider.requests[index]?.tools.map((t) => t.name) ?? [];
+const systemOf = (provider: FakeProvider, index: number) =>
+  JSON.stringify(provider.requests.at(index)?.system);
+
+describe("自动创建与开场", () => {
+  it("省略的字段由 Core 取默认：全局预设 bypass 时仍是 default，不建任务，只开场一次", async () => {
+    const { runtime, provider } = await setup({ settings: { permissions: { preset: "bypass" } } });
+    await runtime.createAssistant({});
+    const session = required(runtime.currentAssistantSession());
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    await idle(session);
+    const saved = required(await runtime.getAssistant());
+    expect(saved).toMatchObject({
+      name: "助理",
+      model: "fake/fake-1",
+      permissionPreset: "default",
+      workspaces: [],
+      instructions: "",
+      tasks: [],
+    });
+    expect(session.state().config.permissionPreset).toBe("default");
+    expect(inputs(session)).toMatchObject([{ payload: { origin: "schedule", opening: true } }]);
+    expect(JSON.stringify(provider.requests[0]?.messages)).toContain(OPENING);
+  });
+
+  it("明确传入的模型和权限照用", async () => {
+    const { runtime } = await setup();
+    const saved = await runtime.createAssistant({ name: "小云", permissionPreset: "read-only" });
+    expect(saved).toMatchObject({ name: "小云", permissionPreset: "read-only" });
+  });
+
+  it("并发创建只有一个助理和一条开场", async () => {
+    const { runtime, provider } = await setup();
+    const results = await Promise.allSettled([
+      runtime.createAssistant({}),
+      runtime.createAssistant({}),
+      runtime.createAssistant({}),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    for (const r of results)
+      if (r.status === "rejected") expect(r.reason).toMatchObject({ code: "assistant_exists" });
+    const session = required(runtime.currentAssistantSession());
+    await idle(session);
+    expect(inputs(session)).toHaveLength(1);
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  it("没有可用模型时不创建，已有助理时仍报已存在", async () => {
+    const { runtime, file } = await setup({ providers: [], settings: { model: "" } });
+    await expect(runtime.createAssistant({})).rejects.toMatchObject({ code: "no_model" });
+    expect(existsSync(file)).toBe(false);
+    expect(await runtime.getAssistant()).toBeNull();
+    writeFileSync(file, JSON.stringify({ version: 1, assistants: [existing] }));
+    await expect(runtime.createAssistant({})).rejects.toMatchObject({ code: "assistant_exists" });
+  });
+
+  it("已有助理不补发开场，配置文件一字不变", async () => {
+    const { runtime, file, provider } = await setup({ assistant: {} });
+    const before = readFileSync(file, "utf8");
+    const session = required(runtime.currentAssistantSession());
+    await expect(runtime.createAssistant({})).rejects.toMatchObject({ code: "assistant_exists" });
+    await runtime.getAssistant();
+    expect(inputs(session)).toEqual([]);
+    expect(provider.requests).toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("开场输入不进派生视图、标题、搜索和回退目标，来源记为 schedule", async () => {
+    const { runtime, queue, provider } = await setup();
+    queue.push(text("早上好，从哪件事开始？"));
+    await runtime.createAssistant({});
+    const session = required(runtime.currentAssistantSession());
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+    await idle(session);
+    const view = replaySessionView(session.durableEvents());
+    expect(JSON.stringify(view)).not.toContain(OPENING);
+    expect(view.entries.map((e) => e.kind)).not.toContain("user");
+    expect(Object.values(view.turnOrigins ?? {})).toEqual(["schedule"]);
+    expect(view.firstTitle).toBeUndefined();
+    expect(session.pendingInputs().items).toEqual([]);
+    expect(await session.rewindTargets()).toEqual([]);
+    const row = (await runtime.listSessions()).find((s) => s.id === session.id);
+    expect(JSON.stringify(row)).not.toContain(OPENING);
+    expect(await runtime.searchSessions("opened their assistant")).toEqual([]);
+    expect(provider.roleRequests).toEqual([]);
+
+    await session.submit({ text: "看看今天的安排" });
+    expect(replaySessionView(session.durableEvents()).firstTitle).toBe("看看今天的安排");
+    expect(JSON.stringify(provider.roleRequests)).not.toContain(OPENING);
+  });
+
+  it("开场失败时显示错误，不重试，之后可以照常发送", async () => {
+    const { runtime, queue, provider } = await setup();
+    queue.push([{ type: "throw", error: new Error("simulated failure") }]);
+    await runtime.createAssistant({});
+    const session = required(runtime.currentAssistantSession());
+    await vi.waitFor(() =>
+      expect(session.durableEvents().at(-1)).toMatchObject({
+        type: "turn.completed",
+        payload: { reason: "error" },
+      }),
+    );
+    await idle(session);
+    expect(await session.submit({ text: "设一个提醒" })).toBe("done");
+    expect(inputs(session)).toHaveLength(2);
+    expect(provider.requests).toHaveLength(2);
+  });
+});
+
+describe("设置工具", () => {
+  it("只在助理的用户轮次可见", async () => {
+    const { runtime, queue, provider } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push(call("task", { task: "look" }), call("finish", { result: "ok" }));
+    await session.submit({ text: "hi" });
+    expect(toolNames(provider, 0)).toContain("assistant_settings");
+    const child = provider.requests.find((r) => r.tools.some((t) => t.name === "finish"));
+    expect(required(child).tools.map((t) => t.name)).not.toContain("assistant_settings");
+
+    const before = provider.requests.length;
+    await runtime.runSchedule(
+      await runtime.saveSchedule({
+        target: { assistantId: existing.id },
+        kind: "check",
+        name: "check",
+        prompt: "",
+        schedule: { type: "manual" },
+      }),
+    );
+    await vi.waitFor(() => expect(provider.requests.length).toBeGreaterThan(before));
+    await idle(session);
+    expect(toolNames(provider, before)).not.toContain("assistant_settings");
+
+    const plain = await runtime.createSession({ model: "fake/fake-1" });
+    await plain.submit({ text: "hi" });
+    expect(toolNames(provider, provider.requests.length - 1)).not.toContain("assistant_settings");
+    await plain.close();
+  });
+
+  it.each([{ model: "fake/fake-1" }, { reasoningEffort: "high" }, { permissionPreset: "bypass" }])(
+    "入参含 %o 时被拒，配置不变",
+    async (extra) => {
+      const { runtime, queue, file } = await setup({ assistant: { permissionPreset: "default" } });
+      const before = readFileSync(file, "utf8");
+      const session = required(runtime.currentAssistantSession());
+      queue.push(call("assistant_settings", { name: "新名字", ...extra }));
+      await session.submit({ text: "改设置" });
+      expect(session.durableEvents().find((e) => e.type === "tool.completed")).toMatchObject({
+        payload: { status: "error" },
+      });
+      expect(readFileSync(file, "utf8")).toBe(before);
+    },
+  );
+
+  it("自己的轮次里改名称不询问，本轮系统提示不变，下一轮是新值", async () => {
+    const { runtime, queue, provider } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push(call("assistant_settings", { name: "小云" }));
+    await session.submit({ text: "以后叫你小云" });
+    expect(session.durableEvents().some((e) => e.type === "permission.requested")).toBe(false);
+    expect((await runtime.getAssistant())?.name).toBe("小云");
+    expect(systemOf(provider, 0)).toContain("assistant, 日程.");
+    expect(systemOf(provider, 1)).toBe(systemOf(provider, 0));
+    await session.submit({ text: "你好" });
+    expect(systemOf(provider, 2)).toContain("assistant, 小云.");
+  });
+
+  it("改目录和附加指令每次询问，没有项目级选项；允许后从下一轮生效，拒绝后不变", async () => {
+    const { runtime, queue, provider, ws, home } = await setup({ assistant: {} });
+    const extra = path.join(home, "extra");
+    mkdirSync(extra);
+    const session = required(runtime.currentAssistantSession());
+    // 换段会换掉会话：首个目录保持不变，只增删第二个
+    await runtime.updateAssistant({ id: existing.id, workspaces: [ws] });
+    await vi.waitFor(() => expect(runtime.currentAssistantSession()?.id).not.toBe(session.id));
+    const current = required(runtime.currentAssistantSession());
+    const start = provider.requests.length;
+    const decisions = ["allow", "deny"] as const;
+    const subjects: unknown[] = [];
+    let turn = 0;
+    current.subscribe((event) => {
+      if (event.type !== "permission.requested") return;
+      expect(event.payload.options).toEqual(["allow_once", "deny", "deny_stop"]);
+      subjects.push(event.payload.subjects);
+      void current.respondPermission(event.payload.requestId, {
+        decision: required(decisions[turn]),
+      });
+    });
+    queue.push(
+      call("assistant_settings", { addWorkspaces: [extra], instructions: "Reply briefly." }),
+    );
+    await current.submit({ text: "加一个目录" });
+    expect(subjects).toEqual([
+      [
+        expect.objectContaining({ kind: "assistant", target: "工作目录", detail: "添加 " + extra }),
+        expect.objectContaining({
+          kind: "assistant",
+          target: "附加指令",
+          detail: "Reply briefly.",
+        }),
+      ],
+    ]);
+    expect(systemOf(provider, start + 1)).not.toContain("Reply briefly.");
+    turn = 1;
+    queue.push(call("assistant_settings", { removeWorkspaces: [extra], instructions: "" }));
+    await current.submit({ text: "去掉它" });
+    expect(systemOf(provider, start + 2)).toContain("Reply briefly.");
+    expect(await runtime.getAssistant()).toMatchObject({
+      workspaces: [ws, extra],
+      instructions: "Reply briefly.",
+    });
+  });
+
+  it("忙时只有模型、档位和权限报 assistant_busy，并发保存不丢字段", async () => {
+    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    const { id } = existing;
+    queue.push([{ type: "wait" }]);
+    const running = session.submit({ text: "work" });
+    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
+    for (const patch of [
+      { model: "fake/other" },
+      { reasoningEffort: "high" as const },
+      { permissionPreset: "default" },
+    ])
+      await expect(runtime.updateAssistant({ id, ...patch })).rejects.toMatchObject({
+        code: "assistant_busy",
+      });
+    await Promise.all([
+      runtime.updateAssistant({ id, name: "小云" }),
+      runtime.updateAssistant({ id, instructions: "Reply briefly." }),
+      runtime.updateAssistant({ id, addWorkspaces: [ws] }),
+      runtime.updateAssistant({ id, avatar: { figure: "cat" } }),
+      runtime.updateAssistant({ id, avatar: { looks: { cat: { eyes: "star" } } } }),
+    ]);
+    expect(await runtime.getAssistant()).toMatchObject({
+      name: "小云",
+      instructions: "Reply briefly.",
+      workspaces: [ws],
+      avatar: { figure: "cat", looks: { cat: { eyes: "star" } } },
+      model: "fake/fake-1",
+      permissionPreset: "bypass",
+    });
+    session.interrupt();
+    await running;
+  });
+});
+
+describe("schedule 工具的类别", () => {
+  const daily = { type: "daily", time: "08:00" };
+  it("新建简报与设置里的开关是同一任务，再次新建返回已有 id，更新和暂停不改类别", async () => {
+    const { runtime, queue } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        void session.respondPermission(event.payload.requestId, { decision: "allow" });
+    });
+    const results = () => session.durableEvents().filter((e) => e.type === "tool.completed");
+    queue.push(call("schedule", { action: "create", kind: "briefing", schedule: daily }));
+    await session.submit({ text: "每天早上给我发简报" });
+    const task = required((await runtime.getAssistant())?.tasks[0]);
+    expect(task).toMatchObject({ kind: "briefing", name: "每日简报", prompt: "", enabled: true });
+
+    queue.push(call("schedule", { action: "create", kind: "briefing", schedule: daily }));
+    await session.submit({ text: "再来一个" });
+    expect(results().at(-1)).toMatchObject({ payload: { status: "error" } });
+    expect(JSON.stringify(results().at(-1)?.payload)).toContain(task.id);
+
+    queue.push(
+      call("schedule", {
+        action: "update",
+        id: task.id,
+        schedule: { type: "daily", time: "09:30" },
+      }),
+      call("schedule", { action: "pause", id: task.id }),
+      call("schedule", { action: "list" }),
+    );
+    await session.submit({ text: "改到九点半再停掉" });
+    expect((await runtime.getAssistant())?.tasks).toMatchObject([
+      { id: task.id, kind: "briefing", enabled: false, schedule: { time: "09:30" } },
+    ]);
+    expect(JSON.stringify(results().at(-1)?.payload)).toContain("kind=briefing");
+  });
+
+  it("缺省类别是提醒，仍要名称和正文", async () => {
+    const { runtime, queue } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push(call("schedule", { action: "create", schedule: daily }));
+    await session.submit({ text: "提醒" });
+    expect(session.durableEvents().find((e) => e.type === "tool.completed")).toMatchObject({
+      payload: { status: "error" },
+    });
+    expect((await runtime.getAssistant())?.tasks).toEqual([]);
+  });
+});
+
+describe("自动换段", () => {
+  const { id } = existing;
+  const parts = async (runtime: Runtime) => (await runtime.listAssistantParts(id)).length;
+  /** 给换段留出足够时间后，仍然没有换 */
+  const stays = async (runtime: Runtime, session: RuntimeSession) => {
+    // eslint-disable-next-line no-restricted-syntax -- 反向断言：确认条件不满足时一直没有换段
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(runtime.currentAssistantSession()?.id).toBe(session.id);
+  };
+  const moved = (runtime: Runtime, session: RuntimeSession) =>
+    vi.waitFor(
+      () => {
+        const next = required(runtime.currentAssistantSession());
+        expect(next.id).not.toBe(session.id);
+        return next;
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+
+  it("首个目录变化且空闲时换段，执行目录是新目录，摘要进入新段", async () => {
+    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    await session.submit({ text: "记住门牌号是 42" });
+    queue.push(text("SUMMARY-门牌号 42"));
+    const changed = vi.fn();
+    runtime.onAssistantChanged(changed);
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    const next = await moved(runtime, session);
+    expect(next.state().meta.workspaceRoot).toBe(ws);
+    expect(next.state().meta.assistant).toEqual({ assistantId: id, part: 2 });
+    expect(changed).toHaveBeenCalledWith(next);
+    await next.submit({ text: "门牌号是多少" });
+    expect(JSON.stringify(provider.requests.at(-1)?.messages)).toContain("SUMMARY-门牌号 42");
+    expect(JSON.stringify(replaySessionView(next.durableEvents()).entries)).not.toContain(
+      "SUMMARY-门牌号 42",
+    );
+    expect(await parts(runtime)).toBe(2);
+  });
+
+  it("摘要失败仍换段", async () => {
+    const { runtime, queue, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    await session.submit({ text: "hi" });
+    const failure: FakeScript = [{ type: "throw", error: new Error("simulated failure") }];
+    queue.push(failure, failure, failure, failure);
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    const next = await moved(runtime, session);
+    expect(next.durableEvents().some((e) => e.type === "context.compacted")).toBe(false);
+  });
+
+  it("非首个目录变化不换段", async () => {
+    const { runtime, ws, home } = await setup({ assistant: {} });
+    const first = required(runtime.currentAssistantSession());
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    const session = await moved(runtime, first);
+    await runtime.updateAssistant({ id, addWorkspaces: [home] });
+    await stays(runtime, session);
+    await runtime.updateAssistant({ id, removeWorkspaces: [home] });
+    await stays(runtime, session);
+    expect(await parts(runtime)).toBe(2);
+  });
+
+  it("有待发输入时不换，发完后换", async () => {
+    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push([{ type: "wait" }]);
+    const running = session.submit({ text: "work" });
+    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
+    await session.enqueueInput("queue", { text: "later" });
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    session.interrupt();
+    await running;
+    expect(session.pendingInputs().paused).toBe(true);
+    await stays(runtime, session);
+    const [item] = session.pendingInputs().items;
+    await session.cancelInput(required(item).id);
+    await moved(runtime, session);
+  });
+
+  it("等待确认时不换，确认后换", async () => {
+    const { runtime, queue, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push(call("assistant_settings", { instructions: "Reply briefly." }));
+    const running = session.submit({ text: "改指令" });
+    await vi.waitFor(async () =>
+      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
+    );
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await stays(runtime, session);
+    const request = required(
+      session.durableEvents().find((e) => e.type === "permission.requested"),
+    );
+    await session.respondPermission(request.payload.requestId, { decision: "allow" });
+    await running;
+    await moved(runtime, session);
+  });
+
+  it("等待回答时不换，回答后换", async () => {
+    const { runtime, queue, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    let requestId: string | undefined;
+    session.subscribe((event) => {
+      if (event.type === "question.requested") requestId = event.payload.requestId;
+    });
+    queue.push(call("ask_user", { questions: [{ question: "Which day?" }] }));
+    const running = session.submit({ text: "ask" });
+    await vi.waitFor(() => expect(requestId).toBeDefined());
+    expect((await runtime.getAssistant())?.awaitingAnswer).toBe(true);
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await stays(runtime, session);
+    await session.respondQuestion(required(requestId), {
+      answers: [{ selected: [], text: "Monday" }],
+    });
+    await running;
+    await moved(runtime, session);
+    expect((await runtime.getAssistant())?.awaitingAnswer).toBe(false);
+  });
+
+  it("有未结清的派发时不换，收到回报后换；派发过的会话跨段保留", async () => {
+    const main = scripted();
+    const target = scripted("target");
+    const { runtime, ws } = await setup({
+      assistant: {},
+      providers: [main.provider, target.provider],
+    });
+    const session = required(runtime.currentAssistantSession());
+    const other = await runtime.createSession({ model: "target/fake-1" });
+    const gate = Promise.withResolvers<FakeScript>();
+    target.queue.push(() => gate.promise);
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        void session.respondPermission(event.payload.requestId, { decision: "allow" });
+    });
+    main.queue.push(call("session_send", { sessionId: other.id, prompt: "do it" }));
+    await session.submit({ text: "派出去" });
+    await idle(session);
+    expect((await runtime.getAssistant())?.dispatched).toEqual([other.id]);
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await stays(runtime, session);
+    gate.resolve(text("finished"));
+    await moved(runtime, session);
+    expect(inputs(session).some((e) => e.payload.sessionReport?.kind === "final")).toBe(true);
+    expect((await runtime.getAssistant())?.dispatched).toEqual([other.id]);
+    await other.close();
+  });
+
+  it("有后台任务时不换，结束后换", async () => {
+    const { runtime, queue, ws } = await setup({ assistant: {}, background: true });
+    const session = required(runtime.currentAssistantSession());
+    queue.push(
+      call("shell", { command: 'node -e "setTimeout(()=>{},1200)"', background: true, name: "w" }),
+    );
+    await session.submit({ text: "run" });
+    expect(session.isIdle()).toBe(false);
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await stays(runtime, session);
+    await moved(runtime, session);
+    expect(inputs(session).some((e) => e.payload.backgroundShell)).toBe(true);
+  }, 20_000);
+
+  it("换段前改回原值则取消", async () => {
+    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    queue.push([{ type: "wait" }]);
+    const running = session.submit({ text: "work" });
+    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await runtime.updateAssistant({ id, workspaces: [] });
+    session.interrupt();
+    await running;
+    await stays(runtime, session);
+    expect(await parts(runtime)).toBe(1);
+  });
+
+  it("重启后继续尚未进行的换段", async () => {
+    const first = await setup({ assistant: {} });
+    const session = required(first.runtime.currentAssistantSession());
+    first.queue.push([{ type: "wait" }]);
+    const running = session.submit({ text: "work" });
+    await vi.waitFor(() => expect(first.provider.waitState.waiting).toBe(1));
+    await first.runtime.updateAssistant({ id, workspaces: [first.ws] });
+    await first.runtime.close();
+    await running;
+    expect(await parts(first.runtime)).toBe(1);
+    const second = await setup({ home: first.home });
+    await vi.waitFor(async () => expect(await parts(second.runtime)).toBe(2), { timeout: 5_000 });
+    const next = await moved(second.runtime, session);
+    expect(next.state().meta.workspaceRoot).toBe(first.ws);
+  });
+
+  it("换段期间提交的输入落到新段", async () => {
+    const { runtime, queue, ws } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    await session.submit({ text: "hi" });
+    const summary = Promise.withResolvers<FakeScript>();
+    const started = Promise.withResolvers<undefined>();
+    queue.push(() => {
+      started.resolve(undefined);
+      return summary.promise;
+    });
+    await runtime.updateAssistant({ id, workspaces: [ws] });
+    await started.promise;
+    const sent = session.enqueueInput("queue", { text: "送到新段" });
+    summary.resolve(text("SUMMARY"));
+    await sent;
+    const next = await moved(runtime, session);
+    await idle(next);
+    expect(JSON.stringify(inputs(next))).toContain("送到新段");
+    expect(JSON.stringify(inputs(session))).not.toContain("送到新段");
+  });
+});
+
+describe("形象", () => {
+  const { id } = existing;
+  // 1×1 PNG
+  const PNG =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+  it("旧配置没有形象字段照常读取；无效标识只影响那一项", async () => {
+    const { runtime, file } = await setup({ assistant: {} });
+    expect(await runtime.getAssistant()).not.toHaveProperty("avatar");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        assistants: [
+          {
+            ...existing,
+            avatar: {
+              figure: "dragon",
+              image: "../../x.png",
+              looks: { cat: { eyes: "star", color: "neon" }, dragon: { eyes: "star" } },
+            },
+          },
+        ],
+      }),
+    );
+    expect(await runtime.getAssistant()).toMatchObject({ name: "日程", id });
+    expect((await runtime.getAssistant())?.avatar).toEqual({ looks: { cat: { eyes: "star" } } });
+    expect(normalizeAssistantAvatar("cat")).toBeUndefined();
+  });
+
+  it("切换形象后各自的搭配保留", async () => {
+    const { runtime } = await setup({ assistant: {} });
+    await runtime.updateAssistant({ id, avatar: { looks: { cat: { acc: "crown" } } } });
+    await runtime.updateAssistant({
+      id,
+      avatar: { figure: "owl", looks: { owl: { eyes: "bean" } } },
+    });
+    await runtime.updateAssistant({ id, avatar: { looks: { owl: { color: "teal" } } } });
+    await runtime.updateAssistant({ id, avatar: { figure: "cat" } });
+    expect((await runtime.getAssistant())?.avatar).toEqual({
+      figure: "cat",
+      looks: { cat: { acc: "crown" }, owl: { eyes: "bean", color: "teal" } },
+    });
+  });
+
+  it("上传图片存进助理自己的目录，换图删旧文件，切回形象后图片保留", async () => {
+    const { runtime, home, file } = await setup({ assistant: {} });
+    const saved = await runtime.setAssistantImage({ id, data: PNG });
+    expect(saved.avatar).toMatchObject({ figure: "image", image: expect.stringMatching(/\.png$/) });
+    expect(await runtime.readAssistantImage(id)).toEqual({ mimeType: "image/png", data: PNG });
+    expect(readFileSync(file, "utf8")).not.toContain(PNG);
+    const next = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from([0])]).toString("base64");
+    await runtime.setAssistantImage({ id, data: next });
+    expect(readdirSync(path.join(home, "assistants", id))).toHaveLength(1);
+    await runtime.updateAssistant({
+      id,
+      avatar: { figure: "moon", image: "0123456789abcdef.png" },
+    });
+    expect((await runtime.readAssistantImage(id))?.data).toBe(next);
+  });
+
+  it.each([
+    ["SVG", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')],
+    ["伪装成图片的文本", Buffer.from("not really a png")],
+    ["GIF", Buffer.from("GIF89a\x01\x00\x01\x00\x00\x00\x00;", "latin1")],
+    ["只有文件头的 PNG", Buffer.from(PNG, "base64").subarray(0, 10)],
+    ["超过 1 MB", Buffer.concat([Buffer.from(PNG, "base64"), Buffer.alloc(1024 * 1024)])],
+  ])("拒绝 %s，形象不变", async (_, data) => {
+    const { runtime, home } = await setup({ assistant: {} });
+    await expect(
+      runtime.setAssistantImage({ id, data: data.toString("base64") }),
+    ).rejects.toMatchObject({ code: "invalid_field", field: "avatar" });
+    expect(await runtime.getAssistant()).not.toHaveProperty("avatar");
+    expect(existsSync(path.join(home, "assistants", id))).toBe(false);
+  });
+});

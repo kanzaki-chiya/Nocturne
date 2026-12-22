@@ -16,7 +16,13 @@ import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createRuntime, replaySessionView, ScheduleError, type Runtime } from "../src/index.js";
+import {
+  createRuntime,
+  replaySessionView,
+  ScheduleError,
+  type AssistantConfig,
+  type Runtime,
+} from "../src/index.js";
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
 import { createRulePolicy } from "../src/permission/index.js";
 import { resolveMemoryScopeDir, writeMemoryEntry } from "../src/memory/index.js";
@@ -89,6 +95,18 @@ describe("助理", () => {
     workspaces: [],
     instructions: "Prioritize deadlines.",
   };
+  /** 接入已有的助理：不发开场，脚本从第一次用户或定时输入开始消费 */
+  const adopt = async (
+    runtime: Runtime,
+    given: Omit<AssistantConfig, "id">,
+  ): Promise<AssistantConfig> => {
+    const file = path.join(process.env.NOCTURNE_HOME ?? "", "assistants.json");
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, assistants: [{ ...given, id: "existing-assistant" }] }),
+    );
+    return runtime.updateAssistant({ id: "existing-assistant" });
+  };
   const done: FakeScript = [
     { type: "text_delta", text: "ok" },
     { type: "finish", reason: "stop" },
@@ -116,7 +134,7 @@ describe("助理", () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date(2026, 10, 4, 8, 59, 30));
     const { runtime: a, home, ws } = await setup([]);
-    const { id } = await a.createAssistant(config);
+    const { id } = await adopt(a, config);
     const part = required(a.currentAssistantSession()).id;
     const reminder = await a.saveSchedule({
       ...check(id),
@@ -186,7 +204,7 @@ describe("助理", () => {
       true,
       true,
     );
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     await runtime.runSchedule(await runtime.saveSchedule(check(id)));
     await vi.waitFor(
@@ -225,11 +243,12 @@ describe("助理", () => {
         },
       }),
     );
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
-    const a = await runtime.saveSchedule(check(id));
+    // 每个助理的简报和检查各只有一个，三个任务取三种类别
+    const a = await runtime.saveSchedule({ ...check(id), kind: "briefing" });
     const b = await runtime.saveSchedule(check(id));
-    const c = await runtime.saveSchedule(check(id));
+    const c = await runtime.saveSchedule({ ...check(id), kind: "reminder" });
     await runtime.runSchedule(a);
     await session.enqueueInput("queue", { text: "later" });
     await runtime.runSchedule(b);
@@ -250,7 +269,7 @@ describe("助理", () => {
     const { runtime, ws, home } = await setup([
       call("memory_delete", { scope: "assistant", name: "dates" }),
     ]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     await runtime.runSchedule(await runtime.saveSchedule(check(id)));
     await vi.waitFor(async () =>
       expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
@@ -275,7 +294,7 @@ describe("助理", () => {
 
   it("中断后定时输入越过暂停条目，用户手动恢复前保持原顺序", async () => {
     const { runtime, provider } = await setup([[{ type: "wait" }], done, done, done]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     const running = session.submit({ text: "work" });
     await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
@@ -301,7 +320,7 @@ describe("助理", () => {
     const { runtime, provider } = await setup(
       mode === "approval" ? [call("memory_write", memory)] : [[{ type: "wait" }]],
     );
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     const running =
       mode === "approval"
@@ -375,7 +394,7 @@ describe("助理", () => {
     };
     const runtime = await createRuntime(options);
     runtimes.push(runtime);
-    await runtime.createAssistant({ ...config, permissionPreset: "default" });
+    await adopt(runtime, { ...config, permissionPreset: "default" });
     const session = required(runtime.currentAssistantSession());
     const run = session.submit({ text: "delegate" });
     await vi.waitFor(async () =>
@@ -453,7 +472,7 @@ describe("助理", () => {
 
   it("assistant.update 省略档位保持原值，传 null 清除，当前段与不带档位的新会话发送一致", async () => {
     const { runtime, provider } = await setup([done, done, done]);
-    const { id } = await runtime.createAssistant({ ...config, reasoningEffort: "high" });
+    const { id } = await adopt(runtime, { ...config, reasoningEffort: "high" });
     const session = required(runtime.currentAssistantSession());
     expect(session.state().config.reasoningEffort).toBe("high");
     await runtime.updateAssistant({ id, name: "日程二" });
@@ -479,7 +498,7 @@ describe("助理", () => {
 
   it("记忆概览按 assistantId 列出助理范围，单条读取与删除后计数更新", async () => {
     const { runtime, home } = await setup([]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const platform = createPlatform();
     const target = required(
       await resolveMemoryScopeDir(platform, home, { scope: "assistant", key: id }),
@@ -504,7 +523,7 @@ describe("助理", () => {
 
   it("简报与检查允许空指令并只发内置指令，提醒与普通任务仍要求指令", async () => {
     const { runtime, provider } = await setup([done]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     for (const kind of ["briefing", "check"] as const) {
       const saved = await runtime.saveSchedule({ ...check(id), kind, prompt: "" });
       expect(saved.prompt).toBe("");
@@ -580,7 +599,7 @@ describe("助理", () => {
       done,
       done,
     ]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     const sent = session.submit({ text: "date" });
     await vi.waitFor(async () =>
@@ -614,7 +633,7 @@ describe("助理", () => {
       done,
     ]);
     expect(runtime.currentAssistantSession()).toBeUndefined();
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     await session.submit({ text: "save" });
     expect(existsSync(path.join(home, "memory", "assistants", id, "dates.md"))).toBe(true);
@@ -694,7 +713,7 @@ describe("助理", () => {
       },
     });
     const { runtime } = await setup(provider);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     const running = session.submit({ text: "first" });
     const task = await runtime.saveSchedule({ ...check(id), kind: "briefing" });
@@ -727,7 +746,7 @@ describe("助理", () => {
 
   it("忙时入队，同一任务去重，撤回只结算对应的任务", async () => {
     const { runtime } = await setup([[{ type: "wait" }]]);
-    const { id } = await runtime.createAssistant(config);
+    const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
     const running = session.submit({ text: "busy" });
     const task = await runtime.saveSchedule(check(id));
@@ -753,7 +772,7 @@ describe("助理", () => {
       const { runtime, home, ws } = await setup([
         call("memory_delete", { scope: "assistant", name: "dates" }),
       ]);
-      const { id } = await runtime.createAssistant(config);
+      const { id } = await adopt(runtime, config);
       const task = await runtime.saveSchedule(check(id));
       await runtime.runSchedule(task);
       await vi.waitFor(async () =>
@@ -817,7 +836,7 @@ describe("助理", () => {
           },
         }),
       );
-      const { id } = await runtime.createAssistant(config);
+      const { id } = await adopt(runtime, config);
       const session = required(runtime.currentAssistantSession());
       const reminder = await runtime.saveSchedule({
         ...check(id),

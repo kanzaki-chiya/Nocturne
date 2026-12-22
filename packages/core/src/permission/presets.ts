@@ -189,6 +189,14 @@ export function presetRules(name: PermissionPresetName, ctx: PresetContext): Pre
     label: "定时任务",
     userOnly: true,
   });
+  // ADR-0147：助理改自己的工作目录和附加指令，影响以后的权限范围和系统提示，每次由用户确认。
+  rules.push({
+    kind: "assistant",
+    pattern: "*",
+    action: "ask",
+    label: "助理设置",
+    userOnly: true,
+  });
 
   // 本会话落盘目录可读：模型回读自己的完整输出不触发确认；
   // 只放行当前 sessionId，其他会话附件仍走正常求值

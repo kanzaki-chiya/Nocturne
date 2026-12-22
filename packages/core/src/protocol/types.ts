@@ -34,6 +34,8 @@ export interface AssistantInput {
   origin?: "user" | "schedule" | undefined;
   /** 仅到点投递有触发行。继承 schedule 权限的回报、派发和唤醒没有这个字段。 */
   schedule?: (SessionSchedule & { kind: AssistantTaskKind }) | undefined;
+  /** 新建助理后的开场输入。由程序写入，任何客户端都不显示正文。 */
+  opening?: true | undefined;
 }
 
 /** 会话来源：外部 agent（ADR-0074）或另一个顶层会话（ADR-0136）。 */
@@ -407,6 +409,7 @@ export type SubjectKind =
   | "mcp"
   | "subagent"
   | "schedule"
+  | "assistant"
   | "memory"
   | "session"
   | "app"
@@ -677,6 +680,7 @@ export type HistoryEntry =
       backgroundShell?: BackgroundShellResult | undefined;
       ensemble?: EnsemblePostDelivery | undefined;
       ensembleQuietReminder?: true | undefined;
+      opening?: true | undefined;
       suiteReport?: SuiteReportDelivery | undefined;
       /** 面板页面评论快照（ADR-0113）；旧日志无此字段 */
       pageComments?: PageCommentsSnapshot | undefined;

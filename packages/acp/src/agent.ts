@@ -2184,7 +2184,7 @@ export function createAcpAgentServer(options: AcpAgentOptions): AcpAgentServer {
           // 后台子代理结果、合奏/组曲投递、运行时工作模式消息不是用户对话——跳过投递类
           if (p.subagent !== undefined || p.ensemble !== undefined || p.suiteReport !== undefined)
             break;
-          if (p.ensembleQuietReminder === true) break;
+          if (p.ensembleQuietReminder === true || p.opening) break;
           const text = userEntryText(p);
           if (text.trim().length === 0) break;
           entry.enqueueUpdate({

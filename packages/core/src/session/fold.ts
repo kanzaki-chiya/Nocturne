@@ -252,6 +252,7 @@ export function foldEvents(events: readonly DurableEvent[]): SessionState {
           ...(p.backgroundShell !== undefined ? { backgroundShell: p.backgroundShell } : {}),
           ...(p.ensemble !== undefined ? { ensemble: p.ensemble } : {}),
           ...(p.ensembleQuietReminder === true ? { ensembleQuietReminder: true as const } : {}),
+          ...(p.opening ? { opening: true as const } : {}),
           ...(p.suiteReport !== undefined ? { suiteReport: p.suiteReport } : {}),
           ...(p.pageComments !== undefined ? { pageComments: p.pageComments } : {}),
           ...(p.quotes?.length ? { quotes: p.quotes } : {}),

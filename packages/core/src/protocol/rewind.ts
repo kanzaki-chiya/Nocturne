@@ -6,8 +6,12 @@ import { unwrapEnsemblePostText } from "./ensemble.js";
 import { userMessageContent } from "./input.js";
 
 export function firstUserText(
-  payload: Pick<MessageUserPayload, "content" | "quotes" | "ensemble" | "externalRolePrompt">,
+  payload: Pick<
+    MessageUserPayload,
+    "content" | "quotes" | "ensemble" | "externalRolePrompt" | "opening"
+  >,
 ): string | undefined {
+  if (payload.opening) return undefined;
   const start = payload.quotes?.length ? 1 : 0;
   const block = userMessageContent(payload)
     .slice(start)
@@ -39,6 +43,7 @@ const UNTRACKED_KIND_LABELS: Record<UntrackedCallKind, string> = {
   app: "电脑操控",
   subagent: "子代理",
   schedule: "定时任务",
+  assistant: "助理设置",
   memory: "记忆",
   session: "会话",
   page: "页面",

@@ -53,8 +53,24 @@ it("调度接手：本机与远程连接都收到调度和助理变化", async (
   }
 });
 
+const greeting = [
+  { type: "text_delta" as const, text: "你好" },
+  { type: "finish" as const, reason: "stop" as const },
+];
+
+/** 新建的助理会先发开场（ADR-0147 修订第 1 节），等这一轮结束再改模型、档位或换段 */
+async function openingSettled(api: RpcClient["runtime"], id: string): Promise<void> {
+  await vi.waitFor(async () => {
+    const current = (await api.getAssistant(id))?.current?.sessionId;
+    const summary = (await api.listSessions()).find((s) => s.id === current);
+    expect(summary?.firstText).toBeUndefined();
+    expect(summary).toMatchObject({ openHere: true });
+    expect(summary).not.toHaveProperty("status");
+  });
+}
+
 it("助理常开，远程只读，普通任务列表隔离", async () => {
-  const h = await connectManyWithConfig({ scheduler: true });
+  const h = await connectManyWithConfig({ scheduler: true, scripts: [greeting] });
   const phone = await h.add();
   const api = h.client.runtime;
   const other = phone.client.runtime;
@@ -127,6 +143,16 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   });
   await api.updateAssistant({ id, name: "助理" });
   expect((await other.getAssistant())?.name).toBe("助理");
+  // 头像的上传和读取只在本机可用
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
+  await expect(other.setAssistantImage({ id, data: png })).rejects.toMatchObject({
+    code: "remote_not_allowed",
+  });
+  await expect(other.readAssistantImage(id)).rejects.toMatchObject({
+    code: "remote_not_allowed",
+  });
+  expect((await api.getAssistant(id))?.avatar).toBeUndefined();
+  await openingSettled(api, id);
   const second = await api.newAssistantPart(id);
   expect(second.part).toBe(2);
   expect(await other.listAssistantParts(id)).toEqual([first?.current, second]);
@@ -137,7 +163,7 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
 });
 
 it("助理：null 清除思考档位，记忆按 assistantId 列出，简报与检查可留空指令", async () => {
-  const h = await connectManyWithConfig({ scheduler: true });
+  const h = await connectManyWithConfig({ scheduler: true, scripts: [greeting] });
   const api = h.client.runtime;
   const { id } = await api.createAssistant({
     name: "助理",
@@ -147,6 +173,7 @@ it("助理：null 清除思考档位，记忆按 assistantId 列出，简报与�
     workspaces: [],
     instructions: "",
   });
+  await openingSettled(api, id);
   expect((await api.updateAssistant({ id, name: "日程" })).reasoningEffort).toBe("high");
   expect(await api.updateAssistant({ id, reasoningEffort: null })).not.toHaveProperty(
     "reasoningEffort",

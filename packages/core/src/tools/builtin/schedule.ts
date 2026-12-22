@@ -4,9 +4,11 @@
  * 声明 mutatesSchedule，定时任务发起的会话与子代理按该特性排除它。
  */
 import {
+  ASSISTANT_TASK_NAMES,
   describeSchedulePlan,
   SCHEDULE_DAYS,
   SCHEDULE_MIN_INTERVAL_MINUTES,
+  type AssistantTaskKind,
   type ReasoningEffort,
   type ScheduledTask,
   type ScheduleSaveInput,
@@ -25,6 +27,8 @@ const MAX_NAME_CHARS = 80;
 export interface ScheduleToolInput {
   action: ScheduleAction;
   id?: string | undefined;
+  /** 仅助理：任务类别，新建时指定，缺省 reminder */
+  kind?: AssistantTaskKind | undefined;
   name?: string | undefined;
   prompt?: string | undefined;
   workspace?: string | null | undefined;
@@ -58,6 +62,13 @@ function present(input: ScheduleToolInput, key: keyof ScheduleToolInput): boolea
   return input[key] !== undefined;
 }
 
+/** 简报和检查自带名称与指令，新建时都可以不写 */
+function builtinName(input: ScheduleToolInput): string | undefined {
+  return input.kind === "briefing" || input.kind === "check"
+    ? ASSISTANT_TASK_NAMES[input.kind]
+    : undefined;
+}
+
 function nameProblem(name: unknown): string | undefined {
   if (typeof name !== "string") return "name 必须是字符串";
   const trimmed = name.trim();
@@ -71,6 +82,8 @@ function nameProblem(name: unknown): string | undefined {
 }
 
 function validate(input: ScheduleToolInput): string | undefined {
+  if (input.kind !== undefined && input.action !== "create")
+    return "kind 只用于 create，已有任务的类别不能改";
   switch (input.action) {
     case "list": {
       if (input.id !== undefined || TASK_FIELDS.some((k) => present(input, k)))
@@ -79,9 +92,10 @@ function validate(input: ScheduleToolInput): string | undefined {
     }
     case "create": {
       if (input.id !== undefined) return "create 不带 id（id 由系统分配）；要修改已有任务用 update";
-      const problem = nameProblem(input.name);
+      const builtin = builtinName(input) !== undefined;
+      const problem = builtin && input.name === undefined ? undefined : nameProblem(input.name);
       if (problem !== undefined) return problem;
-      if (typeof input.prompt !== "string" || input.prompt.trim() === "")
+      if (!builtin && (typeof input.prompt !== "string" || input.prompt.trim() === ""))
         return "create 必须提供 prompt（每次运行的完整指令）";
       if (input.schedule === undefined) return "create 必须提供 schedule（运行计划）";
       return undefined;
@@ -136,7 +150,10 @@ function fieldLines(input: ScheduleToolInput, defaults: boolean): string[] {
 export function scheduleSubjectDetail(input: ScheduleToolInput, assistant = false): string {
   switch (input.action) {
     case "create":
-      return ["新建定时任务", ...fieldLines(input, !assistant)].join("\n");
+      return [
+        "新建定时任务",
+        ...fieldLines({ ...input, name: input.name ?? builtinName(input) }, !assistant),
+      ].join("\n");
     case "update":
       return [
         `修改定时任务 ${input.id ?? ""}（以下字段将被改写）`,
@@ -166,7 +183,7 @@ function summarize(task: ScheduleTaskOverview): string {
   const parts = [
     `${task.id}｜${task.name}｜${describeSchedulePlan(task.schedule)}`,
     task.enabled ? "启用" : "已暂停",
-    task.target ? "助理" : (task.workspace ?? "普通对话"),
+    task.target ? `助理 kind=${task.kind ?? "reminder"}` : (task.workspace ?? "普通对话"),
   ];
   if (task.nextRunAt !== undefined) parts.push(`下次 ${task.nextRunAt}`);
   if (task.lastRun !== undefined) parts.push(`上次 ${task.lastRun.result}`);
@@ -213,6 +230,7 @@ function makeScheduleTool(
       "管理定时任务：按计划自动运行一段指令。动作：list（列出全部任务及 id）、create（新建）、update（按 id 修改，只传要改的字段；用 enabled: true 恢复）、pause（按 id 暂停）、delete（按 id 删除，运行历史一并删除）。update、pause、delete 前先 list 取得 id。",
       ...(assistant
         ? [
+            "kind 是任务类别：briefing（每日简报）、check（定期检查）、reminder（提醒，缺省）。简报和检查各只有一个，已有时用 update；新建时可以不写 name 和 prompt，prompt 只写用户的额外要求。",
             '任务进入当前助理对话。提醒的 prompt 写成能直接给用户看的一句话。一次性提醒用 {type:"once",at:"YYYY-MM-DDTHH:MM"}（本地时间）。',
           ]
         : [
@@ -228,6 +246,7 @@ function makeScheduleTool(
       properties: {
         action: { type: "string", enum: [...ACTIONS] },
         id: { type: "string" },
+        ...(assistant ? { kind: { type: "string", enum: ["briefing", "check", "reminder"] } } : {}),
         name: { type: "string" },
         prompt: { type: "string" },
         ...(assistant
@@ -281,7 +300,10 @@ function makeScheduleTool(
     permissionSubjects(input): SubjectRequest[] {
       if (input.action === "list") return [];
       // update/pause/delete 的入参只有 id（权限主体是纯函数，读不到任务名）
-      const label = input.action === "create" ? (input.name ?? "").trim() : (input.id ?? "").trim();
+      const label =
+        input.action === "create"
+          ? (input.name ?? builtinName(input) ?? "").trim()
+          : (input.id ?? "").trim();
       return [
         {
           kind: "schedule",
@@ -312,8 +334,12 @@ function makeScheduleTool(
           };
         }
         if (input.action === "create") {
-          // validateInput 已保证 name、prompt、schedule 齐全
-          const saved = await access.save(patchOf(input) as ScheduleSaveInput);
+          // validateInput 已保证 name、prompt、schedule 齐全；简报和检查缺的用内置名称和空正文
+          const saved = await access.save({
+            ...(input.kind !== undefined ? { kind: input.kind } : {}),
+            ...(builtinName(input) !== undefined ? { name: builtinName(input), prompt: "" } : {}),
+            ...patchOf(input),
+          } as ScheduleSaveInput);
           return changed("create", saved, listed.scheduler.running, `已创建定时任务`, note);
         }
         const id = (input.id ?? "").trim();

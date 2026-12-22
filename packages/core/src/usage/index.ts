@@ -174,7 +174,7 @@ function parse(text: string): FileAggregate {
         external ||= e.payload.agent !== undefined;
         break;
       case "message.user":
-        if (!sawUser && e.payload.ensembleQuietReminder !== true) {
+        if (!sawUser && e.payload.ensembleQuietReminder !== true && !e.payload.opening) {
           sawUser = true;
           firstTitle = firstUserText(e.payload);
         }

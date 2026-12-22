@@ -98,6 +98,8 @@ export const RUNTIME_METHODS: Record<
   getAssistant: "assistant.get",
   createAssistant: "assistant.create",
   updateAssistant: "assistant.update",
+  setAssistantImage: "assistant.setAvatarImage",
+  readAssistantImage: "assistant.readAvatarImage",
   deleteAssistant: "assistant.delete",
   newAssistantPart: "assistant.newPart",
   listAssistantParts: "assistant.listParts",

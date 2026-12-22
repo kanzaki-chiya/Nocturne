@@ -2408,9 +2408,11 @@ class Connection implements HubPeer {
         return null;
       },
       "assistant.get": (p) => this.runtime().getAssistant(optString(p, "id")),
-      "assistant.create": (p) =>
-        this.runtime().createAssistant(p as unknown as Parameters<Runtime["createAssistant"]>[0]),
+      "assistant.create": (p) => this.runtime().createAssistant(p),
       "assistant.update": (p) => this.runtime().updateAssistant({ ...p, id: reqString(p, "id") }),
+      "assistant.setAvatarImage": (p) =>
+        this.runtime().setAssistantImage({ id: reqString(p, "id"), data: reqString(p, "data") }),
+      "assistant.readAvatarImage": (p) => this.runtime().readAssistantImage(reqString(p, "id")),
       "assistant.delete": async (p) => {
         await this.runtime().deleteAssistant(reqString(p, "id"));
         return null;

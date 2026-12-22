@@ -3609,7 +3609,12 @@ function ToolDetails({
         )}
         {entry.subjects.map((subject, index) => {
           // schedule 的 detail 是多行说明，下面单独成块；session 的 detail 是确认卡片的说明，不进工具行
-          if (subject.kind === "schedule" || subject.kind === "session") return null;
+          if (
+            subject.kind === "schedule" ||
+            subject.kind === "assistant" ||
+            subject.kind === "session"
+          )
+            return null;
           return (subject.resolved && subject.resolved !== subject.target) || subject.detail ? (
             <span key={index}>
               {subject.resolved && subject.resolved !== subject.target
@@ -3638,7 +3643,9 @@ function ToolDetails({
         )}
       </div>
       {entry.subjects.map((subject, index) =>
-        subject.kind === "schedule" && subject.detail !== undefined && subject.detail !== "" ? (
+        (subject.kind === "schedule" || subject.kind === "assistant") &&
+        subject.detail !== undefined &&
+        subject.detail !== "" ? (
           <FoldedPlainText key={`schedule-detail:${index}`} text={subject.detail} />
         ) : null,
       )}
@@ -5363,7 +5370,11 @@ export function PermissionCard({
                 </li>
               );
             }
-            if (subject.kind === "schedule" || subject.kind === "session") {
+            if (
+              subject.kind === "schedule" ||
+              subject.kind === "assistant" ||
+              subject.kind === "session"
+            ) {
               const label =
                 subject.kind === "session"
                   ? sessionSubjectLabel(subject.target, subject.detail, sessionTitles)

@@ -122,7 +122,7 @@ export async function runTurn(
   openArtifactWake?: OpenArtifactWakeSnapshot,
   dispatch?: SessionDispatchSource,
   sessionReport?: SessionReportDelivery,
-  source?: Pick<PreparedInput, "origin" | "schedule">,
+  source?: Pick<PreparedInput, "origin" | "schedule" | "opening">,
 ): Promise<TurnEndReason | "failed"> {
   const { session, signal, config } = deps;
   const counters = { message: 0, call: 0 };
@@ -392,6 +392,7 @@ export async function runTurn(
         ...(dispatch !== undefined ? { dispatch } : {}),
         ...(source?.origin ? { origin: source.origin } : {}),
         ...(source?.schedule ? { schedule: source.schedule } : {}),
+        ...(source?.opening ? { opening: true as const } : {}),
         ...(sessionReport !== undefined ? { sessionReport } : {}),
         ...(attachments?.length ? { attachments } : {}),
         ...(files?.length ? { files } : {}),

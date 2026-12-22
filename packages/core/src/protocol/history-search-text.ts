@@ -63,7 +63,7 @@ export function historySearchText(event: DurableEvent): string | undefined {
     return undefined;
   }
   if (event.type === "message.user") {
-    if (event.payload.ensembleQuietReminder === true) return undefined;
+    if (event.payload.ensembleQuietReminder === true || event.payload.opening) return undefined;
     const text = userEntryText(event.payload);
     return event.payload.ensemble === undefined ? text : unwrapEnsemblePostText(text);
   }
