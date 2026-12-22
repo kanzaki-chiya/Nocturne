@@ -156,6 +156,7 @@ ADR 只记录满足以下至少一条的决定：难以逆转；影响多个模�
 | [ADR-0147](ADR-0147-assistant.md) | 助理：常驻对话、按本轮来源判定交互与记忆写入、定时检查、提醒与主动通知 | 已接受 |
 | [ADR-0148](ADR-0148-session-import.md) | 从 Claude Code 和 Codex 导入会话为 Nocturne 会话 | 已接受 |
 | [ADR-0149](ADR-0149-google-connection.md) | 内置 Google 登录：Gmail 与日历的统一客户端、权限范围、逐次确认与审核 | 已接受 |
+| [ADR-0150](ADR-0150-open-artifacts-upgrade.md) | Open Artifact 升级到 0.34.1：新包名、作品链接、目录搬迁、模型可用的动作、Windows 退出时停止 daemon | 已接受 |
 
 状态取值：`提议`（等待确认）、`已接受`、`已废弃`、`被 ADR-xxxx 取代`。已接受的 ADR 不修改正文；改变决定时新增 ADR 并更新旧 ADR 的状态。
 

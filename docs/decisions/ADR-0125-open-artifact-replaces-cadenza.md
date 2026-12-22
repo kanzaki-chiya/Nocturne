@@ -32,3 +32,7 @@
 ## 修订（ADR-0140）
 
 公开分享已由 [ADR-0140](ADR-0140-artifact-sharing-site.md) 接入。桌面端通过用户自行部署的 Open Artifact 站点发布作品。
+
+## 修订（ADR-0150）
+
+随包版本升级到 0.34.1，Windows 桌面端退出时停止由它启动的 daemon，见 [ADR-0150](ADR-0150-open-artifacts-upgrade.md)。
