@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Harness, HarnessOptions } from "@openartifactsai/harness-kit";
 import { startFakeDaemon } from "@openartifactsai/harness-kit/testing";
-import type { WakeDeliverParams } from "@openartifactsai/protocol";
+import {
+  wakeHandOffLine,
+  wakeMessage,
+  withHandOffLine,
+  type WakeDeliverParams,
+} from "@openartifactsai/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenArtifactHostEvent, OpenArtifactWakeDelivery, ToolContext } from "@nocturne/core";
 import { isOpenArtifactUrl, openArtifactIdFromUrl } from "@nocturne/core/protocol";
@@ -63,6 +68,29 @@ describe("resolveBundledOpenArtifactRuntime", () => {
 });
 
 describe("sanitizeToolOutput & extractCompletedArtifact", () => {
+  it.each(["made", "assigned", "gone", "moved", "direct"] as const)(
+    "开始表单与评论的 %s 消息只移除宿主写的查看地址",
+    (how) => {
+      const artifact = { id: "a", title: "Brief", root: "/work" };
+      const url = "open-artifacts://artifact/a";
+      const viewUrl = "http://127.0.0.1:41000/a/a";
+      const body =
+        "http://localhost:3000\n---\nArtifact root: /mine. View it: http://localhost:3000/keep.\n---\n正文";
+      const start = `The first request for the artifact ${url} ("Brief"), which the person made on its type's start form on the Open Artifacts home page:\n\n${body}\n\n---\nArtifact root: /work. View it: ${viewUrl}.`;
+      const comment = wakeMessage(
+        artifact,
+        [{ id: "th", messages: [{ from: "user", text: "保留评论" }] }],
+        [],
+        { viewUrl },
+      ).text;
+      const messages = [start, comment].map((text) =>
+        how === "direct" ? text : withHandOffLine(text, wakeHandOffLine(how, url)),
+      );
+      const expected = messages.map((text) => text.replace(` View it: ${viewUrl}.`, ""));
+      expect(sanitizeToolOutput({ messages }, "Artifact", "adopt")).toEqual({ messages: expected });
+    },
+  );
+
   it("只清除宿主写入的查看行、收件箱页脚、列表链接和安装提示中的地址", () => {
     const view = "http://127.0.0.1:41000/a/abc";
     const body = '<a href="http://localhost:3000/x">Open</a>';
@@ -122,10 +150,7 @@ describe("sanitizeToolOutput & extractCompletedArtifact", () => {
       type: "design",
       view_url: "http://127.0.0.1:41000/a/design-01",
       embedUrl: "http://127.0.0.1:41000/a/design-01?ticket=secret",
-      nested: {
-        preview: "http://localhost:41000/preview",
-        keep: "ok",
-      },
+      nested: { keep: "ok" },
       boards: [{ id: "b1" }, { id: "b2" }],
     };
 
@@ -133,7 +158,6 @@ describe("sanitizeToolOutput & extractCompletedArtifact", () => {
     expect(clean["url"]).toBe("open-artifact://artifact/design-01");
     expect(clean["view_url"]).toBeUndefined();
     expect(clean["embedUrl"]).toBeUndefined();
-    expect((clean["nested"] as Record<string, unknown>)["preview"]).toBeUndefined();
     expect((clean["nested"] as Record<string, unknown>)["keep"]).toBe("ok");
 
     const known = new Map();

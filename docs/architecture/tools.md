@@ -234,6 +234,8 @@ HTML/XHTML 删除 `script/style/noscript/svg/iframe/nav/header/footer/aside/form
 
 `Artifact` 仅开放 `quickstart`、`list`、`publish`、`move`、`read`、`history`、`open`、`call`、`adopt`、`import`、`delete`。`quickstart` 收到一般需求时先列出类型，再带选定的 `type` 调用。`library_folder` 是参数，可用于创建和移动作品。`call` 的 `name` 由作品类型定义。分享动作、站点或局域网分享参数及分享面板均不向模型开放。权限见[权限主体](permissions.md)，版本选择见 [ADR-0150](../decisions/ADR-0150-open-artifacts-upgrade.md)。
 
+工具结果写入 `tool.completed` 前，`packages/open-artifact` 会移除宿主生成的本机查看地址和嵌入链接。收件箱 `messages[]` 中的开始表单和评论消息可能带有交接说明，过滤只作用于最后一个 `---` 分隔线后的宿主页脚。用户正文中的本机地址、分隔线和仿页脚文字原样保留。宿主视图票据仅供[本机连接](../protocols/rpc.md)使用。
+
 `Artifact` 处理单个 `page` 作品并成功返回后，`packages/open-artifact` 从返回的 `root` 或本地 daemon 的 Library API 取得作品目录。检查只读该目录中的 HTML、CSS、JS 和 MJS 文件，不跟随符号链接，跳过 `.`、`_` 开头的条目、`db/`、`history/` 和名称含凭据关键词的条目。单个文件上限为 2 MiB，累计上限为 8 MiB。
 
 检查识别 `http:`、`https:` 和 `//` 开头的静态资源引用，包括 HTML 属性、CSS 资源、模块导入和 importmap 地址。普通链接、表单提交和 `fetch()` 等运行时请求不在检查范围内。发现外部依赖时，工具会在 `modelContent` 末尾附英文提示，要求把依赖放在 `index.html` 旁边，改用相对路径并保留第三方许可声明。提示也列出因扫描限制跳过的路径。地址和跳过路径各列至多 20 项，超出时注明总数。工具的 `status` 与 `output` 保持原样。站点与本机的差异见 [ADR-0140](../decisions/ADR-0140-artifact-sharing-site.md#修订)。

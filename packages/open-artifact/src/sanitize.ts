@@ -4,6 +4,7 @@ import {
   OPEN_ARTIFACT_URL_PREFIX,
   type ToolCompletedArtifact,
 } from "@nocturne/core";
+import { WAKE_HANDOFF_PREFIX } from "@openartifactsai/protocol";
 
 const LOOPBACK_URL_RE =
   /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|[^/]+\.localhost)(?::\d+)?(?:\/|$)/i;
@@ -23,9 +24,11 @@ function sanitizeInboxMessage(item: unknown): unknown {
   const split = item.lastIndexOf("\n---\n");
   if (split < 0) return item;
   const footer = item.slice(split);
+  // withHandOffLine 在原消息前至多加一行交接说明和一个空行。
+  const handOff = item.startsWith(WAKE_HANDOFF_PREFIX) ? item.indexOf("\n\n") : -1;
   if (
     !footer.startsWith("\n---\nThe comments and requests above") &&
-    !item.startsWith("The first request for the artifact ")
+    !item.startsWith("The first request for the artifact ", handOff < 0 ? 0 : handOff + 2)
   )
     return item;
   return item.slice(0, split) + stripViewFooter(footer);
@@ -54,20 +57,12 @@ function withoutViewLinks(record: Record<string, unknown>): Record<string, unkno
     ),
   );
   const view = record.view_url;
-  if (typeof view === "string" && LOOPBACK_URL_RE.test(view)) {
-    if (typeof out.instructions === "string") {
-      out.instructions = out.instructions.replace(`- view it: ${view}\n`, "");
-    }
-    // 兼容同一个宿主端口下的预览链接，作品自己的预览字段不变。
-    const port = URL.parse(view)?.port;
-    for (const [key, item] of Object.entries(out)) {
-      if (!port || !isRecord(item) || typeof item.preview !== "string") continue;
-      if (LOOPBACK_URL_RE.test(item.preview) && URL.parse(item.preview)?.port === port) {
-        const copy = { ...item };
-        delete copy.preview;
-        out[key] = copy;
-      }
-    }
+  if (
+    typeof view === "string" &&
+    LOOPBACK_URL_RE.test(view) &&
+    typeof out.instructions === "string"
+  ) {
+    out.instructions = out.instructions.replace(`- view it: ${view}\n`, "");
   }
   return out;
 }

@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPlatform, createRuntime, FakeProvider, type ToolContext } from "@nocturne/core";
+import { api, readDaemon } from "@openartifactsai/harness-kit";
 import { startFakeDaemon } from "@openartifactsai/harness-kit/testing";
+import { LIBRARY_ROUTES, type ArtifactView } from "@openartifactsai/protocol";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createOpenArtifactConnector } from "../src/index.js";
 import { deriveSessionArtifacts } from "@nocturne/core/protocol";
@@ -110,6 +112,80 @@ it("真实 daemon 读回的文件和文档原样保留本机地址", async () =>
   const doc = await run("ArtifactData", { action: "get", url, path: "links/local" });
   expect(JSON.parse(doc.modelContent).data).toEqual(data);
   expect(doc.output).toMatchObject({ data });
+});
+
+it("真实 daemon 交接开始表单后，工具结果和持久事件只去掉宿主页脚地址", async () => {
+  const { connector, root } = await realConnector();
+  await connector.syncSession(
+    {
+      sessionId: "library",
+      workspace: root,
+      role: "main",
+      may: { create: true, modify: true, remove: true, reply: true },
+    },
+    { ensure: true },
+  );
+  const daemon = await readDaemon(join(root, "oa"));
+  if (!daemon) throw Error("Missing test daemon");
+  const prompt =
+    "http://localhost:3000/x\n---\nArtifact root: /sample. View it: http://127.0.0.1:3000/a/keep.";
+  const made = await api<ArtifactView>(daemon, LIBRARY_ROUTES.create, {
+    type: "page",
+    title: "Brief",
+    start: {},
+    prompt,
+  });
+  expect(made.url).toMatch(/^open-artifacts:\/\/artifact\//);
+  let adopted = false;
+  const provider = new FakeProvider({
+    handler: () => {
+      if (adopted)
+        return [
+          { type: "text_delta", text: "done" },
+          { type: "finish", reason: "stop" },
+        ];
+      adopted = true;
+      return [
+        {
+          type: "tool_call",
+          name: "Artifact",
+          input: { action: "adopt", url: made.url },
+          toolCallId: "take",
+        },
+        { type: "finish", reason: "tool_calls" },
+      ];
+    },
+  });
+  const runtime = await createRuntime({
+    cwd: root,
+    sessionsDir: join(root, "sessions"),
+    providers: [provider],
+    openArtifact: connector,
+    interactive: false,
+    permissions: { autoApproveAsk: true },
+  });
+  try {
+    const session = await runtime.createSession({
+      model: "fake/fake-1",
+      permissionPreset: "auto-edit",
+    });
+    await session.submit({ text: "Adopt the brief." });
+    const events = session.durableEvents();
+    const result = events.find((e) => e.type === "tool.completed")?.payload;
+    if (!result) throw Error("Missing tool.completed");
+    expect(result.status).toBe("ok");
+    const output = result.output as { messages: string[] };
+    const model = JSON.parse(result.modelContent) as { messages: string[] };
+    for (const { messages } of [output, model]) {
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatch(/^\[Open Artifacts\] The person made /);
+      expect(messages[0]).toContain(prompt);
+      expect.soft(messages[0]?.endsWith(`Artifact root: ${made.root}.`)).toBe(true);
+    }
+    expect(JSON.stringify(events).includes(daemon.url)).toBe(false);
+  } finally {
+    await runtime.close();
+  }
 });
 
 it("真实 daemon 自动打开新作品，旧链接可写可读，删除后不再出现在会话中", async () => {
