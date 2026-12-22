@@ -194,6 +194,8 @@ pnpm shot \
 
 ## 8. 发布
 
+[Google 内置插件](../architecture/mcp.md#google-内置插件)的构建变量为 `NOCTURNE_GOOGLE_CLIENT_ID` 和 `NOCTURNE_GOOGLE_CLIENT_SECRET`。
+
 > 决策见 [ADR-0050](../decisions/ADR-0050-distribution.md)。npm 包名 `nctrn`；桌面端 Windows x64 安装包内随附官方 Node.js 并支持自动更新。
 
 ### 8.1 常规发布顺序

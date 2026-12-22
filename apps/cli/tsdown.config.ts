@@ -1,4 +1,4 @@
-import { googleDefine } from "../../scripts/google-client.mjs";
+import { googleDefine } from "../../scripts/google.config.mts";
 import { defineConfig } from "tsdown";
 
 export default defineConfig({

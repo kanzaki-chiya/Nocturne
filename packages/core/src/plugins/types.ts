@@ -53,6 +53,13 @@ export interface PluginSkillDir {
   pluginIcon?: string | undefined;
 }
 
+/** 仅在发行包目录发现时绑定。描述对象由连接器持有，不能从清单或配置反序列化。 */
+export interface BuiltinPluginClient {
+  readonly name: string;
+  readonly server: string;
+  readonly url: string;
+  readonly consent: "mail" | "calendar";
+}
 export interface PluginMcpServerSpec {
   redact?: readonly string[];
   resolvedKeys?: readonly string[];
@@ -61,7 +68,7 @@ export interface PluginMcpServerSpec {
   pluginLabel: string;
   pluginRoot: string;
   pluginDataDir: string;
-  entry: McpServerEntry;
+  entry: McpServerEntry & { builtinClient?: BuiltinPluginClient };
   /** 启用插件解析出的 MCP 工具缓存键（内置用 version，已安装用 fingerprint） */
   cache?:
     | {
@@ -105,6 +112,7 @@ export interface DiscoveredPlugin {
 }
 
 export interface PluginDiscoveryOptions {
+  builtinClients?: readonly BuiltinPluginClient[] | undefined;
   credentials?: CredentialStore | undefined;
   nocturneHome: string;
   builtinPluginsDir?: string | undefined;

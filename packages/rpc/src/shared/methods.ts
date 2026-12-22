@@ -52,7 +52,6 @@ import type {
   McpLoginTarget,
   McpProbeResult,
   McpSaveInput,
-  BuiltinMcpOverview,
   McpServerOverview,
   SessionAppSurface,
   AccountStorageSetup,
@@ -801,7 +800,7 @@ export interface RpcMethods {
    */
   "mcp.describeMcpServers": {
     params: { workspaceRoot?: string | undefined };
-    result: { servers: McpServerOverview[]; builtins?: BuiltinMcpOverview[]; warnings: string[] };
+    result: { servers: McpServerOverview[]; warnings: string[] };
   };
   "hooks.describeHooks": {
     params: { workspaceRoot?: string | undefined };

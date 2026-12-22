@@ -1,3 +1,4 @@
+import type { BuiltinPluginClient } from "../plugins/types.js";
 import type {
   AssistantInput,
   ExternalAgentConfig,
@@ -8,7 +9,6 @@ import type {
   ExternalAgentProbeResult,
   ExternalSessionQuota,
   ExternalSessionQuotaSpec,
-  BuiltinMcpOverview,
   McpProbeResult,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
@@ -431,7 +431,6 @@ export interface ToolDefinition<Input = unknown, Output = unknown> {
   /** 纯函数：本次调用会碰到什么；不得做 I/O */
   permissionSubjects(input: Input, scope: ToolScope): SubjectRequest[];
   confirmationPreview?(
-    this: void,
     input: Input,
     ctx: Pick<ToolContext, "sessionId" | "origin" | "signal" | "askUser"> & {
       read(subject: SubjectRequest): Promise<void>;
@@ -580,6 +579,7 @@ export interface PluginMcpCacheKey {
 
 /** 合并配置层后交给装配点的单服务器配置 */
 export interface McpServerConfig extends McpServerEntry {
+  builtinClient?: BuiltinPluginClient | undefined;
   /** Runtime-only: plugin option values for redaction, and fields already interpolated. */
   pluginRedact?: readonly string[] | undefined;
   pluginResolvedKeys?: readonly string[] | undefined;
@@ -719,13 +719,7 @@ export interface McpSession {
  * packages/mcp 提供实现，CLI/TUI 装配时传入。
  */
 export interface McpConnector {
-  builtin?:
-    | {
-        describe(store: CredentialStore): Promise<BuiltinMcpOverview[]>;
-        startLogin(id: string, store: CredentialStore): Promise<LoginSession>;
-        logout(id: string, store: CredentialStore): Promise<void>;
-      }
-    | undefined;
+  builtinClients?: readonly BuiltinPluginClient[] | undefined;
   startLogin?(
     cfg: McpServerConfig,
     store: CredentialStore,

@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { googleDefine } from "./google-client.mjs";
+import { googleDefine } from "./google.config.mts";
 import { build } from "tsdown";
 import { copyImageWasmToDir } from "./lib/image-wasm.mjs";
 import { copyOpenArtifactRuntimeToDir } from "./lib/open-artifact-runtime.mjs";

@@ -1616,13 +1616,28 @@ export function createMcpConnector(options?: {
       ? createGoogle(options.google)
       : undefined;
   return {
-    ...(google && { builtin: google.login }),
-    startLogin: (cfg, store, workspace) => oauth.start(cfg, store, workspace),
-    logout: (cfg, store, workspace) => oauth.logout(cfg, store, workspace),
+    ...(google && { builtinClients: google.clients }),
+    startLogin(cfg, store, workspace) {
+      const service = google?.match(cfg);
+      return google && service
+        ? google.login.startLogin(service.id, store)
+        : oauth.start(cfg, store, workspace);
+    },
+    logout(cfg, store, workspace) {
+      const service = google?.match(cfg);
+      return google && service
+        ? google.login.logout(service.id, store)
+        : oauth.logout(cfg, store, workspace);
+    },
     invalidateOAuth(key) {
       oauth.invalidateMatching(key);
     },
-    oauthStatus: (cfg, store, workspace) => oauth.status(cfg, store, workspace),
+    oauthStatus(cfg, store, workspace) {
+      const service = google?.match(cfg);
+      return google && service
+        ? google.login.status(service, store)
+        : oauth.status(cfg, store, workspace);
+    },
     async readPluginCachedTools(platform, cacheDir, serverId, cacheKey) {
       const cached = await readPluginMcpCache(platform, cacheDir, serverId, cacheKey);
       return cached?.tools.map(cachedToolToAppMeta);
@@ -1682,10 +1697,12 @@ export function createMcpConnector(options?: {
       // 受信运行时来源先装配：不写用户 mcp.json，凭据只放内存；同名（忽略大小写）
       // 报冲突并跳过用户配置条目。
       const runtimeClosers: (() => Promise<void>)[] = [];
-      const runtimeConnections: McpSession[] = [];
+      const builtinConnections = google?.open(scope) ?? [];
+      const runtimeConnections: McpSession[] = [...builtinConnections];
+      for (const connection of builtinConnections) runtimeClosers.push(() => connection.close());
       const runtimeServers: { cfg: McpServerConfig; callerMetadata: boolean }[] = [];
       let effectiveScope: McpOpenScope = scope;
-      const sources = [...(options?.runtimeServers ?? []), ...(google?.sources ?? [])];
+      const sources = options?.runtimeServers ?? [];
       if (sources.length > 0) {
         const opened = await Promise.all(
           sources.map((src) => src.open(scope).catch(() => undefined)),
@@ -1754,7 +1771,7 @@ export function createMcpConnector(options?: {
       }
       const removed: string[] = [];
       const servers: Server[] = effectiveScope.servers
-        .filter((cfg) => cfg.enabled !== false)
+        .filter((cfg) => cfg.enabled !== false && !google?.match(cfg))
         .filter((cfg) => {
           // 运行时来源已提供同名条目时跳过用户配置，避免普通配置覆盖受信来源
           if (
@@ -1921,8 +1938,11 @@ export function createMcpConnector(options?: {
         },
         async reconcile(configs: readonly McpServerConfig[]) {
           await initialStartup;
+          await Promise.all(builtinConnections.map((connection) => connection.reconcile(configs)));
           const wanted = new Map(
-            configs.filter((cfg) => cfg.enabled !== false).map((cfg) => [cfg.name, cfg]),
+            configs
+              .filter((cfg) => cfg.enabled !== false && !google?.match(cfg))
+              .map((cfg) => [cfg.name, cfg]),
           );
           // 运行时与宿主注入条目不受用户配置重载影响：只移除非运行时/非宿主且不在新配置中的条目
           for (const st of [...servers]) {

@@ -1,28 +1,28 @@
 import type {
   McpOpenScope,
+  McpServerConfig,
   McpSession,
   McpServerStatus,
   ToolDefinition,
   ToolResult,
 } from "@nocturne/core";
-import type { RuntimeMcpSource } from "./connector.js";
 import { GoogleLogin, services, type GoogleClient, type Service } from "./google-login.js";
 import { googleConnection, GoogleCallError, object, type Data } from "./google-call.js";
 import { googlePreview } from "./google-preview.js";
-import { mcpToolName, sanitizeSegment } from "./names.js";
+import { mcpToolName } from "./names.js";
 
 function source(
   client: GoogleClient,
   login: GoogleLogin,
   s: Service,
   scope: McpOpenScope,
+  matches: (cfg: McpServerConfig) => boolean,
 ): McpSession {
   if (!scope.oauthCredentials) throw Error("需要登录");
   const store = scope.oauthCredentials;
   const api = googleConnection(client, login, s, store, scope.sessionId);
-  const names = new Set(scope.servers.map((cfg) => sanitizeSegment(cfg.name)));
-  let name = "google_" + s.id;
-  while (names.has(name)) name += "_builtin";
+  const name = "google_" + s.id;
+  let enabled = scope.servers.some(matches);
   const controller = new AbortController();
   let current: ToolDefinition[] = [],
     pending: ToolDefinition[] | undefined,
@@ -91,6 +91,7 @@ function source(
   }
   async function update(signal?: AbortSignal) {
     if (controller.signal.aborted || signal?.aborted) return;
+    if (!enabled) return;
     try {
       const tokens = await login.tokens(s, store);
       if (!tokens) {
@@ -127,13 +128,24 @@ function source(
       failed = false;
     } catch {
       pending = [];
-      failed = !!(await login.describe(store).catch(() => [])).find((x) => x.id === s.id)?.loggedIn;
+      failed = !!(await login.status(s, store).catch(() => undefined))?.loggedIn;
     }
   }
   return {
     startup: update,
     prepareTurn: update,
-    reconcile: () => Promise.resolve(),
+    async reconcile(configs) {
+      const next = configs.some(matches);
+      if (next === enabled) return;
+      enabled = next;
+      revision = -1;
+      failed = false;
+      if (!enabled) {
+        pending = [];
+        return;
+      }
+      await update();
+    },
     tools: () => current,
     status(): McpServerStatus[] {
       return current.length || failed
@@ -169,17 +181,31 @@ function source(
 }
 export function createGoogle(client: GoogleClient) {
   const login = new GoogleLogin(client);
-  const sources = services.map((s): RuntimeMcpSource => ({
-    open(scope) {
-      const connection = scope.oauthCredentials ? source(client, login, s, scope) : undefined;
-      return Promise.resolve({
-        servers: [],
-        credentials: { get: () => Promise.resolve(undefined) },
-        callerMetadata: false,
-        connection,
-        close: () => connection?.close() ?? Promise.resolve(),
-      });
-    },
-  }));
-  return { login, sources };
+  const plugins = services.map((service) => {
+    const descriptor = {
+      name: "google-" + service.id,
+      server: "google_" + service.id,
+      url: service.url,
+      consent: service.id === "gmail" ? ("mail" as const) : ("calendar" as const),
+    };
+    // 只有内置发现路径能附上同一个对象。用户清单、配置、RPC 不能复制对象身份。
+    const matches = (cfg: McpServerConfig) =>
+      cfg.origin === "plugin" &&
+      cfg.enabled !== false &&
+      cfg.builtinClient === descriptor &&
+      cfg.pluginId === "nocturne:" + descriptor.name + "@builtin" &&
+      cfg.type === "http" &&
+      cfg.name === descriptor.server &&
+      cfg.url === service.url;
+    return { descriptor, matches, service };
+  });
+  return {
+    login,
+    clients: plugins.map((p) => p.descriptor),
+    match: (cfg: McpServerConfig) => plugins.find((p) => p.matches(cfg))?.service,
+    open: (scope: McpOpenScope) =>
+      scope.oauthCredentials
+        ? plugins.map((p) => source(client, login, p.service, scope, p.matches))
+        : [],
+  };
 }

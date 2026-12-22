@@ -198,7 +198,7 @@ Hook 的先后关系（Phase 5，完整语义见 5.5 与 hooks.md）：
 - `allow`：放行，`permission.resolved.source` 与 `tool.started.permission.source` 为 `reviewer`。
 - `unsure`（交给你确认）：交互模式询问用户；非交互模式拒绝。内置审查器不再产生 `block`；gate 对自定义审查器返回的 `block` 仍按拒绝处理，旧会话的 `block` 记录照常重放。
 
-**只由用户确认**集合不调用审查器：修改 Nocturne 授权数据、`.nocturne/` 内 edit、可能读取凭据的命令、`schedule` 主体、`elevated: true` 的 `session` 主体、直接修改定时任务文件、用户/项目/CLI 的显式 ask，以及 `PreToolUse` 强制 ask。除提权会话操作外，Grant、`--yes` 与 PermissionRequest Hook 的原有优先级不变；强制 ask 仍跳过 Grant 与 `--yes`，提权会话操作另拒绝 Hook 的 allow。一次调用中任一 ask 主体在该集合内，整个调用跳过审查。预设中的授权数据、`.nocturne/` 与定时任务规则用结构化 `userOnly` 标记表达该限制，`label` 只用于显示。
+**只由用户确认**集合不调用审查器：修改 Nocturne 授权数据、`.nocturne/` 内 edit、可能读取凭据的命令、`schedule` 主体、`elevated: true` 的 `session` 主体、直接修改定时任务文件、用户/项目/CLI 的显式 ask，以及 `PreToolUse` 强制 ask。除[内置工具](#内置工具的读写声明)和提权会话操作外，Grant、`--yes` 与 PermissionRequest Hook 的原有优先级不变；强制 ask 仍跳过 Grant 与 `--yes`，提权会话操作另拒绝 Hook 的 allow。一次调用中任一 ask 主体在该集合内，整个调用跳过审查。预设中的授权数据、`.nocturne/` 与定时任务规则用结构化 `userOnly` 标记表达该限制，`label` 只用于显示。
 
 **审查输入**（`ReviewInput`，ADR-0057）：ask 主体的类别、授权目标、位置与命中规则，当前 cwd；`userMessages`——全部用户消息按时间顺序给出，单条最多 2000 字，总预算 8000 字，超出时保留第一条和尽量多的最近几条，中间插入「（省略 N 条）」（来自完整会话历史，不受压缩影响，不含 `@` 引用的文件快照）；`projectNotes`——已加载的项目指令文件（AGENTS.md 等，复用 context 模块已加载的结果）拼接后的前 2000 字；`trustedRemotes`——会话创建时读一次 `git remote -v` 的结果（每项 `name url`，拿不到为空列表；smart 会话立即读取，其他预设首次需要时再读）；`facts`——由 runtime 注入的异步函数预先查好、权限层只消费结果：`git reset --hard` / `git clean` / `git checkout -- .` 附 `git status --porcelain` 的行数，推送类命令附目标 remote、分支以及是否在可信列表里，查询失败就不给、不影响审查；`environment`（工作目录与 Nocturne 数据目录）和 `reviewerRules`（用户追加规则）写进提示词环境段。不带原始工具参数、工具输出、agent 自己说的话或文件正文。20 秒超时（含事实查询）、报错或格式无效按 `unsure` 处理；Turn 中止则取消审查。缓存只保存本会话的 allow，使用与 Grant 相同的精确主体键，恢复后清空；缓存命中也记审查事件。
 
@@ -282,6 +282,10 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 拒绝类回复通过上述边界后，仍按第 6 节的 `approve` 动作常规规则判定：`read-only` 默认 `deny`，`default` / `auto-edit` / `guarded` / `smart` 默认 `ask`，`bypass` 默认 `allow`。所以「任意预设都可以拒绝」指代答边界不因预设硬拒绝，不替代主体的常规权限检查。用户和发起方的回复共享目标请求；先结算的一方生效，之后或并发重复回复返回 `unknown_request`，不重复写入授权或事件。
 
+### 内置工具的读写声明
+
+[Google 内置插件](mcp.md#google-内置插件)在 MCP 主体上声明 `builtinAccess`。read 默认放行，显式拒绝或询问仍生效。write 保留拒绝，否则只由人确认一次。预设、允许规则、Grant、自动批准、Hook、审查器和其他会话均不能代批。无交互时拒绝，记住授权的回复无效。弹卡前由工具生成完整纯文本 detail，按编号回读须另过读取权限，失败不弹卡。代码模式与子代理使用相同的主体判定。
+
 ## 6. 预设
 
 为本会话已发现技能的真实根目录生成 `read allow <root>/**` 规则，与本会话落盘目录规则一起在宽规则之后求值。技能实现不做权限判定；链接到根目录外的支持文件仍按解析后真实路径求值。写入、shell 与技能目录外读取不放宽，详见 [skills.md](skills.md) 第 3 节。
@@ -344,7 +348,7 @@ PermissionGate.check(subjects, signal)
 | 拒绝               | `deny`             | 工具结果为拒绝，可附带反馈给模型，Turn 继续                                                                        |
 | 拒绝并停止         | `deny_stop`        | 工具结果为拒绝，并中止当前 Turn                                                                                    |
 
-选项集由权限层计算：任一主体为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
+选项集由权限层计算：任一主体声明内置写入、为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
 
 **把命令改成规则（`ruleSuggestion` 与 `remember: "pattern"`，[ADR-0106](../decisions/ADR-0106-command-rule-from-confirm.md)）**：不新增 `PermissionOption` 枚举值，改为在 `permission.requested` 附可选 `ruleSuggestion?: { pattern: string }`，旧客户端忽略该字段。仅当以下六个条件**全部满足**时附带 `ruleSuggestion`（预填模式由 `@nocturne/core/protocol` 的 `suggestShellRulePattern(command, dialect)` 生成）：
 

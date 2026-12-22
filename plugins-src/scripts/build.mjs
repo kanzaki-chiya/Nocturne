@@ -211,6 +211,9 @@ export async function buildDocPlugins(targetBase = outBase) {
     stageViewerAssets(assetsStaging);
     const { html: viewerHtml } = await buildSharedViewerHtml(staging);
 
+    for (const name of ["google-gmail", "google-calendar"]) {
+      cpSync(join(pkgDir, "manifests", name), join(targetBase, name), { recursive: true });
+    }
     for (const name of [...DOC_PLUGINS, ...STANDALONE_PLUGINS]) {
       const isDocPlugin = DOC_PLUGINS.includes(name);
       const bundleDir = join(staging, name);

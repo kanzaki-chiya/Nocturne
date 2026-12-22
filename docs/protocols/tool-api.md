@@ -22,6 +22,7 @@ interface ToolDefinition<Input = unknown, Output = unknown> {
   traits: ToolTraits
   /** 纯函数：本次调用会碰到哪些对象（未解析），供执行器解析后交给权限层判定。不得做 I/O */
   permissionSubjects(input: Input, scope: ToolScope): SubjectRequest[]
+  confirmationPreview?(input: Input, ctx: Pick<ToolContext, "sessionId" | "origin" | "signal" | "askUser"> & { read(subject: SubjectRequest): Promise<void> }): Promise<string>
   resolveSubject?(request: SubjectRequest, scope: ToolScope, input?: unknown): Promise<PermissionSubject>
   finishTurn?(sessionId: string, turnId: string): Promise<void>
   /**
@@ -95,6 +96,8 @@ interface ToolTraits {
 - **没有 `riskLevel` / `needsApproval` 字段**：是否需要确认由权限规则对"主体"求值决定，工具不预先声明结论。这避免同一信息在工具声明、权限配置里各存一份（ZCode 的 `ToolMetadata` 与 `ToolPermissionSpec` 就重复了风险、副作用和审批字段）。
 - **`permissionSubjects` 必须是纯函数**：它只做词法层面的规范化（按 `cwd` 把相对路径变成绝对路径）。解析符号链接等需要 I/O 的工作由执行器通过 `platform` 完成，结果再交给权限层（[permissions.md](../architecture/permissions.md) 第 4 节）。
 
+`confirmationPreview` 只在权限层决定询问用户后执行。读取详情前用 `ctx.read` 检查对应主体，规则见[内置工具的读写声明](../architecture/permissions.md#内置工具的读写声明)。
+
 `resolveSubject` 的第三个参数是 schema 校验及 Hook 改写后实际执行的输入，用于在权限判定前显示有效配置；旧的二参数实现继续兼容。`session_start` 以与创建相同的预设推导显示工作区、目标标题、最终权限预设及完整 prompt；`session_respond_permission` 依据 `decision` 提取回复类别，允许回复中的 stop/feedback 不会将其降级为拒绝类，project/always/pattern 均为持久授权类。策略仍由权限层判定。
 
 ```ts
@@ -109,6 +112,7 @@ type SubjectRequest = {
   /** 生效 ShellDescriptor 的纯数据高风险元数据（表集中在 platform，
       匹配判定在权限层）；缺省时权限层按 POSIX 基础表保守处理 */
   shellRisk?: ShellRiskProfile
+  builtinAccess?: "read" | "write"
   /** mcp 主体：服务器经 readOnlyHint: true 自我声明只读。smart 预设据此直接放行
       （信任服务器的自我声明，ADR-0057）；不参与规则匹配、Grant 键与 Hook 判定 */
   readOnly?: boolean

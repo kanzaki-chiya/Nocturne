@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { RpcError, type RpcClient } from "@nocturne/rpc/client";
 import type {
-  BuiltinMcpOverview,
   McpProbeResult,
   McpServerOverview,
   McpValueOverview,
@@ -193,8 +192,6 @@ export function McpPage({
   liveRevision?: string | undefined;
   onOpenPlugin?: ((id: string) => void) | undefined;
 }) {
-  const [builtins, setBuiltins] = useState<BuiltinMcpOverview[]>([]);
-  const [consent, setConsent] = useState<BuiltinMcpOverview>();
   const [servers, setServers] = useState<McpServerOverview[]>([]);
   const [pluginServers, setPluginServers] = useState<
     { plugin: PluginOverview; server: PluginMcpServerOverview }[]
@@ -224,7 +221,6 @@ export function McpPage({
         client.runtime.describePlugins().catch(() => undefined),
       ]);
       setServers(data.servers);
-      setBuiltins(data.builtins ?? []);
       if (pluginsResult !== undefined) {
         const nextPluginServers: { plugin: PluginOverview; server: PluginMcpServerOverview }[] = [];
         for (const plugin of pluginsResult.plugins) {
@@ -582,39 +578,6 @@ export function McpPage({
                   {error}
                 </div>
               )}
-              {builtins.length > 0 && (
-                <div className="sbody">
-                  <SettingsGroup>
-                    {builtins.map((s) => {
-                      const target = { id: s.id, builtin: true as const };
-                      return (
-                        <SettingsListRow
-                          key={s.id}
-                          name={s.name}
-                          status={
-                            <span className="mcp-status">
-                              <span
-                                aria-hidden="true"
-                                className={s.loggedIn ? "dot ok" : "dot warn"}
-                              />
-                              {s.loggedIn ? "已登录" : "需要登录"}
-                            </span>
-                          }
-                          toggle={
-                            s.loggedIn ? (
-                              <MoreMenu items={[login.logout(target)]} />
-                            ) : (
-                              login.button(target, () => {
-                                setConsent(s);
-                              })
-                            )
-                          }
-                        />
-                      );
-                    })}
-                  </SettingsGroup>
-                </div>
-              )}
               {servers.length === 0 && pluginServers.length === 0 ? (
                 <EmptyState
                   action={
@@ -737,7 +700,10 @@ export function McpPage({
                             }
                             toggle={
                               (server.needsLogin === true || liveItem?.state === "auth_required") &&
-                              login.button({ id: server.id, pluginId: plugin.id, workspaceRoot })
+                              login.button(
+                                { id: server.id, pluginId: plugin.id, workspaceRoot },
+                                server.consent,
+                              )
                             }
                             onOpen={() => {
                               onOpenPlugin?.(plugin.id);
@@ -775,50 +741,7 @@ export function McpPage({
           }}
         />
       )}
-      {consent && (
-        <Scrim
-          onClose={() => {
-            setConsent(undefined);
-          }}
-        >
-          <div className="dlg narrow mcp-consent" role="dialog" aria-label={consent.name}>
-            <div className="db">
-              <div>
-                {consent.id === "gmail" ? "邮件内容" : "日程内容"}
-                会发给你选用的模型服务商，用来回答你的问题。Nocturne 的开发者看不到。
-              </div>
-              <a
-                href="https://nocturne.koxia.cn/privacy/"
-                onClick={(event) => {
-                  event.preventDefault();
-                  void openUrl?.(event.currentTarget.href);
-                }}
-              >
-                隐私政策
-              </a>
-            </div>
-            <div className="df">
-              <span className="sp" />
-              <Button
-                onClick={() => {
-                  setConsent(undefined);
-                }}
-              >
-                取消
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setConsent(undefined);
-                  void login.login({ id: consent.id, builtin: true });
-                }}
-              >
-                继续
-              </Button>
-            </div>
-          </div>
-        </Scrim>
-      )}
+      {login.dialog}
       {deleting && current && (
         <Scrim
           onClose={() => {

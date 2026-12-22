@@ -51,7 +51,7 @@ function date(value: unknown) {
 }
 function participants(value: unknown) {
   if (!Array.isArray(value)) return value;
-  return value.map((v) => {
+  return value.map((v: unknown) => {
     const person = object(v);
     if (!person.email) return v;
     return [person.displayName, person.email, person.resource ? "resource" : undefined]
@@ -152,7 +152,11 @@ export async function googlePreview(
             : "ALL";
     return [
       lookup ? event(old) : "",
-      event({ ...a, notificationLevel: undefined }),
+      event({
+        ...a,
+        ...(name === "create_event" && !a.timeZone ? { timeZone: "自动" } : {}),
+        notificationLevel: undefined,
+      }),
       lines({ 通知: level }),
     ]
       .filter(Boolean)

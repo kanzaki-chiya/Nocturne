@@ -1,0 +1,14 @@
+{
+  "name": "google-gmail",
+  "requiresBuiltinClient": true,
+  "mcpServers": {
+    "google_gmail": {
+      "type": "http",
+      "url": "https://gmailmcp.googleapis.com/mcp/v1"
+    }
+  },
+  "interface": {
+    "displayName": "Gmail",
+    "composerIcon": "./icon.svg"
+  }
+}

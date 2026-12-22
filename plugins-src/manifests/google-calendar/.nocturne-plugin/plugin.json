@@ -1,0 +1,14 @@
+{
+  "name": "google-calendar",
+  "requiresBuiltinClient": true,
+  "mcpServers": {
+    "google_calendar": {
+      "type": "http",
+      "url": "https://calendarmcp.googleapis.com/mcp/v1"
+    }
+  },
+  "interface": {
+    "displayName": "Google 日历",
+    "composerIcon": "./icon.svg"
+  }
+}

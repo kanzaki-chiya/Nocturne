@@ -101,13 +101,9 @@ export class GoogleLogin {
     this.writes.set(s.id, work);
     await work;
   }
-  async describe(store: CredentialStore) {
-    return Promise.all(
-      services.map(async (s) => {
-        const loggedIn = !!(await stored(s, store))?.access;
-        return { id: s.id, name: s.name, loggedIn, needsLogin: !loggedIn };
-      }),
-    );
+  async status(s: Service, store: CredentialStore) {
+    const loggedIn = !!(await stored(s, store))?.access;
+    return { loggedIn, needsLogin: !loggedIn };
   }
   async logout(id: string, store: CredentialStore) {
     const s = serviceFor(id);

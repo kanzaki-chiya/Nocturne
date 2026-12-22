@@ -21,6 +21,7 @@ export interface PluginUnsupportedHook {
 }
 
 export interface PluginMcpServerOverview {
+  consent?: "mail" | "calendar" | undefined;
   loggedIn?: boolean | undefined;
   needsLogin?: boolean | undefined;
   id: string;

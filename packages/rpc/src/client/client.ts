@@ -48,7 +48,6 @@ import type {
   McpProbeInput,
   McpProbeResult,
   McpSaveInput,
-  BuiltinMcpOverview,
   McpServerOverview,
   ScheduleHistoryEntry,
   ScheduleListResult,
@@ -399,11 +398,9 @@ export interface RpcRuntime {
   readMemory(input: ReadMemoryInput): Promise<MemoryEntry>;
   deleteMemory(input: DeleteMemoryInput): Promise<void>;
   clearMemory(input: ClearMemoryInput): Promise<void>;
-  describeMcpServers(input?: { workspaceRoot?: string | undefined }): Promise<{
-    servers: McpServerOverview[];
-    builtins?: BuiltinMcpOverview[];
-    warnings: string[];
-  }>;
+  describeMcpServers(input?: {
+    workspaceRoot?: string | undefined;
+  }): Promise<{ servers: McpServerOverview[]; warnings: string[] }>;
   describeHooks(input?: { workspaceRoot?: string | undefined }): Promise<HooksDescription>;
   saveMcpServer(input: McpSaveInput): Promise<McpServerOverview>;
   deleteMcpServer(input: { id: string; workspaceRoot?: string | undefined }): Promise<void>;

@@ -581,7 +581,7 @@ export function PluginsPage({
                         ) : (
                           (s.needsLogin === true ||
                             live.some((l) => l.name === s.id && l.state === "auth_required")) &&
-                            login.button(target)
+                            login.button(target, s.consent)
                         );
                       }}
                       live={plugin.state === "on" ? live : undefined}
@@ -748,6 +748,15 @@ export function PluginsPage({
                       >
                         {groupPlugins.map((p) => {
                           const label = pluginLabel(p);
+                          const service =
+                            p.state === "on"
+                              ? p.mcpServers.find((s) => s.consent && !s.skipped)
+                              : undefined;
+                          const target = service && {
+                            id: service.id,
+                            pluginId: p.id,
+                            workspaceRoot,
+                          };
                           return (
                             <SettingsListRow
                               key={p.id}
@@ -760,7 +769,12 @@ export function PluginsPage({
                               }
                               description={p.description}
                               status={
-                                p.updateAvailable ? (
+                                service?.needsLogin ? (
+                                  <span className="st warn">
+                                    <span className="dot" aria-hidden="true" />
+                                    需要登录
+                                  </span>
+                                ) : p.updateAvailable ? (
                                   "可更新"
                                 ) : p.state === "changed" ? (
                                   <span className="st warn">
@@ -770,14 +784,26 @@ export function PluginsPage({
                                 ) : undefined
                               }
                               toggle={
-                                <Switch
-                                  checked={p.state === "on"}
-                                  aria-label={`启用 ${label}`}
-                                  disabled={busy || !client}
-                                  onChange={() => {
-                                    handleToggle(p);
-                                  }}
-                                />
+                                <>
+                                  {service?.needsLogin &&
+                                    target &&
+                                    login.button(target, service.consent)}
+                                  {service?.loggedIn && target && openUrl && (
+                                    <MoreMenu
+                                      label={label + " 更多"}
+                                      size="sm"
+                                      items={[login.logout(target)]}
+                                    />
+                                  )}
+                                  <Switch
+                                    checked={p.state === "on"}
+                                    aria-label={`启用 ${label}`}
+                                    disabled={busy || !client}
+                                    onChange={() => {
+                                      handleToggle(p);
+                                    }}
+                                  />
+                                </>
                               }
                               disabled={p.state === "off"}
                               onOpen={() => {
@@ -797,6 +823,7 @@ export function PluginsPage({
           )}
         </div>
       </div>
+      {login.dialog}
       {toast && (
         <div className="toast3" role="status">
           ✓ {toast}

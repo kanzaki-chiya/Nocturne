@@ -103,7 +103,7 @@ HTTP 的启动是连接 → initialize → tools/list，受启动超时约束；
 - **Turn 开始与用户插话后记录可用性变化**：主 Turn 在 MCP 准备与 `applyPendingTools()` 完成后、首次请求前，以及用户插话后的同一次准备里，追加持久环境说明，每次读取回退后的有效日志折叠状态，只记录变化；中断、子会话、`continueTurn` 与后台请求不写。`status().autoRetry` 表示无需用户操作，Runtime 后续仍会自行重连，条件、措辞及新增服务器语义见 [ADR-0071](../decisions/ADR-0071-mcp-availability-notes.md)，插话边界见 [ADR-0086](../decisions/ADR-0086-mcp-steer-boundary.md)。
 - **Runtime 关闭清理**：`session.close()` 关闭本会话全部 MCP 连接（含 `failed`/`crashed` 状态的残留进程）。**主进程被强杀后的保护（[ADR-0104](../decisions/ADR-0104-orphan-process-watchdog.md)）**：每个 stdio MCP 服务器进程经 `platform.process.spawnPipe(..., { guardOrphan: true })` 向 Core 进程级按需看门狗登记，退出或主动 `kill` 后立即注销；无论 CLI、TUI 还是桌面后台（`nctrn rpc --stdio`），主进程被强杀后操作系统关闭看门狗 stdin 管道写端触发 EOF，看门狗随即清理所有仍登记的进程树（Windows 走 `taskkill /PID <PID> /T /F`，POSIX 先对独立进程组发 `SIGTERM`、2 秒后仍在发 `SIGKILL`）并退出。桌面端外壳另通过 `apps/desktop/src-tauri/src/job.rs` 的全局 `KILL_ON_JOB_CLOSE` Job Object 兜底外壳退出时的全部后代；仅为避免后台重启误杀用户经 `shell` 启动的外部程序（如编辑器），不为单个后台套嵌套 Job。**剩余限制**：Windows 上 `taskkill /T` 依赖根进程枚举后代，若 MCP 服务器根进程已自行崩溃退出，其留下的后代无法借此清理；看门狗本身被强杀时不再有保护；父进程死亡到看门狗动手清理之间有极短窗口，已注销的 PID 不会被结束，不会误杀复用了旧 PID 的进程。需要人工排查清理时，核对命令行及 PID 后 Windows 使用 `taskkill /PID <PID> /T /F`，POSIX 使用 `kill -TERM <PID>` 并视需要清理子进程。真实进程强杀验收见 `apps/cli/test/mcp-parent-kill.accept.mjs`。
 - **子会话复用（Phase 6）**：Subagent 子会话的工具集直接取父会话 `mcpSession.tools()` 的快照——同一连接、同一批服务器进程，**不为子会话启动新的 MCP 服务器**，也不做第二次 initialize（[subagent.md](subagent.md) 第 10 节）。
-- 服务器主动发来的请求（`sampling/createMessage`、`elicitation/create`、`roots/list` 等）：我们不声明对应 capability，一律回 JSON-RPC `method_not_found`；`ping` 由 SDK 自动应答。
+- 普通 SDK 连接收到服务器主动发来的请求（`sampling/createMessage`、`elicitation/create`、`roots/list` 等）：我们不声明对应 capability，一律回 JSON-RPC `method_not_found`；`ping` 由 SDK 自动应答。内置 Google 插件另处理[工具结果中的表单](#google-内置插件)。
 
 ## 5. 工具包装
 
@@ -222,11 +222,19 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 ### HTTP 登录
 
-配置了 `Authorization` 头（按键名、不区分大小写，包括 stored 和环境变量引用）时只用该头。其余配置的 HTTP 服务器，包括插件声明的服务器，401 后只发现元数据；可登录时进入 `auth_required` 并警告一次，不打开浏览器。已登录且访问令牌被拒时静默刷新并重试一次；刷新失败保持需要登录，`invalid_grant` 移除令牌。
+除[内置 Google 插件](#google-内置插件)外，配置了 `Authorization` 头（按键名、不区分大小写，包括 stored 和环境变量引用）时只用该头。其余配置的 HTTP 服务器，包括插件声明的服务器，401 后只发现元数据；可登录时进入 `auth_required` 并警告一次，不打开浏览器。已登录且访问令牌被拒时静默刷新并重试一次；刷新失败保持需要登录，`invalid_grant` 移除令牌。
 
 用户在本机发起登录后，客户端打开授权地址。授权使用 SDK 动态注册、S256 PKCE、一次性 state 回环回调及令牌交换；无注册端点且无已知客户端时不能登录，不提供手填 id。完成后重连同一服务器。取消、超时沿用服务商登录的生命周期。手机与远程客户端只能看状态。
 
 系统凭据库键为 `mcp-oauth/app/<id>/account`、`mcp-oauth/user/<id>/account`、`mcp-oauth/project/<工作区路径 SHA-256>/<id>/account` 或 `mcp-oauth/plugin/<pluginId>/<id>/account`，两个 id 均按 `encodeURIComponent` 编码。记录包含原始 URL、授权服务器 issuer、客户端信息与令牌；URL 改变、退出、删除服务器、卸载所属插件时移除旧记录。无系统后端或明文后端不能登录。回调码、PKCE verifier 和令牌不经过 RPC。
+
+### Google 内置插件
+
+[ADR-0149](../decisions/ADR-0149-google-connection.md) 定义两个服务的固定地址、权限范围与工具表。发行包内置目录发现插件时，核对目录、清单真实路径和唯一 HTTP 目标，从连接器注册表取得对象引用。只有相同引用和对应内置插件身份才能走专用连接。缺任一构建变量时不注册也不展示。复制清单到其他来源仍走普通 MCP。
+
+缺令牌时只在插件概览报告需要登录，不连接、不产生会话状态和工具。复用本机登录生命周期，先校验资源、发行方、授权和令牌端点，拒绝重定向，以 S256 PKCE、离线同意和精确 scope 授权，用 client_secret_post 交换。系统凭据键为 `mcp-oauth/builtin/<service>/account`，跨工作区只存令牌、有效期与授权范围。刷新从当前构建取客户端，网络失败保留凭据，invalid_grant 删除。退出只清本机。开关走插件重载，关闭保留令牌。会话在轮次边界按已授予范围与服务工具表的交集更新。
+
+两个无状态目标独立使用 [Google 表单协议](https://developers.google.com/workspace/guides/mcp-elicitation)。请求在 _meta 声明 2026-07-28 和表单能力，接收 JSON 或事件流。input_required 的外部 Markdown 和 enumNames 经提问卡片显示，每轮保留原名、参数，携最新 requestState 和累计 inputResponses 续调。拒绝也是 accept 加所选枚举值。关闭、中断、非交互、定时、子代理和不支持的表单走 cancel。等待用户期间暂停执行超时。发送中断线或超时不重试。写入前的回读与确认见[权限](permissions.md#内置工具的读写声明)。
 
 ## 9. 暂不设计
 

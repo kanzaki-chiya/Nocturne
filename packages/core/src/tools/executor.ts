@@ -579,7 +579,7 @@ export function createToolExecutor(
       if (aborted(scope.signal)) {
         return finish("cancelled", errorResult("cancelled", "调用已被中断"));
       }
-      const preview = tool.confirmationPreview;
+      const preview = tool.confirmationPreview?.bind(tool);
       const askUser = scope.askUser;
       const gateStart = Date.now();
       let outcome;

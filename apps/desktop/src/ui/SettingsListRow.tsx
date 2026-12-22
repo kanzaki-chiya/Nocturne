@@ -11,7 +11,7 @@ export interface SettingsListRowProps {
   mono?: boolean | undefined;
   descriptionMono?: boolean | undefined;
   disabled?: boolean | undefined;
-  onOpen?: (() => void) | undefined;
+  onOpen: () => void;
   onContextMenu?: ((event: MouseEvent<HTMLDivElement>) => void) | undefined;
   title?: string | undefined;
   className?: string | undefined;
@@ -46,7 +46,7 @@ export function SettingsListRow({
     if (event.target instanceof Element && event.target.closest(INTERACTIVE_SELECTOR) !== null) {
       return;
     }
-    onOpen?.();
+    onOpen();
   };
   const content = (
     <>
@@ -67,28 +67,24 @@ export function SettingsListRow({
       onContextMenu={onContextMenu}
       {...rowData}
     >
-      {onOpen ? (
-        <button
-          type="button"
-          className={hasLeading ? "slist-main has-leading" : "slist-main"}
-          onClick={onOpen}
-        >
-          {hasLeading ? (
-            <>
-              <span className="slist-leading">{leading}</span>
-              <span className="slist-text">{content}</span>
-            </>
-          ) : (
-            content
-          )}
-        </button>
-      ) : (
-        <div className="slist-main">{content}</div>
-      )}
+      <button
+        type="button"
+        className={hasLeading ? "slist-main has-leading" : "slist-main"}
+        onClick={onOpen}
+      >
+        {hasLeading ? (
+          <>
+            <span className="slist-leading">{leading}</span>
+            <span className="slist-text">{content}</span>
+          </>
+        ) : (
+          content
+        )}
+      </button>
       <div className="slist-right">
         {show(status) && <span className="slist-status">{status}</span>}
         {show(toggle) && <span className="slist-toggle">{toggle}</span>}
-        {onOpen && <Icon name="right_small" size={ICON_SM} className="slist-chev" />}
+        <Icon name="right_small" size={ICON_SM} className="slist-chev" />
       </div>
     </div>
   );

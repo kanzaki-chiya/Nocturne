@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { RpcClient } from "@nocturne/rpc/client";
 import type { McpLoginTarget } from "@nocturne/core/protocol";
 import { Button } from "./ui";
+import { Scrim } from "./ProvidersPage";
+import type { PluginMcpServerOverview } from "@nocturne/core/protocol";
 
 export function useMcpLogin(
   client: RpcClient | undefined,
@@ -9,10 +11,11 @@ export function useMcpLogin(
   refresh: () => Promise<void>,
   error: (s: string) => void,
 ) {
+  const [consent, setConsent] = useState<{ target: McpLoginTarget; kind: "mail" | "calendar" }>();
   const sessions = useRef(new Map<string, string>());
   const [, update] = useState(0);
   const key = (target: McpLoginTarget) =>
-    JSON.stringify([target.pluginId, target.id, target.workspaceRoot, target.builtin]);
+    JSON.stringify([target.pluginId, target.id, target.workspaceRoot]);
   useEffect(
     () =>
       client?.onNotification("mcp.loginCompleted", (event) => {
@@ -66,14 +69,63 @@ export function useMcpLogin(
     }
   }
   return {
-    login,
-    button: (target: McpLoginTarget, before?: () => void) =>
+    dialog: consent && (
+      <Scrim
+        onClose={() => {
+          setConsent(undefined);
+        }}
+      >
+        <div
+          className="dlg narrow"
+          role="dialog"
+          aria-label={consent.kind === "mail" ? "Gmail" : "Google 日历"}
+        >
+          <div className="dh3">
+            <div>
+              {consent.kind === "mail" ? "邮件内容" : "日程内容"}
+              会发给你选用的模型服务商，用来回答你的问题。Nocturne 的开发者看不到。
+            </div>
+          </div>
+          <div className="db">
+            <a
+              href="https://nocturne.koxia.cn/privacy/"
+              onClick={(event) => {
+                event.preventDefault();
+                void openUrl?.(event.currentTarget.href);
+              }}
+            >
+              隐私政策
+            </a>
+          </div>
+          <div className="df">
+            <span className="sp" />
+            <Button
+              onClick={() => {
+                setConsent(undefined);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setConsent(undefined);
+                void login(consent.target);
+              }}
+            >
+              继续
+            </Button>
+          </div>
+        </div>
+      </Scrim>
+    ),
+    button: (target: McpLoginTarget, kind?: PluginMcpServerOverview["consent"]) =>
       openUrl && (
         <Button
           title={sessions.current.has(key(target)) ? "取消登录" : "登录"}
           disabled={sessions.current.get(key(target)) === ""}
           onClick={() => {
-            if (before && !sessions.current.has(key(target))) before();
+            if (kind && !sessions.current.has(key(target))) setConsent({ target, kind });
             else void login(target);
           }}
         >

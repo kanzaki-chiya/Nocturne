@@ -156,6 +156,8 @@ Code Mode 实验开关（`experimental.codeMode`、`execute` 工具与 QuickJS w
 
 插件市场与 Claude Code 插件兼容扩展见 [ADR-0145](decisions/ADR-0145-plugin-marketplace.md)。
 
+Gmail 与 Google 日历内置插件见 [ADR-0149](decisions/ADR-0149-google-connection.md)。
+
 助理（常驻对话、定时检查与主动提醒）见 [ADR-0147](decisions/ADR-0147-assistant.md)。
 
 ## Roadmap

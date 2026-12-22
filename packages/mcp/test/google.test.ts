@@ -1,3 +1,7 @@
+import { createRuntime, FakeProvider, loadConfig } from "@nocturne/core";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -79,6 +83,7 @@ async function fixture(id = "gmail") {
     refresh: "ok",
     expired: false,
     hang: false,
+    stream: false,
     results: [] as unknown[],
     requests: 0,
   };
@@ -125,6 +130,15 @@ async function fixture(id = "gmail") {
       if (!req.headers.authorization) return json({}, 401);
       calls.push(msg.params);
       if (state.hang) return;
+    }
+    if (state.stream && msg.method === "tools/call") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(
+        "data: " +
+          JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: state.results.shift() }) +
+          "\n\n",
+      );
+      return;
     }
     return json({
       id: msg.id,
@@ -179,21 +193,30 @@ async function fixture(id = "gmail") {
       },
     });
   const connector = make();
-  const session = await connector.open(scope);
+  const config = (c: typeof connector) => ({
+    builtinClient: must(c.builtinClients?.find((b) => b.server === "google_" + id)),
+    name: "google_" + id,
+    pluginId: "nocturne:google-" + id + "@builtin",
+    url: endpoint,
+    type: "http" as const,
+    origin: "plugin" as const,
+  });
+  const cfg = config(connector);
+  const session = await connector.open({ ...scope, servers: [cfg] });
   close.push(() => void session.close());
   async function prepare() {
     await session.prepareTurn?.();
     session.applyPendingTools();
   }
-  async function login() {
-    const login = await must(connector.builtin).startLogin(id, store);
-    close.push(() => login.cancel());
-    const url = new URL(login.authorizeUrl);
+  async function login(login = connector.startLogin(cfg, store, scope.workspaceRoot)) {
+    const active = await login;
+    close.push(() => active.cancel());
+    const url = new URL(active.authorizeUrl);
     const cb = new URL(must(url.searchParams.get("redirect_uri")));
     cb.searchParams.set("state", must(url.searchParams.get("state")));
     cb.searchParams.set("code", randomUUID());
     await fetch(cb);
-    await login.completion;
+    await active.completion;
     await prepare();
     return url.searchParams;
   }
@@ -203,6 +226,8 @@ async function fixture(id = "gmail") {
   }
   return {
     session,
+    config,
+    cfg,
     scope,
     make,
     secret,
@@ -222,6 +247,213 @@ async function fixture(id = "gmail") {
     names,
   };
 }
+it("普通 HTTP 的 initialize 和 tools/call 原始报文不随内置能力变化", async () => {
+  const x = await fixture();
+  const packets: string[] = [];
+  const server = createServer(async (req, res) => {
+    if (req.method !== "POST") {
+      res.writeHead(405).end();
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) body += String(chunk);
+    const msg = JSON.parse(body) as { method: string; id?: number };
+    if (msg.id === undefined) {
+      res.writeHead(202).end();
+      return;
+    }
+    if (msg.method === "initialize" || msg.method === "tools/call") packets.push(body);
+    const result =
+      msg.method === "initialize"
+        ? {
+            protocolVersion: "2025-11-25",
+            serverInfo: { name: "stub", version: "1" },
+            capabilities: { tools: {} },
+          }
+        : msg.method === "tools/list"
+          ? { tools: [{ name: "echo", inputSchema: { type: "object" } }] }
+          : { content: [] };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  const port = await listenFetchSafe(server);
+  close.push(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  for (const connector of [createMcpConnector(), x.connector]) {
+    const session = await connector.open({
+      ...x.scope,
+      servers: [
+        {
+          name: "google_gmail",
+          origin: "user",
+          type: "http",
+          url: "http://127.0.0.1:" + port + "/mcp/v1",
+        },
+      ],
+    });
+    try {
+      await session.startup();
+      session.applyPendingTools();
+      expect((await must(session.tools()[0]).execute({ text: "hello" }, x.ctx)).status).toBe("ok");
+    } finally {
+      await session.close();
+    }
+  }
+  expect(packets).toHaveLength(4);
+  expect(packets.slice(2)).toEqual(packets.slice(0, 2));
+  expect(JSON.parse(must(packets[0]))).toMatchObject({
+    method: "initialize",
+    params: { clientInfo: { name: "nocturne" } },
+  });
+  expect((JSON.parse(must(packets[0])) as { params: Data }).params.capabilities).toEqual({});
+  expect((JSON.parse(must(packets[1])) as { params: Data }).params).toEqual({
+    name: "echo",
+    arguments: { text: "hello" },
+  });
+});
+it.each(["直接", "子代理", "按需", "代码模式"])(
+  "Runtime %s 已打开的交互会话登录、按编号审批、拒绝、启停与退出",
+  async (mode) => {
+    const x = await fixture();
+    const root = mkdtempSync(join(tmpdir(), "runtime-google-"));
+    const home = join(root, "nct"),
+      builtin = join(root, "plugins");
+    mkdirSync(home);
+    cpSync(
+      join(import.meta.dirname, "../../../plugins-src/manifests/google-gmail"),
+      join(builtin, "google-gmail"),
+      { recursive: true },
+    );
+    writeFileSync(
+      join(home, "config.json"),
+      JSON.stringify({ modelsDev: false, skills: { sources: { agents: false, claude: false } } }),
+    );
+    const config = await loadConfig(
+      { ...createPlatform(), homeDir: () => root, nocturneHome: () => home },
+      { nocturneHome: home },
+    );
+    const target = { id: x.cfg.name, pluginId: x.cfg.pluginId };
+    const done = [
+      { type: "text_delta" as const, text: "done" },
+      { type: "finish" as const, reason: "stop" as const },
+    ];
+    const name = "mcp__google_gmail__send_message";
+    const args = { draftId: "d", body: "wrong" };
+    const provider = new FakeProvider({
+      scripts: [
+        done,
+        ...(mode === "子代理"
+          ? [
+              [
+                {
+                  type: "tool_call" as const,
+                  toolCallId: "parent",
+                  name: "task",
+                  input: { task: "draft" },
+                },
+                { type: "finish" as const, reason: "tool_calls" as const },
+              ],
+            ]
+          : []),
+        [
+          {
+            type: "tool_call",
+            toolCallId: "call",
+            name: mode === "代码模式" ? "execute" : mode === "按需" ? "mcp_call" : name,
+            input:
+              mode === "代码模式"
+                ? { code: `await tools.${name}(${JSON.stringify(args)});` }
+                : mode === "按需"
+                  ? { tool: name, arguments: args }
+                  : args,
+          },
+          { type: "finish", reason: "tool_calls" },
+        ],
+        ...(mode === "子代理"
+          ? [
+              [
+                {
+                  type: "tool_call" as const,
+                  toolCallId: "end",
+                  name: "finish",
+                  input: { result: "done" },
+                },
+                { type: "finish" as const, reason: "tool_calls" as const },
+              ],
+            ]
+          : []),
+        done,
+        done,
+      ],
+    });
+    const rt = await createRuntime({
+      cwd: root,
+      config: { ...config, credentials: x.store, codeModeEnabled: () => mode === "代码模式" },
+      providers: [provider],
+      interactive: true,
+      permissions: { autoApproveAsk: true },
+      mcpToolSearch: mode === "按需" ? "always" : "never",
+      mcp: x.connector,
+      builtinPluginsDir: builtin,
+      plugins: { claudeHome: join(root, "claude"), codexHome: join(root, "codex") },
+      sessionsDir: join(home, "sessions"),
+    });
+    try {
+      const session = await rt.createSession({ model: "fake/fake-model" });
+      const details: string[] = [];
+      session.subscribe((event) => {
+        if (event.type === "subagent.permissions" && event.payload.pending[0]) {
+          const p = event.payload.pending[0];
+          details.push(p.subjects[0]?.detail ?? "");
+          void session.respondSubagentPermission(p.childSessionId, p.requestId, {
+            decision: "deny",
+          });
+        }
+        if (event.type === "permission.requested") {
+          details.push(event.payload.subjects[0]?.detail ?? "");
+          void session.respondPermission(event.payload.requestId, { decision: "deny" });
+        }
+      });
+      expect((await rt.describePlugins()).plugins[0]?.mcpServers[0]).toMatchObject({
+        needsLogin: true,
+        consent: "mail",
+      });
+      await session.submit({ text: "before" });
+      expect(session.mcpServers()).toEqual([]);
+      expect(x.state.requests).toBe(0);
+      await x.login(rt.startMcpLogin(target));
+      x.state.results.push({
+        structuredContent: {
+          id: "d",
+          toRecipients: ["a@example.com"],
+          subject: "Actual",
+          plaintextBody: "draft",
+        },
+      });
+      await session.submit({ text: "send" });
+      expect(details).toHaveLength(1);
+      expect(details[0]).toContain("Actual");
+      expect(details[0]).not.toContain("wrong");
+      expect(x.calls.map((c) => c.name)).toEqual(["get_draft"]);
+      expect(session.mcpServers()[0]?.toolCount).toBe(10);
+      await rt.setPluginEnabled({ id: target.pluginId, enabled: false });
+      expect(session.mcpServers()).toEqual([]);
+      expect(x.values.size).toBe(1);
+      await rt.setPluginEnabled({ id: target.pluginId, enabled: true });
+      expect(session.mcpServers()[0]?.toolCount).toBe(10);
+      await rt.logoutMcpServer(target);
+      await session.submit({ text: "after" });
+      expect(session.mcpServers()).toEqual([]);
+      expect(x.values.size).toBe(0);
+      await session.close();
+    } finally {
+      await rt.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 it.each(["gmail", "calendar"])("%s 无凭据静默，精确授权，边界装卸白名单", async (id) => {
   const x = await fixture(id);
   await x.session.startup();
@@ -247,8 +479,26 @@ it.each(["gmail", "calendar"])("%s 无凭据静默，精确授权，边界装卸
       .sort(),
   ).toEqual([...x.names].sort());
   expect(JSON.stringify([[...x.values], x.record.mock.calls]).includes(x.secret)).toBe(false);
+  await x.session.reconcile([]);
+  await x.prepare();
+  expect(x.session.tools()).toHaveLength(0);
+  expect(x.values.size).toBe(1);
+  await x.session.reconcile([x.cfg]);
+  await x.prepare();
+  expect(x.session.tools()).toHaveLength(x.names.length);
+  for (const pluginId of [
+    "nocturne:google-" + id + "@local",
+    "nocturne:google-" + id + "@market",
+    x.cfg.pluginId,
+  ]) {
+    const copy = { ...x.cfg, pluginId, builtinClient: { ...x.cfg.builtinClient } };
+    expect((await x.connector.oauthStatus(copy, x.store, "copy")).loggedIn).toBe(false);
+    await expect(x.connector.startLogin(copy, x.store, "copy")).rejects.toThrow();
+    await x.connector.logout(copy, x.store, "copy");
+    expect(x.values.size).toBe(1);
+  }
   const count = x.state.requests;
-  await must(x.connector.builtin).logout(id, x.store);
+  await x.connector.logout(x.cfg, x.store, "other");
   await x.prepare();
   expect(x.session.tools()).toEqual([]);
   expect(x.state.requests).toBe(count);
@@ -256,7 +506,7 @@ it.each(["gmail", "calendar"])("%s 无凭据静默，精确授权，边界装卸
 it("错误端点不交出密钥", async () => {
   const x = await fixture();
   x.state.endpoint = "https://bad.example.com/token";
-  await expect(must(x.connector.builtin).startLogin("gmail", x.store)).rejects.toThrow();
+  await expect(x.connector.startLogin(x.cfg, x.store, "other")).rejects.toThrow();
   expect(x.posts).toHaveLength(0);
 });
 it("部分授权和零项授权", async () => {
@@ -280,13 +530,19 @@ it.each(["ok", "invalid", "network"])("401 后刷新 %s", async (refresh) => {
   x.state.refresh = refresh;
   const secret = randomUUID();
   const next = x.make(secret);
-  const session = await next.open({ ...x.scope, workspaceRoot: "other" });
+  const session = await next.open({
+    ...x.scope,
+    servers: [x.config(next)],
+    workspaceRoot: "other",
+  });
   await session.startup();
   session.applyPendingTools();
   expect(x.posts.at(-1)?.get("client_secret") === secret).toBe(true);
   expect(x.values.size).toBe(refresh === "invalid" ? 0 : 1);
   expect(session.tools().length).toBe(refresh === "ok" ? mail.length : 0);
-  expect((await must(next.builtin).describe(x.store))[0]?.needsLogin).toBe(refresh === "invalid");
+  expect((await next.oauthStatus(x.config(next), x.store, "other")).needsLogin).toBe(
+    refresh === "invalid",
+  );
   await session.close();
 });
 it.each([
@@ -338,11 +594,12 @@ it.each(["yes", "no", "close", "abort", "schedule", "child", "unavailable", "uns
     const x = await fixture();
     await x.login();
     const controller = new AbortController();
+    if (mode === "two") x.state.stream = true;
     const a = challenge("a");
     if (mode === "unsupported")
       must(a.inputRequests.a).params.requestedSchema.properties.choice.type = "number";
     x.state.results.push(a);
-    if (mode === "two") x.state.results.push(challenge("b"));
+    if (mode === "two") x.state.results.push(challenge("b"), { content: [] });
     const ask = vi.fn(async () => {
       if (mode === "abort") controller.abort();
       // eslint-disable-next-line no-restricted-syntax -- 模拟人的思考时间超过本夹具的 150ms 网络超时

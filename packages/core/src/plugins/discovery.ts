@@ -1172,6 +1172,7 @@ async function readManifestFile(
 async function discoverBuiltinPlugins(
   platform: Platform,
   builtinPluginsDir: string | undefined,
+  builtinClients: PluginDiscoveryOptions["builtinClients"],
   nocturneHome: string,
   nodePath: string,
   warnings: string[],
@@ -1207,6 +1208,24 @@ async function discoverBuiltinPlugins(
       continue;
     }
     const name = nonEmptyString(manifest.name) ?? entry.name;
+    const client = builtinClients?.find((c) => c.name === name);
+    if (manifest.requiresBuiltinClient === true && !client) continue;
+    if (
+      client &&
+      (manifest.requiresBuiltinClient !== true ||
+        entry.name !== name ||
+        entry.type !== "directory" ||
+        !paths.equals(
+          await platform.resolveReal(manifestPath),
+          paths.join(
+            await platform.resolveReal(builtinPluginsDir),
+            name,
+            ".nocturne-plugin",
+            "plugin.json",
+          ),
+        ))
+    )
+      continue;
     if (!NATIVE_PLUGIN_NAME_RE.test(name)) {
       warnings.push(`nocturne_plugin_invalid：内置插件名称 "${name}" 非法，已跳过`);
       continue;
@@ -1217,20 +1236,35 @@ async function discoverBuiltinPlugins(
     }
     seenNames.add(name);
 
-    results.push(
-      await buildDiscoveredPlugin(platform, {
-        host: "nocturne",
-        manifestKind: "nocturne",
-        name,
-        marketplace: "builtin",
-        version: nonEmptyString(manifest.version) ?? "",
-        rawRoot,
-        nocturneHome,
-        nodePath,
-        manifest,
-        manifestWarnings,
-      }),
-    );
+    const plugin = await buildDiscoveredPlugin(platform, {
+      host: "nocturne",
+      manifestKind: "nocturne",
+      name,
+      marketplace: "builtin",
+      version: nonEmptyString(manifest.version) ?? "",
+      rawRoot,
+      nocturneHome,
+      nodePath,
+      manifest,
+      manifestWarnings,
+    });
+    if (client) {
+      const [server] = plugin.mcpServers,
+        [row] = plugin.overview.mcpServers;
+      if (
+        !server ||
+        !row ||
+        plugin.mcpServers.length !== 1 ||
+        plugin.resolveMcp ||
+        server.id !== client.server ||
+        server.entry.type !== "http" ||
+        server.entry.url !== client.url
+      )
+        continue;
+      server.entry.builtinClient = client;
+      row.consent = client.consent;
+    }
+    results.push(plugin);
   }
   return results;
 }
@@ -1559,6 +1593,7 @@ export async function discoverInstalledPlugins(
     discoverBuiltinPlugins(
       platform,
       options.builtinPluginsDir,
+      options.builtinClients,
       options.nocturneHome,
       nodePath,
       warnings,

@@ -66,7 +66,6 @@ import type {
   McpProbeInput,
   McpProbeResult,
   McpSaveInput,
-  BuiltinMcpOverview,
   McpServerOverview,
   McpValue,
 } from "./protocol/index.js";
@@ -1183,11 +1182,9 @@ export interface Runtime {
   importSkills(input: SkillImportInput): Promise<SkillImportOutput>;
   startMcpLogin(input: McpLoginTarget): Promise<LoginSession>;
   logoutMcpServer(input: McpLoginTarget): Promise<void>;
-  describeMcpServers(input?: { workspaceRoot?: string | undefined }): Promise<{
-    servers: McpServerOverview[];
-    builtins?: BuiltinMcpOverview[];
-    warnings: string[];
-  }>;
+  describeMcpServers(input?: {
+    workspaceRoot?: string | undefined;
+  }): Promise<{ servers: McpServerOverview[]; warnings: string[] }>;
   describeHooks(input?: { workspaceRoot?: string | undefined }): Promise<HooksDescription>;
   saveMcpServer(input: McpSaveInput): Promise<McpServerOverview>;
   deleteMcpServer(input: { id: string; workspaceRoot?: string | undefined }): Promise<void>;
@@ -2271,6 +2268,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const detectedShells = await detectShells(platform);
   const skillCache = createSkillDiscoveryCache(platform);
   const pluginDiscoveryOptions = {
+    builtinClients: options.mcp?.builtinClients,
     nocturneHome,
     get credentials() {
       return config?.credentials;
@@ -3092,7 +3090,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     // 提问通道（ADR-0032）按会话持有：等待中的请求与会话绑定，
     // respondQuestion 按 requestId 路由；非交互时 ask 立即不可用
-    const questions = createQuestionBroker({ interactive: sessionInteractive });
+    const questions = createQuestionBroker({
+      interactive: sessionInteractive,
+      subagent: meta.parent !== undefined,
+    });
     // 会话级工具注册表：内置工具 ∪ MCP 工具（mcp.md 第 4、5 节）。
     // MCP 服务器在会话打开时并行启动；list_changed / 重连带来的工具集变化
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
@@ -4350,7 +4351,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const materializeSessionMcpServers = async (
       names: readonly string[],
     ): Promise<{ servers?: McpServerConfig[]; error?: string }> => {
-      const pool = latestMcpPool.filter((server) => server.enabled !== false);
+      const pool = latestMcpPool.filter(
+        (server) => server.enabled !== false && !server.builtinClient,
+      );
       const resolved: McpServerConfig[] = [];
       const seen = new Set<string>();
       for (const rawName of names) {
@@ -4794,7 +4797,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           mcpOnDemand: () => mcpOnDemand,
           mcpServers: () => [
             ...new Set([
-              ...mcpServerConfigs.map((s) => s.name),
+              ...mcpServerConfigs.filter((s) => !s.builtinClient).map((s) => s.name),
               ...(mcpSession?.status() ?? [])
                 .filter((s) => s.state === "ready" || s.state === "standby")
                 .map((s) => s.name),
@@ -8913,7 +8916,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const s = plugins.mcpServers.find(
         (s) => s.id === id && (!pluginId || s.pluginId === pluginId),
       );
-      if (s) target = { ...s.entry, name: id, origin: "plugin", pluginId: s.pluginId };
+      if (s && (!s.entry.builtinClient || pluginId === s.pluginId))
+        target = { ...s.entry, name: id, origin: "plugin", pluginId: s.pluginId };
     }
     if (target?.type !== "http") throw new McpSettingsError("id", "找不到 HTTP MCP 服务器");
     const key = mcpOAuthKey(target.origin, target.name, root, target.pluginId);
@@ -9671,11 +9675,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ]);
     },
     async startMcpLogin(input) {
-      if (input.builtin === true) {
-        if (!options.mcp?.builtin || input.pluginId)
-          throw new McpSettingsError("id", "服务器不可登录");
-        return options.mcp.builtin.startLogin(input.id, requireMcpConfig().credentials);
-      }
       const { target, store, root, reconnect } = await oauthTarget(input);
       if (!options.mcp?.startLogin || target.enabled === false)
         throw new McpSettingsError("id", "服务器不可登录");
@@ -9688,11 +9687,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       return { ...login, completion };
     },
     async logoutMcpServer(input) {
-      if (input.builtin === true) {
-        if (!options.mcp?.builtin || input.pluginId)
-          throw new McpSettingsError("id", "服务器不可登录");
-        return options.mcp.builtin.logout(input.id, requireMcpConfig().credentials);
-      }
       const { target, store, root, reconnect } = await oauthTarget(input);
       if (!options.mcp?.logout) throw new McpSettingsError("id", "服务器不可登录");
       await options.mcp.logout(target, store, root);
@@ -9720,8 +9714,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             ),
           );
         }
-      if (options.mcp?.builtin)
-        return { ...result, builtins: await options.mcp.builtin.describe(cfg.credentials) };
       return result;
     },
     describeHooks: (input = {}) => {

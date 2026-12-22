@@ -459,8 +459,9 @@ export interface ApplicationTarget {
 
 export interface SubjectRequest {
   kind: SubjectKind;
-  /** session 主体的事实标记；判定只由权限层执行（ADR-0136）。 */
+  /** 由内置来源声明的操作类型，独立于 MCP 服务器的 readOnlyHint。 */
   builtinAccess?: "read" | "write" | undefined;
+  /** session 主体的事实标记；判定只由权限层执行（ADR-0136）。 */
   elevated?: boolean | undefined;
   ownDispatch?: boolean | undefined;
   replyClass?: "deny" | "allow" | "persistent" | undefined;
@@ -500,8 +501,8 @@ export type SubjectWhere = "workspace" | "outside";
 /** 解析后的权限主体（permissions.md 第 2 节） */
 export interface PermissionSubject {
   kind: SubjectKind;
-  /** session 主体的事实标记，含义同 SubjectRequest（ADR-0136）。 */
   builtinAccess?: "read" | "write" | undefined;
+  /** session 主体的事实标记，含义同 SubjectRequest（ADR-0136）。 */
   elevated?: boolean | undefined;
   ownDispatch?: boolean | undefined;
   replyClass?: "deny" | "allow" | "persistent" | undefined;
