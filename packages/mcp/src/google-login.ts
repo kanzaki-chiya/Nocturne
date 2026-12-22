@@ -101,6 +101,9 @@ export class GoogleLogin {
     this.writes.set(s.id, work);
     await work;
   }
+  async savedScopes(s: Service, store: CredentialStore) {
+    return (await stored(s, store))?.scopes ?? [];
+  }
   async status(s: Service, store: CredentialStore) {
     const loggedIn = !!(await stored(s, store))?.access;
     return { loggedIn, needsLogin: !loggedIn };

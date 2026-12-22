@@ -232,9 +232,9 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 [ADR-0149](../decisions/ADR-0149-google-connection.md) 定义两个服务的固定地址、权限范围与工具表。发行包内置目录发现插件时，核对目录、清单真实路径和唯一 HTTP 目标，从连接器注册表取得对象引用。只有相同引用和对应内置插件身份才能走专用连接。缺任一构建变量时不注册也不展示。复制清单到其他来源仍走普通 MCP。
 
-缺令牌时只在插件概览报告需要登录，不连接、不产生会话状态和工具。复用本机登录生命周期，先校验资源、发行方、授权和令牌端点，拒绝重定向，以 S256 PKCE、离线同意和精确 scope 授权，用 client_secret_post 交换。系统凭据键为 `mcp-oauth/builtin/<service>/account`，跨工作区只存令牌、有效期与授权范围。刷新从当前构建取客户端，网络失败保留凭据，invalid_grant 删除。退出只清本机。开关走插件重载，关闭保留令牌。会话在轮次边界按已授予范围与服务工具表的交集更新。
+缺令牌时只在插件概览报告需要登录，不连接、不产生会话状态和工具。复用本机登录生命周期，先校验资源、发行方、授权和令牌端点，拒绝重定向，以 S256 PKCE、离线同意和精确 scope 授权，用 client_secret_post 交换。系统凭据键为 `mcp-oauth/builtin/<service>/account`，跨工作区只存令牌、有效期与授权范围。刷新从当前构建取客户端，网络失败保留凭据，invalid_grant 删除。退出只清本机。开关走插件重载，关闭保留令牌。会话在轮次边界按已授予范围与服务工具表的交集更新。启动、重新启用和轮次准备时两项服务并行，复用 HTTP 的 3 秒等待上限和失败后 30 秒冷却。尚未完成的请求在后台继续，后续轮次不重复等候。网络失败保留已有工具，权限收窄仍撤下对应工具。列表、描述和参数结构不变时沿用原工具对象。
 
-两个无状态目标独立使用 [Google 表单协议](https://developers.google.com/workspace/guides/mcp-elicitation)。请求在 _meta 声明 2026-07-28 和表单能力，接收 JSON 或事件流。input_required 的外部 Markdown 和 enumNames 经提问卡片显示，每轮保留原名、参数，携最新 requestState 和累计 inputResponses 续调。拒绝也是 accept 加所选枚举值。关闭、中断、非交互、定时、子代理和不支持的表单走 cancel。等待用户期间暂停执行超时。发送中断线或超时不重试。写入前的回读与确认见[权限](permissions.md#内置工具的读写声明)。
+两个无状态目标独立使用 [Google 表单协议](https://developers.google.com/workspace/guides/mcp-elicitation)。请求在 _meta 声明 2026-07-28 和表单能力，接收 JSON 或事件流。input_required 的外部 Markdown 和 enumNames 经提问卡片显示，每轮保留原名、参数，携最新 requestState 和累计 inputResponses 续调。拒绝也是 accept 加所选枚举值。用户取消、中断、会话结束、后台退出、非交互、定时、子代理和不支持的表单走 cancel。切换会话、关闭标签或离开手机页面不代答，其他客户端和重新进入的客户端可继续回答。等待用户期间暂停执行超时。发送中断线或超时不重试。写入前的回读与确认见[权限](permissions.md#内置工具的读写声明)。
 
 ## 9. 暂不设计
 

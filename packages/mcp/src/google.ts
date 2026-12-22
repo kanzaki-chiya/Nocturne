@@ -9,8 +9,20 @@ import type {
 import { GoogleLogin, services, type GoogleClient, type Service } from "./google-login.js";
 import { googleConnection, GoogleCallError, object, type Data } from "./google-call.js";
 import { googlePreview } from "./google-preview.js";
+import { isDeepStrictEqual } from "node:util";
+import { waitForReconnect, HTTP_RETRY_COOLDOWN_MS } from "./reconnect.js";
 import { mcpToolName } from "./names.js";
 
+const actions: Record<string, string> = {
+  send_message: "发送邮件",
+  reply: "回复邮件",
+  create_draft: "写草稿",
+  update_draft: "修改草稿",
+  create_event: "新建日程",
+  update_event: "修改日程",
+  delete_event: "删除日程",
+  respond_to_event: "回复邀请",
+};
 function source(
   client: GoogleClient,
   login: GoogleLogin,
@@ -31,6 +43,7 @@ function source(
   const subject = (tool: string, write: boolean) => ({
     kind: "mcp" as const,
     target: name + "/" + tool,
+    ...(write && actions[tool] && { builtinAction: s.name + " · " + actions[tool] }),
     builtinAccess: write ? ("write" as const) : ("read" as const),
   });
   function wrap(def: Data, remote: string, write: boolean, available: Set<string>): ToolDefinition {
@@ -89,62 +102,105 @@ function source(
       },
     };
   }
-  async function update(signal?: AbortSignal) {
-    if (controller.signal.aborted || signal?.aborted) return;
-    if (!enabled) return;
+  let retryAt = 0;
+  let attempt: AbortController | undefined;
+  let attemptRevision = -1;
+  function stage(next: ToolDefinition[]) {
+    pending =
+      next.length === current.length &&
+      next.every((tool, i) => {
+        const prev = current[i];
+        return (
+          prev?.name === tool.name &&
+          prev.description === tool.description &&
+          isDeepStrictEqual(prev.inputSchema, tool.inputSchema)
+        );
+      })
+        ? undefined
+        : next;
+  }
+  function allowedTools(scopes: readonly string[]) {
+    const allowed = new Map<string, boolean>();
+    for (const group of s.groups)
+      if (scopes.includes(group.scope)) {
+        for (const tool of group.read) allowed.set(tool, false);
+        for (const tool of group.write) allowed.set(tool, true);
+      }
+    return allowed;
+  }
+  async function update(task: AbortController) {
+    const active = () => !task.signal.aborted && !controller.signal.aborted;
     try {
       const tokens = await login.tokens(s, store);
+      if (!active()) return;
       if (!tokens) {
-        pending = [];
+        stage([]);
         failed = false;
         revision = -1;
         return;
       }
       if (revision === login.revision(s) && !failed) return;
+      attemptRevision = login.revision(s);
       const tools = await api.list(
-        AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(15000),
-          ...(signal ? [signal] : []),
-        ]),
+        AbortSignal.any([task.signal, controller.signal, AbortSignal.timeout(15000)]),
       );
       const fresh = await login.tokens(s, store);
-      if (!fresh) {
-        pending = [];
-        return;
-      }
-      const allowed = new Map<string, boolean>();
-      for (const group of s.groups)
-        if (fresh.scopes.includes(group.scope)) {
-          for (const tool of group.read) allowed.set(tool, false);
-          for (const tool of group.write) allowed.set(tool, true);
-        }
+      if (!active()) return;
+      const allowed = allowedTools(fresh?.scopes ?? []);
       const defs = new Map(tools.map((def) => [def.name, def]));
       const available = new Set([...allowed.keys()].filter((key) => defs.has(key)));
-      pending = [...available].map((tool) =>
-        wrap(object(defs.get(tool)), tool, allowed.get(tool) === true, available),
+      stage(
+        [...available].map((tool) =>
+          wrap(object(defs.get(tool)), tool, allowed.get(tool) === true, available),
+        ),
       );
       revision = login.revision(s);
       failed = false;
     } catch {
-      pending = [];
-      failed = !!(await login.status(s, store).catch(() => undefined))?.loggedIn;
+      if (!active()) return;
+      const saved = await login.savedScopes(s, store).catch(() => undefined);
+      if (!active()) return;
+      if (saved) {
+        const allowed = new Set(
+          [...allowedTools(saved).keys()].map((tool) => mcpToolName(name, tool, new Set())),
+        );
+        stage((pending ?? current).filter((tool) => allowed.has(tool.name)));
+      }
+      failed = saved?.length !== 0;
+      revision = login.revision(s);
+      retryAt = failed ? Date.now() + HTTP_RETRY_COOLDOWN_MS : 0;
+    } finally {
+      if (attempt === task) attempt = undefined;
     }
   }
+  // 后台仍在连接时，后续轮次沿用当前工具。登录变化和插件停用使旧结果失效。
+  async function prepare(signal?: AbortSignal) {
+    if (!enabled || controller.signal.aborted || signal?.aborted) return;
+    const version = login.revision(s);
+    if (attempt && attemptRevision === version) return;
+    if (version === revision && Date.now() < retryAt) return;
+    attempt?.abort();
+    attemptRevision = version;
+    attempt = new AbortController();
+    await waitForReconnect(update(attempt), signal);
+  }
   return {
-    startup: update,
-    prepareTurn: update,
+    startup: prepare,
+    prepareTurn: prepare,
     async reconcile(configs) {
       const next = configs.some(matches);
       if (next === enabled) return;
+      attempt?.abort();
+      attempt = undefined;
       enabled = next;
       revision = -1;
       failed = false;
+      retryAt = 0;
       if (!enabled) {
-        pending = [];
+        stage([]);
         return;
       }
-      await update();
+      await prepare();
     },
     tools: () => current,
     status(): McpServerStatus[] {

@@ -87,19 +87,20 @@ export function useMcpLogin(
             </div>
           </div>
           <div className="db">
-            <a
-              href="https://nocturne.koxia.cn/privacy/"
-              onClick={(event) => {
-                event.preventDefault();
-                void openUrl?.(event.currentTarget.href);
-              }}
-            >
-              隐私政策
-            </a>
+            <div>
+              <button
+                className="linklike"
+                type="button"
+                onClick={() => void openUrl?.("https://nocturne.koxia.cn/privacy/")}
+              >
+                隐私政策
+              </button>
+            </div>
           </div>
           <div className="df">
             <span className="sp" />
             <Button
+              autoFocus
               onClick={() => {
                 setConsent(undefined);
               }}

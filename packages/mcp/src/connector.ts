@@ -40,6 +40,7 @@ import type {
 } from "@nocturne/core";
 
 import { mcpToolName } from "./names.js";
+import { waitForReconnect, HTTP_RETRY_COOLDOWN_MS } from "./reconnect.js";
 import { createGoogle } from "./google.js";
 import type { GoogleClient } from "./google-login.js";
 import { McpOAuth, usesOAuth } from "./oauth.js";
@@ -76,11 +77,6 @@ const DEFAULT_CALL_MS = 60_000;
 const MAX_CALL_MS = 600_000;
 /** stdio 惰性重连上限（超过后记 failed 不再尝试，mcp.md 第 4 节） */
 const MAX_RESTARTS = 3;
-/** HTTP 重连失败后的冷却时长：冷却期内不再发起连接尝试 */
-const HTTP_RETRY_COOLDOWN_MS = 30_000;
-/** Turn 边界恢复尝试的最长等待：超时后转入后台，结果下一次 Turn 边界应用 */
-const TURN_RECONNECT_WAIT_MS = 3_000;
-
 const addFormats = addFormatsModule as unknown as typeof addFormatsModule.default;
 
 /**
@@ -1554,24 +1550,7 @@ async function recoverHttpServers(
   const attempts = Promise.all(
     targets.map((st) => ensureClient(scope, st).catch(() => undefined)),
   ).then(() => undefined);
-  let timer: NodeJS.Timeout | undefined;
-  const waited = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, TURN_RECONNECT_WAIT_MS);
-    timer.unref();
-  });
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<void>((resolve) => {
-    if (signal === undefined) return;
-    onAbort = resolve;
-    if (signal.aborted) resolve();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    await Promise.race([attempts, waited, aborted]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
-  }
+  await waitForReconnect(attempts, signal);
 }
 
 function statusOf(st: Server): McpServerStatus {
@@ -2075,12 +2054,10 @@ export function createMcpConnector(options?: {
          */
         async prepareTurn(signal?: AbortSignal) {
           if (signal?.aborted) return;
-          await Promise.all(
-            runtimeConnections.map(async (connection) => {
-              await connection.prepareTurn?.(signal);
-            }),
-          );
-          await recoverHttpServers(effectiveScope, servers, signal);
+          await Promise.all([
+            ...runtimeConnections.map((connection) => connection.prepareTurn?.(signal)),
+            recoverHttpServers(effectiveScope, servers, signal),
+          ]);
         },
         async recoverTools(server, signal) {
           const [runtimeDiffs] = await Promise.all([

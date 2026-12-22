@@ -5424,7 +5424,7 @@ export function PermissionCard({
     };
   }, []);
 
-  const operation = permissionOperation(pending);
+  const operation = pending.subjects[0]?.builtinAction ?? permissionOperation(pending);
   const why = permissionWhy(pending);
   const whyKind = permissionWhyKind(pending);
   const sourceText = [source?.profile, source?.taskSummary]
@@ -5538,8 +5538,6 @@ export function PermissionCard({
             if (subject.builtinAccess === "write")
               return (
                 <li key={index} className="ask-preview">
-                  {subject.target}
-                  {"\n"}
                   {subject.detail}
                 </li>
               );
@@ -5780,21 +5778,6 @@ export function QuestionCard({
   autoFocus?: boolean;
 }) {
   const questions = pending.questions;
-  const mountedQuestion = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    const id = pending.requestId;
-    mountedQuestion.current = id;
-    if (!questions.some((q) => q.externalMarkdown)) return;
-    return () => {
-      mountedQuestion.current = undefined;
-      queueMicrotask(() => {
-        if (mountedQuestion.current !== id)
-          void session
-            .respondQuestion(id, { answers: questions.map(() => ({ declined: true })) })
-            .catch(() => undefined);
-      });
-    };
-  }, [pending.requestId, questions, session]);
   const [drafts, setDrafts] = useState<AnswerDraft[]>(() =>
     questions.map(() => ({ selected: [], other: null, text: "", declined: false })),
   );

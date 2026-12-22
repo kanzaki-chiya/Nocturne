@@ -734,8 +734,6 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
         userOnly: true,
         hit: { origin: "default", description: "定时任务修改记忆" },
       };
-    // 提权只能由用户当次确认。旧 Grant、显式 allow、--yes 和 Hook 不能代批；
-    // 显式 deny 仍优先。bypass 不会自然产生 elevated，伪造的事实也保守确认。
     if (
       s.kind === "mcp" &&
       s.builtinAccess &&
@@ -748,6 +746,8 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
         hit: s.builtinAccess === "write" ? { origin: "default", description: "允许一次" } : hit,
       };
     }
+    // 提权只能由用户当次确认。旧 Grant、显式 allow、--yes 和 Hook 不能代批；
+    // 显式 deny 仍优先。bypass 不会自然产生 elevated，伪造的事实也保守确认。
     const elevatedSession = s.kind === "session" && s.elevated === true;
     if (elevatedSession && action !== "deny") {
       return {

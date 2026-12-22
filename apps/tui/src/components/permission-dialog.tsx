@@ -77,6 +77,7 @@ function optionsOf(pending: PendingPermission): Option[] {
 function subjectText(pending: PendingPermission): string {
   return pending.subjects
     .map((s) => {
+      if (s.builtinAction) return s.builtinAction;
       const resolved =
         s.resolved !== undefined && s.resolved !== s.target ? ` → ${s.resolved}` : "";
       return `${s.kind}: ${s.target}${resolved}`;

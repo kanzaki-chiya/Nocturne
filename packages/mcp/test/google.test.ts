@@ -83,12 +83,14 @@ async function fixture(id = "gmail") {
     refresh: "ok",
     expired: false,
     hang: false,
+    offline: false,
     stream: false,
     results: [] as unknown[],
     requests: 0,
   };
   const server = createServer(async (req, res) => {
     state.requests++;
+    if (state.offline) return req.socket.destroy();
     let raw = "";
     for await (const chunk of req) raw += String(chunk);
     const json = (data: unknown, status = 200) => {
@@ -403,15 +405,18 @@ it.each(["直接", "子代理", "按需", "代码模式"])(
     try {
       const session = await rt.createSession({ model: "fake/fake-model" });
       const details: string[] = [];
+      const actions: (string | undefined)[] = [];
       session.subscribe((event) => {
         if (event.type === "subagent.permissions" && event.payload.pending[0]) {
           const p = event.payload.pending[0];
+          actions.push(p.subjects[0]?.builtinAction);
           details.push(p.subjects[0]?.detail ?? "");
           void session.respondSubagentPermission(p.childSessionId, p.requestId, {
             decision: "deny",
           });
         }
         if (event.type === "permission.requested") {
+          actions.push(event.payload.subjects[0]?.builtinAction);
           details.push(event.payload.subjects[0]?.detail ?? "");
           void session.respondPermission(event.payload.requestId, { decision: "deny" });
         }
@@ -427,16 +432,22 @@ it.each(["直接", "子代理", "按需", "代码模式"])(
       x.state.results.push({
         structuredContent: {
           id: "d",
+          messageId: "inner",
           toRecipients: ["a@example.com"],
           subject: "Actual",
           plaintextBody: "draft",
         },
       });
+      x.state.results.push({
+        structuredContent: { id: "inner", attachments: [{ filename: "报价单.pdf" }] },
+      });
       await session.submit({ text: "send" });
       expect(details).toHaveLength(1);
+      expect(actions).toEqual(["Gmail · 发送邮件"]);
+      expect(details[0]).toContain("附件：报价单.pdf");
       expect(details[0]).toContain("Actual");
       expect(details[0]).not.toContain("wrong");
-      expect(x.calls.map((c) => c.name)).toEqual(["get_draft"]);
+      expect(x.calls.map((c) => c.name)).toEqual(["get_draft", "get_message"]);
       expect(session.mcpServers()[0]?.toolCount).toBe(10);
       await rt.setPluginEnabled({ id: target.pluginId, enabled: false });
       expect(session.mcpServers()).toEqual([]);
@@ -502,6 +513,123 @@ it.each(["gmail", "calendar"])("%s 无凭据静默，精确授权，边界装卸
   await x.prepare();
   expect(x.session.tools()).toEqual([]);
   expect(x.state.requests).toBe(count);
+});
+it.each([false, true])("准备上限包含刷新，挂起请求不重复等待，过期=%s", async (expired) => {
+  const x = await fixture();
+  await x.login();
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  let requests = 0;
+  const c = createMcpConnector({
+    google: {
+      clientId: randomUUID(),
+      clientSecret: randomUUID(),
+      fetch: async (url, init) => {
+        requests++;
+        await promise;
+        if (url.endsWith("/token"))
+          return Response.json({
+            access_token: randomUUID(),
+            expires_in: 3600,
+            scope: x.state.scope,
+          });
+        const { id } = JSON.parse(String(init.body)) as { id: number };
+        return Response.json({
+          id,
+          result: { tools: [{ name: "get_message", inputSchema: { type: "object" } }] },
+        });
+      },
+    },
+  });
+  if (expired)
+    for (const [k, v] of x.values)
+      x.values.set(k, JSON.stringify({ ...(JSON.parse(v) as Data), expires: 0 }));
+  const s = await c.open({ ...x.scope, servers: [x.config(c)] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const ready = vi.fn();
+    const started = s.startup().then(ready);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(ready).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ready).toHaveBeenCalledOnce();
+    await started;
+    const next = s.prepareTurn?.().then(ready);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ready).toHaveBeenCalledTimes(2);
+    await next;
+    expect(requests).toBe(1);
+    resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.tools()).toHaveLength(0);
+    await s.prepareTurn?.();
+    s.applyPendingTools();
+    expect(s.tools()).toHaveLength(1);
+  } finally {
+    resolve(undefined);
+    vi.useRealTimers();
+    await s.close();
+  }
+});
+it("网络失败冷却三十秒，恢复和刷新不换工具对象，授权收窄立即生效", async () => {
+  const x = await fixture();
+  await x.login();
+  const old = x.tool("send_message");
+  const expire = () => {
+    for (const [k, v] of x.values)
+      x.values.set(k, JSON.stringify({ ...(JSON.parse(v) as Data), expires: 0 }));
+  };
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    expire();
+    x.state.refresh = "network";
+    await x.prepare();
+    expect(x.tool("send_message")).toBe(old);
+    const n = x.posts.length;
+    clock.mockReturnValue(now + 29999);
+    await x.prepare();
+    expect(x.posts).toHaveLength(n);
+    clock.mockReturnValue(now + 30000);
+    x.state.refresh = "ok";
+    await x.session.prepareTurn?.();
+    expect(x.posts.length).toBe(n + 1);
+    expect(x.session.applyPendingTools()).toMatchObject({ add: [], remove: [] });
+    expect(x.tool("send_message")).toBe(old);
+    expire();
+    x.state.scope = must(x.scopes[0]);
+    await x.prepare();
+    expect(x.session.tools()).toHaveLength(4);
+    expire();
+    x.state.refresh = "invalid";
+    await x.prepare();
+    expect(x.session.tools()).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+  }
+});
+it("列工具失败在冷却期内不重试，退出和重新登录不受冷却阻挡", async () => {
+  const x = await fixture();
+  await x.login();
+  const old = x.tool("send_message");
+  const auth = await x.connector.startLogin(x.cfg, x.store, x.scope.workspaceRoot);
+  const url = new URL(auth.authorizeUrl);
+  const cb = new URL(must(url.searchParams.get("redirect_uri")));
+  cb.searchParams.set("state", must(url.searchParams.get("state")));
+  cb.searchParams.set("code", randomUUID());
+  await fetch(cb);
+  await auth.completion;
+  x.state.offline = true;
+  await x.prepare();
+  expect(x.tool("send_message")).toBe(old);
+  const n = x.state.requests;
+  await x.prepare();
+  expect(x.state.requests).toBe(n);
+  await x.connector.logout(x.cfg, x.store, x.scope.workspaceRoot);
+  await x.prepare();
+  expect(x.session.tools()).toHaveLength(0);
+  x.state.offline = false;
+  await x.login();
+  expect(x.session.tools()).toHaveLength(10);
 });
 it("错误端点不交出密钥", async () => {
   const x = await fixture();
@@ -569,13 +697,24 @@ it.each([
       ? { id: "id", summary: "Appointment", location: "office" }
       : {
           id: "id",
+          messageId: "inner",
           sender: "a@example.com",
           subject: "Actual",
           htmlBody: "<b>Body</b>",
           toRecipients: ["b@example.com"],
         },
   });
+  if ("draftId" in args)
+    x.state.results.push({
+      structuredContent: { id: "inner", attachments: [{ filename: "原件.pdf" }] },
+    });
   const detail = await must(t.confirmationPreview)(args, ctx);
+  if (name === "update_draft") expect(detail).toContain("附件：原件.pdf → —");
+  if (name === "send_message") expect(detail).toContain("附件：原件.pdf");
+  if (name === "reply") {
+    expect(detail.indexOf("正文：reply")).toBeLessThan(detail.indexOf("原邮件"));
+    expect(detail.indexOf("原邮件")).toBeLessThan(detail.indexOf("Body"));
+  }
   expect(detail).toContain(event ? "Appointment" : "Actual");
   expect(detail).not.toContain("<b>");
   if (name === "send_message") {
@@ -585,7 +724,9 @@ it.each([
   x.state.results.push({ isError: true });
   await expect(must(t.confirmationPreview)(args, ctx)).rejects.toThrow();
   expect(x.calls.map((c) => c.name)).toEqual(
-    Array(2).fill(event ? "get_event" : name === "reply" ? "get_message" : "get_draft"),
+    "draftId" in args
+      ? ["get_draft", "get_message", "get_draft"]
+      : Array(2).fill(event ? "get_event" : "get_message"),
   );
 });
 it.each(["yes", "no", "close", "abort", "schedule", "child", "unavailable", "unsupported", "two"])(

@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createRuntime, FakeProvider, type Runtime, type RuntimeSession } from "@nocturne/core";
 
+import { replaySessionView } from "@nocturne/core/protocol";
 import { App } from "../src/app.js";
 import { mergeInputHistory, splitTextBlocks } from "../src/app.js";
 import { internalSession } from "./internal-session.js";
@@ -1215,6 +1216,84 @@ describe("输入历史搜索（Ctrl+R）", () => {
     }
   });
 
+  it("Google 提问离开 TUI 不自动回复", async () => {
+    const { runtime, session, historyLoad } = await setupWithHistory([]);
+    const answer = vi.spyOn(session, "respondQuestion").mockResolvedValue(undefined);
+    const app = render(createElement(App, { session, runtime, env: ENV }));
+    try {
+      await waitFor(() => historyLoad.mock.results.length > 0);
+      await flush();
+      const raw = internalSession(session);
+      await raw.emit("turn.started", { turnIndex: 1 }, { turnId: "t1" });
+      raw.emitEphemeral(
+        "question.requested",
+        {
+          requestId: "q",
+          callId: "c",
+          questions: [
+            {
+              externalMarkdown: true,
+              header: "Gmail",
+              question: "确定发送邮件吗？",
+              options: [{ label: "确定" }, { label: "取消" }],
+            },
+          ],
+        },
+        { turnId: "t1" },
+      );
+      await waitForLabel(
+        () => app.lastFrame()?.includes("确定发送邮件吗") === true,
+        "google",
+        app.lastFrame,
+      );
+      app.unmount();
+      await flush();
+      expect(answer).not.toHaveBeenCalled();
+    } finally {
+      answer.mockRestore();
+      await session.close();
+    }
+  });
+  it("Google 写确认显示动作与预览，不显示规则目标", async () => {
+    const { runtime, session } = await setupWithHistory([]);
+    const { lastFrame, unmount } = render(createElement(App, { session, runtime, env: ENV }));
+    try {
+      const raw = internalSession(session);
+      await flush();
+      await raw.emit("turn.started", { turnIndex: 1 }, { turnId: "t1" });
+      await raw.emit(
+        "permission.requested",
+        {
+          requestId: "perm",
+          callId: "c",
+          subjects: [
+            {
+              kind: "mcp",
+              target: "google_gmail/send_message",
+              builtinAccess: "write",
+              builtinAction: "Gmail · 发送邮件",
+              detail: "附件：计划.pdf",
+            },
+          ],
+          reason: "允许一次",
+          options: ["allow_once", "deny"],
+        },
+        { turnId: "t1" },
+      );
+      await waitForLabel(() => (lastFrame() ?? "").includes("附件：计划.pdf"), "mail", lastFrame);
+      const permission = replaySessionView(session.durableEvents()).pendingPermission;
+      expect(permission?.subjects[0]).toMatchObject({
+        builtinAction: "Gmail · 发送邮件",
+        target: "google_gmail/send_message",
+      });
+      // conhost 框内按 boxSafe 约定使用单列圆点，协议里的标题保持原文。
+      expect(lastFrame()).toContain("Gmail • 发送邮件");
+      expect(lastFrame()).not.toContain("google_gmail/send_message");
+    } finally {
+      unmount();
+      await runtime.close();
+    }
+  });
   it("权限确认框或提问面板打开时不响应 Ctrl+R", async () => {
     const { runtime, session, historyLoad } = await setupWithHistory(["不应显示的历史"]);
     const { lastFrame, stdin, unmount } = render(

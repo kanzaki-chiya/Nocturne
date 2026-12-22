@@ -129,6 +129,7 @@ export async function resolveSubjects(
         shellRisk: req.shellRisk,
         shellRiskByDialect: req.shellRiskByDialect,
         ...(req.builtinAccess && { builtinAccess: req.builtinAccess }),
+        ...(req.builtinAction && { builtinAction: req.builtinAction }),
         readOnly: req.readOnly,
         elevated: req.elevated,
         ownDispatch: req.ownDispatch,
