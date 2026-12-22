@@ -135,10 +135,6 @@ async function describe(
   return { id, cwd, updatedAt, title: custom || generated || first || "未命名会话" };
 }
 
-function ignoreMissing(error: unknown) {
-  if (fsErrorCode(error) !== "ENOENT") throw error;
-}
-
 // 第一遍只保留父指针与字节位置。最后一条主线消息决定分支，末尾标题等不改变叶子。
 async function scan(platform: Platform, path: string, id: string) {
   const { fs } = platform;
@@ -231,18 +227,17 @@ export function claudeReader(platform: Platform): Reader {
   const { fs, paths } = platform;
   let cache = new Map<string, CachedFile>();
   async function* files(listing = false) {
-    const directories = (path: string) =>
-      fs.readdir(path).catch((error: unknown) => {
-        if (listing) ignoreMissing(error);
-        return [];
-      });
     const root = paths.join(
       str(platform.env("CLAUDE_CONFIG_DIR")) || paths.join(platform.homeDir(), ".claude"),
       "projects",
     );
-    for (const project of await directories(root)) {
+    const projects = await fs.readdir(root).catch((error: unknown) => {
+      if (listing && fsErrorCode(error) !== "ENOENT") throw error;
+      return [];
+    });
+    for (const project of projects) {
       if (project.type !== "directory") continue;
-      for (const f of await directories(project.path)) {
+      for (const f of await fs.readdir(project.path).catch(() => [])) {
         if (
           f.type === "file" &&
           /^[\w-]+\.jsonl$/.test(f.name) &&
@@ -259,7 +254,7 @@ export function claudeReader(platform: Platform): Reader {
       for await (const file of files(true)) entries.push(file);
       const work = entries.entries();
       const list = new Array<ImportableSession | undefined>(entries.length);
-      // 少量并发隐藏打开文件的等待，按枚举顺序返回。失败时等在途任务结束再允许重试。
+      // 少量并发隐藏打开文件的等待，按枚举顺序返回。
       async function worker() {
         for (const [index, { path, id }] of work) {
           try {
@@ -272,13 +267,13 @@ export function claudeReader(platform: Platform): Reader {
                 : await describe(platform, path, id, stat);
             next.set(path, { stat, session });
             list[index] = session;
-          } catch (error) {
-            ignoreMissing(error);
+          } catch {
+            // 跳过暂时不可读的文件，不将旧摘要或失败结果带入下一次扫描。
+            continue;
           }
         }
       }
-      const results = await Promise.allSettled([worker(), worker(), worker()]);
-      for (const result of results) if (result.status === "rejected") throw result.reason;
+      await Promise.all([worker(), worker(), worker()]);
       cache = next;
       return list.filter((row) => row !== undefined);
     }),

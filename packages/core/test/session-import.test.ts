@@ -239,10 +239,42 @@ it("Claude 首条用户消息只有工具结果且随后有隐藏节点时，列
   const full = await reader.read("one")[Symbol.asyncIterator]().next();
   expect(full.value).toMatchObject({ kind: "session", session: summary });
 });
-it("Claude 列表区分无数据与读取失败，失败后可重新扫描", async () => {
+it("Claude 跳过忙碌文件，不缓存失败结果，文件恢复后重新读取", async () => {
   const reader = claudeReader(platform);
   fixture([first()]);
-  vi.spyOn(platform.fs, "lstat").mockRejectedValueOnce(
+  fixture([record("b", null, "正常")], "two");
+  const file = join(dir, "one.jsonl");
+  const read = platform.fs.readFileSlice.bind(platform.fs);
+  let busy = true;
+  const spy = vi.spyOn(platform.fs, "readFileSlice").mockImplementation(async (path, ...args) => {
+    if (path === file && busy) throw Object.assign(Error("busy"), { code: "EBUSY" });
+    return read(path, ...args);
+  });
+  expect(await reader.list()).toMatchObject([{ id: "two" }]);
+  busy = false;
+  spy.mockClear();
+  expect((await reader.list()).map((s) => s.id).sort()).toEqual(["one", "two"]);
+  expect(spy.mock.calls.map(([path]) => path)).toEqual([file]);
+});
+it("Claude 跳过权限不足的项目目录，恢复后重新列出其中的会话", async () => {
+  const reader = claudeReader(platform);
+  fixture([first()]);
+  const other = join(root, "projects", "other");
+  mkdirSync(other);
+  writeFileSync(join(other, "two.jsonl"), JSON.stringify(record("b", null, "正常")));
+  const readdir = platform.fs.readdir.bind(platform.fs);
+  const spy = vi.spyOn(platform.fs, "readdir").mockImplementation(async (path) => {
+    if (path === dir) throw Object.assign(Error("denied"), { code: "EACCES" });
+    return readdir(path);
+  });
+  expect(await reader.list()).toMatchObject([{ id: "two" }]);
+  spy.mockRestore();
+  expect((await reader.list()).map((s) => s.id).sort()).toEqual(["one", "two"]);
+});
+it("Claude 项目根目录读取失败仍报错，恢复后可重试，根目录不存在时返回空列表", async () => {
+  const reader = claudeReader(platform);
+  fixture([first()]);
+  vi.spyOn(platform.fs, "readdir").mockRejectedValueOnce(
     Object.assign(Error("denied"), { code: "EACCES" }),
   );
   await expect(reader.list()).rejects.toThrow("denied");

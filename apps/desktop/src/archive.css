@@ -75,6 +75,10 @@
 
 .import-controls .seg {
   justify-self: start;
+}
+
+.import-controls .seg,
+.import-controls + .import-error {
   margin-inline-start: var(--space-card-head);
 }
 
