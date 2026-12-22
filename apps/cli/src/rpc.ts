@@ -268,6 +268,7 @@ function createDesktopBrowserSource(bootstrap: DesktopBrowserBootstrap): Runtime
             ),
         },
         callerMetadata: true,
+        externalAgentExposed: true,
         close: () => {
           if (released) return Promise.resolve();
           released = true;

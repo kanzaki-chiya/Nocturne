@@ -46,6 +46,7 @@ interface RuntimeMcpSource {
     // 仅该来源使用的内存请求头凭据，不存 CredentialStore。
     credentials: { get(id: string): Promise<string | undefined> };
     callerMetadata: boolean;
+    externalAgentExposed?: boolean;
     close(): Promise<void>;
   }>;
 }
@@ -81,6 +82,10 @@ HTTP bootstrap 控制协议（不是通用 RPC，不对前端开放）：
 open先在外壳预留资源和tabId：所属会话正显示在前台时向main发present，主界面在根会话面板插入临时标签、完成hideShown与布局，再presented，外壳2秒内未收到当前布局确认则取消并回收预留、发tabs快照删除临时项；所属会话不在前台时直接在后台（离屏位置）创建，不发present、不抢用户当前的会话、页面或标签。MCP完成open时webview已登记且有有效布局（含离屏位置）；不能让HTTP返回成功而前端根本没有标签。普通浏览器仍沿现有命令，agent标签的布局/关闭统一进入外壳权威队列与ownership检查，不能用普通browser_destroy绕过租约计数。离屏标签的布局移到可见区域之外，保持 shown 但不盖住主界面，也不参与浮层遮挡的截图占位。watch/main卸载即撤销该页面代所有绑定，禁止无人投影时继续操作。
 
 ## 2. 会话、调用者与标签
+
+外部会话的 `ToolContext.callId` 由 Nocturne 逐次分配。ACP 的 `toolCallId` 只关联该次调用的事件、取消和工具行，不进入调用者元数据。
+
+桌面端开启「模型操作网页」后，声明 `session.mcpServerName` 的外部会话沿用下列绑定和接管规则。顶层会话、合奏指挥与成员、组曲协调者与线程都以各自的会话身份操作标签。`task` 委派的外部进程不接入这条通道。来源筛选和启动见 [MCP 第 10 节](../architecture/mcp.md#10-桌面浏览器运行时来源)。
 
 - 根会话 id 仅由 `McpOpenScope.sessionId` 进入来源；外壳保存 `(backendGeneration, bindingId) → rootSessionId`。工具 schema 不含 session id、webview id、bearer、CDP method、headers、任意 JS 或调用上下文。
 - 包装器在 `tools/call.params._meta["nocturne/caller"]` 覆写可信上下文：`{ sessionId, turnId, callId }`，来自 **ToolContext**，不从 arguments 或模型 `_meta` 合并。只有受信的运行时来源启用该注入，普通 MCP 默认不发送会话元数据。校验根绑定和调用者上下文后才分配操作租约；同一 `(sessionId, turnId, callId)` 的在途重复请求拒绝，不自动重放结果或副作用。

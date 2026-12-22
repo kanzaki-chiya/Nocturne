@@ -942,6 +942,14 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       }
       markEntryChanged(entry);
       const mcpTarget = p.subjects.find((s) => s.kind === "mcp")?.target;
+      // ACP 可能已创建带转发器名称的工具行。权限主体确定后即沿用执行器的名称。
+      if (view.meta?.agent && mcpTarget !== undefined && p.externalTool === undefined) {
+        entry.name = `mcp__${mcpTarget.replace("/", "__")}`;
+        delete entry.externalTitle;
+        delete entry.externalKind;
+        delete entry.externalPaths;
+        delete entry.input;
+      }
       const resolvedToolName =
         entry.target?.name ??
         (mcpTarget !== undefined ? `mcp__${mcpTarget.replace("/", "__")}` : undefined) ??

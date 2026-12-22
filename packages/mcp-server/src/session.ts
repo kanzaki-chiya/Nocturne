@@ -43,10 +43,20 @@ export async function runSessionMcpStdioServer(options: {
       fail();
     }
   });
-  const call = <T>(method: string, params?: unknown): Promise<T> => {
+  const call = <T>(method: string, params?: unknown, signal?: AbortSignal): Promise<T> => {
     if (socket.destroyed) return Promise.reject(disconnected);
-    return new Promise((resolve, reject) => {
-      const id = ++nextId;
+    const id = ++nextId;
+    const cancel = () => {
+      const request = pending.get(id);
+      if (!request) return;
+      pending.delete(id);
+      if (!socket.destroyed)
+        socket.write(`${JSON.stringify({ method: "cancel", params: { requestId: id } })}\n`);
+      request.reject(new Error("cancelled"));
+    };
+    return new Promise<T>((resolve, reject) => {
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", cancel, { once: true });
       pending.set(id, {
         resolve: (value) => {
           resolve(value as T);
@@ -54,7 +64,7 @@ export async function runSessionMcpStdioServer(options: {
         reject,
       });
       socket.write(`${JSON.stringify({ id, method, params })}\n`);
-    });
+    }).finally(() => signal?.removeEventListener("abort", cancel));
   };
 
   try {
@@ -64,13 +74,27 @@ export async function runSessionMcpStdioServer(options: {
       { capabilities: { tools: {} } },
     );
     server.setRequestHandler(ListToolsRequestSchema, () => call<{ tools: Tool[] }>("tools.list"));
-    server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<CallToolResult> => {
-      const result = await call<{ modelContent: string; isError: boolean }>("tools.call", {
-        name: params.name,
-        arguments: params.arguments,
-      });
-      return { content: [{ type: "text", text: result.modelContent }], isError: result.isError };
-    });
+    server.setRequestHandler(
+      CallToolRequestSchema,
+      async ({ params }, { signal }): Promise<CallToolResult> => {
+        const result = await call<{
+          modelContent: string;
+          isError: boolean;
+          images?: { type: "image"; mimeType: string; data: string }[];
+        }>(
+          "tools.call",
+          {
+            name: params.name,
+            arguments: params.arguments,
+          },
+          signal,
+        );
+        return {
+          content: [{ type: "text", text: result.modelContent }, ...(result.images ?? [])],
+          isError: result.isError,
+        };
+      },
+    );
     const transport = new StdioServerTransport();
     const { promise: closed, resolve } = Promise.withResolvers<undefined>();
     const finish = () => {

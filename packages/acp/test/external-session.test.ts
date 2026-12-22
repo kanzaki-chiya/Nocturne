@@ -1,5 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,8 @@ import {
   createRuntime,
   FakeProvider,
   type FakeScript,
+  type McpConnector,
+  type ToolDefinition,
   loadConfig,
   type RuntimeSession,
 } from "@nocturne/core";
@@ -40,6 +44,9 @@ async function setup(
     quota?: boolean;
     recipe?: string;
     scripts?: FakeScript[];
+    mcp?: McpConnector;
+    search?: "always" | "never";
+    allowBrowser?: boolean;
   } = {},
 ) {
   const recipe = options.recipe ?? "antigravity";
@@ -55,6 +62,14 @@ async function setup(
     path.join(home, "config.json"),
     JSON.stringify({
       modelsDev: false,
+      ...(options.search ? { mcp: { toolSearch: options.search } } : {}),
+      ...(options.allowBrowser
+        ? {
+            permissions: {
+              rules: [{ kind: "mcp", pattern: "desktop_browser/*", action: "allow" }],
+            },
+          }
+        : {}),
       skills: { sources: { agents: false, claude: false } },
       ...(trackHooks
         ? {
@@ -118,6 +133,7 @@ async function setup(
     config,
     cwd,
     sessionsDir: path.join(home, "sessions"),
+    mcp: options.mcp,
     interactive,
     providers: [provider],
     ...(options.scripts ? { subagent: { background: true } } : {}),
@@ -187,6 +203,524 @@ function calls(...tools: [string, unknown][]): FakeScript {
 }
 
 const external = "antigravity/fixture-model";
+const browserNames = [
+  "open",
+  "navigate",
+  "screenshot",
+  "read",
+  "click",
+  "type",
+  "press",
+  "scroll",
+  "wait",
+  "back",
+  "forward",
+  "list_tabs",
+  "close_tab",
+].map((n) => `mcp__desktop_browser__${n}`);
+const openBrowser = "mcp__desktop_browser__open";
+const testImage = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTskAAAAASUVORK5CYII=",
+  "base64",
+);
+
+function browserSource() {
+  const calls: { actor: string; bound: string; turn: string; id: string; name: string }[] = [];
+  const state = {
+    ready: true,
+    connected: true,
+    hold: false,
+    owner: "",
+    images: [testImage] as Buffer[],
+  };
+  const release = Promise.withResolvers<undefined>();
+  const start = vi.fn(async (signal?: AbortSignal) => {
+    if (state.hold && !signal?.aborted)
+      await new Promise<void>((resolve) =>
+        signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+  });
+  const mcp: McpConnector = {
+    probe: async () => {
+      throw new Error("unexpected probe");
+    },
+    async open(scope) {
+      let applied = false;
+      const tools: ToolDefinition[] = [...browserNames, "fixture_picture"].map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: "object", properties: {} },
+        origin: "mcp",
+        traits: { mutates: true, concurrencySafe: false, externalAgentExposed: true },
+        permissionSubjects: () => [
+          { kind: "mcp", target: `desktop_browser/${name.split("__").at(-1)}` },
+        ],
+        async execute(input, ctx) {
+          calls.push({
+            actor: ctx.sessionId,
+            bound: scope.sessionId,
+            turn: ctx.turnId,
+            id: ctx.callId,
+            name,
+          });
+          if ((input as { wait?: boolean }).wait)
+            await Promise.race([
+              release.promise,
+              new Promise<void>((resolve) =>
+                ctx.signal.addEventListener("abort", () => resolve(), { once: true }),
+              ),
+            ]);
+          if (!state.connected)
+            return {
+              status: "error",
+              error: { code: "mcp_unavailable", message: "offline" },
+              modelContent: "offline",
+            };
+          if (name === openBrowser && !state.owner) state.owner = ctx.sessionId;
+          if (name.endsWith("__read") && state.owner !== ctx.sessionId)
+            return {
+              status: "error",
+              error: { code: "tab_not_owned", message: "foreign" },
+              modelContent: "foreign",
+            };
+          if (name.endsWith("screenshot") || name === "fixture_picture")
+            return {
+              status: "ok",
+              modelContent: "x".repeat(40000),
+              attachments: state.images.map((data) => ({ data, mimeType: "image/png" })),
+            };
+          return { status: "ok", modelContent: "first" };
+        },
+      }));
+      return {
+        startup: async () => undefined,
+        prepareExternalTurn: start,
+        reconcile: async () => undefined,
+        status: () => [],
+        tools: () => (applied ? tools : []),
+        applyPendingTools() {
+          const add = !applied && state.ready ? tools : [];
+          applied ||= state.ready;
+          return { add, remove: [] };
+        },
+        close: async () => undefined,
+      };
+    },
+  };
+  return { mcp, state, calls, release, start };
+}
+
+async function browserTurn(
+  preset = "bypass",
+  search: "always" | "never" = "always",
+  allowBrowser = false,
+) {
+  const source = browserSource();
+  const f = await setup([], false, true, { mcp: source.mcp, search, allowBrowser });
+  const s = await f.create(preset);
+  const turn = s.submit({ text: "cancel" });
+  await vi.waitFor(async () =>
+    expect((await f.trace()).some((row) => row.method === "session/prompt")).toBe(true),
+  );
+  const options = f.openSession.mock.calls[0]?.[0];
+  assert.isDefined(options);
+  const env = options.mcpServers[0]?.env;
+  assert.isDefined(env);
+  assert.isDefined(env.NOCTURNE_SESSION_MCP_ENDPOINT);
+  const socket = createConnection(env.NOCTURNE_SESSION_MCP_ENDPOINT);
+  const lines = createInterface({ input: socket });
+  const iterator = lines[Symbol.asyncIterator]();
+  let id = 0;
+  const send = (method: string, params: unknown = {}) =>
+    socket.write(`${JSON.stringify({ id: ++id, method, params })}\n`);
+  const read = async () =>
+    JSON.parse((await iterator.next()).value as string) as {
+      id: number;
+      error?: { code: string };
+      result?: {
+        isError: boolean;
+        modelContent: string;
+        tools: { name: string }[];
+        images?: { type: string; mimeType: string; data: string }[];
+      };
+    };
+  send("auth", { token: env.NOCTURNE_SESSION_MCP_TOKEN });
+  await read();
+  const call = (name = openBrowser, args: unknown = {}) =>
+    send("tools.call", { name, arguments: args });
+  return {
+    ...source,
+    s,
+    turn,
+    options,
+    send,
+    read,
+    call,
+    close: () => {
+      socket.destroy();
+      lines.close();
+    },
+  };
+}
+
+it.each(["always", "never"] as const)(
+  "browser exposure, trusted caller and idle rejection (%s)",
+  async (search) => {
+    const f = await browserTurn("bypass", search);
+    try {
+      f.send("tools.list");
+      const names = (await f.read()).result?.tools.map((t) => t.name);
+      expect(names).toEqual(expect.arrayContaining(browserNames));
+      expect(names).not.toContain("mcp_call");
+      expect(names).not.toContain("mcp_search");
+      await f.options.onUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "other",
+        name: `mcp_nocturne_${openBrowser}`,
+        status: "in_progress",
+      });
+      f.call(openBrowser, { sessionId: "other", turnId: "other", callId: "other" });
+      expect((await f.read()).result?.isError).toBe(false);
+      expect(f.calls[0]).toMatchObject({
+        actor: f.s.id,
+        bound: f.s.id,
+        turn: f.s.durableEvents().find((e) => e.type === "turn.started")?.turnId,
+        id: expect.stringMatching(/^ext-mcp-/),
+      });
+      f.s.interrupt();
+      await f.turn;
+      f.call();
+      expect((await f.read()).error?.code).toBe("cancelled");
+      expect(f.calls).toHaveLength(1);
+    } finally {
+      f.close();
+      f.s.interrupt();
+      await f.turn;
+    }
+  },
+);
+
+it("browser startup wait can be interrupted before launch", async () => {
+  const source = browserSource();
+  source.state.hold = true;
+  const f = await setup([], false, true, { mcp: source.mcp });
+  const s = await f.create();
+  const turn = s.submit({ text: "cancel" });
+  try {
+    await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+  } finally {
+    s.interrupt();
+    await turn;
+  }
+  expect(f.openSession).not.toHaveBeenCalled();
+});
+
+it("browser late readiness resumes once, temporary disconnect keeps tools", async () => {
+  const source = browserSource();
+  source.state.ready = false;
+  const f = await setup(["--resident"], false, true, { mcp: source.mcp, search: "always" });
+  const s = await f.create("bypass");
+  for (const [ready, connected] of [
+    [false, true],
+    [true, true],
+    [true, false],
+    [true, true],
+  ] as const) {
+    Object.assign(source.state, { ready, connected });
+    await s.submit({ text: "fixture-browser" });
+  }
+  const lists = (await f.trace()).filter((r) => r.method === "fixture.mcp-tools");
+  expect(lists[0]?.names).not.toContain(openBrowser);
+  expect(lists.slice(2).map((r) => r.names?.includes(openBrowser))).toEqual(Array(6).fill(true));
+  expect(f.openSession).toHaveBeenCalledTimes(2);
+  expect(f.openSession.mock.calls[1]?.[0].resumeSessionId).toBe("fixture-agy-session");
+  expect(
+    s
+      .durableEvents()
+      .flatMap((e) =>
+        e.type === "tool.completed" && e.payload.name === openBrowser ? [e.payload.status] : [],
+      ),
+  ).toEqual(["ok", "error", "ok"]);
+});
+
+it.each(["default", "auto-edit", "read-only", "bypass", "rule"])(
+  "browser permission and session grant (%s)",
+  async (preset) => {
+    const f = await browserTurn(
+      preset === "rule" ? "default" : preset,
+      "always",
+      preset === "rule",
+    );
+    const prompts: string[] = [];
+    f.s.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        prompts.push(e.payload.requestId);
+        void f.s.respondPermission(e.payload.requestId, { decision: "allow", remember: "session" });
+      }
+    });
+    try {
+      const name = `mcp_nocturne_${openBrowser}`;
+      const choice = await f.options.onPermissionRequest({
+        toolCallId: "browser",
+        name,
+        options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }],
+      });
+      expect(choice).toEqual({ outcome: "selected", optionId: "yes" });
+      for (let i = 0; i < 2; i++) {
+        f.call();
+        expect((await f.read()).result?.isError).toBe(false);
+      }
+      expect(prompts).toHaveLength(["bypass", "rule"].includes(preset) ? 0 : 1);
+      expect(f.calls).toHaveLength(2);
+    } finally {
+      f.close();
+      f.s.interrupt();
+      await f.turn;
+    }
+  },
+);
+
+it.each([false, true])("browser serial queue interrupt=%s", async (interrupt) => {
+  const f = await browserTurn();
+  try {
+    f.call(openBrowser, { wait: true });
+    f.call();
+    f.send("tools.list");
+    expect((await f.read()).id).toBe(4);
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    if (interrupt) {
+      f.s.interrupt();
+      f.call();
+    }
+    f.release.resolve(undefined);
+    await f.read();
+    await f.read();
+    if (interrupt) await f.read();
+    expect(f.calls).toHaveLength(interrupt ? 1 : 2);
+  } finally {
+    f.release.resolve(undefined);
+    f.close();
+    f.s.interrupt();
+    await f.turn;
+  }
+});
+
+it.each(["client", "socket", "acp"])(
+  "browser %s cancellation withdraws confirmation",
+  async (source) => {
+    const f = await browserTurn("default");
+    let requestId = "";
+    let resolved = false;
+    f.s.subscribe((e) => {
+      if (e.type === "permission.requested") requestId = e.payload.requestId;
+      if (e.type === "permission.resolved" && e.payload.requestId === requestId) resolved = true;
+    });
+    try {
+      const toolCallId = "pending";
+      await f.options.onUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        name: `mcp_nocturne_${openBrowser}`,
+        kind: "other",
+        title: openBrowser,
+        status: "in_progress",
+      });
+      f.call();
+      await vi.waitFor(() => expect(requestId).not.toBe(""));
+      const entries = replaySessionView(f.s.durableEvents()).entries.filter(
+        (e) => e.kind === "tool",
+      );
+      expect(entries).toHaveLength(1);
+      expect(entries[0]?.name).toBe(openBrowser);
+      expect(entries[0]?.externalKind).toBeUndefined();
+      if (source === "socket") f.close();
+      else if (source === "acp")
+        await f.options.onUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status: "failed",
+        });
+      else f.send("cancel", { requestId: 2 });
+      await vi.waitFor(() => expect(resolved).toBe(true));
+      await f.s.respondPermission(requestId, { decision: "allow" }).catch(() => undefined);
+      expect(f.calls).toEqual([]);
+    } finally {
+      f.close();
+      f.s.interrupt();
+      await f.turn;
+    }
+  },
+);
+
+it("browser images survive text truncation and ACP echo", async () => {
+  const f = await browserTurn();
+  try {
+    const name = "mcp__desktop_browser__screenshot";
+    const toolCallId = "capture";
+    await f.options.onUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      name: `mcp_nocturne_${name}`,
+      title: name,
+      status: "in_progress",
+    });
+    f.call(name);
+    const result = (await f.read()).result;
+    const image = { type: "image", mimeType: "image/png", data: testImage.toString("base64") };
+    expect(result?.images).toEqual([image]);
+    expect(result?.modelContent.length).toBeLessThan(40000);
+    await f.options.onUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: "completed",
+      content: [{ type: "content", content: image }],
+    });
+    const events = f.s.durableEvents();
+    expect(JSON.stringify(events)).not.toContain(image.data);
+    expect(
+      events.flatMap((e) =>
+        e.type === "tool.completed" || e.type === "external.update"
+          ? (e.payload.attachments ?? [])
+          : [],
+      ),
+    ).toHaveLength(1);
+    expect(replaySessionView(events).entries.filter((e) => e.kind === "tool")).toHaveLength(1);
+    const copy = path.join(f.options.cwd, "snapshot.png");
+    await writeFile(copy, testImage);
+    await f.options.onUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "native-read",
+      kind: "read",
+      status: "completed",
+      locations: [{ path: copy }],
+    });
+    expect(
+      f.s
+        .durableEvents()
+        .filter((e) => e.type === "external.update")
+        .flatMap((e) => e.payload.attachments ?? []),
+    ).toHaveLength(0);
+  } finally {
+    f.close();
+    f.s.interrupt();
+    await f.turn;
+  }
+});
+
+it("browser bridge uses MCP limits for non-browser images", async () => {
+  const f = await browserTurn();
+  const padded = (n: number) => {
+    const data = Buffer.alloc(n);
+    testImage.copy(data);
+    return data;
+  };
+  const wide = Buffer.from(testImage);
+  wide.writeUInt32BE(8001, 16);
+  try {
+    const mb = 1024 * 1024;
+    for (const [images, count] of [
+      [Array<Buffer>(5).fill(testImage), 4],
+      [[padded(5 * mb + 1), wide, testImage], 1],
+      [[padded(5 * mb), padded(3 * mb), testImage], 2],
+    ] as const) {
+      f.state.images = [...images];
+      f.call("fixture_picture");
+      expect((await f.read()).result?.images).toHaveLength(count);
+    }
+  } finally {
+    f.close();
+    f.s.interrupt();
+    await f.turn;
+  }
+});
+
+it("browser actor isolation between external member and thread", async () => {
+  const source = browserSource();
+  const scripts = [
+    calls(["ensemble_init", { title: "Example" }], ["ensemble_add_member", memberInput]),
+  ];
+  const f = await setup(["--resident"], false, true, {
+    scripts,
+    mcp: source.mcp,
+    allowBrowser: true,
+    search: "always",
+  });
+  await f.runtime.listExternalAgentSessionGroups();
+  const model = "fake/fake-1";
+  const parent = await f.runtime.createSession({ model });
+  const view = track(parent);
+  await parent.submit({ text: "start", workMode: "ensemble" });
+  await parent.postToEnsemble({ text: "@worker fixture-browser" });
+  await vi.waitFor(() => expect(source.calls).toHaveLength(2));
+  scripts.push(
+    calls(["thread_start", { title: "task", task: "fixture-browser", model: external }]),
+  );
+  const coord = await f.runtime.openSuite(
+    (await f.runtime.createSuite({ name: "Test", workspaces: [f.cwd], model })).id,
+  );
+  const suite = track(coord);
+  await coord.submit({ text: "start" });
+  await vi.waitFor(() => expect(source.calls).toHaveLength(4));
+  const member = view.ensemble?.members[0]?.childSessionId;
+  const thread = suite.suite?.threads[0]?.childSessionId;
+  assert.isDefined(thread);
+  expect(source.calls.map((c) => c.actor)).toEqual([member, member, thread, thread]);
+  expect(thread).not.toBe(member);
+  const child = await f.runtime.resumeSession(thread);
+  await vi.waitFor(() =>
+    expect(
+      child
+        .durableEvents()
+        .filter((e) => e.type === "tool.completed")
+        .find((e) => e.payload.name.endsWith("__read"))?.payload.error?.code,
+    ).toBe("tab_not_owned"),
+  );
+});
+
+it("browser absence and disabled source keep the same session tools, Pi receives no service", async () => {
+  const source = browserSource();
+  source.state.ready = false;
+  const lists = [];
+  for (const mcp of [undefined, source.mcp]) {
+    const f = await setup(["--resident"], false, true, { ...(mcp ? { mcp } : {}) });
+    const s = await f.create();
+    await s.submit({ text: "list" });
+    const names = (await f.trace()).find((r) => r.method === "fixture.mcp-tools")?.names;
+    expect(names).toContain("note_write");
+    expect(names).not.toContain(openBrowser);
+    lists.push(names);
+  }
+  expect(lists[0]).toEqual(lists[1]);
+  source.state.ready = true;
+  const pi = await setup([], false, true, { mcp: source.mcp, recipe: "pi" });
+  const s = await pi.create();
+  await s.submit({ text: "list" });
+  expect(pi.openSession.mock.calls[0]?.[0].mcpServers).toEqual([]);
+});
+
+it.each(["always", "never"] as const)(
+  "browser ordinary session keeps the original registry and result (%s)",
+  async (search) => {
+    const source = browserSource();
+    const scripts = [
+      search === "always"
+        ? calls(["mcp_call", { tool: openBrowser, arguments: {} }])
+        : calls([openBrowser, {}]),
+    ];
+    const f = await setup([], false, true, { mcp: source.mcp, search, scripts });
+    const s = await f.runtime.createSession({ model: "fake/fake-1", permissionPreset: "bypass" });
+    track(s);
+    await s.submit({ text: "open" });
+    const names = f.provider.requests[0]?.tools.map((t) => t.name);
+    expect(names?.includes(openBrowser)).toBe(search === "never");
+    expect(names?.includes("mcp_call")).toBe(search === "always");
+    expect(s.durableEvents().find((e) => e.type === "tool.completed")?.payload).toMatchObject({
+      status: "ok",
+      modelContent: "first",
+    });
+    expect(source.start).not.toHaveBeenCalled();
+  },
+);
 const memberInput = {
   name: "worker",
   charter: { owns: "sample", handsOff: "other", doneWhen: "checked" },

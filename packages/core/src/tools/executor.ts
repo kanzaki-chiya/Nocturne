@@ -738,7 +738,7 @@ export function createToolExecutor(
         paths: scope.paths,
         sessionId: scope.sessionId,
         turnId,
-        callId: call.callId,
+        callId: scope.contextCallId ?? call.callId,
         signal: combined,
         subjects: outcome.subjects,
         permissions: {

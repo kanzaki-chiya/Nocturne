@@ -3604,18 +3604,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         tools.register(pair.callTool);
       } else {
         omittedMcpToolCount = 0;
-        for (const tool of currentMcpTools) {
-          try {
-            tools.register(tool);
-            registeredMcpNames.add(tool.name);
-          } catch (e) {
-            if (!warnedMcpConflicts.has(tool.name)) {
-              warnedMcpConflicts.add(tool.name);
-              session.emitEphemeral("runtime.warning", {
-                code: "mcp_tool_conflict",
-                message: `MCP 工具 ${tool.name} 注册失败：${e instanceof Error ? e.message : String(e)}`,
-              });
-            }
+      }
+      const external = session.state().meta.agent !== undefined;
+      for (const tool of currentMcpTools) {
+        if (mcpOnDemand && !(external && tool.traits.externalAgentExposed)) continue;
+        try {
+          tools.register(tool);
+          registeredMcpNames.add(tool.name);
+        } catch (e) {
+          if (!warnedMcpConflicts.has(tool.name)) {
+            warnedMcpConflicts.add(tool.name);
+            session.emitEphemeral("runtime.warning", {
+              code: "mcp_tool_conflict",
+              message: `MCP 工具 ${tool.name} 注册失败：${e instanceof Error ? e.message : String(e)}`,
+            });
           }
         }
       }
@@ -3706,6 +3708,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     }
 
+    const applyStagedTools = (connection: McpSession): void => {
+      const diff = connection.applyPendingTools();
+      for (const name of diff.remove) {
+        activeMcpTools.delete(name);
+        warnedMcpConflicts.delete(name);
+      }
+      for (const tool of diff.add) activeMcpTools.set(tool.name, tool);
+      syncMcpToolsRegistry();
+    };
     const applyMcp = (): Promise<void> => {
       mcpUpdate = mcpUpdate
         .catch(() => undefined)
@@ -3761,16 +3772,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               await mcpSession.reconcile(nextPool);
             }
           }
-          if (mcpSession === undefined) return;
-          const diff = mcpSession.applyPendingTools();
-          for (const name of diff.remove) {
-            activeMcpTools.delete(name);
-            warnedMcpConflicts.delete(name);
-          }
-          for (const tool of diff.add) {
-            activeMcpTools.set(tool.name, tool);
-          }
-          syncMcpToolsRegistry();
+          if (mcpSession !== undefined) applyStagedTools(mcpSession);
         });
       return mcpUpdate;
     };
@@ -3992,6 +3994,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         nocturneVersion: options.version ?? NOCTURNE_VERSION,
         connector: options.externalAgents,
         sessionMcpCommand: options.sessionMcpCommand,
+        async prepareTools(signal) {
+          if (!mcpSession) return;
+          await mcpSession.prepareExternalTurn?.(signal);
+          if (!signal.aborted) applyStagedTools(mcpSession);
+        },
         getAgentConfig: findEnabledExternalSessionAgent,
         async onPresetChanged(permissionPreset) {
           await session.emit("session.config_changed", { permissionPreset });
@@ -11998,6 +12005,10 @@ export {
 export {
   IMAGE_MAX_BYTES,
   IMAGE_MAX_PIXELS,
+  MCP_IMAGE_MAX_BYTES,
+  MCP_IMAGE_MAX_EDGE,
+  MCP_IMAGE_MAX_COUNT,
+  MCP_IMAGE_TOTAL_MAX_BYTES,
   parseImageSize,
   sniffImageMime,
 } from "./tools/image.js";

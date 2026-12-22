@@ -244,6 +244,10 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 桌面外壳提供回环 HTTP MCP，经 CLI 的桌面后台启动凭证装配为临时来源，不写用户 mcp.json；根会话绑定、子 actor、停用、同名冲突和图片附件映射的契约见 [desktop-browser.md](../protocols/desktop-browser.md)。普通配置的传输、重载与权限语义不变。
 
+只有桌面浏览器的 `RuntimeMcpSource.open()` 声明 `externalAgentExposed`。连接器从运行时来源取得这个标记，写入包装工具的 `traits`，忽略配置、宿主、插件和工具元数据中的同名字段。电脑操控、Gmail 和 Google 日历的连接不提供给外部会话。外部会话即使开启按需加载，也在会话 MCP 服务里逐个列出浏览器工具。
+
+`McpSession.prepareExternalTurn(signal)` 只等上述来源的初始启动，再按第 4 节尝试恢复这些来源的 HTTP 连接。中断只停止等待。进程启动和复用前应用暂存工具，未就绪时照常发送。短暂断线保留已注册工具，调用按第 6 节报告错误。迟到的工具在[下一次发送前](sessions.md#外部-agent-会话)生效。
+
 ## 11. 插件来源的 MCP 服务器
 
 通过 Nocturne 安装的插件及自有插件还可以声明 `type: "http"`，走相同的 Streamable HTTP 客户端：URL 与请求头中的插件路径及 `${user_config.KEY}` 单次替换。`sse`、`ws` 不连接。可登录的 401 在插件详情显示「需要登录」；修改配置后按上述 Turn 边界规则重连。配置存储见 [config.md](config.md#市场与插件配置)。

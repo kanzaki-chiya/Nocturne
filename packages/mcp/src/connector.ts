@@ -21,6 +21,12 @@ import {
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
+import {
+  MCP_IMAGE_MAX_BYTES,
+  MCP_IMAGE_MAX_EDGE,
+  MCP_IMAGE_MAX_COUNT,
+  MCP_IMAGE_TOTAL_MAX_BYTES,
+} from "@nocturne/core";
 import type {
   McpAppResourceResult,
   McpAppToolCallResult,
@@ -156,6 +162,7 @@ interface Server {
   fromCache?: boolean | undefined;
   /** 受信运行时来源（桌面浏览器）：tools/call 注入调用者 _meta；普通 MCP 为 false */
   callerMetadata?: boolean | undefined;
+  externalAgentExposed?: boolean | undefined;
   /** 运行时来源提供的条目：reconcile 时保留，不因用户配置重载被移除 */
   fromRuntime?: boolean | undefined;
   /** 会话级宿主注入条目（ADR-0120 §3）：reconcile 时保留，凭据仅来自 hostCredentials */
@@ -1064,15 +1071,6 @@ async function forceReconnect(
   return await ensureClient(scope, st);
 }
 
-/** 单张图片原始文件上限：5 MB（与 core tools/image.ts 同值，mcp 侧本地实现以保持依赖方向） */
-const MCP_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
-/** 图片单边像素上限（与 core 同值） */
-const MCP_IMAGE_MAX_EDGE = 8000;
-/** 每次 tools/call 最多返回的图片数 */
-const MCP_IMAGE_MAX_COUNT = 4;
-/** 每次 tools/call 图片合计上限：8 MB */
-const MCP_IMAGE_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
-
 type McpImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
 function mcpSniffImageMime(bytes: Uint8Array): McpImageMime | undefined {
@@ -1345,6 +1343,7 @@ function wrapTool(
       // readOnlyHint 是服务器自己声明的标注（不可信）：只决定能否进入
       // explore 工具集（subagent.md 第 6 节），放行仍由权限层逐项判断
       mutates: tool.annotations?.readOnlyHint !== true,
+      ...(st.externalAgentExposed ? { externalAgentExposed: true } : {}),
       // 「不改工作区文件」只采信受信运行时来源（桌面浏览器）在 _meta 里的声明；
       // 用户配置的第三方服务器一律按可能改动文件计入未追踪调用（mcp.md 第 7 节）
       ...(st.callerMetadata === true && tool._meta?.[FILE_EFFECTS_META] === "none"
@@ -1581,6 +1580,8 @@ export interface RuntimeMcpSource {
     connection?: McpSession | undefined;
     credentials: { get(id: string): Promise<string | undefined> };
     callerMetadata: boolean;
+    /** 只由内置来源声明，不读取服务器配置、annotations 或工具 _meta。 */
+    externalAgentExposed?: boolean;
     close(): Promise<void>;
   }>;
 }
@@ -1679,7 +1680,11 @@ export function createMcpConnector(options?: {
       const builtinConnections = google?.open(scope) ?? [];
       const runtimeConnections: McpSession[] = [...builtinConnections];
       for (const connection of builtinConnections) runtimeClosers.push(() => connection.close());
-      const runtimeServers: { cfg: McpServerConfig; callerMetadata: boolean }[] = [];
+      const runtimeServers: {
+        cfg: McpServerConfig;
+        callerMetadata: boolean;
+        externalAgentExposed: boolean;
+      }[] = [];
       let effectiveScope: McpOpenScope = scope;
       const sources = options?.runtimeServers ?? [];
       if (sources.length > 0) {
@@ -1692,7 +1697,11 @@ export function createMcpConnector(options?: {
           if (res.connection !== undefined) runtimeConnections.push(res.connection);
           for (const cfg of res.servers) {
             if (cfg.enabled === false) continue;
-            runtimeServers.push({ cfg, callerMetadata: res.callerMetadata });
+            runtimeServers.push({
+              cfg,
+              callerMetadata: res.callerMetadata,
+              externalAgentExposed: res.externalAgentExposed === true,
+            });
           }
           runtimeCreds.push(res.credentials);
           runtimeClosers.push(() => res.close());
@@ -1778,6 +1787,7 @@ export function createMcpConnector(options?: {
             secrets: [],
             run: 0,
             callerMetadata: rt?.callerMetadata,
+            externalAgentExposed: rt?.externalAgentExposed,
             fromRuntime: rt !== undefined,
             fromHost: cfg.origin === "host",
           };
@@ -1874,6 +1884,10 @@ export function createMcpConnector(options?: {
         }
       });
       const initialStartup = Promise.all(startPromises);
+      const externalServers = servers.filter((st) => st.externalAgentExposed);
+      const externalStartup = Promise.all(
+        startPromises.filter((_, i) => servers[i]?.externalAgentExposed),
+      );
       const hostStartup = Promise.all(
         startPromises.filter((_, index) => servers[index]?.fromHost === true),
       );
@@ -1906,6 +1920,10 @@ export function createMcpConnector(options?: {
         },
         async startupHost(signal?: AbortSignal) {
           await waitWithAbort(hostStartup, signal);
+        },
+        async prepareExternalTurn(signal) {
+          await waitWithAbort(externalStartup, signal);
+          await recoverHttpServers(effectiveScope, externalServers, signal);
         },
         async reconnectOAuth(key: string) {
           for (const st of servers)

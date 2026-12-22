@@ -23,6 +23,8 @@ ACP 权限或提问等待期间，外部插话暂留队列，待答复写入连�
 
 外部 agent 会话中，agy 原生工具的改动不经过 Nocturne 权限层。agy 使用自身设置决定是否确认。Nocturne 将 `read-only`、`default`、`auto-edit` 分别映射为 agy 的 `plan`、`default`、`accept-edits`，`bypass` 通过启动参数生效，进出该档重启进程并恢复会话。`guarded` 和 `smart` 不可选。agy 原生确认卡使用 agy 提供的选项，选择原样回传且不写 Nocturne Grant。权限层核对配方的服务名和会话当前提供的工具名后，自动允许直接调用或 `call_mcp_tool` 转发。转发从 `ServerName` 和 `ToolName` 识别目标，其他服务、未提供的工具照常询问。执行时仍经过 Nocturne 的权限与 Hook 管线。见 [ADR-0138](../decisions/ADR-0138-external-agent-sessions.md)。
 
+[内置浏览器](../protocols/desktop-browser.md)沿用 `mcp desktop_browser/<tool>` 主体，规则和 Grant 与普通会话相同。确认等待不计入执行超时。收到客户端取消、连接断开或对应 ACP 调用失败的通知后，权限层撤销待确认请求，迟到的答复无效。
+
 opencode、Oh My Pi 与 Pi 的原生工具同样由各自实现控制。
 
 - **opencode**：`default` 对应 `build`，内置规则默认允许原生编辑。`read-only` 对应 `plan`，内置规则拒绝编辑，计划目录例外。用户可以在 opencode 中覆盖默认规则，命中 `ask` 的原生操作由 ACP 向 Nocturne 请求确认。

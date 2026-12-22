@@ -32,7 +32,7 @@ export interface LocalIpcServerOptions {
   nocturneHome: string;
   /** 一次性鉴权令牌；调用方经环境变量传给子进程 */
   token: string;
-  onRequest(method: string, params: unknown): Promise<unknown>;
+  onRequest(method: string, params: unknown, signal: AbortSignal): Promise<unknown>;
 }
 
 export interface LocalIpcServer {
@@ -82,6 +82,7 @@ export async function createLocalIpcServer(
     let authed = false;
     let firstMessage = true;
     let buffer = "";
+    const pending = new Map<string | number, AbortController>();
 
     const handleLine = (line: string): void => {
       let msg: IncomingRpcMessage;
@@ -132,16 +133,31 @@ export async function createLocalIpcServer(
         return;
       }
 
-      void options.onRequest(method, msg.params).then(
-        (result) => {
-          writeJsonLine(socket, { id, result });
-        },
-        (err: unknown) => {
-          const code = err instanceof LocalIpcError ? err.code : "internal_error";
-          const message = err instanceof Error ? err.message : String(err);
-          writeJsonLine(socket, { id, error: { code, message } });
-        },
-      );
+      if (method === "cancel") {
+        const requestId = (msg.params as { requestId?: unknown } | null)?.requestId;
+        if (typeof requestId === "number" || typeof requestId === "string")
+          pending.get(requestId)?.abort();
+        return;
+      }
+      if ((typeof id !== "number" && typeof id !== "string") || pending.has(id)) {
+        socket.destroy();
+        return;
+      }
+      const controller = new AbortController();
+      pending.set(id, controller);
+      void options
+        .onRequest(method, msg.params, controller.signal)
+        .then(
+          (result) => {
+            writeJsonLine(socket, { id, result });
+          },
+          (err: unknown) => {
+            const code = err instanceof LocalIpcError ? err.code : "internal_error";
+            const message = err instanceof Error ? err.message : String(err);
+            writeJsonLine(socket, { id, error: { code, message } });
+          },
+        )
+        .finally(() => pending.delete(id));
     };
 
     socket.setEncoding("utf8");
@@ -162,6 +178,8 @@ export async function createLocalIpcServer(
       }
     });
     socket.on("close", () => {
+      for (const controller of pending.values()) controller.abort();
+      pending.clear();
       sockets.delete(socket);
     });
     socket.on("error", () => {

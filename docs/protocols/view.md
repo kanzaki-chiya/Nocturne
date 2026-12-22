@@ -20,6 +20,8 @@
 
 `meta.agent` 来自会话元数据。`external.update` 将文本和思考块追加到助手行，将原生工具更新按 `toolCallId` 折叠成工具行，diff 沿用工具结果的文件列表。`tool.started.externalToolCallId` 将对应的 Nocturne MCP 调用并入同一行。`session_info_update` 的非空标题更新生成标题，用户标题优先显示，清除用户覆盖后显示最新生成标题或首句。`usage_update` 投影为 `externalContextUsage`，最后一条带有效命令数组的 `available_commands_update` 决定 `externalCommands`，空数组清除命令。清单更新按配方声明的工具和字段映射写入 `todos`。`external.turn_completed` 结算助手行、运行状态和用量。
 
+Nocturne 对 MCP 调用请求确认时，工具行从权限主体取得名称，清除 ACP 转发器的标题、类型、路径和参数。执行开始后按 `tool.started` 显示实际输入。
+
 `external.update.attachments` 投影到对应工具行的 `result.attachments`。已并入 Nocturne MCP 调用的工具行沿用原生执行事件里的结果附件。
 
 配方声明 `todoFromPlan` 时，ACP `plan` 更新中的 `entries` 以 `content` 与 `status` 投影到会话清单。配方声明的清单工具仍可直接更新清单及对应工具行。

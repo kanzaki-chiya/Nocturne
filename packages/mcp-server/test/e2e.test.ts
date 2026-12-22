@@ -56,6 +56,13 @@ it("session-mcp 通过会话端点列出工具，并在 stdin EOF 后退出", as
     process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(tmpdir(), name);
   const token = randomUUID();
   const received: string[] = [];
+  const image = {
+    type: "image",
+    mimeType: "image/gif",
+    data: "R0lGODdhAQABAIAAAP///////ywAAAAAAQABAAACAkQBADs=",
+  };
+  const pending = Promise.withResolvers<number>();
+  const cancelled = Promise.withResolvers<unknown>();
   const server = createServer((socket) => {
     let authed = false;
     const lines = createInterface({ input: socket });
@@ -66,13 +73,18 @@ it("session-mcp 通过会话端点列出工具，并在 stdin EOF 后退出", as
         params?: { token: string };
       };
       received.push(request.method);
+      if (request.method === "cancel") cancelled.resolve(request.params);
+      if (request.method === "tools.call" && received.length > 3) {
+        pending.resolve(request.id);
+        return;
+      }
       if (request.method === "auth") authed = request.params?.token === token;
       const result =
         request.method === "tools.list"
           ? {
               tools: [{ name: "note_write", inputSchema: { type: "object" } }],
             }
-          : {};
+          : { modelContent: "fixture", isError: false, images: [image] };
       const response = authed ? { result } : { error: { message: "unauthenticated" } };
       socket.write(`${JSON.stringify({ id: request.id, ...response })}\n`);
     });
@@ -123,6 +135,16 @@ it("session-mcp 通过会话端点列出工具，并在 stdin EOF 后退出", as
       result: { tools: [{ name: "note_write" }] },
     });
     expect(received).toEqual(["auth", "tools.list"]);
+    const params = { name: "note_write", arguments: {} };
+    send({ id: 3, method: "tools/call", params });
+    expect(JSON.parse((await responses.next()).value as string)).toMatchObject({
+      id: 3,
+      result: { content: [{ type: "text", text: "fixture" }, image] },
+    });
+    send({ id: 4, method: "tools/call", params });
+    const requestId = await pending.promise;
+    send({ method: "notifications/cancelled", params: { requestId: 4, reason: "deadline" } });
+    expect(await cancelled.promise).toEqual({ requestId });
     child.stdin.end();
     expect(await exited).toEqual([0, null]);
     expect(stderr.includes(token)).toBe(false);

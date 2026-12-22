@@ -680,6 +680,8 @@ export interface McpSession {
   startup(signal?: AbortSignal): Promise<void>;
   /** 仅等待 origin === "host" 服务器的初始启动结束（ADR-0120 §3）。 */
   startupHost?(signal?: AbortSignal): Promise<void>;
+  /** 仅等待向外部会话提供工具的运行时来源，沿用初始启动和 HTTP 恢复预算。 */
+  prepareExternalTurn?(signal: AbortSignal): Promise<void>;
   /**
    * 边界准备（可选）：Runtime 在每个主 Turn 开始，以及用户插话写入后、下一次
    * 模型请求前，于 `applyPendingTools()` 之前调用。用于对失败且已过冷却的
@@ -821,6 +823,8 @@ export interface OpenArtifactConnector {
 
 /** Agent Loop 提供给 Executor 的运行环境；工具看不到它 */
 export interface ExecutionScope extends ToolScope {
+  /** 外部会话转发 MCP 时单独生成工具上下文编号，ACP 编号仅用于关联事件。 */
+  contextCallId?: string;
   checkpoint?: ExecutionEnvironment["checkpoint"];
   /** 写文件类工具成功完成后的统一通知（按 edit 主体提取真实路径，不按工具名分支） */
   onFilesWritten?: ExecutionEnvironment["onFilesWritten"];

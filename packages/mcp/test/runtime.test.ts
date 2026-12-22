@@ -78,7 +78,11 @@ async function imageMetaFixture(
         description: "screenshot",
         inputSchema: { type: "object", properties: {} },
         // 只有受信运行时来源的这条声明会被采信（fileEffects，见 mcp.md 第 7 节）
-        _meta: { "nocturne/fileEffects": "none" },
+        _meta: {
+          "nocturne/fileEffects": "none",
+          externalAgentExposed: true,
+          "nocturne/externalAgentExposed": true,
+        },
       },
     ],
   }));
@@ -213,6 +217,73 @@ describe("MCP 图片通用映射（不按工具名特殊处理）", () => {
 });
 
 describe("调用者 _meta 注入（仅受信运行时来源）", () => {
+  it("仅运行时来源可声明外部暴露，准备不等待普通服务器", async () => {
+    const fx = await imageMetaFixture(() => ({ content: [] }));
+    const waiting = Promise.withResolvers<undefined>();
+    const slow = createServer((_req, res) => {
+      void waiting.promise.then(() => res.writeHead(503).end());
+    });
+    const port = await listenFetchSafe(slow);
+    const session = await createMcpConnector({
+      runtimeServers: [
+        {
+          open: async () => ({
+            servers: [{ name: "runtime", type: "http", origin: "app", url: fx.url }],
+            credentials: { get: async () => undefined },
+            callerMetadata: true,
+            externalAgentExposed: true,
+            close: async () => undefined,
+          }),
+        },
+      ],
+    }).open(
+      baseScope([
+        { name: "slow", type: "http", origin: "user", url: `http://127.0.0.1:${port}/mcp` },
+      ]),
+    );
+    try {
+      await session.prepareExternalTurn?.(AbortSignal.timeout(1500));
+      session.applyPendingTools();
+      expect(
+        session
+          .tools()
+          .filter((t) => t.traits.externalAgentExposed)
+          .map((t) => t.name),
+      ).toEqual(["mcp__runtime__shot"]);
+      expect(session.status()).toContainEqual(
+        expect.objectContaining({ name: "slow", state: "starting" }),
+      );
+    } finally {
+      waiting.resolve(undefined);
+      await session.close();
+      slow.closeAllConnections();
+      slow.close();
+    }
+  });
+
+  it.each(["user", "project", "plugin", "host", "app"] as const)(
+    "忽略 %s 的同名声明",
+    async (origin) => {
+      const fx = await imageMetaFixture(() => ({ content: [] }));
+      const cfg = {
+        name: "desktop_browser",
+        origin,
+        type: "http" as const,
+        url: fx.url,
+        externalAgentExposed: true,
+      };
+      const session = await createMcpConnector().open(baseScope([cfg]));
+      try {
+        await session.startup();
+        session.applyPendingTools();
+        expect(session.tools()).toHaveLength(1);
+        expect(session.tools()[0]?.traits.externalAgentExposed).not.toBe(true);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it("运行时来源的调用带 sessionId/turnId/callId，fileEffects 声明只对它生效；普通 MCP 都不带", async () => {
     const plainFx = await imageMetaFixture((params) => ({
       content: [{ type: "text", text: JSON.stringify(params._meta ?? null) }],

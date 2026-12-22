@@ -11,6 +11,12 @@ import {
 
 export { IMAGE_MAX_BYTES, IMAGE_MAX_PIXELS };
 
+/** MCP 两个方向都传原图，坐标不随会话类型变化。 */
+export const MCP_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const MCP_IMAGE_MAX_EDGE = 8000;
+export const MCP_IMAGE_MAX_COUNT = 4;
+export const MCP_IMAGE_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
+
 /** 触发自动压缩的单张体积阈值及处理后单张目标上限：3.5 MB（base64 后约 4.7 MB） */
 export const IMAGE_TARGET_MAX_BYTES = 3.5 * 1024 * 1024;
 /** 触发自动压缩的单边像素阈值（满足任一处理条件时整张或分段控制） */

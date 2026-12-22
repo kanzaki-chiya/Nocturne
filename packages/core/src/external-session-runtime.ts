@@ -53,6 +53,7 @@ import {
   type ToolEventSink,
 } from "./permission/index.js";
 import type { Session } from "./session/index.js";
+import { createCallScheduler } from "./tools/index.js";
 import type {
   ExecutionEnvironment,
   ExecutionScope,
@@ -81,6 +82,7 @@ export interface ExternalAgentSessionControllerOptions {
   nocturneVersion: string;
   connector: ExternalAgentConnector | undefined;
   sessionMcpCommand: SessionMcpCommandSpec | undefined;
+  prepareTools(signal: AbortSignal): Promise<void>;
   getAgentConfig: (recipeName: string) => ExternalAgentConfig | undefined;
   onPresetChanged: (preset: PermissionPresetName) => Promise<void>;
   currentCwd: () => string;
@@ -256,6 +258,9 @@ export function createExternalAgentSessionController(
   }
   const { session, platform, nocturneHome, nocturneVersion, tools, executor, execEnv } = options;
   const toolImages = createExternalToolImages(platform, execEnv.attachments);
+  const scheduler = createCallScheduler();
+  const pendingCalls = new Map<string, AbortController>();
+  let promptController: AbortController | undefined;
 
   const permGate: ExternalPermissionGate = createExternalPermissionGate({
     sessionRecipe,
@@ -370,6 +375,8 @@ export function createExternalAgentSessionController(
     const kind = update.sessionUpdate;
     if (kind !== "tool_call" && kind !== "tool_call_update") return;
     const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
+    if (toolCallId && (update.status === "failed" || update.status === "cancelled"))
+      pendingCalls.get(toolCallId)?.abort();
     const rawName = typeof update.name === "string" ? update.name : undefined;
     const raw = update.rawInput ?? update.args;
     const innerName = parseExternalAgentMcpToolName(sessionRecipe, rawName, raw);
@@ -482,11 +489,15 @@ export function createExternalAgentSessionController(
     ipcServer = await createLocalIpcServer({
       nocturneHome,
       token,
-      async onRequest(method, params) {
+      async onRequest(method, params, requestSignal) {
         if (method === "tools.list") {
           return { tools: advertised.filter((tool) => providesTool(tool.name)) };
         }
         if (method === "tools.call") {
+          const turnId = activeTurnId;
+          if (!turnId || !activeTurnSignal || !promptController || activeTurnSignal.aborted) {
+            throw new LocalIpcError("cancelled", "调用已被中断");
+          }
           const req =
             params !== null && typeof params === "object" && !Array.isArray(params)
               ? (params as { name?: unknown; arguments?: unknown })
@@ -498,11 +509,26 @@ export function createExternalAgentSessionController(
           }
           const args = req?.arguments ?? {};
           const externalToolCallId = claimExternalToolCallId(toolName, args);
-          const callId = externalToolCallId ?? `ext-mcp-${++mcpCallCounter}`;
-          const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
-          const signal = activeTurnSignal ?? options.closeSignal;
-          session.emitEphemeral("runtime.status", { status: "running_tool" }, { turnId });
+          const contextCallId = `ext-mcp-${++mcpCallCounter}`;
+          const callId = externalToolCallId ?? contextCallId;
+          const call = new AbortController();
+          if (externalToolCallId) pendingCalls.set(externalToolCallId, call);
+          const signal = AbortSignal.any([
+            activeTurnSignal,
+            options.closeSignal,
+            promptController.signal,
+            requestSignal,
+            call.signal,
+          ]);
+          const release = await scheduler.acquire(exposed.traits.concurrencySafe, signal);
           try {
+            if (!release || signal.aborted || activeTurnId !== turnId)
+              throw new LocalIpcError("cancelled", "调用已被中断");
+            if (!providesTool(toolName))
+              throw new LocalIpcError("unknown_tool", `工具 ${toolName} 未对外部 agent 暴露`);
+            session.emitEphemeral("runtime.status", { status: "running_tool" }, { turnId });
+            const scope = buildExecutionScope(turnId, signal);
+            if (exposed.origin === "mcp") scope.contextCallId = contextCallId;
             const execution = await executor.execute(
               {
                 callId,
@@ -510,15 +536,19 @@ export function createExternalAgentSessionController(
                 name: toolName,
                 input: args,
               },
-              buildExecutionScope(turnId, signal),
+              scope,
             );
+            const images = await toolImages.forMcp(execution.attachments, signal);
             return {
               status: execution.status,
               isError: execution.status !== "ok",
               modelContent: execution.result.modelContent,
+              ...(images.length ? { images } : {}),
               ...(execution.result.status === "error" ? { error: execution.result.error } : {}),
             };
           } finally {
+            release?.();
+            if (externalToolCallId) pendingCalls.delete(externalToolCallId);
             if (!signal.aborted && activeTurnId === turnId) {
               session.emitEphemeral("runtime.status", { status: "thinking" }, { turnId });
             }
@@ -577,8 +607,14 @@ export function createExternalAgentSessionController(
     await server?.close().catch(() => undefined);
   }
 
-  async function ensureProcess(forceRestart = false): Promise<ExternalAgentSessionHandle> {
+  async function ensureProcess(
+    forceRestart = false,
+    signal = options.closeSignal,
+  ): Promise<ExternalAgentSessionHandle> {
     if (disposed) throw new Error("会话已关闭");
+    if (sessionRecipe.mcpServerName && options.sessionMcpCommand)
+      await options.prepareTools(signal);
+    signal.throwIfAborted();
     const state = session.state();
     const desiredLaunchArgs = externalAgentPresetLaunchArgs(
       sessionRecipe,
@@ -660,15 +696,20 @@ export function createExternalAgentSessionController(
           }
         },
         async onPermissionRequest(request) {
-          const turnId = activeTurnId ?? `ext-turn-${turnCounter}`;
-          const signal = activeTurnSignal ?? options.closeSignal;
-          return permGate.handleRequest(request, { turnId, events: toolEventSink }, signal);
+          if (!activeTurnId || !activeTurnSignal || activeTurnSignal.aborted)
+            return { outcome: "cancelled" };
+          return permGate.handleRequest(
+            request,
+            { turnId: activeTurnId, events: toolEventSink },
+            activeTurnSignal,
+          );
         },
         onInteractionSettled() {
           deliverSteers?.();
         },
         ...(sessionRecipe.elicitation === "form" ? { onElicitation: elicit } : {}),
         onExit(info) {
+          promptController?.abort();
           questionAbort?.abort();
           if (handle?.alive === false) handle = undefined;
           options.diagnostics?.record("external_session.process_exited", {
@@ -892,7 +933,7 @@ export function createExternalAgentSessionController(
   return {
     recipe,
     async startForCommands(signal) {
-      await ensureProcess();
+      await ensureProcess(false, signal);
       // available_commands_update 可晚于 session/new；未实现命令上报的 agent 也能继续收取正文。
       if (options.commands() !== undefined) return;
       const stop = AbortSignal.any([signal, options.closeSignal, AbortSignal.timeout(1000)]);
@@ -989,8 +1030,13 @@ export function createExternalAgentSessionController(
 
       try {
         const promptBlocks = await buildPromptBlocks(prepared, blocks);
-        const procHandle = await ensureProcess();
-        const result = await promptTurn(procHandle, promptBlocks, turnId, signal);
+        const procHandle = await ensureProcess(false, signal);
+        signal.throwIfAborted();
+        promptController = new AbortController();
+        const result = await promptTurn(procHandle, promptBlocks, turnId, signal).finally(() => {
+          promptController?.abort();
+          promptController = undefined;
+        });
         cancelQuestions();
         await questionChain;
         await session.emit(

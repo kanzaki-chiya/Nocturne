@@ -497,6 +497,7 @@ it.each(["gmail", "calendar"])("%s 无凭据静默，精确授权，边界装卸
   await x.session.reconcile([x.cfg]);
   await x.prepare();
   expect(x.session.tools()).toHaveLength(x.names.length);
+  expect(x.session.tools().some((tool) => tool.traits.externalAgentExposed)).toBe(false);
   for (const pluginId of [
     "nocturne:google-" + id + "@local",
     "nocturne:google-" + id + "@market",

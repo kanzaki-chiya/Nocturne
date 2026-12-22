@@ -161,6 +161,7 @@ describe("ADR-0082 内置电脑来源（假 MCP）", () => {
     ])
       expect(names).not.toContain(`mcp__computer__${name}`);
     expect(names).toContain("mcp__computer__get_window_state");
+    expect(session.tools().some((tool) => tool.traits.externalAgentExposed)).toBe(false);
   });
   it("驱动环境保留系统用户目录变量，CUA_* 目录在 Nocturne 用户数据目录下且关闭遥测", async () => {
     const { source, open } = make();

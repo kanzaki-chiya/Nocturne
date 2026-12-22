@@ -1,8 +1,17 @@
+import { createHash } from "node:crypto";
 import type { Platform } from "./platform/index.js";
 import { externalRecord, normalizeExternalPath } from "./protocol/external-update.js";
 import type { ExternalUpdatePayload, ImageAttachment } from "./protocol/index.js";
 import type { AttachmentStore } from "./tools/attachments.js";
-import { IMAGE_MAX_BYTES, parseImageSize, sniffImageMime } from "./tools/image.js";
+import {
+  IMAGE_MAX_BYTES,
+  MCP_IMAGE_MAX_BYTES,
+  MCP_IMAGE_MAX_COUNT,
+  MCP_IMAGE_MAX_EDGE,
+  MCP_IMAGE_TOTAL_MAX_BYTES,
+  parseImageSize,
+  sniffImageMime,
+} from "./tools/image.js";
 
 interface ToolImages {
   kind?: string;
@@ -15,6 +24,8 @@ export function createExternalToolImages(
   store: AttachmentStore | undefined,
 ) {
   const pending = new Map<string, ToolImages>();
+  // agent 也可能另开一次原生 read 回传刚收到的图片，两个调用没有共同的 id。
+  const sent = new Set<string>();
 
   async function saveImage(
     data: Uint8Array,
@@ -30,6 +41,7 @@ export function createExternalToolImages(
       parseImageSize(data, mimeType) === undefined
     )
       return undefined;
+    if (sent.size && sent.has(createHash("sha256").update(data).digest("hex"))) return undefined;
     return store?.save({ data, mimeType, label, source: "read", signal }).catch(() => undefined);
   }
 
@@ -49,6 +61,28 @@ export function createExternalToolImages(
   return {
     clear() {
       pending.clear();
+      sent.clear();
+    },
+    async forMcp(attachments: readonly ImageAttachment[] = [], signal: AbortSignal) {
+      const images: { type: "image"; data: string; mimeType: string }[] = [];
+      let total = 0;
+      for (const att of attachments.slice(0, MCP_IMAGE_MAX_COUNT)) {
+        if (signal.aborted) break;
+        if (att.bytes > MCP_IMAGE_MAX_BYTES || total + att.bytes > MCP_IMAGE_TOTAL_MAX_BYTES)
+          continue;
+        const data = await store?.load(att).catch(() => undefined);
+        if (data?.length !== att.bytes || sniffImageMime(data) !== att.mimeType) continue;
+        const size = parseImageSize(data, att.mimeType);
+        if (!size || Math.max(size.width, size.height) > MCP_IMAGE_MAX_EDGE) continue;
+        total += data.length;
+        images.push({
+          type: "image",
+          data: Buffer.from(data).toString("base64"),
+          mimeType: att.mimeType,
+        });
+        sent.add(att.sha256);
+      }
+      return images;
     },
     async update(
       update: Record<string, unknown>,

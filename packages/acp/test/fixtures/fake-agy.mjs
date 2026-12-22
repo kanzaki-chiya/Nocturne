@@ -185,7 +185,10 @@ async function prompt(id, params) {
     const tool = { toolCallId: `read-${id}`, title: "Fixture read", kind: "read" };
     update("tool_call", { ...tool, status: "in_progress" });
     if (body.includes("fixture-ask")) await ask(tool);
-    if (body.includes("fixture-post")) {
+    if (body.includes("fixture-browser")) {
+      await invokeMcp("mcp__desktop_browser__open", {});
+      await invokeMcp("mcp__desktop_browser__read", { tabId: "first" });
+    } else if (body.includes("fixture-post")) {
       if ((await invokeMcp("ensemble_post", { text: "fixture-reply" })) !== "completed")
         throw new Error("post failed");
     } else if (servers.length) await invokeMcp();

@@ -380,6 +380,7 @@ Windows 主窗口保留系统窗口标题「Nocturne」（任务栏与 Alt+Tab�
 「MCP」之后的「浏览器」页（`src/BrowserSettingsPage.tsx`，[ADR-0078](../decisions/ADR-0078-browser-settings.md)）只有桌面端有，不调 Core RPC，三个分组：
 
 - **Agent 浏览器**：「模型操作网页」开关（原「常规 › 执行」的「面板浏览器」，字段仍是 `prefs.agentBrowserEnabled`），没有 `agentBrowser` 外壳时整组不显示。首次开启先弹 `ConfirmDialog`「启用模型操作网页」（「网页内容不可信，可能诱导它操作其他页面。」「取消」「仍然启用」，偏好 `agentBrowserRiskAccepted`），切换调 `agent_browser_set_enabled`；返回的 `restartRequired` 为真时开关下面多一条打开行「重启应用」（和关窗口一样先检查待发输入，通过后调 `app_restart` 走 `begin_shutdown` 清理再 `app.restart()`），进入页面经 `agent_browser_status` 还原开关与「重启应用」，开关显示以外壳为准并同步不一致的 prefs。判定见 [desktop-browser.md 第 1 节](../protocols/desktop-browser.md#1-边界与接入)。
+  外部会话沿用这个开关、面板和接管入口，适用范围见[会话、调用者与标签](../protocols/desktop-browser.md#2-会话调用者与标签)。
 - **打开方式**：「网页链接」「本地网址」下拉（「系统浏览器」「Nocturne 面板」，缺省系统浏览器，`prefs.webLinkOpener` / `localLinkOpener` 只存 `"panel"`）。只管模型回复里的链接（`Conversation` 的 `openUrl` → `App` 的 `openReplyLink`）：选面板时经面板控制器 `openUrl` 走地址栏同一入口在当前会话面板新开浏览器标签，返回 false（没有内置浏览器或会话面板、不是 http(s)）时退回 `host.openUrl`。分类是 `external-url.ts` 的 `linkKind`（http(s) 且主机是 `localhost` / `127.0.0.1` / `[::1]` 为本地网址）。其余外链照旧用系统浏览器。
 - **浏览数据**：「我的浏览」「Agent 浏览」是打开行，值为占用大小（`browser_data_sizes`，进入页面刷新）；点击弹 `ConfirmDialog`「清除我的浏览数据」/「清除 Agent 浏览数据」（「面板里登录过的网站都要重新登录。」/「Agent 登录过的网站都要重新登录。」，「取消」「清除」），确认后 `browser_data_clear` 返回清除后的实际大小。外壳实现见第 6 节。
 
