@@ -116,7 +116,11 @@ export function scheduleDetailRows(
   expanded: boolean,
 ): { rows: string[]; foldable: boolean } {
   const all = pending.subjects
-    .filter((s) => (s.kind === "schedule" || s.kind === "assistant") && s.detail !== undefined)
+    .filter(
+      (s) =>
+        (s.kind === "schedule" || s.kind === "assistant" || s.builtinAccess === "write") &&
+        s.detail !== undefined,
+    )
     .flatMap((s) =>
       (s.detail ?? "")
         .replace(/\r\n?/g, "\n")
@@ -155,7 +159,9 @@ export function permissionDialogRows(
   return (
     6 +
     (hasSource ? 1 : 0) +
-    pending.subjects.filter((s) => s.detail !== undefined && s.kind !== "schedule").length +
+    pending.subjects.filter(
+      (s) => s.detail !== undefined && s.kind !== "schedule" && s.builtinAccess !== "write",
+    ).length +
     scheduleDetailRows(pending, width, expanded).rows.length +
     (pending.reason !== "" && width >= 40 ? 1 : 0) +
     (pending.review ? 1 : 0)
@@ -261,7 +267,10 @@ export function PermissionDialog({
     ...(source !== undefined ? [sourceLine(source)] : []),
     subjectText(pending),
     ...pending.subjects.flatMap((s) =>
-      s.detail === undefined || s.kind === "schedule" || s.kind === "assistant"
+      s.detail === undefined ||
+      s.kind === "schedule" ||
+      s.kind === "assistant" ||
+      s.builtinAccess === "write"
         ? []
         : [truncateMiddle(s.detail, Math.max(1, width - 4), g.ellipsis)],
     ),
@@ -361,7 +370,10 @@ export function PermissionDialog({
         {truncateLine(boxSafe(subjectText(pending)), width - 8, g.ellipsis)}
       </Text>
       {pending.subjects.flatMap((s, i) =>
-        s.detail === undefined || s.kind === "schedule" || s.kind === "assistant"
+        s.detail === undefined ||
+        s.kind === "schedule" ||
+        s.kind === "assistant" ||
+        s.builtinAccess === "write"
           ? []
           : [
               <Text key={`detail:${i}`} wrap="truncate">

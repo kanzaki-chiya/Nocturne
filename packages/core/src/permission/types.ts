@@ -163,6 +163,7 @@ export interface GateTurnContext {
  * tool/input 供 PermissionRequest Hook 的 stdin。
  */
 export interface GateHookContext {
+  preview?: (() => Promise<string>) | undefined;
   forceAsk?: boolean | undefined;
   askReason?: string | undefined;
   tool?: string | undefined;
@@ -200,6 +201,7 @@ export interface PermissionGate {
   respondDetailed?(requestId: string, reply: PermissionReply): Promise<PermissionRespondOutcome>;
   /** 查询指定 requestId 当前是否仍在等待用户确认 */
   hasPending?(requestId: string): boolean;
+  requiresUser?(requestId: string): boolean;
   /** 会话关闭时把全部等待中的请求结算为 cancelled */
   cancelAll?(): void;
 }

@@ -3,6 +3,7 @@ import { Box, Text, useInput } from "ink";
 import { useState } from "react";
 import { glyphs, useTuiEnv } from "../env.js";
 import { boxSafe, truncateLine, truncateLineHead } from "../format.js";
+import { renderMarkdown } from "../markdown.js";
 import { wrap } from "../lines.js";
 import { useTheme } from "../theme.js";
 import type { PendingQuestion } from "@nocturne/core/protocol";
@@ -30,7 +31,9 @@ function answerText(a: QuestionAnswer): string {
     : [...a.selected, ...(a.text ? [a.text] : [])].join("、") || "（未回答）";
 }
 /** 问题正文在弹窗内折行后的各行；wrap 已按边框和内边距留出 4 列。 */
-function questionRows(question: string, width: number): string[] {
+function questionRows(question: string, width: number, markdown = false): string[] {
+  if (markdown)
+    return renderMarkdown(boxSafe(question), width, "question").map((line) => line.text);
   return wrap(question, width).map((line) => line.text);
 }
 /** 确认页：问题和回答各自折行，窄窗口下回答不会被截在问题行尾部。 */
@@ -42,7 +45,7 @@ function confirmRows(
   return [
     "确认回答：",
     ...pending.questions.flatMap((qq, i) => [
-      ...questionRows(qq.question, width),
+      ...questionRows(qq.question, width, qq.externalMarkdown),
       ...questionRows("→ " + answerText(answers[i] ?? { selected: [] }), width),
     ]),
   ];
@@ -59,7 +62,7 @@ export function questionDialogRows(
   return (
     (q?.options?.length ?? 0) +
     6 +
-    questionRows(q?.question ?? "", width).length +
+    questionRows(q?.question ?? "", width, q?.externalMarkdown).length +
     (q?.header !== undefined || pending.questions.length > 1 ? 1 : 0)
   );
 }
@@ -84,7 +87,7 @@ export function QuestionDialog({
   const theme = useTheme();
   const g = glyphs(env);
   const [index, setIndex] = useState(0);
-  const [focus, setFocus] = useState(0);
+  const [focus, setFocus] = useState(pending.questions[0]?.externalMarkdown ? -1 : 0);
   const [confirm, setConfirm] = useState(false);
   // 从焦点所在窗口往上翻的行数；移动焦点或切题后回到焦点
   const [peek, setPeek] = useState(0);
@@ -100,6 +103,8 @@ export function QuestionDialog({
   const q = pending.questions[index];
   const opts = q?.options ?? [];
   const draft = drafts[index];
+  const fixed = q?.externalMarkdown === true;
+  const count = opts.length + (fixed ? 1 : 2);
   const update = (patch: Partial<Draft>): Draft[] => {
     const next = drafts.map((d, i) => (i === index ? { ...d, ...patch } : d));
     setDrafts((ds) => ds.map((d, i) => (i === index ? { ...d, ...patch } : d)));
@@ -108,7 +113,7 @@ export function QuestionDialog({
   const page = (next: number, confirmation = false, current = drafts): void => {
     setIndex(next);
     setConfirm(confirmation);
-    setFocus(0);
+    setFocus(pending.questions[next]?.externalMarkdown ? -1 : 0);
     setPeek(0);
     // 带上答案：确认页按折行后的行数算高度
     onPageChange?.(next, confirmation, toAnswers(current));
@@ -138,7 +143,7 @@ export function QuestionDialog({
         return;
       }
       if (key.rightArrow || key.tab) {
-        advance();
+        if (!fixed || draft?.declined || draft?.selected.length) advance();
         return;
       }
       if (confirm) {
@@ -149,11 +154,12 @@ export function QuestionDialog({
       if (key.upArrow || key.downArrow) {
         update({ editing: false });
         setPeek(0);
-        setFocus((f) => (f + (key.upArrow ? opts.length + 1 : 1)) % (opts.length + 2));
+        setFocus((f) => ((f < 0 && key.upArrow ? 0 : f) + (key.upArrow ? count - 1 : 1)) % count);
         return;
       }
-      const other = focus === opts.length;
-      const decline = focus === opts.length + 1;
+      const other = !fixed && focus === opts.length;
+      const decline = focus === count - 1;
+      if (focus < 0) return;
       if (key.return) {
         advance(
           q.multiSelect === true
@@ -234,7 +240,7 @@ export function QuestionDialog({
               `${q?.header ? "[" + q.header + "] " : ""}第 ${index + 1}/${pending.questions.length} 题`,
             ]
           : []),
-        ...questionRows(q?.question ?? "", width),
+        ...questionRows(q?.question ?? "", width, q?.externalMarkdown),
         ...opts.map(
           (o, i) =>
             (i === focus ? ">" : " ") +
@@ -250,8 +256,8 @@ export function QuestionDialog({
             o.label +
             (width >= 40 && o.description ? " - " + o.description : ""),
         ),
-        otherRow,
-        (focus === opts.length + 1 ? ">" : " ") +
+        ...(fixed ? [] : [otherRow]),
+        (focus === count - 1 ? ">" : " ") +
           " " +
           (q?.multiSelect ? (draft?.declined ? "[x]" : "[ ]") : draft?.declined ? "(o)" : "( )") +
           " 拒绝回答",
@@ -262,7 +268,12 @@ export function QuestionDialog({
   const titleRows = room >= 3 ? 1 : 0;
   const hintRows = room >= 3 ? 1 : 0;
   const capacity = Math.max(0, room - titleRows - hintRows);
-  const focusedRow = confirm ? rows.length - 1 : rows.length - (opts.length + 2) + focus;
+  let focusedRow = confirm ? rows.length - 1 : rows.length - count + focus;
+  if (fixed && !confirm) {
+    const options = rows.splice(-count).map((row) => questionRows(row, width));
+    focusedRow = focus < 0 ? -1 : rows.length + options.slice(0, focus + 1).flat().length - 1;
+    rows.push(...options.flat());
+  }
   const focusStart = Math.max(0, Math.min(rows.length - capacity, focusedRow - capacity + 1));
   const start = Math.max(0, focusStart - peek);
   const hint = confirm

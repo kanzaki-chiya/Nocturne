@@ -576,6 +576,13 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       } satisfies RuleHit);
     let note: string | undefined;
 
+    if (
+      s.kind === "mcp" &&
+      s.builtinAccess === "read" &&
+      (hit.origin === "preset" || hit.origin === "default")
+    )
+      action = "allow";
+
     // bypass 仍保护 Runtime 的授权数据；显式 deny 不受影响。
     const protectedEdit =
       presetName === "bypass" && s.kind === "edit" ? lastMatch(preset, s) : undefined;
@@ -729,6 +736,18 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       };
     // 提权只能由用户当次确认。旧 Grant、显式 allow、--yes 和 Hook 不能代批；
     // 显式 deny 仍优先。bypass 不会自然产生 elevated，伪造的事实也保守确认。
+    if (
+      s.kind === "mcp" &&
+      s.builtinAccess &&
+      action !== "deny" &&
+      (s.builtinAccess === "write" || action === "ask")
+    ) {
+      return {
+        action: "ask",
+        userOnly: true,
+        hit: s.builtinAccess === "write" ? { origin: "default", description: "允许一次" } : hit,
+      };
+    }
     const elevatedSession = s.kind === "session" && s.elevated === true;
     if (elevatedSession && action !== "deny") {
       return {

@@ -12,7 +12,7 @@ export function useMcpLogin(
   const sessions = useRef(new Map<string, string>());
   const [, update] = useState(0);
   const key = (target: McpLoginTarget) =>
-    JSON.stringify([target.pluginId, target.id, target.workspaceRoot]);
+    JSON.stringify([target.pluginId, target.id, target.workspaceRoot, target.builtin]);
   useEffect(
     () =>
       client?.onNotification("mcp.loginCompleted", (event) => {
@@ -66,12 +66,16 @@ export function useMcpLogin(
     }
   }
   return {
-    button: (target: McpLoginTarget) =>
+    login,
+    button: (target: McpLoginTarget, before?: () => void) =>
       openUrl && (
         <Button
           title={sessions.current.has(key(target)) ? "取消登录" : "登录"}
           disabled={sessions.current.get(key(target)) === ""}
-          onClick={() => void login(target)}
+          onClick={() => {
+            if (before && !sessions.current.has(key(target))) before();
+            else void login(target);
+          }}
         >
           {sessions.current.has(key(target)) ? "取消登录" : "登录"}
         </Button>

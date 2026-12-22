@@ -5535,6 +5535,14 @@ export function PermissionCard({
                 </li>
               );
             }
+            if (subject.builtinAccess === "write")
+              return (
+                <li key={index} className="ask-preview">
+                  {subject.target}
+                  {"\n"}
+                  {subject.detail}
+                </li>
+              );
             if (
               subject.kind === "schedule" ||
               subject.kind === "assistant" ||
@@ -5772,6 +5780,21 @@ export function QuestionCard({
   autoFocus?: boolean;
 }) {
   const questions = pending.questions;
+  const mountedQuestion = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = pending.requestId;
+    mountedQuestion.current = id;
+    if (!questions.some((q) => q.externalMarkdown)) return;
+    return () => {
+      mountedQuestion.current = undefined;
+      queueMicrotask(() => {
+        if (mountedQuestion.current !== id)
+          void session
+            .respondQuestion(id, { answers: questions.map(() => ({ declined: true })) })
+            .catch(() => undefined);
+      });
+    };
+  }, [pending.requestId, questions, session]);
   const [drafts, setDrafts] = useState<AnswerDraft[]>(() =>
     questions.map(() => ({ selected: [], other: null, text: "", declined: false })),
   );
@@ -6021,6 +6044,11 @@ export function QuestionCard({
         event.preventDefault();
         nextRef.current();
       }
+      if (event.key === "Escape" && currentQuestion.externalMarkdown) {
+        event.preventDefault();
+        void replyRef.current({ answers: questionsRef.current.map(() => ({ declined: true })) });
+        return;
+      }
       if (event.key === "Escape" && editable && inside) {
         event.preventDefault();
         cardRef.current?.focus();
@@ -6078,7 +6106,7 @@ export function QuestionCard({
           ?
         </span>
         <span className="qlabel">
-          需要你回答
+          {question.externalMarkdown ? question.header : "需要你回答"}
           {questions.length > 1 && (
             <span className="muted-value">
               {index + 1}/{questions.length}
@@ -6140,7 +6168,13 @@ export function QuestionCard({
           }
         }}
       >
-        <p className="qtext">{question.question}</p>
+        {question.externalMarkdown ? (
+          <div className="q-external">
+            <Markdown text={question.question} openUrl={() => undefined} />
+          </div>
+        ) : (
+          <p className="qtext">{question.question}</p>
+        )}
         {multi && options.length > 0 ? <p className="qsub">可多选</p> : null}
         {options.length === 0 ? (
           <div>
@@ -6297,9 +6331,21 @@ export function QuestionCard({
             </IconButton>
           </>
         )}
-        <button type="button" className="link" disabled={busy} onClick={toggleDecline}>
-          {draft.declined ? "撤销拒绝回答" : "拒绝回答"}
-        </button>
+        {question.externalMarkdown ? (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              void replyRef.current({ answers: questions.map(() => ({ declined: true })) })
+            }
+          >
+            取消
+          </Button>
+        ) : (
+          <button type="button" className="link" disabled={busy} onClick={toggleDecline}>
+            {draft.declined ? "撤销拒绝回答" : "拒绝回答"}
+          </button>
+        )}
         <KeyHint
           className="hint"
           groups={[

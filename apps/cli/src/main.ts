@@ -17,6 +17,7 @@ import {
   SessionError,
   type RuntimeSession,
 } from "@nocturne/core";
+import { google } from "./google.js";
 import { createMcpConnector } from "@nocturne/mcp";
 import { createOpenArtifactConnector } from "@nocturne/open-artifact";
 
@@ -212,7 +213,7 @@ async function main(): Promise<number> {
         config: collected.config.runtime,
         interactive: true,
         permissions: { autoApproveAsk: args.yes },
-        mcp: createMcpConnector(),
+        mcp: createMcpConnector({ google }),
         externalAgents: createAcpConnector(platform),
         externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
@@ -334,7 +335,7 @@ async function main(): Promise<number> {
         config: runtimeConfig,
         interactive: true,
         permissions: { autoApproveAsk: args.yes },
-        mcp: createMcpConnector(),
+        mcp: createMcpConnector({ google }),
         externalAgents: createAcpConnector(platform),
         externalAgentPreparer: createManagedPreparer(platform),
         openArtifact: createOpenArtifactConnector({ embedMode: "none" }),
@@ -419,7 +420,7 @@ async function main(): Promise<number> {
     subagent: { background: !args.print },
     shell: { background: !args.print },
     permissions: { autoApproveAsk: args.yes },
-    mcp: createMcpConnector(),
+    mcp: createMcpConnector({ google }),
     externalAgents: createAcpConnector(platform),
     externalAgentPreparer: createManagedPreparer(platform),
     openArtifact: createOpenArtifactConnector({ embedMode: "none" }),

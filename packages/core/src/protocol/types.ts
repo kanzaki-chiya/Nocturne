@@ -460,6 +460,7 @@ export interface ApplicationTarget {
 export interface SubjectRequest {
   kind: SubjectKind;
   /** session 主体的事实标记；判定只由权限层执行（ADR-0136）。 */
+  builtinAccess?: "read" | "write" | undefined;
   elevated?: boolean | undefined;
   ownDispatch?: boolean | undefined;
   replyClass?: "deny" | "allow" | "persistent" | undefined;
@@ -500,6 +501,7 @@ export type SubjectWhere = "workspace" | "outside";
 export interface PermissionSubject {
   kind: SubjectKind;
   /** session 主体的事实标记，含义同 SubjectRequest（ADR-0136）。 */
+  builtinAccess?: "read" | "write" | undefined;
   elevated?: boolean | undefined;
   ownDispatch?: boolean | undefined;
   replyClass?: "deny" | "allow" | "persistent" | undefined;
@@ -824,6 +826,7 @@ export interface QuestionOption {
  * options 省略或为空表示自由文本题；multiSelect 为真可多选。
  */
 export interface QuestionItem {
+  externalMarkdown?: true | undefined;
   /** 去掉首尾空白后非空 */
   question: string;
   /** 短标签（至多 12 字符），界面显示为问题前的小标记 */

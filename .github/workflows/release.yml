@@ -90,6 +90,8 @@ jobs:
 
       - name: 发布构建（bundle → npm pack → 随附 Node → cargo test → tauri build → latest.json）
         env:
+          NOCTURNE_GOOGLE_CLIENT_ID: ${{ secrets.NOCTURNE_GOOGLE_CLIENT_ID }}
+          NOCTURNE_GOOGLE_CLIENT_SECRET: ${{ secrets.NOCTURNE_GOOGLE_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm release:build
@@ -201,6 +203,8 @@ jobs:
       - run: rustup target add x86_64-apple-darwin
       - run: pnpm release:build
         env:
+          NOCTURNE_GOOGLE_CLIENT_ID: ${{ secrets.NOCTURNE_GOOGLE_CLIENT_ID }}
+          NOCTURNE_GOOGLE_CLIENT_SECRET: ${{ secrets.NOCTURNE_GOOGLE_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - run: bash scripts/smoke-desktop-macos.sh "$PWD/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Nocturne.app" "$RUNNER_TEMP/nocturne.png"

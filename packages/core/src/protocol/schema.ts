@@ -70,6 +70,7 @@ export const subjectKindSchema = z.enum([
 
 const permissionSubjectSchema = z.object({
   kind: subjectKindSchema,
+  builtinAccess: z.enum(["read", "write"]).optional(),
   elevated: z.boolean().optional(),
   ownDispatch: z.boolean().optional(),
   replyClass: z.enum(["deny", "allow", "persistent"]).optional(),

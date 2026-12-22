@@ -1284,6 +1284,14 @@
   overflow-wrap: anywhere;
   padding: 0;
 }
+.ask .ask-subjects li.ask-preview,
+.q-external {
+  max-height: 36dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-family: var(--sans);
+  font-size: var(--fs-3);
+}
 .ask .ask-subjects li + li {
   margin-top: var(--space-1);
 }

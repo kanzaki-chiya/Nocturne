@@ -66,6 +66,7 @@ import type {
   McpProbeInput,
   McpProbeResult,
   McpSaveInput,
+  BuiltinMcpOverview,
   McpServerOverview,
   McpValue,
 } from "./protocol/index.js";
@@ -1182,9 +1183,11 @@ export interface Runtime {
   importSkills(input: SkillImportInput): Promise<SkillImportOutput>;
   startMcpLogin(input: McpLoginTarget): Promise<LoginSession>;
   logoutMcpServer(input: McpLoginTarget): Promise<void>;
-  describeMcpServers(input?: {
-    workspaceRoot?: string | undefined;
-  }): Promise<{ servers: McpServerOverview[]; warnings: string[] }>;
+  describeMcpServers(input?: { workspaceRoot?: string | undefined }): Promise<{
+    servers: McpServerOverview[];
+    builtins?: BuiltinMcpOverview[];
+    warnings: string[];
+  }>;
   describeHooks(input?: { workspaceRoot?: string | undefined }): Promise<HooksDescription>;
   saveMcpServer(input: McpSaveInput): Promise<McpServerOverview>;
   deleteMcpServer(input: { id: string; workspaceRoot?: string | undefined }): Promise<void>;
@@ -8824,11 +8827,33 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         interrupt: () => {
           runtimeSession.interrupt();
         },
-        answer: (id, reply) => runtimeSession.respondQuestion(id, reply),
-        respond: (id, reply, childSessionId) =>
-          childSessionId === undefined
+        answer: async (id, reply) => {
+          if (
+            questions
+              .snapshots()
+              .some(
+                ({ payload }) =>
+                  payload.requestId === id && payload.questions.some((q) => q.externalMarkdown),
+              )
+          )
+            throw new RuntimeCommandError("invalid_reply", "回复与待回答问题不匹配");
+          await runtimeSession.respondQuestion(id, reply);
+        },
+        respond: async (id, reply, childSessionId) => {
+          if (
+            reply.decision === "allow" &&
+            (gate.requiresUser?.(id) ||
+              forwardedPermissions
+                .snapshots()
+                .some(
+                  (p) => p.requestId === id && p.subjects.some((s) => s.builtinAccess === "write"),
+                ))
+          )
+            throw new RuntimeCommandError("invalid_reply", "权限回复与待确认请求不匹配");
+          return childSessionId === undefined
             ? runtimeSession.respondPermission(id, reply)
-            : runtimeSession.respondSubagentPermission(childSessionId, id, reply),
+            : runtimeSession.respondSubagentPermission(childSessionId, id, reply);
+        },
         close: () => runtimeSession.close(),
         isIdle: () => runtimeSession.isIdle(),
         onIdle: (listener) => runtimeSession.onIdle(listener),
@@ -9646,6 +9671,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ]);
     },
     async startMcpLogin(input) {
+      if (input.builtin === true) {
+        if (!options.mcp?.builtin || input.pluginId)
+          throw new McpSettingsError("id", "服务器不可登录");
+        return options.mcp.builtin.startLogin(input.id, requireMcpConfig().credentials);
+      }
       const { target, store, root, reconnect } = await oauthTarget(input);
       if (!options.mcp?.startLogin || target.enabled === false)
         throw new McpSettingsError("id", "服务器不可登录");
@@ -9658,6 +9688,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       return { ...login, completion };
     },
     async logoutMcpServer(input) {
+      if (input.builtin === true) {
+        if (!options.mcp?.builtin || input.pluginId)
+          throw new McpSettingsError("id", "服务器不可登录");
+        return options.mcp.builtin.logout(input.id, requireMcpConfig().credentials);
+      }
       const { target, store, root, reconnect } = await oauthTarget(input);
       if (!options.mcp?.logout) throw new McpSettingsError("id", "服务器不可登录");
       await options.mcp.logout(target, store, root);
@@ -9685,6 +9720,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             ),
           );
         }
+      if (options.mcp?.builtin)
+        return { ...result, builtins: await options.mcp.builtin.describe(cfg.credentials) };
       return result;
     },
     describeHooks: (input = {}) => {

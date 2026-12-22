@@ -8,6 +8,7 @@ import type {
   ExternalAgentProbeResult,
   ExternalSessionQuota,
   ExternalSessionQuotaSpec,
+  BuiltinMcpOverview,
   McpProbeResult,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
@@ -429,6 +430,13 @@ export interface ToolDefinition<Input = unknown, Output = unknown> {
   ui?: ToolCompletedUi | undefined;
   /** 纯函数：本次调用会碰到什么；不得做 I/O */
   permissionSubjects(input: Input, scope: ToolScope): SubjectRequest[];
+  confirmationPreview?(
+    this: void,
+    input: Input,
+    ctx: Pick<ToolContext, "sessionId" | "origin" | "signal" | "askUser"> & {
+      read(subject: SubjectRequest): Promise<void>;
+    },
+  ): Promise<string>;
   resolveSubject?:
     | ((request: SubjectRequest, scope: ToolScope, input?: unknown) => Promise<PermissionSubject>)
     | undefined;
@@ -711,6 +719,13 @@ export interface McpSession {
  * packages/mcp 提供实现，CLI/TUI 装配时传入。
  */
 export interface McpConnector {
+  builtin?:
+    | {
+        describe(store: CredentialStore): Promise<BuiltinMcpOverview[]>;
+        startLogin(id: string, store: CredentialStore): Promise<LoginSession>;
+        logout(id: string, store: CredentialStore): Promise<void>;
+      }
+    | undefined;
   startLogin?(
     cfg: McpServerConfig,
     store: CredentialStore,

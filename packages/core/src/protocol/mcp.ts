@@ -1,6 +1,13 @@
 import type { McpServerEntry } from "./types.js";
 
+export interface BuiltinMcpOverview {
+  id: string;
+  name: string;
+  loggedIn: boolean;
+  needsLogin: boolean;
+}
 export interface McpLoginTarget {
+  builtin?: true | undefined;
   id: string;
   pluginId?: string | undefined;
   workspaceRoot?: string | undefined;

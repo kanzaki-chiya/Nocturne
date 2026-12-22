@@ -40,6 +40,8 @@ import type {
 } from "@nocturne/core";
 
 import { mcpToolName } from "./names.js";
+import { createGoogle } from "./google.js";
+import type { GoogleClient } from "./google-login.js";
 import { McpOAuth, usesOAuth } from "./oauth.js";
 import {
   cachedToolsEqual,
@@ -1605,10 +1607,16 @@ export interface RuntimeMcpSource {
 }
 
 export function createMcpConnector(options?: {
+  google?: GoogleClient | undefined;
   runtimeServers?: readonly RuntimeMcpSource[] | undefined;
 }): McpConnector & Required<Pick<McpConnector, "startLogin" | "logout" | "oauthStatus">> {
   const oauth = new McpOAuth();
+  const google =
+    options?.google?.clientId && options.google.clientSecret
+      ? createGoogle(options.google)
+      : undefined;
   return {
+    ...(google && { builtin: google.login }),
     startLogin: (cfg, store, workspace) => oauth.start(cfg, store, workspace),
     logout: (cfg, store, workspace) => oauth.logout(cfg, store, workspace),
     invalidateOAuth(key) {
@@ -1677,7 +1685,7 @@ export function createMcpConnector(options?: {
       const runtimeConnections: McpSession[] = [];
       const runtimeServers: { cfg: McpServerConfig; callerMetadata: boolean }[] = [];
       let effectiveScope: McpOpenScope = scope;
-      const sources = options?.runtimeServers ?? [];
+      const sources = [...(options?.runtimeServers ?? []), ...(google?.sources ?? [])];
       if (sources.length > 0) {
         const opened = await Promise.all(
           sources.map((src) => src.open(scope).catch(() => undefined)),

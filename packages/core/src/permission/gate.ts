@@ -202,7 +202,11 @@ export function createPolicyGate(
 
   function confirmationOptions(subjects: PermissionSubject[]): PermissionOption[] {
     // 提权会话操作的一次性约束优先于混合主体（包括 unresolved app）的选项。
-    if (subjects.some((s) => s.kind === "session" && s.elevated === true)) {
+    if (
+      subjects.some(
+        (s) => (s.kind === "session" && s.elevated === true) || s.builtinAccess === "write",
+      )
+    ) {
       return ["allow_once", "deny", "deny_stop"];
     }
     if (subjects.some((subject) => subject.appUnresolved)) return ["allow_session", "deny"];
@@ -434,6 +438,7 @@ export function createPolicyGate(
         (out?.action === "allow" &&
           !evaluation.subjects.some(
             (subject) =>
+              subject.builtinAccess !== undefined ||
               subject.kind === "memory" ||
               subject.kind === "app" ||
               (subject.kind === "session" && subject.elevated === true),
@@ -536,6 +541,11 @@ export function createPolicyGate(
       };
     }
 
+    if (hookCtx?.preview) {
+      const detail = await hookCtx.preview();
+      signal.throwIfAborted();
+      for (const subject of evaluation.subjects) subject.detail = detail;
+    }
     // ask：先登记等待中的请求（客户端可能在 requested 事件回调里同步回复），
     // 再发 permission.requested，然后等待 respond / 中断
     const requestId = newRequestId(callId);
@@ -636,6 +646,12 @@ export function createPolicyGate(
   ): Promise<PermissionRespondOutcome> {
     const p = pending.get(requestId);
     if (p === undefined || p.responding) return "unknown_request";
+    if (
+      reply.decision === "allow" &&
+      reply.remember !== undefined &&
+      p.subjects.some((s) => s.builtinAccess === "write")
+    )
+      return "invalid_reply";
     let validatedPattern: string | undefined;
     if (reply.decision === "allow" && reply.remember === "pattern") {
       const single = p.subjects.length === 1 ? p.subjects[0] : undefined;
@@ -804,6 +820,7 @@ export function createPolicyGate(
           {
             kind: request.kind,
             target: request.target,
+            builtinAccess: request.builtinAccess,
             elevated: request.elevated,
             ownDispatch: request.ownDispatch,
             replyClass: request.replyClass,
@@ -830,6 +847,9 @@ export function createPolicyGate(
       return (await respondDetailed(requestId, reply)) === "ok";
     },
 
+    requiresUser(requestId) {
+      return pending.get(requestId)?.subjects.some((s) => s.builtinAccess === "write") === true;
+    },
     hasPending(requestId) {
       return pending.has(requestId);
     },

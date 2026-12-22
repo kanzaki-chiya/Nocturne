@@ -128,6 +128,7 @@ export async function resolveSubjects(
           req.shellCwd === undefined ? undefined : await scope.platform.resolveReal(req.shellCwd),
         shellRisk: req.shellRisk,
         shellRiskByDialect: req.shellRiskByDialect,
+        ...(req.builtinAccess && { builtinAccess: req.builtinAccess }),
         readOnly: req.readOnly,
         elevated: req.elevated,
         ownDispatch: req.ownDispatch,
@@ -578,6 +579,8 @@ export function createToolExecutor(
       if (aborted(scope.signal)) {
         return finish("cancelled", errorResult("cancelled", "调用已被中断"));
       }
+      const preview = tool.confirmationPreview;
+      const askUser = scope.askUser;
       const gateStart = Date.now();
       let outcome;
       try {
@@ -595,6 +598,31 @@ export function createToolExecutor(
           {
             forceAsk: hookAskReason !== undefined,
             askReason: hookAskReason,
+            preview:
+              preview === undefined
+                ? undefined
+                : () =>
+                    preview(input, {
+                      signal: scope.signal,
+                      sessionId: scope.sessionId,
+                      origin: scope.origin,
+                      ...(askUser && {
+                        askUser: (req: AskUserRequest) =>
+                          askUser.ask(
+                            call.callId,
+                            req,
+                            { turnId, events: scope.events },
+                            scope.signal,
+                          ),
+                      }),
+                      async read(subject) {
+                        const read = await scope.gate.check([subject], call.callId, scope.signal, {
+                          turnId,
+                          events: scope.events,
+                        });
+                        if (read.decision.action !== "allow") throw new Error(read.decision.reason);
+                      },
+                    }),
             tool: tool.name,
             input,
           },
@@ -721,12 +749,12 @@ export function createToolExecutor(
         ...(questionBroker !== undefined
           ? {
               askUser: async (request: AskUserRequest) => {
-                const reply = await questionBroker.ask(
-                  call.callId,
-                  request,
-                  { turnId, events: scope.events },
-                  combined,
-                );
+                const resume = request.questions.some((q) => q.externalMarkdown)
+                  ? pauseTimeouts()
+                  : undefined;
+                const reply = await questionBroker
+                  .ask(call.callId, request, { turnId, events: scope.events }, combined)
+                  .finally(() => resume?.());
                 if (reply.kind === "answered") {
                   for (const answer of reply.answers) {
                     if ("declined" in answer || !answer.attachments?.length) continue;

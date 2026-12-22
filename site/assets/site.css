@@ -1753,6 +1753,22 @@ main.night {
   gap: 64px;
   padding-block: 64px 0;
 }
+.privacy.release {
+  max-width: 800px;
+  margin-block: clamp(36px, 6vw, 72px);
+  padding-block: 0;
+  border: 0;
+}
+.privacy h1 {
+  margin: 0;
+  font: 900 clamp(32px, 4vw, 44px) / 1.25 var(--serif);
+  color: var(--ink);
+}
+.privacy.release h2 {
+  margin-top: 40px;
+  font-family: inherit;
+  color: var(--ink);
+}
 .changelog h1 {
   margin: 0 0 40px;
   font-family: var(--serif);

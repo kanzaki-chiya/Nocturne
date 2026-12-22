@@ -19,6 +19,7 @@ import {
 import { createRpcServer, createStdioTransport } from "@nocturne/rpc/server";
 import { createOpenArtifactConnector } from "@nocturne/open-artifact";
 
+import { google } from "./google.js";
 import type { CliArgs } from "./args.js";
 import { resolveBuiltinPluginsDir } from "./builtin-plugins.js";
 import { collectConfig, makeConfigLoader } from "./config.js";
@@ -125,7 +126,7 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
           subagent: { background: true },
           shell: { background: true },
           permissions: { autoApproveAsk: false },
-          mcp: createMcpConnector({ runtimeServers }),
+          mcp: createMcpConnector({ runtimeServers, google }),
           externalAgents: createAcpConnector(platform),
           externalAgentPreparer: createManagedPreparer(platform),
           sessionMcpCommand: {
