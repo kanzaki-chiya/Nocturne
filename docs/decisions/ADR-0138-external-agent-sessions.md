@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件）、2026-12-23（合奏成员、组曲线程、多代理攻坚；指挥与协调者） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件）、2026-12-23（合奏成员、组曲线程、多代理攻坚；指挥与协调者）、2026-12-22（内置浏览器） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -411,3 +411,58 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 ### 10. 文档
 
 - 需要同步：`sessions.md`（外部 agent 会话）、`subagent.md`（合奏与组曲）、`permissions.md`（自动放行）、ADR-0089 与 ADR-0097 的修订行、`tools.md`、`view.md`、`rpc.md`、`apps/desktop.md`（含手机端段落）、`apps/tui.md` 和 `site-docs/`。
+
+## 修订（2026-12-22）外部模型操作内置浏览器
+
+用户希望外部 agent 会话也能操作面板里的内置浏览器。浏览器的工具、标签归属、接管和安全边界以 [desktop-browser.md](../protocols/desktop-browser.md) 为准，这里只写外部会话的差别。
+
+### 实现前的状态（2026-12-22 核对代码）
+
+- 桌面端的外部会话打开时已经连接内置浏览器来源并申请根会话绑定，但它的工具没有声明 `externalAgentExposed`，所以不在正文第 4 节的清单里。
+- 普通会话每轮开始会等 MCP 启动完成，再应用暂存的工具。外部会话的轮次没有这一步。
+- 会话 MCP 服务只把 `modelContent` 的文字交给 agent，工具结果里的图片不传。
+
+### 1. 范围
+
+- 只放开内置浏览器的全部工具。电脑操控、Gmail 与 Google 日历（[ADR-0149](ADR-0149-google-connection.md)）和用户自己配置的 MCP 服务器仍不提供。
+- 顶层外部会话、外部指挥与协调者、外部合奏成员和组曲线程，与同样位置的普通会话一致：普通会话有浏览器工具的，外部会话也有。
+- 沿用「设置 › 浏览器 › 模型操作网页」这一个开关，不另设。没有这个来源的环境（TUI、CLI）不提供。
+- 配方没有 `mcpServerName` 的（目前是 Pi）不提供。`task` 委派的外部 agent（ADR-0049）不在本次范围。
+- 不关闭 agent 自带的网页或浏览器工具，也不要求它优先用哪一个（正文第 8 节）。
+
+### 2. 提供工具
+
+- 能否提供由运行时来源声明，包装时变成 `traits.externalAgentExposed`。只采信内置来源的声明，用户、项目、插件和宿主的 MCP 服务器写了同样的标记也忽略。不按服务器名或工具名写分支。
+- 工具名沿用普通会话的 `mcp__desktop_browser__<tool>`，权限主体、规则、Grant、Hook 和界面显示因此都相同。
+- 会话开启了 MCP 按需加载时，浏览器工具仍逐个提供给 agent，不经 `mcp_search`、`mcp_call`。
+- 启动 agent 进程之前先等浏览器来源就绪并应用工具，等待规则与普通会话相同。只等内置来源，不等用户配置的服务器。没有就绪时照常启动，本次不带浏览器工具；之后就绪的，在发送下一条消息之前重启进程并接回，与工具列表变化的现有处理相同。
+- 来源短暂断开时不撤下工具，也不重启进程，调用返回错误。
+
+### 3. 权限与执行
+
+- agent 为这些工具发来的 `session/request_permission` 按正文第 3 节自动放行，是否询问由 Nocturne 的权限层决定，各预设的结果与普通会话相同。同一次调用不出现两次确认。
+- 调用者信息（会话、轮次、调用）由 Nocturne 填写，不采信 agent 传来的值。标签归当前会话所有，接管、交回、对话框、下载拦截和五个标签的上限不变。
+- 没有正在进行的轮次时，浏览器调用一律拒绝。中断之后迟到的调用不能再操作网页。
+- agent 同时发出多个调用时，声明不能并行的工具依次执行。
+- 等用户确认的时间不由 Nocturne 计入工具超时。agent 自己的 MCP 超时先到时，这次调用按取消处理，不再操作网页。
+
+### 4. 截图
+
+- 会话 MCP 服务把工具结果里的图片按 MCP 的 image 内容和文字一起交给 agent。对所有提供给外部 agent 的工具生效，不为浏览器特判。
+- 上限沿用现有的 MCP 图片规则（单张 5 MiB、边长 8000 px、每次最多 4 张、合计 8 MiB），不缩放，保证按截图坐标点击仍然准确。
+- 图片照常存成会话附件，`tool.completed` 记引用。agent 把同一张图片随工具结果回传时，界面只显示一份。
+- Nocturne 不知道外部模型能不能看图，图片一律提供。`read` 的文字快照不依赖看图。
+
+### 5. 实测要求
+
+- agy、opencode、Oh My Pi 逐个用真实程序测：打开网页、读取、点击、输入、截图、中断、用户接管。截图要确认模型真的看到了内容，不能只看调用成功。
+- 某一家收不到图片时，仍提供其余工具，并把限制写进 `site-docs/`。某一家完全不能用时，在配方数据里关闭，不按配方名写分支。
+- 没有实测的不写成支持。
+
+### 6. 文档
+
+- 需要同步：`desktop-browser.md`、`mcp.md`、`tools.md`、`sessions.md`（外部 agent 会话）、`permissions.md`、`apps/desktop.md` 和 `site-docs/`（外部 Agent 与面板两页）。
+
+### 确认记录
+
+2026-12-22 用户确认：外部 agent 会话可以操作内置浏览器，电脑操控先不放开。
