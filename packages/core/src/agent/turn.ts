@@ -534,7 +534,8 @@ export async function runTurn(
         compactionPruneLimit: deps.compactionPruneLimit,
         loopGuard,
         compactionState: { pruneAttempted, summaryAttempted, force: forceCompaction },
-        ...(deps.basePrompt !== undefined ? { basePrompt: deps.basePrompt } : {}),
+        basePrompt: deps.basePrompt,
+        retainBasePromptInTranscript: deps.retainBasePromptInTranscript,
         ...(attachmentData !== undefined ? { attachmentData } : {}),
       });
       if (built.missingAttachments !== undefined) {

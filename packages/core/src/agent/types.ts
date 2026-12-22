@@ -106,6 +106,7 @@ export interface TurnDeps {
    * - toolChoice：进入本 Turn 每个 ModelRequest（强制调用指定工具）
    */
   basePrompt?: string | undefined;
+  retainBasePromptInTranscript?: boolean | undefined;
   shouldFinish?: ((state: SessionState, turnId?: string) => boolean) | undefined;
   toolChoice?: { name: string } | undefined;
   /**

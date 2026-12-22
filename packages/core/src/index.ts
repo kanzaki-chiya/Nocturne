@@ -10,7 +10,12 @@ import {
 import { inheritedOrigin } from "./assistant/origin.js";
 export { AssistantError } from "./assistant/store.js";
 import { AssistantError, createAssistantStore } from "./assistant/store.js";
-import { ASSISTANT_OPENING, assistantInstructions, assistantPrompt } from "./assistant/prompts.js";
+import {
+  ASSISTANT_BASE_PROMPT,
+  ASSISTANT_OPENING,
+  assistantInstructions,
+  assistantPrompt,
+} from "./assistant/prompts.js";
 import { createAssistantSettingsTool } from "./tools/builtin/assistant-settings.js";
 import type {
   AssistantAvatarImage,
@@ -2441,6 +2446,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const meta = session.state().meta;
     const isSuiteCoordinator = meta.suite?.role === "coordinator";
     const assistantId = meta.assistant?.assistantId;
+    const assistantPromptOptions = assistantId
+      ? { basePrompt: ASSISTANT_BASE_PROMPT, retainBasePromptInTranscript: true }
+      : {};
     let turnOrigin: PreparedInput["origin"];
     let openingTurn = false;
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
@@ -6282,6 +6290,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
       const plan = buildContext({
+        ...assistantPromptOptions,
         ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
         ...(gitPreferences !== undefined ? { gitPreferences } : {}),
         skills: catalog,
@@ -6598,6 +6607,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               turnId !== undefined && questions.isTurnSuspended(turnId),
             // ADR-0076 §4.3：目标模式在 Turn 想结束时决定是否续跑
             ...(meta.parent === undefined ? { continueTurn: continueGoal } : {}),
+            ...assistantPromptOptions,
             ...(residentChild !== undefined
               ? {
                   basePrompt: residentChild.basePrompt(),
@@ -8302,7 +8312,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const compactionThreshold = resolved?.compactionThreshold;
         const compactionPruneLimit = resolved?.compactionPruneLimit;
         const gitPreferences = resolved?.git;
-        const residentBasePrompt = residentChild?.basePrompt() ?? suiteController?.basePrompt();
+        const basePrompt =
+          residentChild?.basePrompt() ??
+          suiteController?.basePrompt() ??
+          assistantPromptOptions.basePrompt;
         const key = JSON.stringify({
           seq: events.at(-1)?.seq,
           model: model.model,
@@ -8316,7 +8329,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           compactionThreshold,
           compactionPruneLimit,
           loopGuard: turnConfig.loopGuard ?? DEFAULT_LOOP_GUARD,
-          basePrompt: residentBasePrompt,
+          basePrompt,
         });
         if (contextCache?.key === key) return structuredClone(contextCache.value);
         const state = session.state();
@@ -8337,7 +8350,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           instructions,
           environment,
           events,
-          ...(residentBasePrompt !== undefined ? { basePrompt: residentBasePrompt } : {}),
+          ...assistantPromptOptions,
+          basePrompt,
         });
         contextCache = { key, value: structuredClone(value) };
         return structuredClone(contextCache.value);

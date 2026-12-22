@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import type { DurableEvent, HistoryEntry, ImageAttachment } from "../protocol/index.js";
@@ -277,6 +278,12 @@ describe("buildContext", () => {
     expect(names).toEqual(["system", "tools", "instructions", "environment", "history"]);
   });
 
+  it("编码会话基础提示与 52eb51a8 字节一致", () => {
+    const text = buildContext(baseInput()).request.system[0]?.text ?? "";
+    expect(createHash("sha256").update(text).digest("hex")).toBe(
+      "e0c3af9bafe496f1aa4eb74fa4f68442651ef098b1831adcb497d7b2e8c5efd1",
+    );
+  });
   it("系统提示词包含回合结束前检查最后一段规则与同一步 task 顺序执行说明，子会话覆盖 basePrompt 时不包含", () => {
     const main = buildContext(baseInput());
     expect(main.request.system[0]?.text).toContain("check your last paragraph");
@@ -1111,6 +1118,26 @@ describe("ADR-0037 保留、触发、缓存与用量", () => {
     expect(JSON.stringify(summary.messages)).toContain("base64");
     expect(JSON.stringify(summary.messages)).toContain("输出已省略");
     expect(JSON.stringify(summary.messages)).not.toContain("todo");
+  });
+  it("助理转录保留基础提示且边界预算包含该提示", () => {
+    const history = [tool(1, 100), tool(3, 19000)];
+    const main = buildContext(input(history, { basePrompt: "助理", tools: [] })).request;
+    const oversized = { ...main, system: [...main.system, { text: "文".repeat(20000) }] };
+    const summary = buildSummaryRequest({
+      history,
+      model: small,
+      throughSeq: 2,
+      mainRequest: oversized,
+      transcriptBasePrompt: "助理",
+    });
+    expect(summary.cachePrefix).toBeUndefined();
+    expect(summary.system[0]?.text).toBe("助理");
+    expect(summary.system[1]?.text).toContain("压缩器");
+    const events = input(history).events ?? [];
+    expect(chooseSummaryBoundary(events, history, small, oversized, "助理")).toBe(2);
+    expect(
+      chooseSummaryBoundary(events, history, small, oversized, "助理".repeat(20000)),
+    ).toBeUndefined();
   });
   it("主前缀装不下退回转录，仍应用修剪；转录也装不下则提前边界", () => {
     const history = [tool(1, 100), tool(3, 19000)];

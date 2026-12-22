@@ -114,6 +114,7 @@ export async function runSummaryWithFallback(
     buildTranscriptSummaryRequest({
       history,
       model: model.model,
+      transcriptBasePrompt: plan.transcriptBasePrompt,
       throughSeq: plan.throughSeq,
     });
   // ADR-0031 §3：摘要请求同属本会话，同样携带会话 ID
@@ -150,6 +151,7 @@ export async function runSummaryWithFallback(
     ...buildTranscriptSummaryRequest({
       history,
       model: model.model,
+      transcriptBasePrompt: plan.transcriptBasePrompt,
       throughSeq: plan.throughSeq,
     }),
     sessionId,

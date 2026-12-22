@@ -120,6 +120,79 @@ const inputs = (session: RuntimeSession) =>
   session.durableEvents().filter((e) => e.type === "message.user");
 const toolNames = (provider: FakeProvider, index: number) =>
   provider.requests[index]?.tools.map((t) => t.name) ?? [];
+function expectAssistantBase(system: readonly { text: string }[]) {
+  const base = required(system[0]).text;
+  expect(base).toMatch(/^You are the user's personal assistant in Nocturne,/);
+  expect(base).not.toContain("coding agent");
+  for (const rule of [
+    "# Scheduled turns",
+    "# Sessions",
+    "# Your settings",
+    "history_search",
+    "# Tools",
+    "# Safety",
+    "# Communication",
+  ]) {
+    expect(base).toContain(rule);
+    expect(
+      system
+        .slice(1)
+        .map((s) => s.text)
+        .join("\n"),
+    ).not.toContain(rule);
+  }
+  return base;
+}
+
+describe("助理基础提示", () => {
+  it("已有助理在对话、用量与修改设置后使用同一基础提示", async () => {
+    const { runtime, provider } = await setup({ assistant: {} });
+    const s = required(runtime.currentAssistantSession());
+    const before = s.describeContext();
+    const base = expectAssistantBase(before.request.system);
+    expect(before.report.sections[0]).toMatchObject({ name: "system", chars: base.length });
+    await s.submit({ text: "你好" });
+    expect(expectAssistantBase(required(provider.requests[0]).system)).toBe(base);
+    await runtime.updateAssistant({ id: existing.id, name: "小满", instructions: "先看日程。" });
+    await s.submit({ text: "明天呢" });
+    const next = required(provider.requests[1]).system;
+    expect(next).toEqual(s.describeContext().request.system);
+    expect(expectAssistantBase(next)).toBe(base);
+    expect(base).not.toContain("小满");
+    expect(base).not.toContain("先看日程。");
+    expect(
+      next.slice(1).some((b) => b.text.includes("小满") && b.text.includes("先看日程。")),
+    ).toBe(true);
+  });
+  it("手动压缩和前缀失败后的转录请求保留助理基础提示", async () => {
+    const { runtime, provider, queue } = await setup({ assistant: {} });
+    const s = required(runtime.currentAssistantSession());
+    await s.submit({ text: "记住周五的会议" });
+    queue.push([{ type: "throw", error: new Error("prefix rejected") }], text("周五开会"));
+    await s.compact();
+    expect(provider.requests).toHaveLength(3);
+    expect(provider.requests[1]?.cachePrefix).toBeDefined();
+    expect(provider.requests[2]?.cachePrefix).toBeUndefined();
+    for (const req of provider.requests.slice(1))
+      expect(expectAssistantBase(req.system)).toBe(provider.requests[0]?.system[0]?.text);
+  });
+  it("自动压缩摘要和继续对话都用助理基础提示", async () => {
+    const { runtime, provider } = await setup({
+      assistant: {},
+      settings: { compaction: { threshold: 1 } },
+    });
+    const s = required(runtime.currentAssistantSession());
+    await s.submit({ text: "记住周五开会" });
+    await s.submit({ text: "什么时候开会" });
+    expect(
+      s.durableEvents().some((e) => e.type === "context.compacted" && e.payload.kind === "summary"),
+    ).toBe(true);
+    expect(provider.requests.length).toBeGreaterThan(2);
+    for (const req of provider.requests)
+      expect(expectAssistantBase(req.system)).toBe(provider.requests[0]?.system[0]?.text);
+  });
+});
+
 const systemOf = (provider: FakeProvider, index: number) =>
   JSON.stringify(provider.requests.at(index)?.system);
 
@@ -312,10 +385,10 @@ describe("设置工具", () => {
     await session.submit({ text: "以后叫你小云" });
     expect(session.durableEvents().some((e) => e.type === "permission.requested")).toBe(false);
     expect((await runtime.getAssistant())?.name).toBe("小云");
-    expect(systemOf(provider, 0)).toContain("assistant, 日程.");
+    expect(systemOf(provider, 0)).toContain("Name: 日程");
     expect(systemOf(provider, 1)).toBe(systemOf(provider, 0));
     await session.submit({ text: "你好" });
-    expect(systemOf(provider, 2)).toContain("assistant, 小云.");
+    expect(systemOf(provider, 2)).toContain("Name: 小云");
   });
 
   it("改目录和附加指令每次询问，没有项目级选项；允许后从下一轮生效，拒绝后不变", async () => {
@@ -477,7 +550,10 @@ describe("自动换段", () => {
     const next = await moved(runtime, session);
     expect(next.state().meta.workspaceRoot).toBe(ws);
     expect(next.state().meta.assistant).toEqual({ assistantId: id, part: 2 });
-    expect(changed).toHaveBeenCalledWith(next);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(next));
+    expect(expectAssistantBase(required(provider.requests[1]).system)).toBe(
+      provider.requests[0]?.system[0]?.text,
+    );
     await next.submit({ text: "门牌号是多少" });
     expect(JSON.stringify(provider.requests.at(-1)?.messages)).toContain("SUMMARY-门牌号 42");
     expect(JSON.stringify(replaySessionView(next.durableEvents()).entries)).not.toContain(

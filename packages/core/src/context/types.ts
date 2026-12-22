@@ -83,9 +83,10 @@ export interface BuildContextInput {
   events?: readonly DurableEvent[] | undefined;
   /**
    * 覆盖基础系统提示段（context.md 第 3 节第 1 项）；缺省为内置提示。
-   * 唯一用户是子会话（subagent.md 第 8 节）。
    */
   basePrompt?: string | undefined;
+  /** 助理在摘要回退到文本转录时也保留基础提示。 */
+  retainBasePromptInTranscript?: boolean | undefined;
   /**
    * 图片附件数据（ADR-0023）：sha256 → base64，由 Agent Loop 在构建前
    * 从 AttachmentStore 读入（Builder 不做 I/O）。
@@ -102,6 +103,8 @@ export interface CompactionPlan {
   throughSeq: number;
   /** kind="summary" 时已组装好的摘要请求；执行方直接交给 Provider */
   summaryRequest?: ModelRequest | undefined;
+  /** 前缀请求失败后重建转录时使用，与预算计算一致。 */
+  transcriptBasePrompt?: string | undefined;
 }
 
 /** 一项内容在上下文中的体量：字符数与按统一口径估算的 token */
