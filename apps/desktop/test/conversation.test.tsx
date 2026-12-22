@@ -682,7 +682,7 @@ describe("桌面助理正在回复", () => {
     expect(screen.getByRole("article", { name: "工具 edit" })).toBeTruthy();
     expect(container.querySelector(".think")).toBeNull();
   });
-  it("只有工具时只显示等待，发生错误时保留错误和提示", () => {
+  it("只有工具时只显示等待，工具失败不显示错误，提示照常保留", () => {
     const view = active();
     view.status = "running_tool";
     view.entries = [tool({ status: "running", result: undefined })];
@@ -696,9 +696,40 @@ describe("桌面助理正在回复", () => {
     view.entries = [failed];
     view.notices.push({ level: "warning", code: "warning", message: "稍后重试", afterEntry: 1 });
     update();
-    expect(container.querySelector(".tool,.chat-process")).toBeNull();
-    expect(container.textContent).toContain("没有找到文件");
+    expect(container.querySelector(".tool,.chat-process,.conversation-notice-error")).toBeNull();
+    expect(container.querySelectorAll(".assistant-replying")).toHaveLength(1);
+    expect(container.textContent).not.toContain("没有找到文件");
     expect(container.textContent).toContain("稍后重试");
+  });
+  it("工具失败后继续回复，进行中不出现错误，结束后在过程里看到失败的那一行", () => {
+    const view = active();
+    const failed = tool({ status: "error" });
+    if (!failed.result) throw Error("fixture");
+    failed.result.status = "error";
+    failed.result.error = { code: "not_found", message: "没有找到文件" };
+    view.entries = [failed];
+    const { container, update } = display(view);
+    const quiet = () => {
+      expect(container.querySelector(".tool,.chat-process,.conversation-notice-error")).toBeNull();
+      expect(container.textContent).not.toContain("没有找到文件");
+    };
+    quiet();
+    expect(container.querySelectorAll(".assistant-replying")).toHaveLength(1);
+    view.live.assistants = [{ ...thinking, messageId: "second", text: "换个文件看过了" }];
+    update();
+    quiet();
+    expect(container.textContent).toContain("换个文件看过了");
+    view.live.assistants = [];
+    view.entries = [failed, assistant({ text: "换个文件看过了" })];
+    view.currentTurn = undefined;
+    view.status = "idle";
+    update();
+    expect(container.querySelector(".tool,.conversation-notice-error")).toBeNull();
+    expect(container.textContent).not.toContain("没有找到文件");
+    fireEvent.click(screen.getByRole("button", { name: "过程" }));
+    expect(screen.getByRole("article", { name: "工具 edit" }).textContent).toContain(
+      "没有找到文件",
+    );
   });
   it("只有思考的消息不留空行和过程，只有工具的轮次结束后可展开", () => {
     const view = createSessionView();

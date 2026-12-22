@@ -7934,14 +7934,7 @@ function ConversationContent({
                 return (
                   <>
                     {(history && isDeliveredNotifyTool(entry)) ||
-                    chatPlan?.hidden.has(entry.key) ? null : chatting &&
-                      view.currentTurn &&
-                      tool?.status === "error" &&
-                      tool.turnId === view.currentTurn.turnId ? (
-                      <div className="conversation-notice conversation-notice-error">
-                        {toolErrorSummary(tool, cwd) || tool.result?.error?.code}
-                      </div>
-                    ) : history && user?.schedule ? (
+                    chatPlan?.hidden.has(entry.key) ? null : history && user?.schedule ? (
                       triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
                     ) : (
                       <Row

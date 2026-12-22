@@ -106,7 +106,6 @@ export function planChat(input: {
     const replies = items.filter((item) => item.kind === "assistant");
     const steps = tools.filter(
       (item) =>
-        item.status !== "error" &&
         !showsContent(item) &&
         !isDeliveredNotifyTool(item) &&
         !isHiddenToolResult(item.status, item.result?.error?.code),
