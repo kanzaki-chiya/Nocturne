@@ -51,6 +51,8 @@ export interface PipeSpawnOptions extends SpawnOptions {
  */
 export interface PipeProcess {
   readonly pid: number;
+  /** 启动失败时保留系统错误，供调用方区分命令不存在和权限等错误。 */
+  readonly spawnError?: Error | undefined;
   readonly stdin: { write(chunk: string): void; end(): void };
   /** 原始字节流（不做控制台代码页解码） */
   readonly stdoutRaw: AsyncIterable<Buffer>;
@@ -833,12 +835,20 @@ export function createProcessRunner(runnerOptions?: {
             });
       const encoding = consoleEncoding();
       const { wait, kill } = attachLifecycle(child, options, "close", watchdog);
+      let spawnError: Error | undefined;
+      if (child.pid === undefined)
+        child.once("error", (error) => {
+          spawnError = error;
+        });
       const exited = attachLifecycle(child, {}, "exit").wait;
       const stdin = child.stdin;
       // 远端关闭管道时，异步 EPIPE 不能成为未处理的 EventEmitter error。
       stdin.on("error", () => undefined);
       return {
         pid: child.pid ?? -1,
+        get spawnError() {
+          return spawnError;
+        },
         stdin: {
           write(chunk: string) {
             if (!stdin.destroyed) stdin.write(chunk, "utf8");

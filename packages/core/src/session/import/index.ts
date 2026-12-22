@@ -15,7 +15,7 @@ import { acquireSessionLock } from "../lock.js";
 import { newSessionId, type createSessionStore } from "../store.js";
 import { claudeReader } from "./claude.js";
 import { codexReader } from "./codex.js";
-import type { ImportImage, Reader } from "./types.js";
+import { shareList, type ImportImage, type Reader } from "./types.js";
 
 interface Dependencies {
   platform: Platform;
@@ -242,13 +242,20 @@ export function createSessionImporter(deps: Dependencies) {
       await lock.release();
     }
   }
-  return {
-    async listImportableSessions(source: ImportSource) {
+  // 本地已导入标识也需要遍历日志；在来源请求和本地查询都结束前复用同一结果。
+  function withImportedIds(source: ImportSource) {
+    return shareList(async () => {
       const [list, ids] = await Promise.all([readers[source].list(), existing(source)]);
       return list.map((s) => {
         const sessionId = ids.get(s.id);
         return sessionId ? { ...s, sessionId } : s;
       });
+    });
+  }
+  const lists = { "claude-code": withImportedIds("claude-code"), codex: withImportedIds("codex") };
+  return {
+    listImportableSessions(source: ImportSource) {
+      return lists[source]();
     },
     importSession(source: ImportSource, sourceId: string) {
       const key = JSON.stringify([source, sourceId]);

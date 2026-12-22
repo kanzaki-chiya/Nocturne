@@ -1,7 +1,8 @@
-import type { Platform } from "../../platform/index.js";
+import { fsErrorCode, type Platform } from "../../platform/index.js";
 import {
   object,
   rows,
+  shareList,
   str,
   time,
   type Reader,
@@ -95,7 +96,7 @@ async function withServer<T>(
     send({ method, id: ++id, params });
     for (;;) {
       const result = await responses.next();
-      if (result.done) throw Error("无法读取 Codex 会话");
+      if (result.done) throw child.spawnError ?? Error("无法读取 Codex 会话");
       const msg = result.value;
       if (msg.id !== id || msg.method) continue;
       if (msg.error) throw Error(str(object(msg.error).message) || "无法读取 Codex 会话");
@@ -206,7 +207,7 @@ function* convert(turn: Row, model: string, fallback: number): Generator<Item> {
 export function codexReader(platform: Platform, sessionsDir: string): Reader {
   const { fs, paths } = platform;
   return {
-    async list() {
+    list: shareList(async () => {
       return withServer(platform, async (call) => {
         const sessions = [];
         const seen = new Set<string>();
@@ -220,7 +221,7 @@ export function codexReader(platform: Platform, sessionsDir: string): Reader {
             useStateDbOnly: true,
             sortKey: "updated_at",
           });
-          if (!Array.isArray(result.data)) return [];
+          if (!Array.isArray(result.data)) throw Error("无法读取 Codex 会话");
           for (const t of rows(result.data)) {
             const s = describe(t);
             if (s) sessions.push(s);
@@ -230,8 +231,11 @@ export function codexReader(platform: Platform, sessionsDir: string): Reader {
           seen.add(cursor);
         } while (cursor);
         return sessions;
-      }).catch(() => []);
-    },
+      }).catch((error: unknown) => {
+        if (fsErrorCode(error) === "ENOENT") return [];
+        throw error;
+      });
+    }),
     async *read(id): AsyncGenerator<Item> {
       const dir = await fs.mkdtemp(paths.join(sessionsDir, ".codex-"));
       const path = paths.join(dir, "turns");

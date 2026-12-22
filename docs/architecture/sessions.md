@@ -183,7 +183,11 @@ interface SessionRecovery {
 
 ## 会话导入
 
-桌面通过[本机 RPC](../protocols/rpc.md#31-runtime)读取 Claude Code 或 Codex 主对话的快照。`session/import/` 的读取器提供 `list` 与 `read`。Claude Code 只遍历 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下 `projects` 的项目级 JSONL，用父指针和行偏移选择最后一条主线消息所在分支，再按文件顺序读取。标题优先取最后的自定义标题，其次是生成标题、首条用户消息首行。Codex 通过 `codex app-server` 分页调用 `thread/list`，对选中的线程调用 `thread/read` 并设 `includeTurns: true`，逐轮拆分响应，读完关闭子进程。两者忽略推理和子代理，无法识别的记录、坏行和无正文的压缩标记计入 `skipped`。保留有正文的摘要，缺摘要时保留之前的消息。
+桌面通过[本机 RPC](../protocols/rpc.md#31-runtime)读取 Claude Code 或 Codex 主对话的快照。`session/import/` 的读取器提供 `list` 与 `read`。同一 Runtime 内，同一来源的并发 `list` 共享正在进行的请求，成功或失败后均释放。找不到来源数据或程序时返回空列表，其他读取错误交给调用方重试。
+
+Claude Code 只遍历 `CLAUDE_CONFIG_DIR`（缺省 `~/.claude`）下 `projects` 的项目级 JSONL。每次列出时重新枚举并检查文件大小和修改时间，在内存中复用未变文件的摘要，移除已删除文件。新文件和变更文件从末尾分块回读完整行，找到最后一条主线消息的时间、工作目录和最后的自定义标题即可停止。没有自定义标题时继续查到文件开头，依次回退到生成标题、该分支首条用户消息首行。父链乱序且无法确定结果时回退到完整索引。真正导入时始终从文件重新建立父指针和行偏移索引，选取最后一条主线消息所在分支，按文件顺序读取。
+
+Codex 通过 `codex app-server` 分页调用 `thread/list`，对选中的线程调用 `thread/read` 并设 `includeTurns: true`，逐轮拆分响应，读完关闭子进程。两者忽略推理和子代理，无法识别的记录、坏行和无正文的压缩标记计入 `skipped`。保留有正文的摘要，缺摘要时保留之前的消息。
 
 Claude Code 回溯到 `system/compact_boundary` 时沿 `logicalParentUuid` 继续，保留历次压缩前的主线消息，`isCompactSummary` 在原位置生成 `context.compacted`。Codex 的 `localImage` 和 `imageView` 按线程工作目录解析相对路径，图片分别存为用户消息和工具结果的附件。缺失的图片计入 `skipped`，其余内容与工具行保留。
 

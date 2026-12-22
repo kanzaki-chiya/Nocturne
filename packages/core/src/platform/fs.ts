@@ -34,10 +34,10 @@ export interface FileSystem {
   readFile(path: string): Promise<Uint8Array>;
   readTextFile(path: string): Promise<string>;
   /**
-   * 只读文件开头至多 maxBytes 字节（ADR-0051：会话列表只取日志头部）。
+   * 从指定偏移（默认文件开头）读取至多 maxBytes 字节（ADR-0051、ADR-0148）。
    * 文件更短则返回全部；截断可能落在多字节字符或一行的中间，由调用方按业务规则处理。
    */
-  readFileSlice(path: string, maxBytes: number): Promise<Uint8Array>;
+  readFileSlice(path: string, maxBytes: number, offset?: number): Promise<Uint8Array>;
   /** 按字节范围流式读取完整的 UTF-8 行，忽略未写完的尾行。end 为排他偏移。 */
   readLines(
     path: string,
@@ -113,12 +113,22 @@ export function createNodeFileSystem(): FileSystem {
   return {
     readFile: (p) => fs.readFile(p),
     readTextFile: (p) => fs.readFile(p, "utf8"),
-    async readFileSlice(p, maxBytes) {
+    async readFileSlice(p, maxBytes, offset = 0) {
       const handle = await fs.open(p, "r");
       try {
         const buffer = Buffer.alloc(maxBytes);
-        const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
-        return new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead);
+        let length = 0;
+        while (length < maxBytes) {
+          const { bytesRead } = await handle.read(
+            buffer,
+            length,
+            maxBytes - length,
+            offset + length,
+          );
+          if (!bytesRead) break;
+          length += bytesRead;
+        }
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, length);
       } finally {
         await handle.close();
       }

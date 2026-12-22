@@ -1,5 +1,11 @@
-import type { Platform } from "../../platform/index.js";
-import { object, rows, str, time, type Item, type Reader, type Row } from "./types.js";
+import {
+  fsErrorCode,
+  type FileStat,
+  type FileSystem,
+  type Platform,
+} from "../../platform/index.js";
+import type { ImportableSession } from "../../protocol/index.js";
+import { object, rows, shareList, str, time, type Item, type Reader, type Row } from "./types.js";
 
 const metadata = new Set([
   "attachment",
@@ -37,6 +43,102 @@ function texts(row: Row) {
     .filter(Boolean);
 }
 
+function firstLine(row: Row) {
+  return texts(row).join("\n").trim().split(/\r?\n/)[0] ?? "";
+}
+
+function parentOf(r: Row) {
+  // 压缩边界重新开始物理链，逻辑父节点仍指向压缩前的主线。
+  return r.type === "system" && r.subtype === "compact_boundary"
+    ? str(r.logicalParentUuid) || str(r.parentUuid)
+    : str(r.parentUuid);
+}
+
+// 只在完整行上解码 UTF-8。跨多个块的长行在找到行首后一次拼接。
+async function* backwards(fs: FileSystem, path: string, end: number) {
+  const parts: Buffer[] = [];
+  let size = 128 * 1024;
+  while (end > 0) {
+    const start = Math.max(0, end - size);
+    const data = await fs.readFileSlice(path, end - start, start);
+    const block = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    const starts: number[] = [];
+    for (let i = block.indexOf(10); i !== -1; i = block.indexOf(10, i + 1)) starts.push(i + 1);
+    let to = block.length;
+    for (const from of starts.reverse()) {
+      const line = block.subarray(from, to);
+      if (parts.length) {
+        parts.push(line);
+        yield Buffer.concat(parts.reverse());
+        parts.length = 0;
+      } else if (line.length) yield line;
+      to = from - 1;
+    }
+    if (to) parts.push(block.subarray(0, to));
+    end = start;
+    size = 1024 * 1024;
+  }
+  if (parts.length) yield Buffer.concat(parts.reverse());
+}
+
+const titleMarker = Buffer.from('-title"');
+async function describe(
+  platform: Platform,
+  path: string,
+  id: string,
+  stat: FileStat,
+): Promise<ImportableSession | undefined> {
+  let cwd = "",
+    custom = "",
+    generated = "",
+    first = "";
+  const branch = new Set<string>();
+  let updatedAt: number | undefined;
+  let parent = "";
+  let nextText = "";
+  for await (const line of backwards(platform.fs, path, stat.size)) {
+    // 标题可能在分支之外；其余行只需检查当前父节点。
+    if (
+      updatedAt !== undefined &&
+      !line.includes(titleMarker) &&
+      !(parent && line.includes(parent)) &&
+      !line.includes("\\u")
+    )
+      continue;
+    const row = parse(line.toString());
+    const visible = !row.isSidechain && !row.isMeta;
+    if (visible && row.type === "custom-title") custom ||= str(row.customTitle).trim();
+    if (visible && row.type === "ai-title") generated ||= str(row.aiTitle).trim();
+    const uuid = str(row.uuid);
+    const message = visible && (row.type === "user" || row.type === "assistant");
+    if (uuid && (updatedAt === undefined ? message : uuid === parent)) {
+      branch.add(uuid);
+      const next = parentOf(row);
+      parent = branch.has(next) ? "" : next;
+      if (message) {
+        updatedAt ??= time(row.timestamp, stat.mtimeMs);
+        cwd ||= str(row.cwd);
+      }
+      if (row.type === "user" && !row.isCompactSummary) {
+        // 对应 scan 的第二遍：从首个可见用户节点开始，取分支上第一条非空正文。
+        const text = firstLine(row);
+        if (text) nextText = text;
+        if (visible) first = nextText;
+      }
+    }
+    if (custom && cwd) break;
+  }
+  if (updatedAt === undefined) return;
+  // 父节点可能写在子节点之后。缺少确定标题或目录时用完整索引消解乱序引用。
+  if (parent && (!cwd || (!custom && !generated))) return (await scan(platform, path, id))?.session;
+  if (!cwd || !platform.paths.isAbsolute(cwd)) return;
+  return { id, cwd, updatedAt, title: custom || generated || first || "未命名会话" };
+}
+
+function ignoreMissing(error: unknown) {
+  if (fsErrorCode(error) !== "ENOENT") throw error;
+}
+
 // 第一遍只保留父指针与字节位置。最后一条主线消息决定分支，末尾标题等不改变叶子。
 async function scan(platform: Platform, path: string, id: string) {
   const { fs } = platform;
@@ -53,11 +155,7 @@ async function scan(platform: Platform, path: string, id: string) {
     skipped = 0;
   for await (const line of fs.readLines(path, undefined, range)) {
     const r = parse(line.text);
-    // 压缩边界重新开始物理链，逻辑父节点仍指向压缩前的主线。
-    const parent =
-      r.type === "system" && r.subtype === "compact_boundary"
-        ? str(r.logicalParentUuid) || str(r.parentUuid)
-        : str(r.parentUuid);
+    const parent = parentOf(r);
     if (r.isSidechain || r.isMeta) {
       if (str(r.uuid))
         nodes.set(str(r.uuid), {
@@ -111,8 +209,7 @@ async function scan(platform: Platform, path: string, id: string) {
     for await (const line of fs.readLines(path, undefined, range)) {
       if (line.end < firstUser || !branch.has(line.end)) continue;
       const r = parse(line.text);
-      if (r.type === "user" && !r.isCompactSummary)
-        title = texts(r).join("\n").trim().split(/\r?\n/)[0] ?? "";
+      if (r.type === "user" && !r.isCompactSummary) title = firstLine(r);
       if (title) break;
     }
   }
@@ -125,16 +222,27 @@ async function scan(platform: Platform, path: string, id: string) {
   };
 }
 
+interface CachedFile {
+  stat: FileStat;
+  session: ImportableSession | undefined;
+}
+
 export function claudeReader(platform: Platform): Reader {
   const { fs, paths } = platform;
-  async function* files() {
+  let cache = new Map<string, CachedFile>();
+  async function* files(listing = false) {
+    const directories = (path: string) =>
+      fs.readdir(path).catch((error: unknown) => {
+        if (listing) ignoreMissing(error);
+        return [];
+      });
     const root = paths.join(
       str(platform.env("CLAUDE_CONFIG_DIR")) || paths.join(platform.homeDir(), ".claude"),
       "projects",
     );
-    for (const project of await fs.readdir(root).catch(() => [])) {
+    for (const project of await directories(root)) {
       if (project.type !== "directory") continue;
-      for (const f of await fs.readdir(project.path).catch(() => [])) {
+      for (const f of await directories(project.path)) {
         if (
           f.type === "file" &&
           /^[\w-]+\.jsonl$/.test(f.name) &&
@@ -145,14 +253,35 @@ export function claudeReader(platform: Platform): Reader {
     }
   }
   return {
-    async list() {
-      const list = [];
-      for await (const f of files()) {
-        const info = await scan(platform, f.path, f.id).catch(() => undefined);
-        if (info) list.push(info.session);
+    list: shareList(async () => {
+      const next = new Map<string, CachedFile>();
+      const entries = [];
+      for await (const file of files(true)) entries.push(file);
+      const work = entries.entries();
+      const list = new Array<ImportableSession | undefined>(entries.length);
+      // 少量并发隐藏打开文件的等待，按枚举顺序返回。失败时等在途任务结束再允许重试。
+      async function worker() {
+        for (const [index, { path, id }] of work) {
+          try {
+            const stat = await fs.lstat(path);
+            if (stat.type !== "file") continue;
+            const old = cache.get(path);
+            const session =
+              old?.stat.size === stat.size && old.stat.mtimeMs === stat.mtimeMs
+                ? old.session
+                : await describe(platform, path, id, stat);
+            next.set(path, { stat, session });
+            list[index] = session;
+          } catch (error) {
+            ignoreMissing(error);
+          }
+        }
       }
-      return list;
-    },
+      const results = await Promise.allSettled([worker(), worker(), worker()]);
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      cache = next;
+      return list.filter((row) => row !== undefined);
+    }),
     async *read(id): AsyncGenerator<Item> {
       for await (const f of files()) {
         if (f.id !== id) continue;

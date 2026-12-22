@@ -32,16 +32,20 @@ type Action = { pending: true } | { error: string } | { sessionId: string };
 export function ImportPage({ runtime, onOpen, onImported, active = true }: Props) {
   const [source, setSource] = useState<ImportSource>("claude-code");
   const [query, setQuery] = useState("");
-  const [rows, setRows] = useState<ImportableSession[]>();
+  const [lists, setLists] = useState<Partial<Record<ImportSource, ImportableSession[]>>>({});
+  const rows = lists[source];
+  const [failure, setFailure] = useState<{ source: ImportSource; message: string }>();
+  const [retry, setRetry] = useState(0);
+  const error = failure?.source === source ? failure.message : undefined;
   const [actions, setActions] = useState<Record<string, Action>>({});
   useEffect(() => {
     if (!active) return;
     let current = true;
-    setRows(undefined);
+    setFailure(undefined);
     void runtime.listImportableSessions(source).then(
       (list) => {
         if (!current) return;
-        setRows(list);
+        setLists((old) => ({ ...old, [source]: list }));
         setActions((old) =>
           Object.fromEntries(
             Object.entries(old).filter(
@@ -50,14 +54,18 @@ export function ImportPage({ runtime, onOpen, onImported, active = true }: Props
           ),
         );
       },
-      () => {
-        if (current) setRows([]);
+      (reason: unknown) => {
+        if (current)
+          setFailure({
+            source,
+            message: reason instanceof Error ? reason.message : String(reason),
+          });
       },
     );
     return () => {
       current = false;
     };
-  }, [source, runtime, active]);
+  }, [source, runtime, active, retry]);
   const groups = useMemo(() => grouped(rows ?? [], query), [rows, query]);
   async function run(row: ImportableSession, key: string) {
     const update = (action: Action) => {
@@ -108,7 +116,27 @@ export function ImportPage({ runtime, onOpen, onImported, active = true }: Props
                 </div>
               )}
             </div>
+            {error !== undefined ? (
+              <div className="import-error" role="alert">
+                {error}{" "}
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setRetry((n) => n + 1);
+                  }}
+                >
+                  重试
+                </Button>
+              </div>
+            ) : (
+              !rows && (
+                <EmptyState>
+                  <span className="sp-glyph sp-spinner" role="img" aria-label="正在加载" />
+                </EmptyState>
+              )
+            )}
             {rows &&
+              (rows.length > 0 || error === undefined) &&
               (rows.length === 0 ? (
                 <EmptyState>没有可导入的会话</EmptyState>
               ) : groups.length === 0 ? (

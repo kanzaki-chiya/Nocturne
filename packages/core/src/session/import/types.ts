@@ -5,6 +5,14 @@ export interface Reader {
   read(id: string): AsyncIterable<Item>;
 }
 
+export function shareList(load: Reader["list"]): Reader["list"] {
+  let current: ReturnType<Reader["list"]> | undefined;
+  return () =>
+    (current ??= load().finally(() => {
+      current = undefined;
+    }));
+}
+
 export type ImportImage = string | { path: string };
 
 export type Item =

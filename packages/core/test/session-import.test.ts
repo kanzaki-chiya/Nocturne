@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +14,7 @@ import * as io from "../src/platform/index.js";
 import { FakeProvider } from "../src/provider/index.js";
 import { replaySessionView } from "../src/protocol/index.js";
 import { buildContext, renderTranscript } from "../src/context/build.js";
+import { claudeReader } from "../src/session/import/claude.js";
 
 let runtime: Runtime, root: string, dir: string, provider: FakeProvider, platform: io.Platform;
 const png =
@@ -28,7 +36,7 @@ function fixture(rows: unknown[], id = "one") {
     rows.map((row) => (typeof row === "string" ? row : JSON.stringify(row))).join("\n") + "\n",
   );
 }
-function fakeCodex(model: string | null, summary?: string, items?: unknown[]) {
+function fakeCodex(model: string | null, summary?: string, items?: unknown[], failList = false) {
   const script = join(root, "server.cjs");
   if (!items) writeFileSync(join(root, "plot.png"), Buffer.from(png, "base64"));
   const thread = {
@@ -83,6 +91,7 @@ function fakeCodex(model: string | null, summary?: string, items?: unknown[]) {
     `const thread=${JSON.stringify(thread)};
  require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const {method,id,params}=JSON.parse(line); if(id==null)return;
+ if(${failList} && method==='thread/list'){process.stdout.write(JSON.stringify({id,error:{code:-1,message:'fixture error'}})+'\\n');return;}
  const result=method==='initialize'?{userAgent:'fixture'}:method==='thread/list'?
  (params.cursor?{data:[{...thread,turns:[]}],nextCursor:null}:{data:[{...thread,id:'child',parentThreadId:'thread',turns:[]}],nextCursor:'p'}):
  method==='thread/read'&&params.threadId==='thread'&&params.includeTurns?{thread}:null;
@@ -123,6 +132,132 @@ afterEach(async () => {
 });
 const first = () => record("a", null, "首行\n次行");
 const claude = () => runtime.importSession("claude-code", "one");
+it("Claude 列表找回文件中段标题，忽略超长侧链末尾和嵌套伪标题", async () => {
+  const padding = "字".repeat(500_000);
+  const hidden = {
+    ...record("side", "a", padding),
+    isSidechain: true,
+    timestamp: "2026-01-01T00:00:00Z",
+  };
+  const reader = claudeReader(platform);
+  const full = vi.spyOn(platform.fs, "readLines");
+  fixture([
+    first(),
+    { type: "custom-title", customTitle: "旧" },
+    { type: "attachment", padding },
+    { type: "custom-title", customTitle: "中段标题" },
+    { type: "ai-title", aiTitle: "生成" },
+    { type: "attachment", inside: { type: "custom-title", customTitle: "伪标题" } },
+    hidden,
+  ]);
+  fixture(
+    [first(), { type: "attachment", padding }, { type: "ai-title", aiTitle: "中段生成" }, hidden],
+    "two",
+  );
+  expect((await reader.list()).map((x) => x.title).sort()).toEqual(["中段标题", "中段生成"].sort());
+  expect(full).not.toHaveBeenCalled();
+  const firstItem = await reader.read("one")[Symbol.asyncIterator]().next();
+  expect(firstItem.value).toMatchObject({ kind: "session", session: { title: "中段标题" } });
+  expect(full).toHaveBeenCalled();
+});
+it("Claude 无尾换行时沿压缩边界选择当前分支的首行、目录与最后活动时间", async () => {
+  const reader = claudeReader(platform);
+  const leaf = {
+    ...record("end", "s", "文".repeat(600_000), "assistant"),
+    cwd: "",
+    timestamp: "2026-11-01T16:00:00Z",
+  };
+  const rows = [
+    record("wrong", null, "旧分支"),
+    record("right", null, "首行\n第二行"),
+    { ...record("abandoned", "wrong", "丢弃"), cwd: dir },
+    {
+      uuid: "b",
+      type: "system",
+      subtype: "compact_boundary",
+      parentUuid: null,
+      logicalParentUuid: "right",
+    },
+    { ...record("s", "b", "摘要"), isCompactSummary: true },
+    leaf,
+  ];
+  writeFileSync(join(dir, "one.jsonl"), rows.map((x) => JSON.stringify(x)).join("\r\n"));
+  expect(await reader.list()).toEqual([
+    { id: "one", cwd: root, title: "首行", updatedAt: Date.parse(leaf.timestamp) },
+  ]);
+  const reads = vi.spyOn(platform.fs, "readLines");
+  expect(await reader.list()).toHaveLength(1);
+  expect(reads).not.toHaveBeenCalled();
+});
+it("Claude 共享并发扫描，命中缓存后仍能发现追加、新建和删除", async () => {
+  fixture([first()]);
+  const list = () => runtime.listImportableSessions("claude-code");
+  const directories = vi.spyOn(platform.fs, "readdir");
+  const stat = vi.spyOn(platform.fs, "lstat");
+  const [a, b] = await Promise.all([list(), list()]);
+  expect(a).toEqual(b);
+  expect(directories.mock.calls.filter(([p]) => p === join(root, "sessions"))).toHaveLength(1);
+  expect(stat.mock.calls.filter(([p]) => p === join(dir, "one.jsonl"))).toHaveLength(1);
+  const read = vi.spyOn(platform.fs, "readFileSlice");
+  expect(await list()).toEqual(a);
+  expect(read).not.toHaveBeenCalled();
+  appendFileSync(
+    join(dir, "one.jsonl"),
+    JSON.stringify({ type: "custom-title", customTitle: "追加" }),
+  );
+  fixture([record("x", null, "新增")], "two");
+  expect((await list()).map((x) => x.title).sort()).toEqual(["追加", "新增"].sort());
+  rmSync(join(dir, "one.jsonl"));
+  expect(await list()).toMatchObject([{ id: "two", title: "新增" }]);
+});
+it("Claude 尾部能确定标题和主线时不读取文件头，乱序父节点仍用完整分支", async () => {
+  const reader = claudeReader(platform);
+  fixture([
+    { type: "attachment", data: "a".repeat(2_000_000) },
+    first(),
+    { type: "custom-title", customTitle: "尾部标题" },
+  ]);
+  const slice = vi.spyOn(platform.fs, "readFileSlice");
+  expect(await reader.list()).toMatchObject([{ title: "尾部标题" }]);
+  expect(slice).toHaveBeenCalledTimes(1);
+  expect(slice.mock.calls[0]?.[2]).toBeGreaterThan(0);
+  fixture([
+    record("early", "late", "第二条"),
+    record("late", null, "主线开头"),
+    record("end", "early", "答复", "assistant"),
+  ]);
+  expect(await reader.list()).toMatchObject([{ title: "主线开头" }]);
+});
+it("Claude 首条用户消息只有工具结果且随后有隐藏节点时，列表标题与完整读取一致", async () => {
+  fixture([
+    record("u", null, [{ type: "tool_result", tool_use_id: "call", content: "结果" }]),
+    { ...record("m", "u", "隐藏节点"), isMeta: true },
+    record("last", "m", "后续消息"),
+  ]);
+  const reader = claudeReader(platform);
+  const [summary] = await reader.list();
+  const full = await reader.read("one")[Symbol.asyncIterator]().next();
+  expect(full.value).toMatchObject({ kind: "session", session: summary });
+});
+it("Claude 列表区分无数据与读取失败，失败后可重新扫描", async () => {
+  const reader = claudeReader(platform);
+  fixture([first()]);
+  vi.spyOn(platform.fs, "lstat").mockRejectedValueOnce(
+    Object.assign(Error("denied"), { code: "EACCES" }),
+  );
+  await expect(reader.list()).rejects.toThrow("denied");
+  expect(await reader.list()).toHaveLength(1);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", join(root, "absent"));
+  expect(await reader.list()).toEqual([]);
+});
+it("Codex 并发列表共用进程，接口报错不会被当作空列表", async () => {
+  fakeCodex(null, undefined, undefined, true);
+  const list = () => runtime.listImportableSessions("codex");
+  await expect(Promise.all([list(), list()])).rejects.toThrow("fixture error");
+  expect(platform.process.spawnPipe).toHaveBeenCalledTimes(1);
+  await expect(list()).rejects.toThrow("fixture error");
+  expect(platform.process.spawnPipe).toHaveBeenCalledTimes(2);
+});
 it.each([1, 3])("Claude 跨 %i 次压缩保留全部主线消息及每个摘要的位置", async (count) => {
   const rows: unknown[] = [];
   const expected: string[] = [];
