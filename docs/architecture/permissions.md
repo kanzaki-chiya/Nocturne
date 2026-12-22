@@ -57,6 +57,7 @@ opencode 和 Oh My Pi 自行切换到已映射的模式时，Nocturne 同步会�
 | `mcp`      | `<server>/<tool>`（服务器与工具的**原始名**，不做规范化）                                                                                          | MCP 工具（Phase 5，见 [mcp.md](mcp.md)）                                                                                     |
 | `subagent` | 工具集预设名（`general`/`explore`）、`"custom"`（显式白名单）或 `external:<name>`（外部 agent）                                                    | `task` 工具，见 [subagent.md](subagent.md)；`subagent * → deny` 关闭全部委派                                                 |
 | `page`     | `<sessionId>/<page>`                                                                                                                               | `render_html` 页面调用模型。来源为 `PermissionCaller` 的 `{ kind: "page", page }`                                            |
+| `assistant` | `工作目录` 或 `附加指令` | [助理设置工具](assistant.md)逐次确认，列出增删目录全路径或附加指令的新全文，不提供项目授权。只改名称没有权限主体 |
 | `memory` | `write:范围:名称` 或 `delete:范围:名称` | 仅[助理](assistant.md)定时轮的记忆修改，写入的类型、描述和正文放在 `detail` |
 | `schedule` | `动作:任务名`。`create` 用任务名（如 `create:relay 错误日志巡检`）；`update` / `pause` / `delete` 用任务 id（权限主体是纯函数，那时入参里只有 id） | `schedule` 工具的写入动作；`list` 无主体。见 [tools.md](tools.md) 第 6 节                                                    |
 | `session`  | `read:<sessionId>`、`start:<cwd>`、`send:<sessionId>`、`interrupt:<sessionId>`、`answer:<sessionId>`、`approve:<sessionId>`                        | 内置会话工具；`session_list`、`model_list` 无主体。见 [ADR-0136](../decisions/ADR-0136-session-dispatch-tools.md) 第 4、5 节 |

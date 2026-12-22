@@ -163,8 +163,10 @@ export function partTimeline(
   view: SessionView,
   times: ReadonlyMap<number, string> | undefined,
   previousSeparator?: Date,
+  dayLabel?: (at: Date, now: Date) => string,
 ) {
   return buildTimeline({
+    dayLabel,
     partStart: part.createdAt,
     entries: view.entries,
     userTimes: times,

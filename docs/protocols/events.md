@@ -79,7 +79,7 @@ type RuntimeEvent = DurableEvent | EphemeralEvent
 
 ## 3. 事件类型
 
-[助理](../architecture/assistant.md)沿用当前 formatVersion。仅助理段在 `session.created` 加 `assistant?: { assistantId, part }`，在 `message.user`、PreparedInput 和待发快照的输入项加 `origin?: "user" | "schedule"`（旧日志缺省 user，新输入按[来源规则](../architecture/assistant.md#3-轮次记忆与工具)判定）。仅计划触发的输入还带 `schedule: { taskId, kind, scheduledAt, trigger }`，其中 kind 见[任务类别](../architecture/schedule.md)，scheduledAt 是 ISO 8601 计划时刻，trigger 为 schedule、catchup 或 manual。插话保持 steer 标记。助理 `message.user.localTimeContext?` 保存本地日期、星期、时间和时区，补跑另含原计划本地时刻。`session.dispatched` 在助理段带启动轮 `turnId`，用于回报追溯。
+[助理](../architecture/assistant.md)沿用当前 formatVersion。仅助理段在 `session.created` 加 `assistant?: { assistantId, part }`，在 `message.user`、PreparedInput 和待发快照的输入项加 `origin?: "user" | "schedule"`（旧日志缺省 user，新输入按[来源规则](../architecture/assistant.md#3-轮次记忆与工具)判定）。新建助理的开场在 `message.user` 标记 `opening: true`，来源为 `schedule`，不附任务信息，见[视图](view.md)。仅计划触发的输入还带 `schedule: { taskId, kind, scheduledAt, trigger }`，其中 kind 见[任务类别](../architecture/schedule.md)，scheduledAt 是 ISO 8601 计划时刻，trigger 为 schedule、catchup 或 manual。插话保持 steer 标记。助理 `message.user.localTimeContext?` 保存本地日期、星期、时间和时区，补跑另含原计划本地时刻。`session.dispatched` 在助理段带启动轮 `turnId`，用于回报追溯。
 
 ### 3.1 持久化事件
 

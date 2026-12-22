@@ -1,37 +1,8 @@
-.head.assistant-head {
-  justify-content: space-between;
-  padding-inline: var(--space-4);
-}
-.assistant-status {
-  flex: 1;
-  height: auto;
-  min-height: 0;
-}
-.assistant-settings .readable {
-  max-width: var(--w-thread);
-}
 .assistant-date,
-.assistant-event,
-.assistant-heading,
-.assistant-path,
-.assistant-create {
+.assistant-event {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-.assistant-path,
-.assistant-heading {
-  width: 100%;
-  overflow-wrap: anywhere;
-}
-.assistant-path {
-  justify-content: space-between;
-}
-.assistant-create {
-  justify-content: flex-end;
-}
-.assistant-date,
-.assistant-event {
   color: var(--a-secondary);
   font-size: var(--fs-1);
 }
@@ -53,34 +24,4 @@
 .assistant-record .assistant-event,
 .assistant-part {
   margin-bottom: var(--space-3);
-}
-.assistant-settings .ddw {
-  width: var(--w-field-md);
-}
-.assistant-settings .dd {
-  flex: 1;
-  justify-content: space-between;
-}
-.assistant-settings .assistant-stack {
-  display: flex;
-  align-items: stretch;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.assistant-settings .assistant-stack .ctl {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-  gap: var(--space-1);
-}
-.assistant-settings .assistant-stack textarea.input {
-  height: auto;
-  width: 100%;
-  resize: vertical;
-  padding: var(--space-2);
-}
-.assistant-settings .input[aria-label="时间"] {
-  width: 9ch;
-  font-family: var(--mono);
 }

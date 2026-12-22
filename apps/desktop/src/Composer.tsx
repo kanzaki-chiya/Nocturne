@@ -230,6 +230,8 @@ export interface ComposerProps {
    * session：同一卡片，工具行含权限预设、上下文圆环、模型、思考档位与发送/中断。
    */
   variant?: "draft" | "session";
+  /** 助理对话页（ADR-0147 修订第 6 节）：一行，只有附件、输入框和发送 */
+  plain?: boolean | undefined;
   historyKey?: string | null;
   /** 挂载时填入的文字（分叉后的原消息，或新会话拒收后放回的草稿），光标放在末尾 */
   initialDraft?: string | undefined;
@@ -345,6 +347,7 @@ export function Composer({
   onCancelPending,
   onResumePending,
   variant = "draft",
+  plain = false,
   historyKey,
   initialDraft,
   initialAttachments,
@@ -1576,7 +1579,7 @@ export function Composer({
           <Icon name="stop" size={ICON_MD} />
         </button>
       )}
-      {(running ? canSend : true) && (
+      {(!running || (!plain && canSend)) && (
         <button
           type="button"
           className={`send${canSend ? "" : " off"}`}
@@ -1592,6 +1595,25 @@ export function Composer({
         </button>
       )}
     </>
+  );
+
+  const workModeTag = selectedWorkMode && (
+    <button
+      type="button"
+      className="work-mode-tag"
+      disabled={disabled}
+      aria-label={`取消${selectedWorkMode.label}`}
+      onClick={() => {
+        if (typedMode) {
+          pendingCaret.current = textarea.current?.selectionStart ?? visibleDraft.length;
+          updateDraft(visibleDraft);
+        }
+        updateWorkMode(null);
+        textarea.current?.focus();
+      }}
+    >
+      <InputLabel data={selectedWorkMode} dismissible />
+    </button>
   );
 
   const defaultPlaceholder = "输入消息";
@@ -1661,7 +1683,10 @@ export function Composer({
   );
 
   return (
-    <div className={`composer${isSession ? " session" : ""}`} hidden={hidden}>
+    <div
+      className={`composer${isSession ? " session" : ""}${plain ? " plain" : ""}`}
+      hidden={hidden}
+    >
       <div className="cw">
         {slashHint !== null && (
           <div className="composer-redirect" role="status">
@@ -1872,69 +1897,64 @@ export function Composer({
               <DraftAttachments attachments={attachments} onRemove={removeAttachment} />
             </ImageViewerBoundary>
           )}
-          {txtBlock}
-          <div className="tb">
-            {plusButton}
-            {allowAttachments && paperclipButton}
-            {controls !== undefined &&
-              !controls.preset.hidden &&
-              chip(
-                "preset",
-                controls.preset,
-                <>
-                  <Icon name="shield" size={ICON_SM} />
-                  <b>{controls.preset.label}</b>
-                  <Icon name="down_small" size={ICON_SM} className="caret" />
-                </>,
-              )}
-            {selectedWorkMode && (
-              <>
-                <button
-                  type="button"
-                  className="work-mode-tag"
-                  disabled={disabled}
-                  aria-label={`取消${selectedWorkMode.label}`}
-                  onClick={() => {
-                    if (typedMode) {
-                      pendingCaret.current =
-                        textarea.current?.selectionStart ?? visibleDraft.length;
-                      updateDraft(visibleDraft);
-                    }
-                    updateWorkMode(null);
-                    textarea.current?.focus();
-                  }}
-                >
-                  <InputLabel data={selectedWorkMode} dismissible />
-                </button>
-                <span className="tb-sep" aria-hidden="true" />
-              </>
-            )}
-            <span className="sp" />
-            {isSession && contextUsage}
-            {controls !== undefined &&
-              chip(
-                "model",
-                controls.model,
-                <>
-                  <BrandIcon iconKey={controls.model.icon ?? "box_3"} size="sm" />
-                  <span className="t">{controls.model.label}</span>
-                  <Icon name="down_small" size={ICON_SM} className="caret" />
-                </>,
-                controls.model.label,
-              )}
-            {controls !== undefined &&
-              !controls.effort.hidden &&
-              chip(
-                "effort",
-                controls.effort,
-                <>
-                  <span className="t">{controls.effort.label}</span>
-                  <Icon name="down_small" size={ICON_SM} className="caret" />
-                </>,
-                controls.effort.label,
-              )}
-            {sendButton}
-          </div>
+          {plain ? (
+            <div className="plain-row">
+              {allowAttachments && paperclipButton}
+              {workModeTag}
+              {txtBlock}
+              {sendButton}
+            </div>
+          ) : (
+            <>
+              {txtBlock}
+              <div className="tb">
+                {plusButton}
+                {allowAttachments && paperclipButton}
+                {controls !== undefined &&
+                  !controls.preset.hidden &&
+                  chip(
+                    "preset",
+                    controls.preset,
+                    <>
+                      <Icon name="shield" size={ICON_SM} />
+                      <b>{controls.preset.label}</b>
+                      <Icon name="down_small" size={ICON_SM} className="caret" />
+                    </>,
+                  )}
+                {workModeTag && (
+                  <>
+                    {workModeTag}
+                    <span className="tb-sep" aria-hidden="true" />
+                  </>
+                )}
+                <span className="sp" />
+                {isSession && contextUsage}
+                {controls !== undefined &&
+                  chip(
+                    "model",
+                    controls.model,
+                    <>
+                      <BrandIcon iconKey={controls.model.icon ?? "box_3"} size="sm" />
+                      <span className="t">{controls.model.label}</span>
+                      <Icon name="down_small" size={ICON_SM} className="caret" />
+                    </>,
+                    controls.model.label,
+                  )}
+                {controls !== undefined &&
+                  !controls.effort.hidden &&
+                  chip(
+                    "effort",
+                    controls.effort,
+                    <>
+                      <span className="t">{controls.effort.label}</span>
+                      <Icon name="down_small" size={ICON_SM} className="caret" />
+                    </>,
+                    controls.effort.label,
+                  )}
+                {sendButton}
+              </div>
+            </>
+          )}
         </div>
         {!isSession && ((workspace !== undefined && controls !== undefined) || branchIsGit) && (
           <div className="tray">

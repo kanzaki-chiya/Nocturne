@@ -62,6 +62,7 @@ describe("runtime.listSessions 活动状态与 runtime.sessionsChanged", () => {
 
       const during = (await remote.client.runtime.listSessions()).find((s) => s.id === session.id);
       expect(during).toMatchObject({ id: session.id, openHere: true, status: "running" });
+      expect(during?.runningSince).toEqual(expect.any(String));
 
       // 轮次开始触发第一次 runtime.sessionsChanged
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 50);
@@ -73,6 +74,7 @@ describe("runtime.listSessions 活动状态与 runtime.sessionsChanged", () => {
 
       const after = (await remote.client.runtime.listSessions()).find((s) => s.id === session.id);
       expect(after?.openHere).toBe(true);
+      expect(after?.runningSince).toBeUndefined();
       expect(after !== undefined && "status" in after).toBe(false);
 
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 50);
@@ -480,6 +482,7 @@ describe("runtime.listSessions 活动状态与 runtime.sessionsChanged", () => {
         (s) => s.id === externalSession.id,
       );
       expect(after?.openHere).toBe(true);
+      expect(after?.runningSince).toBeUndefined();
       expect(after !== undefined && "status" in after).toBe(false);
 
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 50);

@@ -293,6 +293,10 @@ export interface SidePanelController {
   bodyClass: string;
   mainClass: string;
   maximized: boolean;
+  /** 面板正在显示 */
+  shown: boolean;
+  close: () => void;
+  body: HTMLElement | null;
   /** .body 上的 ref：量宽度决定并排还是覆盖 */
   bodyRef: (node: HTMLDivElement | null) => void;
   /** 放在 .body 末尾：面板本身 */
@@ -304,7 +308,7 @@ export interface SidePanelController {
 }
 
 export function useSidePanel({
-  hideTitleButtons,
+  onToggleAssistantPanel,
   prefs,
   host,
   sessionId,
@@ -331,7 +335,8 @@ export function useSidePanel({
   providersVersion,
   onAppMessage,
 }: {
-  hideTitleButtons?: boolean;
+  /** 助理对话页（ADR-0147 修订第 6 节）：面板没打开时，面板快捷键开合助理面板 */
+  onToggleAssistantPanel?: (() => void) | undefined;
   prefs: PrefsStore;
   host: DesktopHost;
   /** 面板所属的会话；首页和新建会话页为 null（没有面板） */
@@ -1986,8 +1991,12 @@ export function useSidePanel({
     hasPanel,
     hasSession: active !== undefined,
   };
-  const actions = useRef({ newTab, openChanges, setPanelOpen, setOverviewOpen, openTerminal });
-  actions.current = { newTab, openChanges, setPanelOpen, setOverviewOpen, openTerminal };
+  const togglePanel = () => {
+    if (!open && onToggleAssistantPanel !== undefined) onToggleAssistantPanel();
+    else setPanelOpen(!open);
+  };
+  const actions = useRef({ newTab, openChanges, togglePanel, setOverviewOpen, openTerminal });
+  actions.current = { newTab, openChanges, togglePanel, setOverviewOpen, openTerminal };
   /** 面板快捷键：焦点在主界面（keydown）和在网页里（外壳转发）走同一套 */
   const runPanelKey = useCallback((key: "b" | "t" | "p" | "g" | "backquote") => {
     const state = keyState.current;
@@ -2000,7 +2009,7 @@ export function useSidePanel({
       // Ctrl+`：已有终端就切过去，没有就新开一个
       act.openTerminal(true);
     } else if (key === "b") {
-      act.setPanelOpen(!state.open);
+      act.togglePanel();
     } else if (key === "t") {
       act.newTab();
     } else if (key === "g") {
@@ -2450,8 +2459,9 @@ export function useSidePanel({
 
   const mainOverlays = (
     <>
-      {!hideTitleButtons && (
+      {(onToggleAssistantPanel === undefined || shown) && (
         <TitlebarButtons
+          panelOnly={onToggleAssistantPanel !== undefined}
           overviewOpen={overviewVisible}
           overviewDisabled={(active === undefined && cachedView === undefined) || settingsOpen}
           overviewWaiting={active === undefined && cachedView !== undefined}
@@ -2559,6 +2569,11 @@ export function useSidePanel({
     bodyClass: maximized ? " panel-maximized" : "",
     mainClass: overviewVisible && !shown ? " ov-open" : "",
     maximized,
+    shown,
+    close: () => {
+      setPanelOpen(false);
+    },
+    body,
     bodyRef: setBody,
     panel,
     mainOverlays,

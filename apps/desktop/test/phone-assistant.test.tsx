@@ -28,6 +28,9 @@ const overview = (n: number): AssistantOverview => ({
   name: "小夜",
   current: part(n),
   awaitingApproval: false,
+  awaitingAnswer: false,
+  started: true,
+  dispatched: [],
   memoryCount: 0,
   tasks: [],
   model: "p/m",
@@ -372,6 +375,22 @@ it("电脑时钟快时，助理打开前的通知仍是回放，订阅后的才�
   if (record?.type !== "assistant.notified") throw new Error("缺少回放记录");
   act(() => p.calls.get("p2")?.({ ...record, seq: 4 }));
   expect(p.event.mock.lastCall?.[3]).toBe(true);
+});
+it("助理开场不进手机消息流，仍显示触发行和用户消息", async () => {
+  const p = await phone();
+  await p.open("p2");
+  const hidden = user("p2", 4, "内部开场正文");
+  if (hidden.type !== "message.user") throw new Error("缺少输入");
+  act(() => {
+    p.calls.get("p2")?.({
+      ...hidden,
+      payload: { ...hidden.payload, opening: true, origin: "schedule" },
+    });
+    p.calls.get("p2")?.(user("p2", 5, "下一条可见"));
+  });
+  expect(await screen.findByText("下一条可见")).toBeTruthy();
+  expect(p.container.textContent).not.toContain("内部开场正文");
+  expect(p.container.textContent).toContain("每日简报 · 08:00");
 });
 it("助理 /review 在当前段提交内联审查", async () => {
   const p = await phone();

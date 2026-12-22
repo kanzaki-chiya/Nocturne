@@ -253,7 +253,7 @@ interface SessionNotice {
 
 ## 3. 持久事件归约
 
-[助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin` 和 `schedule`。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。`origin: "schedule"` 也可表示继承权限的回报或外部唤醒，只有 `schedule` 字段存在才显示计划触发行。`localTimeContext` 不进入客户端 `content`。首句标题跳过 schedule 来源。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，前者在忙时可无 turnId，后者还生成 `permission` 类型的 notice。`assistant.approval_snapshot` 不生成可答复的卡片。回退时随有效历史重建。
+[助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin` 和 `schedule`。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。`origin: "schedule"` 也可表示继承权限的回报或外部唤醒，只有 `schedule` 字段存在才显示计划触发行。开场只记 `turnOrigins`，不生成 `UserEntry`、待发项、搜索文本或标题。回复正常显示，完成时沿用 `schedule` 的静默规则。`localTimeContext` 不进入客户端 `content`。首句标题跳过 schedule 来源。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，前者在忙时可无 turnId，后者还生成 `permission` 类型的 notice。`assistant.approval_snapshot` 不生成可答复的卡片。回退时随有效历史重建。
 
 `entries` 只在持久事件到达时创建；同 `callId`/`messageId` 已存在条目则就地更新：
 

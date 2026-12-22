@@ -2,6 +2,26 @@ import type { ReactNode } from "react";
 import type { ApplicationTarget } from "@nocturne/core/protocol";
 import { Button } from "./ui";
 
+/** 正在操作的软件名和「停止」（ADR-0082 第 5 节） */
+export function ComputerStatus({
+  active,
+  onStop,
+}: {
+  active: ApplicationTarget;
+  onStop?: (() => void) | undefined;
+}) {
+  return (
+    <span className="head-computer">
+      <span>{active.name ?? active.identity ?? "电脑操控"}</span>
+      {onStop && (
+        <Button size="sm" variant="ghost" onClick={onStop}>
+          停止
+        </Button>
+      )}
+    </span>
+  );
+}
+
 export function ConversationHeader({
   title,
   workspace,
@@ -22,16 +42,7 @@ export function ConversationHeader({
       </span>
       {branch}
       <span className="sp" />
-      {computerActive && (
-        <span className="head-computer">
-          <span>{computerActive.name ?? computerActive.identity ?? "电脑操控"}</span>
-          {onStopComputer && (
-            <Button size="sm" variant="ghost" onClick={onStopComputer}>
-              停止
-            </Button>
-          )}
-        </span>
-      )}
+      {computerActive && <ComputerStatus active={computerActive} onStop={onStopComputer} />}
     </div>
   );
 }

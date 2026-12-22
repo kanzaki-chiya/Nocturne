@@ -616,7 +616,12 @@ export interface RpcMethods {
       includeSuiteCoordinators?: boolean;
       includeArchived?: boolean;
     };
-    result: (SessionSummary & { openHere?: boolean; status?: HubSessionStatus })[];
+    result: (SessionSummary & {
+      openHere?: boolean;
+      status?: HubSessionStatus;
+      /** 正在进行的一轮的开始时间（ISO）；只有本后台打开且在运行的会话才有 */
+      runningSince?: string;
+    })[];
   };
   "runtime.searchSessions": {
     params: { query: string; searchId?: string; includeArchived?: boolean };

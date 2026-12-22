@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { SessionError } from "../session/errors.js";
+import { acquireSessionLock } from "../session/lock.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { enqueueConfigWrite, writeJsonAtomic } from "../config/files.js";
@@ -34,6 +37,7 @@ export class AssistantError extends Error {
 /** 文件里的条目。`movedFrom` 是当前段的首个工作目录（null 为没有），只在它与配置不同、等待换段时存在。 */
 export interface StoredAssistant extends AssistantConfig {
   movedFrom?: string | null | undefined;
+  openingPending?: true | undefined;
 }
 
 const IMAGE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
@@ -68,6 +72,7 @@ export function createAssistantStore(platform: Platform, home: string) {
     instructions: z.string(),
     // 形象只影响显示：不认识的标识逐项丢弃，不让整条配置失效
     avatar: z.unknown().transform(normalizeAssistantAvatar).optional(),
+    openingPending: z.literal(true).optional().catch(undefined),
     movedFrom: z.string().nullable().optional().catch(undefined),
   });
   const envelope = z.object({ version: z.literal(1), assistants: z.array(z.unknown()) });
@@ -103,20 +108,40 @@ export function createAssistantStore(platform: Platform, home: string) {
     return { entries, corrupt: false };
   }
 
+  // 不同窗口可能各有一个后台，本进程的写队列只覆盖同一个 FileSystem。
+  async function lockConfig() {
+    await fs.mkdir(home, { mode: 0o700 });
+    const lockPath = paths.join(home, "assistants.lock");
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await acquireSessionLock(fs, platform, lockPath);
+      } catch (error) {
+        if (!(error instanceof SessionError) || error.code !== "session_locked" || attempt >= 100)
+          throw error;
+        await delay(20);
+      }
+    }
+  }
+
   /** 读取、修改、写回在同一个写入队列里完成，并发保存不丢字段 */
   function commit<R>(change: (entries: Map<string, StoredAssistant>) => Promise<R> | R) {
     return enqueueConfigWrite(fs, async () => {
-      const { entries, corrupt } = await read();
-      const result = await change(entries);
-      if (corrupt) await fs.rename(file, `${file}.corrupt-${randomUUID()}`);
-      await writeJsonAtomic(
-        fs,
-        paths,
-        file,
-        { version: 1, assistants: [...entries.values()] },
-        { dirMode: 0o700 },
-      );
-      return result;
+      const lock = await lockConfig();
+      try {
+        const { entries, corrupt } = await read();
+        const result = await change(entries);
+        if (corrupt) await fs.rename(file, `${file}.corrupt-${randomUUID()}`);
+        await writeJsonAtomic(
+          fs,
+          paths,
+          file,
+          { version: 1, assistants: [...entries.values()] },
+          { dirMode: 0o700 },
+        );
+        return result;
+      } finally {
+        await lock.release();
+      }
     });
   }
 
@@ -155,6 +180,7 @@ export function createAssistantStore(platform: Platform, home: string) {
       return commit(async (entries) => {
         if (entries.size) throw new AssistantError("assistant_exists", "助理已存在");
         const next = await checked({ ...input, id: randomUUID() }, []);
+        next.openingPending = true;
         entries.set(next.id, next);
         return next;
       });
@@ -198,6 +224,14 @@ export function createAssistantStore(platform: Platform, home: string) {
       return commit((entries) => {
         if (before) entries.set(id, before);
         else entries.delete(id);
+      });
+    },
+    claimOpening(id: string) {
+      return commit((entries) => {
+        const entry = existing(entries, id);
+        if (!entry.openingPending) return false;
+        delete entry.openingPending;
+        return true;
       });
     },
     /** 新段已经用上当前的首个工作目录 */

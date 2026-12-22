@@ -105,6 +105,8 @@ export interface Prefs {
   panelWidth?: number | undefined;
   /** 左侧栏宽度 px（全局）；缺省跟随窗口宽度 */
   sidebarWidth?: number | undefined;
+  /** 助理面板开关（ADR-0147 修订第 7 节）；缺省关 */
+  assistantPanelOpen?: boolean | undefined;
   /** 会话概览浮层开关（全局，只在有会话时显示）；缺省关 */
   overviewOpen?: boolean | undefined;
   /**
@@ -268,6 +270,8 @@ function parse(raw: string | null): Prefs {
   ) {
     prefs.sidebarWidth = obj.sidebarWidth;
   }
+  if (typeof obj.assistantPanelOpen === "boolean")
+    prefs.assistantPanelOpen = obj.assistantPanelOpen;
   if (typeof obj.overviewOpen === "boolean") prefs.overviewOpen = obj.overviewOpen;
   const sessions = parseStoredSessionPanels(obj.panelSessions);
   if (Object.keys(sessions).length > 0) prefs.panelSessions = sessions;
@@ -374,6 +378,9 @@ export function createPrefsStore(storage: Storage | undefined): PrefsStore {
         ...(prefs.panelOpen !== undefined ? { panelOpen: prefs.panelOpen } : {}),
         ...(prefs.panelWidth !== undefined ? { panelWidth: prefs.panelWidth } : {}),
         ...(prefs.sidebarWidth !== undefined ? { sidebarWidth: prefs.sidebarWidth } : {}),
+        ...(prefs.assistantPanelOpen !== undefined
+          ? { assistantPanelOpen: prefs.assistantPanelOpen }
+          : {}),
         ...(prefs.overviewOpen !== undefined ? { overviewOpen: prefs.overviewOpen } : {}),
         ...(prefs.panelSessions !== undefined
           ? {

@@ -1,4 +1,5 @@
 import type { AssistantConfig, ScheduledTask } from "../protocol/index.js";
+import { ASSISTANT_DEFAULT_FIGURE } from "../protocol/assistant.js";
 
 const RULES = `# Sessions
 - Do small things yourself. For code changes or long work, start a session or send the task to an existing one.
@@ -12,8 +13,11 @@ const RULES = `# Sessions
 
 /** 助理的系统提示：身份、工作目录、附加指令和固定规则。设置变化后从下一轮生效。 */
 export function assistantInstructions(config: AssistantConfig): string {
+  const figure = config.avatar?.figure ?? ASSISTANT_DEFAULT_FIGURE;
+  const look = figure === "image" ? undefined : config.avatar?.looks?.[figure];
   return [
     `You are the user's personal assistant, ${config.name}.`,
+    `Avatar: ${figure}${look ? " " + JSON.stringify(look) : ""}`,
     ...config.workspaces.map((dir) => `Workspace: ${dir}`),
     ...(config.instructions.trim() === "" ? [] : [config.instructions]),
     "",

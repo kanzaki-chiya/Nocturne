@@ -83,6 +83,7 @@ async function setup(
     providers?: FakeProvider[] | undefined;
     home?: string | undefined;
     background?: boolean | undefined;
+    scheduler?: boolean;
   } = {},
 ) {
   const home = options.home ?? tmp("nct-as-home-");
@@ -105,7 +106,7 @@ async function setup(
     providers: options.providers ?? [provider],
     config: await loadConfig(createPlatform(), { nocturneHome: home }),
     interactive: true,
-    scheduler: true,
+    scheduler: options.scheduler ?? true,
     ...(options.background ? { shell: { background: true } } : {}),
     turn: { retryBaseDelayMs: 1 },
   });
@@ -143,6 +144,15 @@ describe("自动创建与开场", () => {
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(OPENING);
   });
 
+  it("没有调度权的窗口创建后，下次接手只投递一次开场", async () => {
+    const other = await setup({ scheduler: false });
+    await other.runtime.createAssistant({});
+    const owner = await setup({ home: other.home });
+    await vi.waitFor(() => expect(owner.provider.requests).toHaveLength(1));
+    const session = required(owner.runtime.currentAssistantSession());
+    await idle(session);
+    expect(inputs(session).filter((e) => e.payload.opening)).toHaveLength(1);
+  });
   it("明确传入的模型和权限照用", async () => {
     const { runtime } = await setup();
     const saved = await runtime.createAssistant({ name: "小云", permissionPreset: "read-only" });
@@ -165,6 +175,24 @@ describe("自动创建与开场", () => {
     expect(provider.requests).toHaveLength(1);
   });
 
+  it("两个后台共享目录同时创建，调度接手后只打开一段并问候一次", async () => {
+    const first = await setup({ scheduler: false });
+    const second = await setup({ home: first.home, scheduler: false });
+    const results = await Promise.allSettled([
+      first.runtime.createAssistant({}),
+      second.runtime.createAssistant({}),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({
+      reason: { code: "assistant_exists" },
+    });
+    const owner = await setup({ home: first.home });
+    const active = required(owner.runtime.currentAssistantSession());
+    await idle(active);
+    expect(inputs(active)).toMatchObject([{ payload: { opening: true } }]);
+    expect(owner.provider.requests).toHaveLength(1);
+    expect((await owner.runtime.listSessions()).filter((s) => s.assistant)).toHaveLength(1);
+  });
   it("没有可用模型时不创建，已有助理时仍报已存在", async () => {
     const { runtime, file } = await setup({ providers: [], settings: { model: "" } });
     await expect(runtime.createAssistant({})).rejects.toMatchObject({ code: "no_model" });
@@ -196,6 +224,7 @@ describe("自动创建与开场", () => {
     expect(JSON.stringify(view)).not.toContain(OPENING);
     expect(view.entries.map((e) => e.kind)).not.toContain("user");
     expect(Object.values(view.turnOrigins ?? {})).toEqual(["schedule"]);
+    expect(toolNames(provider, 0)).toEqual([]);
     expect(view.firstTitle).toBeUndefined();
     expect(session.pendingInputs().items).toEqual([]);
     expect(await session.rewindTargets()).toEqual([]);
@@ -205,6 +234,7 @@ describe("自动创建与开场", () => {
     expect(provider.roleRequests).toEqual([]);
 
     await session.submit({ text: "看看今天的安排" });
+    expect(toolNames(provider, 1)).toContain("assistant_settings");
     expect(replaySessionView(session.durableEvents()).firstTitle).toBe("看看今天的安排");
     expect(JSON.stringify(provider.roleRequests)).not.toContain(OPENING);
   });
@@ -260,11 +290,14 @@ describe("设置工具", () => {
   it.each([{ model: "fake/fake-1" }, { reasoningEffort: "high" }, { permissionPreset: "bypass" }])(
     "入参含 %o 时被拒，配置不变",
     async (extra) => {
-      const { runtime, queue, file } = await setup({ assistant: { permissionPreset: "default" } });
+      const { runtime, queue, file, provider } = await setup({
+        assistant: { permissionPreset: "default" },
+      });
       const before = readFileSync(file, "utf8");
       const session = required(runtime.currentAssistantSession());
       queue.push(call("assistant_settings", { name: "新名字", ...extra }));
       await session.submit({ text: "改设置" });
+      expect(toolNames(provider, 0)).toContain("assistant_settings");
       expect(session.durableEvents().find((e) => e.type === "tool.completed")).toMatchObject({
         payload: { status: "error" },
       });
@@ -656,6 +689,24 @@ describe("形象", () => {
     expect(normalizeAssistantAvatar("cat")).toBeUndefined();
   });
 
+  it("下一轮提示只带当前形象的搭配，上传只标记图片", async () => {
+    const { runtime, provider } = await setup({ assistant: {} });
+    const session = required(runtime.currentAssistantSession());
+    await runtime.updateAssistant({
+      id,
+      avatar: { figure: "cat", looks: { cat: { eyes: "star" }, moon: { acc: "nightcap" } } },
+    });
+    await session.submit({ text: "hi" });
+    expect(systemOf(provider, 0)).toContain("Avatar: cat");
+    expect(provider.requests[0]?.system.map((item) => item.text).join("\n")).toContain(
+      '"eyes":"star"',
+    );
+    expect(systemOf(provider, 0)).not.toContain("nightcap");
+    await runtime.setAssistantImage({ id, data: PNG });
+    await session.submit({ text: "hi again" });
+    expect(systemOf(provider, 1)).toContain("Avatar: image");
+    expect(systemOf(provider, 1)).not.toContain(PNG);
+  });
   it("切换形象后各自的搭配保留", async () => {
     const { runtime } = await setup({ assistant: {} });
     await runtime.updateAssistant({ id, avatar: { looks: { cat: { acc: "crown" } } } });

@@ -116,6 +116,8 @@ export interface AssistantOverview extends AssistantConfig {
   awaitingAnswer: boolean;
   /** 助理全部段新开或发过消息的会话 */
   dispatched: string[];
+  /** 用户给助理发过消息；开场、定时输入和会话回报不算 */
+  started: boolean;
   memoryCount: number;
   tasks: ScheduleTaskOverview[];
 }

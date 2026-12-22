@@ -1,12 +1,34 @@
 import { describe, expect, it } from "vitest";
 
-import { createSessionView, type ViewEntry } from "@nocturne/core/protocol";
+import { createSessionView, replaySessionView, type ViewEntry } from "@nocturne/core/protocol";
 import { interleaveClient } from "../src/client-lines.js";
 import { layoutEntry, transcriptBlocks } from "../src/lines.js";
 import { subagentModel } from "../src/format.js";
 import type { ToolEntry } from "@nocturne/core/protocol";
 
 const line = (id: number, after: number) => ({ id, text: `! 提示${id}`, after });
+
+it("助理开场不进终端消息和首条标题，保留其后的普通输入", () => {
+  const view = replaySessionView(
+    [true, false].map((opening, i) => ({
+      type: "message.user" as const,
+      sessionId: "fixture",
+      seq: i + 1,
+      turnId: String(i),
+      time: "2026-12-22T09:00:00Z",
+      payload: {
+        messageId: String(i),
+        content: [{ type: "text" as const, text: opening ? "内部开场正文" : "看看今天" }],
+        ...(opening ? { opening: true as const, origin: "schedule" as const } : {}),
+      },
+    })),
+  );
+  expect(view.firstTitle).toBe("看看今天");
+  expect(view.entries).toHaveLength(1);
+  expect(
+    view.entries.flatMap((e) => layoutEntry(e, 80, false).map((l) => l.text)).join(""),
+  ).toContain("看看今天");
+});
 
 describe("本地提示行定位", () => {
   it("准入失败收起只显示未启动，展开保留原因，预设显示 explore", () => {

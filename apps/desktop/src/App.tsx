@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useReducer,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -69,6 +78,7 @@ import {
   Conversation,
   Markdown,
   QuestionCard,
+  type AssistantChat,
   type ConversationProps,
   type FileLinkHooks,
   type ReadOnlySessionRef,
@@ -95,16 +105,30 @@ import { ContextUsage, type StatusPanel } from "./ContextUsage";
 import type { ConversationPresentation } from "./conversation-presentation";
 import { BranchMenu } from "./BranchMenu";
 import { useAssistant } from "./use-assistant";
-import { AssistantSettings, AssistantHeader, assistantTarget } from "./AssistantSettings";
+import {
+  AssistantPanel,
+  AssistantRail,
+  assistantTarget,
+  type AssistantDrafts,
+} from "./AssistantPanel";
+import { AssistantFace } from "./AssistantFace";
+import { useAssistantImage } from "./AssistantFigure";
+import {
+  assistantActivity,
+  assistantMood,
+  assistantSessionRow,
+  reportOutcomes,
+  type AssistantSessionSource,
+} from "./assistant-activity";
 import {
   displayPart,
   useAssistantHistory,
   type AssistantHistory,
   type Hit,
 } from "./assistant-history";
-import { assistantPending, isAssistantSession } from "./assistant-ui";
+import { assistantPending, isAssistantSession, isOwnMessage } from "./assistant-ui";
 import type { AssistantOverview } from "@nocturne/core/protocol";
-import { ConversationHeader } from "./ConversationHeader";
+import { ComputerStatus, ConversationHeader } from "./ConversationHeader";
 import { PaneErrorBoundary } from "./ErrorBoundary";
 import { ProvidersPage } from "./ProvidersPage";
 import { McpPage } from "./McpPage";
@@ -476,10 +500,14 @@ export function App({ host }: { host: DesktopHost }) {
   const [pluginJump, setPluginJump] = useState<{ id: string; seq: number }>();
   /** 定时任务页盖在会话区上，左栏会话树保持显示（不同于设置区） */
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [assistantSettings, setAssistantSettings] = useState(false);
-  const [creatingAssistant, setCreatingAssistant] = useState(false);
   const [assistantHit, setAssistantHit] = useState<Hit | null>(null);
-  const [assistantError, setAssistantError] = useState<string>();
+  /** 自动创建失败；再次点「助理」或「重试」时才重新创建 */
+  const [assistantFailure, setAssistantFailure] = useState<{ message: string; noModel: boolean }>();
+  const creatingAssistant = useRef(false);
+  /** 由名称按钮打开面板时把焦点移进去；启动时恢复的面板不抢焦点 */
+  const [assistantPanelFocus, setAssistantPanelFocus] = useState(false);
+  const assistantDrafts = useRef<AssistantDrafts>({ text: {}, errors: {} });
+  const [, tickAssistant] = useReducer((n: number) => n + 1, 0);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   /** 组曲列表页盖在会话区上，左栏会话树保持显示 */
   const [suitesOpen, setSuitesOpen] = useState(false);
@@ -611,12 +639,15 @@ export function App({ host }: { host: DesktopHost }) {
   const current = overview?.current;
   const assistantEntry = current ? conversations.opened.get(current.sessionId) : undefined;
   const assistantStatus = assistantEntry ? conversationStatus(assistantEntry) : undefined;
-  const waiting = assistantPending(overview?.awaitingApproval, assistantStatus);
+  const waiting = assistantPending(
+    overview?.awaitingApproval === true || overview?.awaitingAnswer === true,
+    assistantStatus,
+  );
   const assistantBusy = waiting || assistantStatus === "running";
   const assistantVisible =
     assistantOpen && !schedulesOpen && !suitesOpen && !pagesOpen && page === null;
-  // 当前段已选中、视图可显示、没有打开错误时才由会话区显示；其余情况（设置、创建、
-  // 正在打开、打不开）都由覆盖层显示，标题栏和「更多」始终在
+  // 当前段已选中、视图可显示、没有打开错误时才由会话区显示；其余情况（创建、正在打开、
+  // 打不开）都由覆盖层显示，形象和名称按钮始终在
   const currentPartId = current?.sessionId;
   const assistantReady =
     currentPartId !== undefined &&
@@ -624,13 +655,9 @@ export function App({ host }: { host: DesktopHost }) {
     conversations.selected?.session.id === currentPartId &&
     !conversations.openErrors.has(currentPartId);
   const assistantCovered =
-    assistantVisible &&
-    (assistantSettings ||
-      creatingAssistant ||
-      !assistantReady ||
-      !!assistant.openError ||
-      !!assistant.error);
+    assistantVisible && (!assistantReady || !!assistant.openError || !!assistant.error);
   const assistantProblem =
+    (!overview ? assistantFailure?.message : undefined) ??
     assistant.error ??
     assistant.openError ??
     (current ? conversations.openErrors.get(current.sessionId)?.message : undefined) ??
@@ -1300,7 +1327,6 @@ export function App({ host }: { host: DesktopHost }) {
     async (id: string, workspace: string, force = false, model?: ModelRef) => {
       if (id !== assistantState.current.overview?.current?.sessionId) {
         setAssistantOpen(false);
-        setAssistantSettings(false);
         setAssistantHit(null);
       }
       const request = ++navigationRequest.current;
@@ -1358,7 +1384,6 @@ export function App({ host }: { host: DesktopHost }) {
       setSuitesOpen(false);
       setPagesOpen(false);
       setAssistantOpen(false);
-      setAssistantSettings(false);
       setAssistantHit(null);
       selectedIdRef.current = existing.coordinatorSessionId;
       setSelectedId(existing.coordinatorSessionId);
@@ -1454,7 +1479,7 @@ export function App({ host }: { host: DesktopHost }) {
       setSuitesOpen(false);
       setPagesOpen(false);
       setSearchOpen(false);
-      setAssistantSettings(false);
+      setAssistantFailure(undefined);
       setAssistantOpen(true);
       setAssistantHit(hit);
       setPanel(null);
@@ -1464,16 +1489,43 @@ export function App({ host }: { host: DesktopHost }) {
     [markSeen],
   );
   useEffect(() => {
-    if (
-      assistantOpen &&
-      !creatingAssistant &&
-      current &&
-      listed &&
-      assistantEntry &&
-      selectedId !== current.sessionId
-    )
+    if (assistantOpen && current && listed && assistantEntry && selectedId !== current.sessionId)
       void selectSessionRef.current?.(current.sessionId, assistantEntry.workspace);
-  }, [assistantOpen, creatingAssistant, current?.sessionId, listed, assistantEntry, selectedId]);
+  }, [assistantOpen, current?.sessionId, listed, assistantEntry, selectedId]);
+  // 第一次打开助理页时自动创建（ADR-0147 修订第 1 节）；启动应用时不创建
+  const reloadAssistant = useRef(() => assistant.reload());
+  reloadAssistant.current = () => assistant.reload();
+  const createAssistant = useCallback(async () => {
+    const client = pool.get();
+    if (client === undefined || creatingAssistant.current) return;
+    creatingAssistant.current = true;
+    setAssistantFailure(undefined);
+    try {
+      await client.runtime.createAssistant({});
+    } catch (error) {
+      const code = (error as { data?: { code?: string } } | null)?.data?.code;
+      // 另一个窗口刚建好：直接打开那一个
+      if (code !== "assistant_exists")
+        setAssistantFailure({ message: errMessage(error), noModel: code === "no_model" });
+    } finally {
+      creatingAssistant.current = false;
+    }
+    await reloadAssistant.current();
+  }, [pool]);
+  useEffect(() => {
+    if (assistantOpen && overview === null) void createAssistant();
+  }, [assistantOpen, overview, createAssistant]);
+  // 没有模型时去配置了服务商：回来后重新创建
+  useEffect(() => {
+    if (assistantOpen && overview === null && assistantFailure?.noModel) void createAssistant();
+  }, [providersVersion]);
+  useEffect(() => {
+    if (!assistantVisible) return;
+    const timer = setInterval(tickAssistant, 30_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [assistantVisible]);
   const openSearchItem = (item: SearchItem) => {
     setSearchOpen(false);
     setPage(null);
@@ -1648,7 +1700,6 @@ export function App({ host }: { host: DesktopHost }) {
 
   const newSession = async (workspace?: string) => {
     setAssistantOpen(false);
-    setAssistantSettings(false);
     setAssistantHit(null);
     pendingSelection.current = null;
     const target = workspace ?? effectiveWorkspace;
@@ -2071,6 +2122,18 @@ export function App({ host }: { host: DesktopHost }) {
       void routes.selectSession(target.id, target.cwd);
     }
   }, []);
+  const sessionStatuses = useMemo(
+    () =>
+      listed
+        ? resolveSidebarStatuses(
+            displayedSessions,
+            Object.fromEntries(
+              [...conversations.opened].map(([id, entry]) => [id, conversationStatus(entry)]),
+            ),
+          )
+        : {},
+    [displayedSessions, listed, conversationVersion, conversations],
+  );
   const tree = useMemo(
     () =>
       buildSessionTree(displayedSessions, p, {
@@ -2080,14 +2143,7 @@ export function App({ host }: { host: DesktopHost }) {
         scheduledLimit,
         projectLimits,
         collapsed,
-        statuses: listed
-          ? resolveSidebarStatuses(
-              displayedSessions,
-              Object.fromEntries(
-                [...conversations.opened].map(([id, entry]) => [id, conversationStatus(entry)]),
-              ),
-            )
-          : {},
+        statuses: sessionStatuses,
         marks: listed ? sessionMarks : {},
         sourceTitles: new Map(suites.map((suite) => [suite.coordinatorSessionId, suite.name])),
       }),
@@ -2101,10 +2157,50 @@ export function App({ host }: { host: DesktopHost }) {
       scheduledLimit,
       projectLimits,
       collapsed,
-      conversationVersion,
+      sessionStatuses,
       sessionMarks,
       suites,
     ],
+  );
+  // ── 助理派过活的会话与形象表情（ADR-0147 修订第 6–8 节）──
+  const assistantOutcomes = useMemo(
+    () =>
+      reportOutcomes([
+        ...history.parts.map((part) => part.view.entries),
+        assistantEntry?.view.entries ?? [],
+      ]),
+    [history.parts, assistantEntry, conversationVersion],
+  );
+  const assistantNow = Date.now();
+  const assistantMinute = Math.floor(assistantNow / 60_000);
+  const assistantSource = useMemo<AssistantSessionSource>(
+    () => ({
+      sessions: treeSessions,
+      statuses: sessionStatuses,
+      marks: sessionMarks,
+      outcomes: assistantOutcomes,
+      now: Date.now(),
+    }),
+    [treeSessions, sessionStatuses, sessionMarks, assistantOutcomes, assistantMinute],
+  );
+  const dispatched = overview?.dispatched;
+  const assistantWork = useMemo(
+    () => assistantActivity(dispatched ?? [], assistantSource),
+    [dispatched, assistantSource],
+  );
+  const assistantAttention = waiting || assistantWork.pending.length > 0;
+  const assistantTimesNow = current ? assistantTimes.current.get(current.sessionId) : undefined;
+  const assistantLastTime = [...(assistantTimesNow?.values() ?? [])].at(-1) ?? current?.createdAt;
+  const mood = assistantMood({
+    waiting: assistantAttention,
+    running: assistantStatus === "running",
+    activeAt: assistantLastTime === undefined ? undefined : Date.parse(assistantLastTime),
+    now: assistantNow,
+  });
+  const assistantImage = useAssistantImage(
+    pool.get()?.runtime,
+    overview?.id,
+    overview?.avatar?.image,
   );
   treeRef.current = listed ? tree : null;
   notifyState.current.sessions = treeSessions;
@@ -2270,8 +2366,18 @@ export function App({ host }: { host: DesktopHost }) {
     );
   }, []);
   const overlayOpen = page !== null || schedulesOpen || suitesOpen || pagesOpen || assistantCovered;
+  const assistantPanelOpen = p.assistantPanelOpen === true && !!overview;
+  const toggleAssistantPanel = (open: boolean, focus = false) => {
+    setAssistantPanelFocus(focus);
+    prefs.update({ assistantPanelOpen: open });
+    bumpPrefs();
+  };
   const sidePanel = useSidePanel({
-    hideTitleButtons: assistantVisible,
+    onToggleAssistantPanel: assistantVisible
+      ? () => {
+          if (overview) toggleAssistantPanel(!assistantPanelOpen);
+        }
+      : undefined,
     prefs,
     host,
     // 面板跟着会话走：首页和新建会话页没有面板（ADR-0060 修订 2026-10-18（二））
@@ -2310,6 +2416,23 @@ export function App({ host }: { host: DesktopHost }) {
     onAppMessage,
   });
   panelRef.current = sidePanel;
+  const assistantPanelShown = assistantVisible && assistantPanelOpen && !sidePanel.shown;
+  const openAssistantPanel = overview
+    ? () => {
+        sidePanel.close();
+        toggleAssistantPanel(true, true);
+      }
+    : undefined;
+  const assistantFace = (large: boolean) => (
+    <AssistantFace
+      avatar={overview?.avatar}
+      image={assistantImage}
+      name={overview?.name ?? "助理"}
+      mood={mood}
+      large={large}
+      onOpen={openAssistantPanel}
+    />
+  );
   // 有活着的 agent 标签的会话不随空闲关闭；标签都关了再按原规则关
   const agentSessions = sidePanel.agentSessions;
   useEffect(() => {
@@ -2666,7 +2789,7 @@ export function App({ host }: { host: DesktopHost }) {
             pinnedIds={pinnedIds}
             selectedId={assistantVisible ? null : selectedId}
             assistantOpen={assistantVisible}
-            assistantPending={waiting}
+            assistantPending={assistantAttention}
             onOpenAssistant={() => {
               openAssistant();
             }}
@@ -2896,68 +3019,45 @@ export function App({ host }: { host: DesktopHost }) {
             )}
             {assistantCovered && (
               <div className="settings-over">
-                <PaneErrorBoundary key="assistant-settings">
-                  {pageClient &&
-                  overview !== undefined &&
-                  (assistantSettings || creatingAssistant || !overview) ? (
-                    <AssistantSettings
-                      api={pageClient.runtime}
-                      overview={creatingAssistant ? null : overview}
-                      onCreating={setCreatingAssistant}
-                      workspace={effectiveWorkspace}
-                      busy={assistantBusy}
-                      locked={assistant.scheduler?.reason === "locked"}
-                      pick={() => host.pickFolder()}
-                      openUrl={openReplyLink}
-                      reload={() => assistant.reload()}
-                      error={assistantError}
-                      onBack={() => {
-                        setAssistantSettings(false);
-                        setAssistantError(undefined);
-                      }}
-                      onCreated={(failure) => {
-                        setAssistantError(failure);
-                        setAssistantSettings(!!failure);
-                        void assistant.reload();
-                      }}
-                    />
-                  ) : (
-                    <>
-                      {overview && (
-                        <AssistantHeader
-                          api={pageClient?.runtime}
-                          overview={overview}
-                          busy={assistantBusy}
-                          settings={() => {
-                            setAssistantSettings(true);
-                          }}
-                        />
-                      )}
-                      <div className="center assistant-status">
-                        {assistantProblem !== undefined ? (
-                          <div className="nodecard">
-                            <div className="errt">
-                              {assistant.scheduler?.reason === "locked"
-                                ? "另一个 Nocturne 正在调度，这个窗口不会触发。"
-                                : assistantProblem}
-                            </div>
-                            <Button
-                              onClick={() => {
-                                assistant.retryOpen();
-                              }}
-                            >
-                              重试
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="opening" role="status">
-                            <span className="spin" aria-hidden="true" />
-                            正在打开…
-                          </div>
-                        )}
+                <PaneErrorBoundary key="assistant">
+                  {!assistantPanelShown && assistantFace(false)}
+                  <div className="center assistant-status">
+                    {!overview && assistantFailure?.noModel ? (
+                      <div className="nodecard">
+                        <div className="lead">当前配置里没有可用的模型，请先配置服务商。</div>
+                        <div className="acts">
+                          <Button
+                            onClick={() => {
+                              setPage("providers");
+                            }}
+                          >
+                            去配置服务商
+                          </Button>
+                        </div>
                       </div>
-                    </>
-                  )}
+                    ) : assistantProblem !== undefined ? (
+                      <div className="nodecard">
+                        <div className="errt">
+                          {assistant.scheduler?.reason === "locked"
+                            ? "另一个 Nocturne 正在调度，这个窗口不会触发。"
+                            : assistantProblem}
+                        </div>
+                        <Button
+                          onClick={() => {
+                            if (assistantFailure) void createAssistant();
+                            else assistant.retryOpen();
+                          }}
+                        >
+                          重试
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="opening" role="status">
+                        <span className="spin" aria-hidden="true" />
+                        正在打开…
+                      </div>
+                    )}
+                  </div>
                 </PaneErrorBoundary>
               </div>
             )}
@@ -3410,10 +3510,9 @@ export function App({ host }: { host: DesktopHost }) {
                               current,
                               times: assistantTimes.current.get(displayedId),
                             },
-                            openSettings: () => {
-                              setAssistantSettings(true);
-                            },
                             busy: assistantBusy,
+                            face: assistantPanelShown ? undefined : assistantFace,
+                            sessionRow: (id: string) => assistantSessionRow(id, assistantSource),
                           }
                         : undefined
                     }
@@ -3795,6 +3894,43 @@ export function App({ host }: { host: DesktopHost }) {
             />
           )}
           {sidePanel.panel}
+          <AssistantRail
+            body={sidePanel.body}
+            open={assistantPanelOpen}
+            suspended={!assistantVisible || sidePanel.shown || !overview}
+          >
+            {overview && pageClient && (
+              <AssistantPanel
+                key={overview.id}
+                api={pageClient.runtime}
+                overview={overview}
+                image={assistantImage}
+                mood={mood}
+                activity={assistantWork}
+                now={assistantNow}
+                busy={assistantBusy}
+                workspace={effectiveWorkspace}
+                drafts={assistantDrafts.current}
+                autoFocus={assistantPanelFocus}
+                pick={() => host.pickFolder()}
+                openUrl={openReplyLink}
+                reload={() => assistant.reload()}
+                onOpenSession={openListedSession}
+                onOpenTask={(id) => {
+                  setScheduleTarget({ id });
+                  setSuitesOpen(false);
+                  setPagesOpen(false);
+                  setSchedulesOpen(true);
+                }}
+                onClose={() => {
+                  toggleAssistantPanel(false);
+                  requestAnimationFrame(() => {
+                    document.querySelector<HTMLElement>(".assistant-name")?.focus();
+                  });
+                }}
+              />
+            )}
+          </AssistantRail>
           {updateNotice !== null && (
             <div
               className="dialog-backdrop update-dialog-backdrop"
@@ -3890,13 +4026,17 @@ export function App({ host }: { host: DesktopHost }) {
 
 // ── 会话界面：消息流 + 输入框 + 状态栏 ──
 
+const ASSISTANT_STARTERS = ["看看哪些会话还没做完", "每天早上给我发简报", "设一个提醒"] as const;
+
 interface SessionPaneProps {
   assistant?:
     | {
         overview: AssistantOverview;
         history: AssistantHistory;
-        openSettings: () => void;
         busy: boolean;
+        /** 形象和名称按钮；助理面板打开时没有 */
+        face: ((large: boolean) => ReactNode) | undefined;
+        sessionRow: AssistantChat["sessionRow"];
       }
     | undefined;
   view: SessionView;
@@ -4138,15 +4278,48 @@ function SessionPane({
     externalRecipe,
     composer.providersVersion,
   );
+  // 用户还没给助理发过消息（ADR-0147 修订第 1、6 节）：形象放大排在问候前面，后面是三个选项
+  const unstarted =
+    assistant !== undefined &&
+    !assistant.overview.started &&
+    !replaying &&
+    outgoing.items.length === 0 &&
+    composer.pendingInputs.items.every((item) => item.schedule !== undefined) &&
+    !view.entries.some((entry) => entry.kind === "user" && isOwnMessage(entry));
+  const large = unstarted && !view.entries.some((entry) => entry.kind === "user");
+  const { onSubmit } = composer;
+  const chat: AssistantChat | undefined = assistant && {
+    sessionRow: assistant.sessionRow,
+    onOpenSession: (sessionId) => onOpenSession?.(sessionId),
+    hero: large ? assistant.face?.(true) : undefined,
+    starters: unstarted ? (
+      <div className="assistant-starters">
+        {ASSISTANT_STARTERS.map((text) => (
+          <button
+            key={text}
+            type="button"
+            disabled={session === undefined}
+            onClick={() => {
+              void onSubmit({ text, attachments: [] }, running ? "queue" : undefined);
+            }}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    ) : undefined,
+  };
   return (
     <>
       {assistant ? (
-        <AssistantHeader
-          overview={assistant.overview}
-          api={client?.runtime}
-          busy={assistant.busy}
-          settings={assistant.openSettings}
-        />
+        <>
+          {!large && assistant.face?.(false)}
+          {session !== undefined && computerActive && (
+            <div className="assistant-computer">
+              <ComputerStatus active={computerActive} onStop={onStopComputer} />
+            </div>
+          )}
+        </>
       ) : (
         <ConversationHeader
           title={suiteRecord?.name ?? view.title ?? selected?.firstText ?? "新会话"}
@@ -4167,6 +4340,7 @@ function SessionPane({
       )}
       <Conversation
         assistantHistory={assistant?.history}
+        assistantChat={chat}
         key={`conversation:${id}`}
         skills={skills}
         {...(session === undefined
@@ -4397,6 +4571,7 @@ function SessionComposer({
         externalWorkModes={externalWorkModes}
         externalEnsembleActive={view.ensemble?.status === "active"}
         variant="session"
+        plain={assistant !== undefined}
         contextUsage={
           <ContextUsage
             presentation={presentation}

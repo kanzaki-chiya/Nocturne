@@ -11,7 +11,8 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { RpcRuntime } from "@nocturne/rpc/client";
 import type { AssistantOverview, ScheduleTaskOverview } from "@nocturne/core/protocol";
-import { AssistantSettings } from "../src/AssistantSettings";
+import { squareImage } from "../src/assistant-image";
+import { AssistantPanel } from "../src/AssistantPanel";
 import { useAssistantHistory } from "../src/assistant-history";
 import type { BackendPool } from "../src/backends";
 import type { Conversations } from "../src/conversations";
@@ -34,21 +35,20 @@ const base: AssistantOverview = {
   workspaces: [],
   current,
   awaitingApproval: false,
+  awaitingAnswer: false,
+  dispatched: [],
+  started: true,
   memoryCount: 0,
   tasks: [],
 };
-function fixture(overview: AssistantOverview | null = base) {
+async function fixture(overview: AssistantOverview = base) {
   const saveSchedule = vi.fn(),
     updateAssistant = vi.fn(),
-    createAssistant = vi.fn(async () => ({ id: "a" })),
-    onCreated = vi.fn(),
     onBack = vi.fn(),
     reload = vi.fn();
-  const deleteSchedule = vi.fn();
   const deleteMemory = vi.fn();
   const memory = { name: "notes", description: "条目", type: "user", updatedAt: current.createdAt };
   const api = {
-    deleteSchedule,
     deleteMemory,
     describeMemory: async () => ({
       assistant: { dir: "Z:/temp", entries: deleteMemory.mock.calls.length ? [] : [memory] },
@@ -56,39 +56,38 @@ function fixture(overview: AssistantOverview | null = base) {
     readMemory: async () => ({ ...memory, content: "记忆正文" }),
     saveSchedule,
     updateAssistant,
-    createAssistant,
     listModels: async () =>
       ["one", "two"].map((model) => ({
         ref: { provider: "test", model },
         capabilities: { reasoningEffort: model === "one" ? ["low", "high"] : [] },
       })),
-    defaultModel: async () => ({ provider: "test", model: "one" }),
-    listRecentModels: async () => [],
-    describeSettings: async () => [{ key: "permissions.preset", effective: "smart" }],
   } as unknown as RpcRuntime;
   render(
-    <AssistantSettings
+    <AssistantPanel
       api={api}
       overview={overview}
       workspace={null}
       busy={false}
-      locked={false}
+      drafts={{ text: {}, errors: {} }}
+      image={undefined}
+      mood="idle"
+      now={Date.now()}
+      activity={{ sessions: [], pending: [] }}
+      onOpenSession={vi.fn()}
+      onOpenTask={vi.fn()}
       pick={async () => "/work"}
       openUrl={vi.fn()}
-      onBack={onBack}
+      onClose={onBack}
       reload={reload}
-      error={undefined}
-      onCreated={onCreated}
     />,
   );
+  fireEvent.click(screen.getByText("设置"));
+  await screen.findByRole("textbox", { name: "附加指令" });
   return {
     saveSchedule,
     updateAssistant,
-    createAssistant,
-    onCreated,
     onBack,
     reload,
-    deleteSchedule,
     deleteMemory,
   };
 }
@@ -97,34 +96,70 @@ async function select(label: string, name: string) {
   fireEvent.click(screen.getByRole("combobox", { name: label }));
   fireEvent.click(await screen.findByRole("option", { name }));
 }
-it.each([true, false])("先建助理再建已开启任务，失败保留助理 %s", async (fail) => {
-  const f = fixture(null);
-  if (fail) f.saveSchedule.mockRejectedValueOnce(new Error("任务失败"));
-  const submit = screen.getByRole("button", { name: "创建" });
-  await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
-  expect(toggle("每日简报").getAttribute("aria-checked")).toBe("true");
-  expect(toggle("定期检查").getAttribute("aria-checked")).toBe("false");
-  fireEvent.click(submit);
-  fireEvent.click(submit);
-  await waitFor(() => expect(f.onCreated).toHaveBeenCalledWith(fail ? "任务失败" : undefined));
-  expect(f.createAssistant).toHaveBeenCalledExactlyOnceWith({
-    name: "助理",
-    permissionPreset: "smart",
-    model: "test/one",
-    instructions: "",
-    workspaces: [],
+async function openGallery() {
+  fireEvent.click(screen.getByLabelText("编辑形象"));
+  await screen.findByLabelText("名称");
+}
+it("居中裁方，大小图都输出 512×512，不接收 SVG", async () => {
+  const drawImage = vi.fn();
+  const bitmap = { width: 80, height: 64, close: vi.fn() };
+  const make = vi.fn(async () => bitmap);
+  const context = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const sizes: number[][] = [];
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(function (
+    this: HTMLCanvasElement,
+    cb,
+  ) {
+    sizes.push([this.width, this.height]);
+    cb({ size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer } as Blob);
   });
-  expect(f.saveSchedule).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      kind: "briefing",
-      target: { assistantId: "a" },
-      prompt: "",
-      schedule: { type: "daily", time: "08:00" },
-    }),
+  vi.stubGlobal("createImageBitmap", make);
+  try {
+    await expect(
+      squareImage(new File([], "avatar.svg", { type: "image/svg+xml" })),
+    ).rejects.toThrow();
+    expect(make).not.toHaveBeenCalled();
+    const file = new File([], "avatar.png", { type: "image/png" });
+    await squareImage(file);
+    expect(drawImage).toHaveBeenCalledWith(bitmap, 8, 0, 64, 64, 0, 0, 512, 512);
+    bitmap.height = 1800;
+    bitmap.width = 1200;
+    await squareImage(file);
+    expect(drawImage).toHaveBeenLastCalledWith(bitmap, 0, 300, 1200, 1200, 0, 0, 512, 512);
+    expect(sizes).toEqual([
+      [512, 512],
+      [512, 512],
+    ]);
+  } finally {
+    context.mockRestore();
+    encode.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+it("形象编辑和选择分层，Esc 和返回逐级退出", async () => {
+  const f = await fixture();
+  await openGallery();
+  fireEvent.click(screen.getByLabelText("编辑云朵"));
+  fireEvent.click(screen.getByText("配饰"));
+  fireEvent.click(screen.getByLabelText("睡帽"));
+  await waitFor(() =>
+    expect(f.updateAssistant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        avatar: expect.objectContaining({
+          looks: expect.objectContaining({ cloud: expect.objectContaining({ acc: "nightcap" }) }),
+        }),
+      }),
+    ),
   );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.getByLabelText("名称")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("返回"));
+  await screen.findByRole("textbox", { name: "附加指令" });
 });
 it("开关保存失败回滚，连点只建一个检查，选择间隔后再打开", async () => {
-  const f = fixture();
+  const f = await fixture();
   await select("间隔", "每 4 小时");
   f.saveSchedule.mockRejectedValueOnce(new Error("未保存"));
   const button = toggle("定期检查");
@@ -141,7 +176,8 @@ it("开关保存失败回滚，连点只建一个检查，选择间隔后再打�
   );
 });
 it("按错误码定位行，输入保留重试，多行回车不提交，目录用选择结果", async () => {
-  const f = fixture();
+  const f = await fixture();
+  await openGallery();
   const name = screen.getByRole("textbox", { name: "名称" });
   fireEvent.blur(name);
   expect(f.updateAssistant).not.toHaveBeenCalled();
@@ -155,19 +191,22 @@ it("按错误码定位行，输入保留重试，多行回车不提交，目录�
   name.focus();
   fireEvent.keyDown(name, { key: "Enter" });
   await waitFor(() => expect(f.updateAssistant).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByLabelText("返回"));
+  await screen.findByRole("textbox", { name: "附加指令" });
+  const calls = f.updateAssistant.mock.calls.length;
   const note = screen.getByRole("textbox", { name: "附加指令" });
   fireEvent.change(note, { target: { value: "一\n二" } });
   fireEvent.keyDown(note, { key: "Enter" });
-  expect(f.updateAssistant).toHaveBeenCalledTimes(2);
+  expect(f.updateAssistant).toHaveBeenCalledTimes(calls);
   fireEvent.blur(note);
   expect(f.updateAssistant).toHaveBeenLastCalledWith({ id: "a", instructions: "一\n二" });
   fireEvent.click(screen.getByText("添加目录"));
   await waitFor(() =>
-    expect(f.updateAssistant).toHaveBeenCalledWith({ id: "a", workspaces: ["/work"] }),
+    expect(f.updateAssistant).toHaveBeenCalledWith({ id: "a", addWorkspaces: ["/work"] }),
   );
 });
 it("下拉失败回到真实模型，切换到无档位模型清除档位，权限与档位即时保存", async () => {
-  const f = fixture();
+  const f = await fixture();
   f.updateAssistant.mockRejectedValueOnce(
     Object.assign(new Error("conflict"), { data: { code: "assistant_busy" } }),
   );
@@ -185,7 +224,7 @@ it("下拉失败回到真实模型，切换到无档位模型清除档位，权�
   expect(f.updateAssistant).toHaveBeenCalledWith({ id: "a", permissionPreset: "smart" });
 });
 it("时间失焦更新已有任务，关闭不改自定义计划", async () => {
-  const f = fixture({
+  const f = await fixture({
     ...base,
     tasks: [
       {
@@ -225,24 +264,9 @@ it("时间失焦更新已有任务，关闭不改自定义计划", async () => {
     }),
   );
 });
-it("提醒二次确认，记忆查看正文后用原对话框确认删除并刷新计数", async () => {
-  const f = fixture({
-    ...base,
-    memoryCount: 1,
-    tasks: [
-      {
-        id: "rem",
-        name: "周报",
-        kind: "reminder",
-        schedule: { type: "once", at: "2026-12-22T10:00" },
-      },
-    ] as ScheduleTaskOverview[],
-  });
-  fireEvent.click(screen.getByRole("button", { name: "删除 周报" }));
-  expect(f.deleteSchedule).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("确认删除"));
-  await waitFor(() => expect(f.deleteSchedule).toHaveBeenCalledWith({ id: "rem" }));
-  fireEvent.click(screen.getByText("查看"));
+it("记忆查看正文后用原对话框确认删除并刷新计数", async () => {
+  const f = await fixture({ ...base, memoryCount: 1 });
+  fireEvent.click(screen.getByText("助理记忆"));
   fireEvent.click(await screen.findByText("notes"));
   await screen.findByText("记忆正文");
   fireEvent.click(screen.getByRole("button", { name: "删除" }));
@@ -251,7 +275,7 @@ it("提醒二次确认，记忆查看正文后用原对话框确认删除并刷�
   await waitFor(() =>
     expect(f.deleteMemory).toHaveBeenCalledWith({ scope: "assistant", key: "a", name: "notes" }),
   );
-  await waitFor(() => expect(f.reload).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(f.reload).toHaveBeenCalledTimes(1));
   expect(screen.queryByText("notes")).toBeNull();
 });
 it("后台握手、换段、重连都绑定正确的段，旧连接后到的结果不回滚", async () => {
@@ -306,24 +330,22 @@ it("后台握手、换段、重连都绑定正确的段，旧连接后到的结�
   expect(setPinned).toHaveBeenLastCalledWith(new Set(["three"]));
 });
 it("按 Esc 先提交正在编辑的输入框；组字中的 Esc 不处理；保存失败留在设置页保留文字", async () => {
-  const f = fixture();
+  const f = await fixture();
+  await openGallery();
   const name = screen.getByRole("textbox", { name: "名称" });
   fireEvent.change(name, { target: { value: "新名字" } });
   fireEvent.keyDown(name, { key: "Escape", isComposing: true });
   expect(f.updateAssistant).not.toHaveBeenCalled();
   expect(f.onBack).not.toHaveBeenCalled();
   fireEvent.keyDown(name, { key: "Escape" });
-  await waitFor(() => expect(f.onBack).toHaveBeenCalledOnce());
+  await screen.findByRole("textbox", { name: "附加指令" });
   expect(f.updateAssistant).toHaveBeenCalledWith({ id: "a", name: "新名字" });
-  expect(f.updateAssistant.mock.invocationCallOrder[0]).toBeLessThan(
-    f.onBack.mock.invocationCallOrder[0] ?? 0,
-  );
   cleanup();
-  const g = fixture();
+  const g = await fixture();
   g.updateAssistant.mockRejectedValueOnce(new Error("写入失败"));
   const notes = screen.getByRole("textbox", { name: "附加指令" });
   fireEvent.change(notes, { target: { value: "每天提醒我" } });
-  fireEvent.keyDown(notes, { key: "Escape" });
+  fireEvent.click(screen.getByLabelText("右侧面板"));
   await screen.findByText("写入失败");
   expect(g.onBack).not.toHaveBeenCalled();
   expect((screen.getByRole("textbox", { name: "附加指令" }) as HTMLTextAreaElement).value).toBe(
@@ -331,7 +353,7 @@ it("按 Esc 先提交正在编辑的输入框；组字中的 Esc 不处理；保
   );
 });
 it("保存进行中再次修改并失焦，上一次结束后提交最新值", async () => {
-  const f = fixture();
+  const f = await fixture();
   let finish: () => void = () => undefined;
   f.updateAssistant.mockImplementationOnce(
     () =>
@@ -339,6 +361,7 @@ it("保存进行中再次修改并失焦，上一次结束后提交最新值", a
         finish = resolve;
       }),
   );
+  await openGallery();
   const name = screen.getByRole("textbox", { name: "名称" });
   fireEvent.change(name, { target: { value: "一" } });
   fireEvent.blur(name);

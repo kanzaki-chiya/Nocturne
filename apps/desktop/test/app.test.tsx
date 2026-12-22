@@ -397,7 +397,7 @@ function replayHost(
           break;
         case "session.subscribe": {
           const events =
-            emptyNewSession && id === "draft-1"
+            emptyNewSession && (id === "draft-1" || id === "part")
               ? []
               : [
                   {
@@ -4470,8 +4470,13 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
       locked?: () => boolean;
       failResume?: () => boolean;
       deferResume?: () => boolean;
+      first?: boolean;
+      computer?: boolean;
+      feed?: () => object[];
+      related?: () => object[];
     } = {},
   ) {
+    let exists = !options.first;
     const state = { model: "test/cheap", updates: [] as Record<string, unknown>[] };
     const overview = () => ({
       id: "a",
@@ -4482,6 +4487,9 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
       workspaces: [],
       current: part,
       awaitingApproval: false,
+      dispatched: options.related ? ["target"] : [],
+      awaitingAnswer: false,
+      started: !options.first,
       memoryCount: 0,
       tasks: [],
     });
@@ -4498,16 +4506,32 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
         options.failResume?.() === true
           ? { code: "invalid_model", message: "模型 test/gone 已停用" }
           : undefined,
-      undefined,
-      false,
+      options.feed,
+      !!options.first,
       undefined,
       false,
       ({ method, params }) => {
+        if (options.related && method === "runtime.listSessions")
+          return { result: options.related() };
+        if (options.computer && method === "computer.describe")
+          return {
+            result: {
+              state: {
+                enabled: true,
+                state: "running",
+                active: { sessionId: "part", app: { name: "记事本" } },
+              },
+            },
+          };
         if (method === "schedule.list" && options.locked?.())
           return {
             result: { tasks: [], warnings: [], scheduler: { running: false, reason: "locked" } },
           };
-        if (method === "assistant.get") return { result: overview() };
+        if (method === "assistant.get") return { result: exists ? overview() : null };
+        if (method === "assistant.create") {
+          exists = true;
+          return { result: overview() };
+        }
         if (method === "assistant.listParts") return { result: [part] };
         if (method === "assistant.update") {
           state.updates.push(params);
@@ -4533,6 +4557,146 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
     fireEvent.click(screen.getByRole("button", { name: /^助理/ }));
   };
 
+  it.each(["看看哪些会话还没做完", "每天早上给我发简报", "设一个提醒"])(
+    "首次打开仅建一次，点选发送 %s",
+    async (text) => {
+      const host = assistantHost({ first: true });
+      render(<App host={host} />);
+      await backendOf(host);
+      expect(host.calls.some((c) => c.method === "assistant.create")).toBe(false);
+      const again = screen.getByRole("button", { name: /^助理/ });
+      fireEvent.click(again);
+      fireEvent.click(again);
+      const button = await screen.findByRole("button", { name: text });
+      expect(host.calls.filter((c) => c.method === "assistant.create")).toHaveLength(1);
+      expect(document.querySelector(".assistant-face.large")).toBeTruthy();
+      expect(screen.queryByText("创建")).toBeNull();
+      fireEvent.click(button);
+      await waitFor(() => expect(host.calls.some((c) => c.params.text === text)).toBe(true));
+      await waitFor(() => expect(screen.queryByRole("button", { name: text })).toBeNull());
+      expect(document.querySelector(".assistant-face.large")).toBeNull();
+    },
+  );
+  it("助理开场只显示问候，不显示内部输入", async () => {
+    const host = assistantHost({
+      feed: () => [
+        {
+          type: "message.user",
+          payload: {
+            messageId: "in",
+            opening: true,
+            origin: "schedule",
+            content: [{ type: "text", text: "内部开场正文" }],
+          },
+        },
+        {
+          type: "message.assistant",
+          payload: {
+            messageId: "out",
+            content: [{ type: "text", text: "从哪件事开始？" }],
+            toolCalls: [],
+          },
+        },
+      ],
+    });
+    const { container } = render(<App host={host} />);
+    await backendOf(host);
+    openAssistant();
+    expect(await screen.findByText("从哪件事开始？")).toBeTruthy();
+    expect(container.textContent).not.toContain("内部开场正文");
+  });
+  it("助理会话行和链接跟随后台状态变化，删除后只留下文字", async () => {
+    let status: "running" | "pending" | "deleted" = "running";
+    const host = assistantHost({
+      related: () =>
+        status === "deleted"
+          ? []
+          : [
+              {
+                id: "target",
+                cwd: "Z:/fixture",
+                workspaceRoot: "Z:/fixture",
+                createdAt,
+                model: { provider: "test", model: "cheap" },
+                firstText: "检查分页",
+                mtimeMs: Date.now(),
+                status,
+              },
+            ],
+      feed: () => [
+        ...["a", "b"].map((callId) => ({
+          type: "tool.completed",
+          payload: {
+            callId,
+            name: "session_start",
+            status: "ok",
+            output: { sessionId: "target" },
+            modelContent: "ok",
+          },
+        })),
+        {
+          type: "message.assistant",
+          payload: {
+            messageId: "reply",
+            content: [
+              {
+                type: "text",
+                text: "[检查分页](nocturne://session/target) 和 [失效](nocturne://session/a/b)",
+              },
+            ],
+            toolCalls: [],
+          },
+        },
+      ],
+    });
+    const { container } = render(<App host={host} />);
+    const backend = await backendOf(host);
+    await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
+    openAssistant();
+    await waitFor(() => expect(container.querySelectorAll(".assistant-session")).toHaveLength(1));
+    expect(container.querySelectorAll(".assistant-link")).toHaveLength(1);
+    expect(container.querySelector(".assistant-session .assistant-spin")).toBeTruthy();
+    expect(screen.getByText("失效").closest("button,a")).toBeNull();
+    status = "pending";
+    act(() => host.providerNotify(backend, "runtime.sessionsChanged"));
+    await waitFor(() =>
+      expect(container.querySelector(".assistant-session")?.textContent).toContain("待确认"),
+    );
+    expect(screen.getByRole("button", { name: /^助理/ }).textContent).toContain("待确认");
+    status = "deleted";
+    act(() => host.providerNotify(backend, "runtime.sessionsChanged"));
+    await waitFor(() => expect(container.querySelector(".assistant-session")).toBeNull());
+    expect(container.querySelector(".assistant-link")).toBeNull();
+    expect(screen.getByText("检查分页").closest("a,button")).toBeNull();
+  });
+  it("助理面板与文件面板互斥，关闭文件面板恢复助理面板", async () => {
+    const host = assistantHost();
+    const { container } = render(<App host={host} />);
+    await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
+    openAssistant();
+    fireEvent.click(await screen.findByRole("button", { name: "小助理" }));
+    await screen.findByRole("tab", { name: "活动" });
+    fireEvent.keyDown(window, { key: "t", code: "KeyT", ctrlKey: true });
+    await waitFor(() => expect(container.querySelector(".side-panel")).toBeTruthy());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "活动" })).toBeNull());
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    await screen.findByRole("tab", { name: "活动" });
+  });
+  it("助理操控时打开面板仍可停止正在操作的应用", async () => {
+    const host = assistantHost({ computer: true });
+    render(<App host={host} />);
+    await waitFor(() => expect(partCalls(host, "session.subscribe")).toHaveLength(1));
+    openAssistant();
+    const status = await screen.findByText("记事本");
+    expect(status.closest(".mainpane")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "小助理" }));
+    await screen.findByRole("tab", { name: "活动" });
+    expect(status.closest(".assistant-panel")).toBeNull();
+    const controls = status.parentElement;
+    if (!controls) throw new Error("缺少电脑操控状态行");
+    fireEvent.click(within(controls).getByText("停止"));
+    await waitFor(() => expect(partCalls(host, "session.interrupt")).toHaveLength(1));
+  });
   it.each(["定时任务", "助理"])("调度接手：已打开的%s页自动解除占用提示", async (page) => {
     let locked = true;
     const host = assistantHost({ locked: () => locked, failResume: () => locked });
@@ -4631,14 +4795,14 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
     expect(screen.getByLabelText("消息输入").getAttribute("placeholder")).toBe("输入消息");
   });
 
-  it("当前段正在打开时显示标题栏和「正在打开…」，打开后显示内容", async () => {
+  it("当前段正在打开时显示名称按钮和「正在打开…」，打开后显示内容", async () => {
     let defer = true;
     const host = assistantHost({ deferResume: () => defer });
     render(<App host={host} />);
     await waitFor(() => expect(host.deferred).toHaveLength(1));
     openAssistant();
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "正在打开…");
-    expect(screen.getByRole("button", { name: "更多" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "小助理" })).toBeTruthy();
     defer = false;
     await act(async () =>
       host.deferred[0]?.respond({
@@ -4654,7 +4818,7 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
     ).toBeTruthy();
   });
 
-  it("当前段因模型不可用打不开：标题栏和「更多」仍在，进设置换模型后自动重新打开", async () => {
+  it("当前段因模型不可用打不开：名称按钮仍在，进设置换模型后自动重新打开", async () => {
     let broken = true;
     const host = assistantHost({ failResume: () => broken });
     render(<App host={host} />);
@@ -4662,9 +4826,8 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
     openAssistant();
     expect(await screen.findByText("模型 test/gone 已停用")).toBeTruthy();
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "更多" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "助理设置" }));
-    await screen.findByRole("heading", { name: /助理设置/ });
+    fireEvent.click(screen.getByRole("button", { name: "小助理" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "设置" }));
     broken = false;
     fireEvent.click(await screen.findByRole("combobox", { name: "模型" }));
     fireEvent.click(await screen.findByRole("option", { name: "fancy" }));

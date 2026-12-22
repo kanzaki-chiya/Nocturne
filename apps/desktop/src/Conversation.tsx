@@ -274,7 +274,17 @@ import {
   triggerText,
   notifiedText,
   type TimelineMark,
+  assistantKindLabel,
 } from "./assistant-ui";
+import type { AssistantSessionRow as AssistantSessionRowData } from "./assistant-activity";
+import { AssistantSessionRow, StateDot } from "./AssistantSessionRow";
+import {
+  chatDateLabel,
+  planChat,
+  sessionLinkId,
+  type ChatGroup,
+  type ChatPlan,
+} from "./assistant-turns";
 import "./conversation.css";
 
 export { isClosedCodeFence, toolMeta };
@@ -315,8 +325,22 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
   return !("readOnly" in session && session.readOnly);
 }
 
+/** 桌面助理对话页（ADR-0147 修订第 6 节）；手机不传，仍按普通消息流显示 */
+export interface AssistantChat {
+  /** 会话的实时状态；已删除时没有 */
+  sessionRow: (sessionId: string) => AssistantSessionRowData | undefined;
+  onOpenSession: (sessionId: string) => void;
+  /** 用户还没发过消息：排在最前面的形象和名称 */
+  hero?: ReactNode;
+  /** 用户还没发过消息：排在问候后面的选项 */
+  starters?: ReactNode;
+}
+
+const AssistantChatContext = createContext<AssistantChat | undefined>(undefined);
+
 export interface ConversationProps {
   assistantHistory?: AssistantHistory | undefined;
+  assistantChat?: AssistantChat | undefined;
   skills?: readonly SkillOverview[] | undefined;
   session: RpcSession;
   /** task 行的「在面板中查看」；缺省不显示（手机不传） */
@@ -948,6 +972,15 @@ function markdownNodes(
             </a>
           );
         }
+        const sessionId = sessionLinkId(link.href);
+        if (sessionId === undefined && /^nocturne:\/\/session(?:\/|$)/i.test(link.href))
+          return <span key={key}>{content}</span>;
+        if (sessionId !== undefined)
+          return (
+            <SessionLink key={key} id={sessionId}>
+              {content}
+            </SessionLink>
+          );
         return (
           <MarkdownFileLink
             key={key}
@@ -1416,6 +1449,77 @@ function MarkdownFileLink({
     >
       {children}
     </FileRefAction>
+  );
+}
+
+/** 指向会话的链接：只有桌面助理页能点，其他地方和目标已删除时显示为普通文字 */
+function SessionLink({ id, children }: { id: string; children: ReactNode }) {
+  const chat = useContext(AssistantChatContext);
+  const row = chat?.sessionRow(id);
+  if (chat === undefined || row === undefined) return <span>{children}</span>;
+  return (
+    <button
+      type="button"
+      className="assistant-link"
+      title={row.cwd}
+      onClick={() => {
+        chat.onOpenSession(id);
+      }}
+    >
+      <StateDot tone={row.tone} />
+      <span>{row.title}</span>
+    </button>
+  );
+}
+
+/** 一组的尾部：会话行，以及复制、过程和时间 */
+function ChatTail({
+  group,
+  onToggle,
+  onApprovePlan,
+}: {
+  group: ChatGroup;
+  onToggle: (group: ChatGroup, button: HTMLElement) => void;
+  onApprovePlan?: (() => void) | undefined;
+}) {
+  const chat = useContext(AssistantChatContext);
+  const reply = group.running ? undefined : group.reply;
+  const rows = group.sessions.flatMap((id) => chat?.sessionRow(id) ?? []);
+  if (chat === undefined || (rows.length === 0 && !reply && !group.process)) return null;
+  return (
+    <div className="chat-tail">
+      {rows.map((row) => (
+        <AssistantSessionRow key={row.id} row={row} onOpen={chat.onOpenSession} />
+      ))}
+      {(reply !== undefined || group.process) && (
+        <div
+          className={`assistant-actions${group.running || group.expanded || !reply ? " on" : ""}`}
+          role="group"
+          aria-label="回复操作"
+        >
+          {onApprovePlan && <ApprovePlanButton onApprove={onApprovePlan} />}
+          {reply && <CopyButton text={reply.text} label="复制回复" />}
+          {group.process && (
+            <button
+              type="button"
+              className="u-act chat-process"
+              aria-expanded={group.expanded}
+              onClick={(event) => {
+                onToggle(group, event.currentTarget);
+              }}
+            >
+              过程
+              <Icon name="right_small" size={ICON_SM} className="fold-arrow" />
+            </button>
+          )}
+          {reply && (
+            <time dateTime={reply.time} title={reply.time}>
+              {replyTime(reply.time)}
+            </time>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -4507,8 +4611,14 @@ function EntryView({
   pages,
   pageRow,
   ensembleRow,
+  hideThink = false,
+  card,
 }: {
   entry: ViewEntry;
+  /** 助理对话页：思考已收起 */
+  hideThink?: boolean | undefined;
+  /** 助理对话页：每日简报的卡片 */
+  card?: { clock: string } | undefined;
   /** Snapshots are captured as props before the mutable reducer runs again. */
   version?: number;
   shellOutputChars?: number | undefined;
@@ -4768,8 +4878,7 @@ function EntryView({
       const changesCard = changes && renderChanges?.(changes);
       if (
         !streaming &&
-        entry.reasoning === "" &&
-        reasoningPart === undefined &&
+        (hideThink || (entry.reasoning === "" && reasoningPart === undefined)) &&
         entry.text.trim() === "" &&
         entry.finishReason !== "aborted" &&
         (changesCard === null || changesCard === undefined || changesCard === false) &&
@@ -4779,17 +4888,26 @@ function EntryView({
       }
       return (
         <article
-          className={`a${searchHit ? " search-hit" : ""}${quoteFlash && quoteFlashMode === "message" ? " quote-flash" : ""}`}
+          className={`a${card ? " assistant-card" : ""}${searchHit ? " search-hit" : ""}${quoteFlash && quoteFlashMode === "message" ? " quote-flash" : ""}`}
           data-session-seq={streaming ? undefined : entry.seq}
           data-quote-flash={quoteFlash ? (quoteFlashMode ?? "message") : undefined}
           aria-label={streaming ? "助手实时回复" : "助手消息"}
         >
-          <Think
-            messageId={entry.messageId}
-            text={entry.reasoning}
-            part={reasoningPart}
-            now={now}
-          />
+          {!hideThink && (
+            <Think
+              messageId={entry.messageId}
+              text={entry.reasoning}
+              part={reasoningPart}
+              now={now}
+            />
+          )}
+          {card && (
+            <div className="assistant-card-head">
+              <Icon name="time" size={ICON_SM} />
+              <span>{assistantKindLabel("briefing")}</span>
+              <time>{card.clock}</time>
+            </div>
+          )}
           {(streaming || entry.receivingExternal) && !showPartial ? (
             !generatingToolInput &&
             reasoningPart?.active !== true &&
@@ -6294,6 +6412,15 @@ function renderMark(mark: TimelineMark) {
     </div>
   );
 }
+/** 同一轮已有简报卡片时，通知记录不再单列 */
+function inBriefing(mark: TimelineMark, plan: ChatPlan | undefined): boolean {
+  if (mark.kind !== "notified") return false;
+  const { turnId } = mark.event;
+  return (
+    turnId !== undefined &&
+    plan?.groups.some((group) => group.briefing && group.turnIds.has(turnId)) === true
+  );
+}
 function triggerRow(entry: UserEntry, hit: boolean) {
   return (
     <div data-session-seq={entry.seq} className={"assistant-event" + (hit ? " search-hit" : "")}>
@@ -6304,6 +6431,7 @@ function triggerRow(entry: UserEntry, hit: boolean) {
 }
 function ConversationContent({
   assistantHistory: history,
+  assistantChat: chat,
   session,
   view,
   openUrl,
@@ -6373,14 +6501,41 @@ function ConversationContent({
     view.pendingQuestion !== undefined ||
     view.status === "waiting_permission" ||
     view.status === "waiting_user";
+  const chatting = chat !== undefined;
+  const dayLabel = chatting ? chatDateLabel : undefined;
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const toggleAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const toggleProcess = useCallback((group: ChatGroup, element: HTMLElement) => {
+    toggleAnchor.current = { element, top: element.getBoundingClientRect().top };
+    setToggled((prev) => ({ ...prev, [group.key]: !group.expanded }));
+  }, []);
+  // 过程在按钮上方展开：把刚点的按钮留在原处
+  useLayoutEffect(() => {
+    const anchor = toggleAnchor.current;
+    const el = scroll.current;
+    toggleAnchor.current = null;
+    if (!anchor?.element.isConnected || !el || follow.current) return;
+    el.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
+    previousTop.current = el.scrollTop;
+  }, [toggled]);
   const older = useMemo(() => {
     let previous: Date | undefined;
     const rows = history?.parts.map((snapshot) => {
       const { part, view: old, session: source, times } = snapshot;
-      const line = partTimeline(part, old, times, previous);
+      const line = partTimeline(part, old, times, previous, dayLabel);
       const replyKeys = replyActionKeysOf(old.entries, old.currentTurn);
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
+      const plan = chatting
+        ? planChat({
+            part: source.id,
+            entries: old.entries,
+            running: false,
+            toggled,
+            targets: [hit],
+          })
+        : undefined;
+      const mark = (item: TimelineMark) => (inBriefing(item, plan) ? null : renderMark(item));
       return (
         <div
           className="conversation-transcript assistant-part"
@@ -6389,14 +6544,15 @@ function ConversationContent({
         >
           <ShellSessionContext.Provider value={undefined}>
             <FrozenContext.Provider value={true}>
-              {line.head.map(renderMark)}
+              {line.head.map(mark)}
               {old.entries.map((entry, index) => {
                 const found = matchesSearchSeq(entry, hit);
+                const tail = plan?.tails.get(entry.key);
                 return (
                   <Fragment key={entry.key}>
-                    {line.before.get(index)?.map(renderMark)}
-                    {isDeliveredNotifyTool(entry) ? null : entry.kind === "user" &&
-                      entry.schedule ? (
+                    {line.before.get(index)?.map(mark)}
+                    {isDeliveredNotifyTool(entry) ||
+                    plan?.hidden.has(entry.key) ? null : entry.kind === "user" && entry.schedule ? (
                       triggerRow(entry, found)
                     ) : (
                       <MemoEntryView
@@ -6409,15 +6565,18 @@ function ConversationContent({
                         onResubmit={undefined}
                         repliesAfter={0}
                         fileLinks={fileLinks}
-                        showReplyActions={replyKeys.has(entry.key)}
+                        showReplyActions={!plan && replyKeys.has(entry.key)}
                         searchHit={found}
                         searchExpand={found}
+                        hideThink={plan?.noThink.has(entry.key)}
+                        card={plan?.cards.get(entry.key)}
                       />
                     )}
+                    {tail && <ChatTail group={tail} onToggle={toggleProcess} />}
                   </Fragment>
                 );
               })}
-              {line.tail.map(renderMark)}
+              {line.tail.map(mark)}
               {old.notices.map((notice, i) => (
                 <div key={i} className={"conversation-notice conversation-notice-" + notice.level}>
                   {notice.message}
@@ -6429,16 +6588,18 @@ function ConversationContent({
       );
     });
     return { rows, previous };
-  }, [history?.parts, history?.hit, images, openUrl, fileLinks]);
+  }, [history?.parts, history?.hit, images, openUrl, fileLinks, chatting, toggled]);
   const timeline = history
-    ? partTimeline(history.current, view, history.times, older.previous)
+    ? partTimeline(history.current, view, history.times, older.previous, dayLabel)
     : undefined;
   const anchorBefore = useRef<{ element: Element; top: number } | null>(null);
   const touchStart = useRef<number | undefined>(undefined);
   const loadPrevious = () => {
     const el = scroll.current;
     if (!history || !el || el.scrollTop > 1) return;
-    const first = el.querySelector("[data-part]");
+    // 对话页的日期可能随旧段一起变化，按正在看的第一条内容对齐
+    const first =
+      (chat && el.querySelector("[data-session-seq]")) ?? el.querySelector("[data-part]");
     if (first) anchorBefore.current = { element: first, top: first.getBoundingClientRect().top };
     void history.load();
   };
@@ -7305,7 +7466,20 @@ function ConversationContent({
     };
   }, [enableTurnNav, turnNavHidden, jumpToTurn]);
 
-  const showTurnRail = enableTurnNav && turns.length >= MIN_TURNS_FOR_RAIL && !railNarrow;
+  const showTurnRail =
+    enableTurnNav && !chatting && turns.length >= MIN_TURNS_FOR_RAIL && !railNarrow;
+  const chatPlan = chatting
+    ? planChat({
+        part: session.id,
+        entries: view.entries,
+        running: view.currentTurn !== undefined,
+        live: liveAssistants.length > 0 || view.live.tools.length > 0,
+        toggled,
+        targets: [activeFindSeq, searchTarget?.seq],
+      })
+    : undefined;
+  const chatMark = (item: TimelineMark) =>
+    chat?.hero || inBriefing(item, chatPlan) ? null : renderMark(item);
 
   useLayoutEffect(() => {
     if (virtualize) {
@@ -7412,7 +7586,10 @@ function ConversationContent({
     [virtualize, view.entries, captureAnchor, !!history],
   );
   const inner = (
-    <div className={`conversation${showTurnRail ? " has-turn-rail" : ""}`} ref={rootRef}>
+    <div
+      className={`conversation${showTurnRail ? " has-turn-rail" : ""}${chatting ? " assistant-chat" : ""}`}
+      ref={rootRef}
+    >
       {enableFind && findOpen ? (
         <ConversationFindBar
           query={findQuery}
@@ -7528,7 +7705,8 @@ function ConversationContent({
             data-part={history?.current.sessionId}
             ref={content}
           >
-            {timeline?.head.map(renderMark)}
+            {chat?.hero}
+            {timeline?.head.map(chatMark)}
             {openWarningsToShow(openWarnings, view.notices).map((warning, index) => (
               <div
                 key={`open-warning:${index}`}
@@ -7661,6 +7839,20 @@ function ConversationContent({
                   renderTerminalCompaction()
                 ) : null;
 
+              const renderTail = (group: ChatGroup | undefined) =>
+                group && (
+                  <ChatTail
+                    key="chat-tail"
+                    group={group}
+                    onToggle={toggleProcess}
+                    onApprovePlan={
+                      canApprovePlan && group.reply?.key === latestReplyKey
+                        ? onApprovePlan
+                        : undefined
+                    }
+                  />
+                );
+
               const renderEntryBlock = (entry: ViewEntry, entryIndex: number) => {
                 const user = entry.kind === "user" ? entry : undefined;
                 const tool = entry.kind === "tool" ? entry : undefined;
@@ -7683,7 +7875,8 @@ function ConversationContent({
                       : (shellToolStatus(tool, view) ?? backgroundToolStatus(tool, view.entries));
                 return (
                   <>
-                    {history && isDeliveredNotifyTool(entry) ? null : history && user?.schedule ? (
+                    {(history && isDeliveredNotifyTool(entry)) ||
+                    chatPlan?.hidden.has(entry.key) ? null : history && user?.schedule ? (
                       triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
                     ) : (
                       <Row
@@ -7788,19 +7981,24 @@ function ConversationContent({
                         compactionPendingSucceededSeq={
                           compacted ? pendingMatchedSucceededSeq : undefined
                         }
-                        showReplyActions={replyActionKeys.has(entry.key)}
+                        hideThink={chatPlan?.noThink.has(entry.key)}
+                        card={chatPlan?.cards.get(entry.key)}
+                        showReplyActions={!chatting && replyActionKeys.has(entry.key)}
                         onApprovePlan={
                           canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
                         }
                         changes={entry.kind === "assistant" ? changes : undefined}
                         renderChanges={
-                          entry.kind === "assistant" && changes !== undefined
+                          entry.kind === "assistant" && changes !== undefined && !chatting
                             ? renderChanges
                             : undefined
                         }
                       />
                     )}
-                    {entry.kind !== "assistant" && changes !== undefined && renderChanges(changes)}
+                    {entry.kind !== "assistant" &&
+                      changes !== undefined &&
+                      !chatting &&
+                      renderChanges(changes)}
                     {(byAfterEntry.get(entryIndex + 1) ?? []).map(renderNotice)}
                     {terminalCompactionPos !== undefined &&
                     terminalCompactionPos < view.entries.length &&
@@ -7813,6 +8011,7 @@ function ConversationContent({
                         ensemble={ensembleEnded}
                       />
                     ) : null}
+                    {renderTail(chatPlan?.tails.get(entry.key))}
                   </>
                 );
               };
@@ -7832,6 +8031,10 @@ function ConversationContent({
                     onResubmit={onResubmit}
                     fileLinks={fileLinks}
                     showReplyActions={false}
+                    hideThink={
+                      chatPlan?.active?.expanded === false &&
+                      (entry.text.trim() !== "" || view.live.tools.length > 0)
+                    }
                     streaming
                     showPartial={paused}
                     generatingToolInput={view.live.tools.some(
@@ -7849,7 +8052,7 @@ function ConversationContent({
                   const rows: ReactNode[] = [];
                   for (const [entryIndex, entry] of view.entries.entries()) {
                     const before = timeline?.before.get(entryIndex);
-                    if (before) rows.push(...before.map(renderMark));
+                    if (before) rows.push(...before.map(chatMark));
                     rows.push(
                       <Fragment key={entryKeysList[entryIndex] ?? entry.key}>
                         {renderEntryBlock(entry, entryIndex)}
@@ -7982,7 +8185,7 @@ function ConversationContent({
                   {virtualize ? renderEntries() : null}
                   {[
                     ...(virtualize ? [] : (renderEntries() as ReactNode[])),
-                    ...(timeline?.tail.map(renderMark) ?? []),
+                    ...(timeline?.tail.map(chatMark) ?? []),
                     ...localEntries.map((entry) => (
                       <Fragment key={entry.key}>
                         <Row
@@ -8040,6 +8243,7 @@ function ConversationContent({
                           </Fragment>
                         );
                       }),
+                    ...(chatPlan?.active ? [renderTail(chatPlan.active)] : []),
                   ]}
                   {ensembleEndedTrailing && ensembleEnded !== undefined ? (
                     <EnsembleEndedRow
@@ -8052,6 +8256,7 @@ function ConversationContent({
                 </>
               );
             })()}
+            {chat?.starters}
             {readOnly?.footer}
           </div>
         </ThinkScrollContext.Provider>
@@ -8171,6 +8376,8 @@ function ConversationContent({
       })()}
     </div>
   );
+  if (chatting)
+    return <AssistantChatContext.Provider value={chat}>{inner}</AssistantChatContext.Provider>;
   return virtualize ? (
     <EntryUiStateContext.Provider value={entryUiState}>{inner}</EntryUiStateContext.Provider>
   ) : (

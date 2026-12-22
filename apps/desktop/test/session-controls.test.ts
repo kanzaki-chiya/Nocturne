@@ -9,7 +9,7 @@ import {
 } from "@nocturne/core/protocol";
 import type { RpcRuntime, RpcSession } from "@nocturne/rpc/client";
 
-import { assistantTarget } from "../src/AssistantSettings";
+import { assistantTarget } from "../src/AssistantPanel";
 import { createConversationPresentation } from "../src/conversation-presentation";
 import { Conversations, type ConversationBackendPool } from "../src/conversations";
 import type { PrefsStore } from "../src/prefs";
@@ -443,6 +443,9 @@ describe("useSessionControls 模型清单缓存", () => {
       instructions: "",
       tasks: [],
       awaitingApproval: false,
+      awaitingAnswer: false,
+      started: true,
+      dispatched: [],
       memoryCount: 0,
     };
     const hook = renderHook(

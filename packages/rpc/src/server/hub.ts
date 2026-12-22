@@ -22,7 +22,7 @@ import type {
 import type { RpcMessage } from "../shared/jsonrpc.js";
 import { RpcProtocolError } from "./errors.js";
 import { optString, type Params } from "./params.js";
-import { createSessionStatusTracker } from "./session-status.js";
+import { createSessionStatusTracker, type HubSessionStatusTracker } from "./session-status.js";
 
 /** createRuntime 的产物：Runtime 加上服务端要对外报告与收尾的信息 */
 export interface RpcRuntimeHandle {
@@ -103,6 +103,7 @@ export class Hub {
   private readonly watchers = new Map<string, () => void>();
   /** 本后台已打开会话的活动状态（空闲不在 Map 中） */
   private readonly sessionStatuses = new Map<string, HubSessionStatus>();
+  private readonly sessionTrackers = new Map<string, HubSessionStatusTracker>();
   private sessionsChangedTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubscribeAssistant: (() => void) | undefined;
   private pinnedAssistant: RuntimeSession | undefined;
@@ -206,6 +207,7 @@ export class Hub {
     const durable = session.durableEvents();
     let hasUser = durable.some((event) => event.type === "message.user");
     const tracker = createSessionStatusTracker(durable);
+    this.sessionTrackers.set(session.id, tracker);
     const initial = tracker.status();
     if (initial !== undefined) this.sessionStatuses.set(session.id, initial);
     else this.sessionStatuses.delete(session.id);
@@ -243,6 +245,7 @@ export class Hub {
     this.watchers.get(sessionId)?.();
     this.watchers.delete(sessionId);
     this.sessionStatuses.delete(sessionId);
+    this.sessionTrackers.delete(sessionId);
   }
 
   // ── Runtime ──────────────────────────────────────────────
@@ -422,6 +425,12 @@ export class Hub {
     return this.sessionStatuses.get(sessionId);
   }
 
+  /** 正在进行的一轮的开始时间；会话没在本后台运行时为 undefined */
+  sessionRunningSince(sessionId: string): string | undefined {
+    if (!this.sessions.has(sessionId)) return undefined;
+    return this.sessionTrackers.get(sessionId)?.runningSince();
+  }
+
   addSession(session: RuntimeSession): void {
     this.sessions.set(session.id, session);
     this.watch(session);
@@ -564,6 +573,7 @@ export class Hub {
     for (const unsubscribe of this.watchers.values()) unsubscribe();
     this.watchers.clear();
     this.sessionStatuses.clear();
+    this.sessionTrackers.clear();
     this.unsubscribeSchedule?.();
     this.unsubscribeSchedule = undefined;
     this.unsubscribeAssistant?.();

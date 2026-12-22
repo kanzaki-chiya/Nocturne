@@ -49,6 +49,7 @@ export function TitlebarButtons({
   overviewOpen,
   overviewDisabled,
   overviewWaiting = false,
+  panelOnly = false,
   panelOpen,
   panelDisabled = false,
   onToggleOverview,
@@ -57,6 +58,8 @@ export function TitlebarButtons({
   overviewOpen: boolean;
   overviewDisabled: boolean;
   overviewWaiting?: boolean;
+  /** 助理对话页没有会话概览，只在面板打开时留面板按钮 */
+  panelOnly?: boolean;
   panelOpen: boolean;
   /** 没有会话（首页、新建会话页）时面板不可用 */
   panelDisabled?: boolean;
@@ -65,18 +68,20 @@ export function TitlebarButtons({
 }) {
   return (
     <div className="conversation-header-tools">
-      <IconButton
-        className="tb-icon"
-        aria-label="会话概览"
-        aria-haspopup="dialog"
-        aria-expanded={overviewOpen}
-        aria-pressed={overviewOpen}
-        disabled={overviewDisabled}
-        aria-disabled={overviewWaiting || undefined}
-        onClick={overviewWaiting ? undefined : onToggleOverview}
-      >
-        <Icon name="list_check" size={ICON_MD} />
-      </IconButton>
+      {!panelOnly && (
+        <IconButton
+          className="tb-icon"
+          aria-label="会话概览"
+          aria-haspopup="dialog"
+          aria-expanded={overviewOpen}
+          aria-pressed={overviewOpen}
+          disabled={overviewDisabled}
+          aria-disabled={overviewWaiting || undefined}
+          onClick={overviewWaiting ? undefined : onToggleOverview}
+        >
+          <Icon name="list_check" size={ICON_MD} />
+        </IconButton>
+      )}
       <IconButton
         className="tb-icon"
         aria-label="右侧面板"

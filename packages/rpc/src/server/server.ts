@@ -1650,10 +1650,12 @@ class Connection implements HubPeer {
         });
         return summaries.map((summary) => {
           const status = this.hub.sessionStatus(summary.id);
+          const runningSince = this.hub.sessionRunningSince(summary.id);
           return {
             ...summary,
             openHere: this.hub.isOpenHere(summary.id),
             ...(status !== undefined ? { status } : {}),
+            ...(runningSince !== undefined ? { runningSince } : {}),
           };
         });
       },

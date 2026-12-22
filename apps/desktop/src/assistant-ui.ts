@@ -99,6 +99,8 @@ export interface TimelineInput {
   /** 上一段最后一条日期分隔的时间；第一段没有 */
   previousSeparator?: Date | undefined;
   now: Date;
+  /** 桌面：段与段之间不留痕迹，只在跨到新的一天时加日期，文字由它给出 */
+  dayLabel?: ((at: Date, now: Date) => string) | undefined;
 }
 
 export interface Timeline {
@@ -129,11 +131,16 @@ function entryTime(
  */
 export function buildTimeline(input: TimelineInput): Timeline {
   let lastSeparator = input.previousSeparator;
-  const start = parse(input.partStart);
+  const { dayLabel } = input;
+  const start = dayLabel ? undefined : parse(input.partStart);
   const head: TimelineMark[] = [];
-  let currentDay: string | undefined;
+  let currentDay = dayLabel && lastSeparator ? localDayKey(lastSeparator) : undefined;
   const separate = (at: Date, key: string, into: TimelineMark[]) => {
-    into.push({ kind: "date", key, label: dateSeparatorLabel(at, lastSeparator, input.now) });
+    into.push({
+      kind: "date",
+      key,
+      label: dayLabel?.(at, input.now) ?? dateSeparatorLabel(at, lastSeparator, input.now),
+    });
     lastSeparator = at;
     currentDay = localDayKey(at);
   };
@@ -221,6 +228,11 @@ export function assistantPending(
   status: "idle" | "running" | "pending" | undefined,
 ): boolean {
   return awaitingApproval === true || status === "pending";
+}
+
+/** 用户自己发的消息；定时输入和会话回报不算 */
+export function isOwnMessage(entry: { schedule?: unknown; sessionReport?: unknown }): boolean {
+  return entry.schedule === undefined && entry.sessionReport === undefined;
 }
 
 /** 关闭窗口提醒只数用户自己写的待发输入；定时输入由 Core 产生 */

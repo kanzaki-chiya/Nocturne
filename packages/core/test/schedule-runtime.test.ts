@@ -419,7 +419,13 @@ describe("助理", () => {
     // 失效锁判定用 Date.now() - uptime 算开机时间；假时钟前进 15 分钟时，刚开机的机器会把锁当成开机前留下的
     vi.spyOn(os, "uptime").mockReturnValue(30 * 24 * 3600);
     const { runtime, home, ws } = await setup([], false);
-    const { id } = await runtime.createAssistant(config);
+    const saved = await runtime.createAssistant(config);
+    const { id } = saved;
+    // 旧版助理已有第一段，无待投递的开场。补跑仍须把原计划时刻交给模型。
+    writeFileSync(
+      path.join(home, "assistants.json"),
+      JSON.stringify({ version: 1, assistants: [saved] }),
+    );
     const part = required((await runtime.getAssistant())?.current);
     const lock = await runtime.resumeSession(part.sessionId);
     const reminder = await runtime.saveSchedule({
@@ -549,7 +555,7 @@ describe("助理", () => {
     const { id } = await runtime.createAssistant({ ...config, workspaces: [ws, home] });
     const first = required((await runtime.getAssistant(id))?.current);
     expect(runtime.currentAssistantSession()).toBeUndefined();
-    const provider = new FakeProvider({ scripts: [done] });
+    const provider = new FakeProvider({ scripts: [done, done] });
     const next = await createRuntime({
       cwd: ws,
       sessionsDir: path.join(home, "sessions"),
@@ -559,10 +565,14 @@ describe("助理", () => {
     runtimes.push(next);
     const current = required(next.currentAssistantSession());
     expect(current.id).toBe(first.sessionId);
+    await vi.waitFor(() => expect(current.isIdle()).toBe(true));
+    expect(
+      current.durableEvents().filter((e) => e.type === "message.user" && e.payload.opening),
+    ).toHaveLength(1);
     await next.updateAssistant({ id, instructions: "report today", permissionPreset: "default" });
     expect(current.state().config.permissionPreset).toBe("default");
     await current.submit({ text: "test" });
-    const prompt = JSON.stringify(provider.requests[0]?.system);
+    const prompt = JSON.stringify(provider.requests[1]?.system);
     expect(prompt).toContain("report today");
     expect(prompt).not.toContain(config.instructions);
     await next.deleteAssistant(id);

@@ -47,8 +47,11 @@ interface Dependencies<T extends Handle> {
     swap: (summarize: () => Promise<AssistantHandoverSummary | undefined>) => Promise<void>,
   ): Promise<void>;
   seed(session: T, summary: AssistantHandoverSummary): Promise<void>;
-  /** 全部段派发过的会话 */
-  dispatched(parts: readonly AssistantPartSummary[], held: T | undefined): Promise<string[]>;
+  /** 全部段派发过的会话，以及用户是否发过消息 */
+  activity(
+    parts: readonly AssistantPartSummary[],
+    held: T | undefined,
+  ): Promise<Pick<AssistantOverview, "dispatched" | "started">>;
   warn(error: unknown): void;
   expired(session: T, payload: AssistantApprovalExpired): Promise<void>;
   memoryCount(id: string): Promise<number>;
@@ -100,6 +103,7 @@ export function expiredApprovals(
 function publicConfig(stored: StoredAssistant): AssistantConfig {
   const config = { ...stored };
   delete config.movedFrom;
+  delete config.openingPending;
   return config;
 }
 
@@ -206,9 +210,11 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
           await release();
           throw new AssistantError("assistant_unavailable", "助理段不可用");
         }
+        const greet = config.openingPending && (await deps.store.claimOpening(config.id));
         const old = hold(session, summary);
         moving = !fresh && config.movedFrom !== undefined;
         await old?.close();
+        if (greet) deps.greet(session);
       }
       if (fresh && config.movedFrom !== undefined) await deps.store.settle(config.id);
     } finally {
@@ -230,13 +236,12 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       }
       if (!deps.settled(old)) return;
       await deps.handover(old, async (summarize) => {
+        const summary = await summarize();
         const next = await openPart(config, true);
         try {
           await deps.apply(next.session, config);
-          // 先结清再生成摘要：中途退出时新段已经可用，重启后不会再换一次
-          await deps.store.settle(config.id);
-          const summary = await summarize();
           if (summary) await deps.seed(next.session, summary);
+          await deps.store.settle(config.id);
           hold(next.session, next.summary);
           moving = false;
         } finally {
@@ -262,7 +267,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       current: current ?? parts.at(-1),
       awaitingApproval: awaitingApproval(config.id),
       awaitingAnswer: current?.assistantId === config.id && asking !== undefined,
-      dispatched: await deps.dispatched(parts, held),
+      ...(await deps.activity(parts, held)),
       memoryCount,
       tasks,
     };
@@ -323,7 +328,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
           await deps.store.restore(config.id, undefined);
           throw error;
         }
-        if (held) deps.greet(held);
         return publicConfig(config);
       }),
     save: async (input: AssistantUpdate) => {
@@ -360,6 +364,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     setImage: (id: string, data: string) =>
       serial(async () => {
         const config = await deps.store.setImage(id, data);
+        if (held) await deps.apply(held, config, true);
         changed();
         return publicConfig(config);
       }),

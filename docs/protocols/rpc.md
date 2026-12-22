@@ -301,14 +301,18 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 | 方法 | 参数 → 结果 |
 |---|---|
-| `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
-| `assistant.create` | 不带 id 的配置 → 带 id 的配置，创建第一段 |
-| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位 |
+| `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`awaitingAnswer`、`started`（已有用户消息）、`dispatched`（各段派发目标 id 去重）、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
+| `assistant.create` | `{ name?, model?, reasoningEffort?, permissionPreset?, workspaces?, instructions? }` → 带 id 的配置，默认值和开场见[助理](../architecture/assistant.md) |
+| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 逐项合并 |
+| `assistant.setAvatarImage` | 仅本机，`{ id, data }`（Base64）→ 更新后的配置 |
+| `assistant.readAvatarImage` | 仅本机，`{ id }` → `{ mimeType, data }` 或 `null` |
 | `assistant.delete` | `{ id }` → `null` |
 | `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
 | `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
 
-助理命令拒绝通过 `error.data.code` 区分 `assistant_busy`、`assistant_not_found`、`assistant_exists` 和 `assistant_unavailable`。配置校验失败返回 `invalid_field`，`error.data.field` 给出配置字段名。
+`runtime.listSessions` 在运行时可以带 `runningSince`（ISO 时间），供[桌面会话行](../apps/desktop.md#助理)显示时长。
+
+助理命令拒绝通过 `error.data.code` 区分 `no_model`、`assistant_busy`、`assistant_not_found`、`assistant_exists` 和 `assistant_unavailable`。配置校验失败返回 `invalid_field`，`error.data.field` 给出配置字段名。
 
 `assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get` 和 `assistant.listParts` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
 

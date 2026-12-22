@@ -2442,6 +2442,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const isSuiteCoordinator = meta.suite?.role === "coordinator";
     const assistantId = meta.assistant?.assistantId;
     let turnOrigin: PreparedInput["origin"];
+    let openingTurn = false;
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
       ? () => turnOrigin ?? "schedule"
       : undefined;
@@ -3086,8 +3087,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
     const tools: ToolRegistry = createToolRegistry(
       (tool) =>
-        turnOrigin !== "schedule" ||
-        (tool.traits.mutatesSchedule !== true && tool.traits.userTurnOnly !== true),
+        !openingTurn &&
+        (turnOrigin !== "schedule" ||
+          (tool.traits.mutatesSchedule !== true && tool.traits.userTurnOnly !== true)),
     );
     if (assistantId) {
       tools.register(
@@ -6481,6 +6483,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           if (earlyTools) await refreshResidentTools(ac.signal);
           const prepared = await prepare();
           turnOrigin = assistantId ? originFor(prepared) : undefined;
+          openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
           if (
@@ -6710,6 +6713,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return reason;
       } finally {
         turnOrigin = undefined;
+        openingTurn = false;
         finishScheduled(consuming, { result: "error", error: "turn_failed" });
         activeTurnTools = undefined;
         settleEnsembleStart();
@@ -9084,7 +9088,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     if (!controls) throw new RuntimeCommandError("invalid_command", "助理段不可用");
     return controls;
   }
-  const partDispatches = new Map<string, string[]>();
+  const partActivity = new Map<string, { targets: string[]; started: boolean }>();
   const assistants = createAssistantController<RuntimeSession>({
     store: assistantStore,
     enabled: (): boolean => scheduler.status().running,
@@ -9135,11 +9139,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     settled: (session) => controlsFor(session).settled(),
     handover: (session, swap) => controlsFor(session).handover(swap),
     seed: (session, summary) => controlsFor(session).seed(summary),
-    async dispatched(parts, held) {
+    async activity(parts, held) {
       const ids = new Set<string>();
+      let started = false;
       for (const part of parts) {
-        let targets = held?.id === part.sessionId ? undefined : partDispatches.get(part.sessionId);
-        if (!targets) {
+        let found = held?.id === part.sessionId ? undefined : partActivity.get(part.sessionId);
+        if (!found) {
           const events =
             held?.id === part.sessionId
               ? held.durableEvents()
@@ -9151,15 +9156,26 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   (log) => log.events,
                   () => [],
                 );
-          targets = effectiveEvents(events).flatMap((e) =>
-            e.type === "session.dispatched" ? [e.payload.targetSessionId] : [],
-          );
+          const effective = effectiveEvents(events);
+          found = {
+            targets: effective.flatMap((e) =>
+              e.type === "session.dispatched" ? [e.payload.targetSessionId] : [],
+            ),
+            started: effective.some(
+              (e) =>
+                e.type === "message.user" &&
+                e.payload.origin !== "schedule" &&
+                !e.payload.opening &&
+                !e.payload.sessionReport,
+            ),
+          };
           // 旧段不再写入，读过一次就够；最后一段可能由另一个进程继续写
-          if (held && held.id !== part.sessionId) partDispatches.set(part.sessionId, targets);
+          if (held && held.id !== part.sessionId) partActivity.set(part.sessionId, found);
         }
-        for (const id of targets) ids.add(id);
+        for (const id of found.targets) ids.add(id);
+        started ||= found.started;
       }
-      return [...ids];
+      return { dispatched: [...ids], started };
     },
     warn(error) {
       const warning = { code: "assistant_part_failed", message: String(error) };
