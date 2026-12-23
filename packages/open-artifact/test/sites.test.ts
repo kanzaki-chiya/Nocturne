@@ -106,7 +106,13 @@ it("同步已授权应用源，只返回连接概要并保留断开冲突的原�
 it("模型工具保留创建动作，拒绝站点发布参数", async () => {
   const connector = createOpenArtifactConnector();
   const tools = connector.tools({ mainSession: true });
-  expect(tools.map((tool) => tool.name)).toEqual(["Artifact", "ArtifactData", "ArtifactComments"]);
+  expect(tools.map((tool) => tool.name)).toEqual([
+    "Artifact",
+    "ArtifactData",
+    "ArtifactComments",
+    "present_options",
+    "present_result",
+  ]);
   const artifact = tools.find((tool) => tool.name === "Artifact");
   if (!artifact) throw new Error("Artifact tool unavailable");
   expect(JSON.stringify(artifact.inputSchema)).not.toMatch(/"share"|"unpublish"|"cloud"/);

@@ -12,6 +12,8 @@ export const TOOL_META: Record<string, string> = {
   Artifact: "作品",
   ArtifactData: "作品数据",
   ArtifactComments: "作品评论",
+  present_options: "作品",
+  present_result: "作品",
   skill: "技能",
   read: "读取",
   history_read: "回读",

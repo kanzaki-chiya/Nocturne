@@ -16,6 +16,7 @@ import type {
   ToolResult,
   ToolScope,
 } from "@nocturne/core";
+import { createChoiceTools } from "./choices.js";
 import { pageDependencyNotice } from "./page-dependencies.js";
 import {
   extractCompletedArtifact,
@@ -219,9 +220,9 @@ async function externalDependencyNotice(
 
 export function createOpenArtifactTools(
   backend: OpenArtifactToolBackend,
-  _scope: { mainSession: boolean },
+  scope: { mainSession: boolean },
 ): ToolDefinition[] {
-  return TOOL_NAMES.map((name): ToolDefinition => ({
+  const tools = TOOL_NAMES.map((name): ToolDefinition => ({
     name,
     description: buildToolDescription(name),
     inputSchema: toolSchema(name),
@@ -306,4 +307,5 @@ export function createOpenArtifactTools(
       };
     },
   }));
+  return scope.mainSession ? [...tools, ...createChoiceTools(backend)] : tools;
 }

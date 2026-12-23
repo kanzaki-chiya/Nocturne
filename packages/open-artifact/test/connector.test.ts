@@ -287,6 +287,8 @@ describe("createOpenArtifactConnector", () => {
       "Artifact",
       "ArtifactData",
       "ArtifactComments",
+      "present_options",
+      "present_result",
     ]);
     expect(connector.tools({ mainSession: false }).map((t) => t.name)).toEqual([
       "Artifact",

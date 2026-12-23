@@ -192,7 +192,8 @@ function scanHtml(source: string, base: string, add: AddAddress): ImportMap {
   return map;
 }
 
-async function readSource(path: string, limit: number): Promise<Buffer | undefined> {
+/** 读普通文件；是链接、超过 limit 或读取中途变化时返回 undefined。path 必须是真实路径 */
+export async function readSource(path: string, limit: number): Promise<Buffer | undefined> {
   const file = await open(path, READ_FLAGS);
   try {
     const stat = await file.stat();
@@ -220,9 +221,23 @@ async function readSource(path: string, limit: number): Promise<Buffer | undefin
   }
 }
 
-function reportValue(value: string, limit: number): string {
+export function reportValue(value: string, limit: number): string {
   const quoted = JSON.stringify(value);
   return quoted.length > limit ? `${quoted.slice(0, limit - 2)}…"` : quoted;
+}
+
+/** 单个 HTML 引用的外部资源和旁边的文件（ADR-0151：方案只带走它自己这一个文件） */
+export function htmlReferences(source: string): { external: string[]; local: string[] } {
+  const external = new Set<string>();
+  const local = new Set<string>();
+  scanHtml(source, IMPORT_MAP_BASE, (raw) => {
+    const address = raw?.trim();
+    if (!address) return;
+    if (EXTERNAL_URL.test(address)) external.add(address);
+    // 裸模块名、片段和 data: 一类自带内容的地址不是文件
+    else if (!/^(?:#|[a-z][a-z0-9+.-]*:|@|[\w-]+$)/i.test(address)) local.add(address);
+  });
+  return { external: [...external], local: [...local] };
 }
 
 export async function pageDependencyNotice(root: string, signal: AbortSignal): Promise<string> {
