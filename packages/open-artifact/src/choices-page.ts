@@ -200,6 +200,14 @@ dialog[open] {
   align-items: center;
   justify-items: center;
 }
+.stage {
+  place-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
 .card {
   display: flex;
   flex-direction: column;
@@ -229,7 +237,7 @@ dialog[open] {
   footer { padding: 12px 16px; }
   dialog { padding: 62px 12px 14px; }
   dialog[open] { grid-template: minmax(0, 1fr) 36px / 1fr 1fr; gap: 12px; }
-  .card { grid-area: 1 / 1 / 2 / 3; }
+  .stage { grid-area: 1 / 1 / 2 / 3; }
   #prev { grid-area: 2 / 1; justify-self: end; }
   #next { grid-area: 2 / 2; justify-self: start; }
 }
@@ -244,6 +252,7 @@ const footer = document.querySelector("footer");
 const button = document.getElementById("submit");
 const failure = document.getElementById("failed");
 const dialog = document.querySelector("dialog");
+const stage = document.querySelector(".stage");
 const encoder = new TextEncoder();
 const size = (text) => encoder.encode(text).length;
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -461,7 +470,35 @@ function zoom(at, index) {
   dialog.ariaLabel = group.name;
   renderZoom();
   if (!dialog.open) dialog.showModal();
+  box.querySelector("img")?.addEventListener("load", fitZoom);
+  fitZoom();
 }
+
+/** 放大到面板放得下，最多 2 倍，图片不超过自身像素。只改样式，框里的内容不重新加载 */
+function fitZoom() {
+  if (!dialog.open) return;
+  const { width, height } = data.groups[zoomed.at];
+  const card = dialog.querySelector(".card");
+  const view = card.querySelector(".view");
+  const box = view.querySelector(".pv");
+  const img = box.querySelector("img");
+  const most = img?.naturalWidth
+    ? Math.min(2, Math.max(img.naturalWidth / width, img.naturalHeight / height))
+    : 2;
+  const px = (node, name) => parseFloat(getComputedStyle(node)[name]);
+  const edge = 2 * (px(card, "paddingTop") + px(view, "paddingTop"));
+  // 名称可能折行，行数又随卡片宽度变化，所以多量几次
+  for (let pass = 0, last; pass < 4; pass++) {
+    const room = stage.clientHeight - edge - view.nextElementSibling.offsetHeight;
+    // 高度放不下时不为它缩小，在卡片里纵向滚动
+    const scale = Math.min(most, (stage.clientWidth - edge) / width, Math.max(1, room / height));
+    const next = Math.floor(width * scale);
+    if (next === last) break;
+    last = next;
+    box.style.width = next + "px";
+  }
+}
+new ResizeObserver(fitZoom).observe(stage);
 
 function renderZoom() {
   if (!zoomInput) return;
@@ -479,7 +516,7 @@ document.getElementById("prev").addEventListener("click", () => step(-1));
 document.getElementById("next").addEventListener("click", () => step(1));
 document.getElementById("close").addEventListener("click", () => dialog.close());
 dialog.addEventListener("click", (event) => {
-  if (event.target === dialog) dialog.close();
+  if (event.target === dialog || event.target === stage) dialog.close();
 });
 dialog.addEventListener("close", () => {
   const previous = dialog.querySelector(".pv");
@@ -686,7 +723,7 @@ export function choicesPage(title: string): string {
 <footer hidden><span id="failed" role="status"></span><button id="submit" type="button" disabled>提交</button></footer>
 <dialog>
 <button id="prev" class="rb" type="button" aria-label="上一个">${LEFT}</button>
-<div class="card"></div>
+<div class="stage"><div class="card"></div></div>
 <button id="next" class="rb" type="button" aria-label="下一个">${RIGHT}</button>
 <button id="close" class="rb" type="button" aria-label="关闭">${CLOSE}</button>
 </dialog>
