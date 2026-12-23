@@ -96,14 +96,16 @@ function fixture() {
     writeFileSync(file, (args.files as Record<string, string>)["submission.json"] ?? "");
     return {};
   });
+  const lookup = vi.fn(async (): Promise<ArtifactDetail | null> => detail);
+  const closed = vi.fn(() => false);
   const access = createChoiceAccess({
-    detail: async () => detail,
+    detail: lookup,
     owner,
     send,
     publish,
-    closed: () => false,
+    closed,
   });
-  return { dir, root, file, detail, access, send, owner, publish };
+  return { dir, root, file, detail, access, send, owner, publish, lookup, closed };
 }
 it("只返回页面字段，拒绝所有不合格的序号、组数和评论", async () => {
   const { access, publish } = fixture();
@@ -151,6 +153,19 @@ it.each(["file", "dir"])("拒绝跨出作品目录的 %s 链接", async (kind) =
     symlinkSync(outside, join(options, "g1-1.html"), "file");
   }
   await expect(access.readItem({ ...ref, group: 0, item: 0 })).rejects.toThrow();
+});
+it("投递后作品被删除时停止写回，结束请求且不重复投递", async () => {
+  const { root, access, send, publish, lookup, closed } = fixture();
+  closed.mockImplementation(() => publish.mock.calls.length > 2);
+  send.mockImplementationOnce(async () => {
+    rmSync(root, { recursive: true });
+    lookup.mockResolvedValue(null);
+    publish.mockRejectedValue(Error("deleted"));
+    return true;
+  });
+  await expect(access.submit(input)).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(publish).toHaveBeenCalledTimes(2);
 });
 it("投递失败释放占位，写回失败只重试写回，后到者取得原答案", async () => {
   const { access, send, file, publish } = fixture();

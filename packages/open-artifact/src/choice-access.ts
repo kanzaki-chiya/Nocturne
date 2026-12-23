@@ -30,7 +30,7 @@ import { readSource } from "./page-dependencies.js";
 type Page = Pick<ArtifactChoices, "kind" | "title" | "groups">;
 type Group = Page["groups"][number];
 interface Backend {
-  detail(id: string): Promise<ArtifactDetail>;
+  detail(id: string): Promise<ArtifactDetail | null>;
   owner(id: string, key: string): Promise<{ canSubmit: boolean; received: boolean }>;
   publish(args: Record<string, unknown>): Promise<ToolCallResult>;
   send(params: WakeDeliverParams, key: string): Promise<boolean>;
@@ -191,7 +191,7 @@ export function createChoiceAccess(
 ): NonNullable<OpenArtifactConnector["choices"]> {
   const load = async ({ sessionId, artifactId }: ArtifactChoicesInput) => {
     const detail = await backend.detail(artifactId);
-    if (!isAbsolute(detail.root)) throw Error();
+    if (!detail || !isAbsolute(detail.root)) throw Error();
     const root = await realpath(detail.root);
     const page = await readPage(root);
     const key = hash(`nocturne:choices:${artifactId}`);
@@ -251,6 +251,9 @@ export function createChoiceAccess(
           const current = await submission(root, data).catch(() => undefined);
           if (current?.sent) return { ...data, submission: current.answers };
           if (current && current.sha !== sha) break;
+          // 删除作品后目录仍可能在，只有库确认作品消失才停止重试。
+          const detail = await backend.detail(input.artifactId).catch(() => undefined);
+          if (detail === null) break;
           await wait(1500);
         }
         throw Error();

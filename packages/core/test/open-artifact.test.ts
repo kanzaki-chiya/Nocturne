@@ -1,7 +1,8 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as readonlyLog from "../src/session/readonly-log.js";
 import {
   createRuntime,
   FakeProvider,
@@ -124,6 +125,132 @@ function makeStubConnector() {
 }
 
 describe("Core Runtime Open Artifact integration (ADR-0125)", () => {
+  it("关闭的方案会话并发读取只解析一次，追加、打开、删除和回退后重新核对", async () => {
+    const cwd = makeTmp("choice-log-");
+    const { connector } = makeStubConnector();
+    let owner: Parameters<NonNullable<OpenArtifactConnector["bindRuntime"]>>[0]["choiceOwner"];
+    connector.bindRuntime = (handlers) => {
+      owner = handlers.choiceOwner;
+    };
+    const tool = connector.tools({ mainSession: true })[0];
+    if (!tool) throw Error();
+    let removed = false;
+    tool.execute = async () => ({
+      status: "ok",
+      modelContent: "ok",
+      output: {},
+      artifact: {
+        id: "a",
+        url: "open-artifact://artifact/a",
+        type: "page",
+        title: "方案",
+        mobileChoices: true,
+        removed,
+      },
+    });
+    const read = async ({ sessionId }: { sessionId: string }) => {
+      const state = await owner?.(sessionId, "key");
+      return {
+        title: "方案",
+        kind: "options" as const,
+        groups: [],
+        canSubmit: state?.canSubmit === true,
+        ownerHere: true,
+      };
+    };
+    connector.choices = {
+      read,
+      submit: read,
+      readItem: async () => ({ data: new Uint8Array(), bytes: 0, mimeType: "text/html" }),
+    };
+    let step = 0;
+    const sessionsDir = path.join(cwd, "sessions");
+    const runtime = await createRuntime({
+      cwd,
+      sessionsDir,
+      openArtifact: connector,
+      providers: [
+        new FakeProvider({
+          handler: () =>
+            ++step % 2
+              ? [
+                  {
+                    type: "tool_call",
+                    toolCallId: `c${step}`,
+                    name: "Artifact",
+                    input: { action: "create" },
+                  },
+                  { type: "finish", reason: "tool_calls" },
+                ]
+              : [
+                  { type: "text_delta", text: "ok" },
+                  { type: "finish", reason: "stop" },
+                ],
+        }),
+      ],
+    });
+    const session = await runtime.createSession({
+      model: "fake/fake-model",
+      permissionPreset: "auto-edit",
+    });
+    const ref = { sessionId: session.id, artifactId: "a" };
+    const refresh = () => runtime.readArtifactChoices(ref);
+    const spy = vi.spyOn(readonlyLog, "readLogReadonly");
+    try {
+      await session.submit({ text: "建立" });
+      await session.close();
+      spy.mockClear();
+      await Promise.all([
+        refresh(),
+        refresh(),
+        runtime.readArtifactChoiceItem({ ...ref, group: 0, item: 0 }),
+      ]);
+      expect((await refresh()).canSubmit).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+      const file = path.join(sessionsDir, `${session.id}.jsonl`);
+      const user = session.durableEvents().find((e) => e.type === "message.user");
+      if (!user) throw Error();
+      appendFileSync(
+        file,
+        JSON.stringify({
+          ...user,
+          seq: session.durableEvents().length + 1,
+          payload: {
+            ...user.payload,
+            openArtifactWake: {
+              artifactUrl: "open-artifact://artifact/a",
+              artifactId: "a",
+              title: "方案",
+              reason: "request",
+              fromKind: "owner",
+              summary: "确认",
+              dedupeKey: "key",
+            },
+          },
+        }) + "\n",
+      );
+      expect((await owner?.(session.id, "key"))?.received).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(2);
+      const active = await runtime.resumeSession(session.id);
+      removed = true;
+      await active.submit({ text: "删除" });
+      const target = active.durableEvents().findLast((e) => e.type === "message.user");
+      if (!target) throw Error();
+      await expect(refresh()).rejects.toMatchObject({ code: "invalid_command" });
+      await active.close();
+      await expect(refresh()).rejects.toMatchObject({ code: "invalid_command" });
+      const resumed = await runtime.resumeSession(session.id);
+      await resumed.rewind(target.seq, "conversation");
+      expect((await refresh()).canSubmit).toBe(true);
+      await resumed.close();
+      expect((await refresh()).canSubmit).toBe(true);
+      rmSync(file);
+      await expect(refresh()).rejects.toMatchObject({ code: "invalid_command" });
+    } finally {
+      spy.mockRestore();
+      await runtime.close();
+    }
+  });
   it("只允许有效事件中带标记的作品，关闭后只读观察和分叉均保留标记", async () => {
     const cwd = makeTmp("choices-core-");
     const { connector } = makeStubConnector();

@@ -2001,6 +2001,9 @@
   min-height: 44px;
   padding: 0 var(--space-0-5);
 }
+.phone.choice-page .choice-item .choice-label {
+  padding-block: var(--space-2-5);
+}
 .choice-radio {
   position: relative;
   flex: none;

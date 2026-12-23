@@ -655,24 +655,27 @@ export function createOpenArtifactConnector(
         options.daemon?.env?.OPEN_ARTIFACT_HOME,
     );
     if (!daemon || signal.aborted) return undefined;
-    const detail = await api<ArtifactDetail | null>(daemon, LIBRARY_ROUTES.artifact, undefined, {
-      query: { id },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
-    });
-    if (
-      detail?.id !== id ||
-      detail.folderMissing ||
-      typeof detail.type !== "string" ||
-      typeof detail.root !== "string"
-    ) {
+    const detail = await api<ArtifactDetail | { code: string } | null>(
+      daemon,
+      LIBRARY_ROUTES.artifact,
+      undefined,
+      {
+        query: { id },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+      },
+    );
+    // null 表示确认不存在，undefined 表示暂时无法判断。
+    if (detail === null) return null;
+    if ("code" in detail) return detail.code === "not_found" ? null : undefined;
+    if (detail.folderMissing) return null;
+    if (detail.id !== id || typeof detail.type !== "string" || typeof detail.root !== "string")
       return undefined;
-    }
     return detail;
   };
 
   const findArtifact = async (id: string, signal: AbortSignal) => {
     const detail = await artifactDetail(id, signal);
-    return detail && { type: detail.type, root: detail.root };
+    return detail ? { type: detail.type, root: detail.root } : undefined;
   };
 
   return {
@@ -680,7 +683,7 @@ export function createOpenArtifactConnector(
       async detail(id) {
         await ensureHarness();
         const detail = await artifactDetail(id, AbortSignal.timeout(3000));
-        if (detail?.type !== "page") throw Error();
+        if (detail !== null && detail?.type !== "page") throw Error();
         return detail;
       },
       async publish(args) {

@@ -261,6 +261,7 @@ import {
   parseShellSpec,
   specFromConfigFields,
   type DetectedShell,
+  type FileStat,
   type Platform,
   type ShellSpec,
   gitRepository,
@@ -7255,6 +7256,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         });
       },
     };
+    choiceLogs.delete(session.id);
     openSessions.set(session.id, runtimeHooks);
     const detach = (): void => {
       if (openSessions.get(session.id) === runtimeHooks) openSessions.delete(session.id);
@@ -9599,17 +9601,60 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     return { events, meta: first.payload };
   };
+  // 只缓存关闭会话的作品权限和去重事实，不持有日志、消息或作品正文。
+  const readChoiceFacts = async (id: string) => {
+    const { events, meta } = await topLevelEvents(id);
+    const artifacts = new Set<string>();
+    for (const a of deriveSessionArtifacts(events)) if (a.mobileChoices) artifacts.add(a.id);
+    const received = new Set<string>();
+    for (const event of events) {
+      if (event.type !== "message.user") continue;
+      const key = event.payload.openArtifactWake?.dedupeKey;
+      if (key !== undefined) received.add(key);
+    }
+    return { artifacts, received, canSubmit: meta.suite?.role !== "coordinator" };
+  };
+  const choiceLogs = new Map<
+    string,
+    { stat: FileStat; facts: ReturnType<typeof readChoiceFacts> }
+  >();
+  const choiceFacts = async (id: string) => {
+    assertSafeSessionId(id);
+    if (openSessions.has(id)) return readChoiceFacts(id);
+    const stat = await fs.stat(paths.resolve(sessionsDir, `${id}.jsonl`));
+    if (openSessions.has(id)) return readChoiceFacts(id);
+    const cached = choiceLogs.get(id);
+    choiceLogs.delete(id);
+    if (
+      cached?.stat.size === stat.size &&
+      cached.stat.mtimeMs === stat.mtimeMs &&
+      cached.stat.ino === stat.ino &&
+      cached.stat.birthtimeMs === stat.birthtimeMs
+    ) {
+      choiceLogs.set(id, cached);
+      return cached.facts;
+    }
+    // 首屏并发读取的各项共享同一次解析，失败不缓存。
+    const facts = readChoiceFacts(id);
+    choiceLogs.set(id, { stat, facts });
+    if (choiceLogs.size > 16) {
+      const oldest = choiceLogs.keys().next().value;
+      if (oldest !== undefined) choiceLogs.delete(oldest);
+    }
+    try {
+      return await facts;
+    } catch (error) {
+      if (choiceLogs.get(id)?.facts === facts) choiceLogs.delete(id);
+      throw error;
+    }
+  };
   const withChoices = async <T>(
     input: ArtifactChoicesInput,
     run: (choices: NonNullable<OpenArtifactConnector["choices"]>) => Promise<T>,
   ) => {
     try {
-      const { events } = await topLevelEvents(input.sessionId);
       const choices = openArtifactConnector?.choices;
-      if (
-        choices &&
-        deriveSessionArtifacts(events).some((a) => a.id === input.artifactId && a.mobileChoices)
-      ) {
+      if (choices && (await choiceFacts(input.sessionId)).artifacts.has(input.artifactId)) {
         return await run(choices);
       }
     } catch {
@@ -11800,15 +11845,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       onHostEvent: emitOpenArtifactHostEvent,
       async choiceOwner(id, key) {
         try {
-          const { events, meta } = await topLevelEvents(id);
+          const facts = await choiceFacts(id);
           const open = openSessions.get(id);
           return {
-            canSubmit: open?.canReceiveWake() ?? meta.suite?.role !== "coordinator",
-            received:
-              open?.hasQueuedWake(key) === true ||
-              events.some(
-                (e) => e.type === "message.user" && e.payload.openArtifactWake?.dedupeKey === key,
-              ),
+            canSubmit: open?.canReceiveWake() ?? facts.canSubmit,
+            received: open?.hasQueuedWake(key) === true || facts.received.has(key),
           };
         } catch {
           return { canSubmit: false, received: false };

@@ -150,33 +150,30 @@ function Preview({
   i,
   load,
   open,
-  failed,
 }: {
   group: Group;
   g: number;
   i: number;
   load: Load;
   open?: (() => void) | undefined;
-  failed: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [source, setSource] = useState<Source>();
+  const [source, setSource] = useState<Source | null>();
   const [pixels, setPixels] = useState<number>();
   const [scale, setScale] = useState(0);
   const sent = useRef(false);
   const zoom = !open;
   const label = `${group.name}：${group.items[i]?.name ?? ""}`;
   useEffect(() => {
-    if (source || !ref.current) return;
+    if (source !== undefined || !ref.current) return;
     let live = true;
     const read = () => {
       void load(g, i).then(
         (result) => {
           if (live) setSource(result);
         },
-        () => {
-          if (live) failed();
-        },
+        // 失败项保持空白，重连更换 load 后再试。
+        () => undefined,
       );
     };
     const observer = new IntersectionObserver(
@@ -194,7 +191,7 @@ function Preview({
       live = false;
       observer.disconnect();
     };
-  }, [source, load, g, i, failed, zoom]);
+  }, [source, load, g, i, zoom]);
   useLayoutEffect(() => {
     const box = ref.current;
     if (!box) return;
@@ -246,7 +243,9 @@ function Preview({
               onLoad={(e) => {
                 setPixels(e.currentTarget.naturalWidth);
               }}
-              onError={failed}
+              onError={() => {
+                setSource(null);
+              }}
             />
           ))}
       </div>
@@ -438,7 +437,7 @@ function ChoicePage({
   };
   const group = zoom && page?.groups[zoom.g];
   const options = page?.kind === "options";
-  const show = page?.canSubmit;
+  const show = sent || page?.canSubmit;
   const caption = (group: Group, g: number, i: number, large = false) => {
     const item = group.items[i];
     return (
@@ -495,7 +494,6 @@ function ChoicePage({
                     g={g}
                     i={i}
                     load={load}
-                    failed={unreadable}
                     open={() => {
                       history.pushState(history.state, "", location.pathname);
                       setZoom({ g, i });
@@ -551,14 +549,7 @@ function ChoicePage({
       </div>
       {zoom && group ? (
         <>
-          <Preview
-            key={`${zoom.g}/${zoom.i}`}
-            group={group}
-            g={zoom.g}
-            i={zoom.i}
-            load={load}
-            failed={unreadable}
-          />
+          <Preview key={`${zoom.g}/${zoom.i}`} group={group} g={zoom.g} i={zoom.i} load={load} />
           <footer className="choice-switch">
             {caption(group, zoom.g, zoom.i, true)}
             {([-1, 1] as const).map((delta) => (
