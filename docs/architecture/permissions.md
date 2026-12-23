@@ -66,7 +66,7 @@ opencode 和 Oh My Pi 自行切换到已映射的模式时，Nocturne 同步会�
 
 shell 主体另携带可选的 `shell` 字段（执行该命令的 shell 种类，ADR-0022）：`pwsh` / `powershell` / `bash` / `cmd` / `sh`，以及 `shellRisk` 字段——生效 `ShellDescriptor` 上的高风险命令元数据、`shellRiskByDialect` 字段——各方言的高风险表（检查嵌套 shell 调用的命令体用，见第 6 节第 6 项）（第 6 节的按种类表以纯数据形式集中在 platform 层，随主体透传进来；权限层执行匹配判定，platform 不含权限逻辑）。`shell` 只影响方言化判定（5.3 的组合命令拆段），`shellRisk` 只影响第 6 节的高风险匹配，两者都不参与规则 `pattern` 匹配——用户规则始终按命令原文匹配；缺省或未知一律按 POSIX 保守处理。
 
-[Open Artifact 工具](tools.md#open-artifact-工具)的 `history` 只读，`move`、带 `library_folder` 的创建和普通类型调用检查 `edit`。`import.source` 和 `call` 的 `capture` 动作还按 `web_fetch` 的规则检查 `network`，来源必须为不带凭据的 HTTP(S) 地址。`call` 的 `media` 带 `args.kind` 时额外检查写入型 `mcp` 主体 `open-artifact/Artifact/media`，查询不带该字段。
+[Open Artifact 工具](tools.md#open-artifact-工具)的 `history` 只读，`move`、带 `library_folder` 的创建和普通类型调用检查 `edit`。`import.source` 和 `call` 的 `capture` 动作还按 `web_fetch` 的规则检查 `network`，来源必须为不带凭据的 HTTP(S) 地址。`call` 的 `media` 带 `args.kind` 时额外检查写入型 `mcp` 主体 `open-artifact/Artifact/media`，查询不带该字段。`present_options` 和 `present_result` 的主体与新建 `Artifact` 相同，每个 `file` 另加一条 `read`。
 
 `SubjectRequest` 与 `PermissionSubject` 可带 `detail?: string`，是只供人阅读的补充说明：执行器保留它，写入 `tool.started` 与 `permission.requested`，但规则匹配、Grant 键与 Hook 判定都不读取它。`PermissionRequest` Hook 的 subjects 会移除 detail；其他工具 Hook 不接收主体。`web_fetch` 的 detail 为完整 URL，授权目标仍是主机，因此「本会话允许」覆盖同主机后续页面；非默认端口有独立授权目标。network 可用 `docs.python.org`、`*.github.com` 等规则匹配。`schedule` 的 detail 是多行纯文本（名称、计划、工作区、模型 · 档位 · 权限、指令全文），确认界面保留换行；长指令可以折叠，但要能展开看全。不新增结构化字段。
 

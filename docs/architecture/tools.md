@@ -240,6 +240,18 @@ HTML/XHTML 删除 `script/style/noscript/svg/iframe/nav/header/footer/aside/form
 
 检查识别 `http:`、`https:` 和 `//` 开头的静态资源引用，包括 HTML 属性、CSS 资源、模块导入和 importmap 地址。普通链接、表单提交和 `fetch()` 等运行时请求不在检查范围内。发现外部依赖时，工具会在 `modelContent` 末尾附英文提示，要求把依赖放在 `index.html` 旁边，改用相对路径并保留第三方许可声明。提示也列出因扫描限制跳过的路径。地址和跳过路径各列至多 20 项，超出时注明总数。工具的 `status` 与 `output` 保持原样。站点与本机的差异见 [ADR-0140](../decisions/ADR-0140-artifact-sharing-site.md#修订)。
 
+#### 界面方案的选择与对照
+
+`present_options` 建立方案页，`present_result` 建立核对页，决定见 [ADR-0151](../decisions/ADR-0151-choose-options.md)。两者声明 `mainSessionOnly`、`externalAgentExposed: true` 和 `codeCallable: false`，只提供给能收到提交的主会话，子代理、合奏成员、组曲协调者和定时任务看不到。
+
+- **内容**：`html` 与 `file` 二选一。`file` 按会话工作目录解析，图片按文件内容核对为 PNG、JPEG 或 WebP。一页的内容合计不超过 10 MiB，因为与 daemon 的连接收到过大的单条消息会断开。HTML 引用外部资源或旁边的文件时，结果末尾附英文提示，工具仍算成功。
+- **名称**：组名在页内唯一，方案名在组内唯一，连续空白和控制字符合并成一个空格。提交消息里的固定文字超过 2048 字节时返回 `invalid_input`。
+- **建立**：先创建不打开的 `page` 作品，再写入全部文件并声明 `room`，最后打开。创建之后失败或被中断，只删除这次建立的作品。
+- **作品文件**：`index.html` 是页面，`choices.json` 是带版本号的数据，`options/g<组>-<项>.<类型>` 是内容，`submission.json` 由页面在提交时写入。`submission.json` 的 `state` 为 `pending` 或 `sent`，页面用上游的 `ifMatch` 条件写入抢占，同一页开在两处也只送出一次。
+- **核对**：`present_result` 只接受 `state` 为 `sent` 的方案页，组必须与方案页完全一致。选中的文件按序号和已知类型拼出路径，不使用 `submission.json` 里的路径，也不跟随符号链接。错误码有 `not_options_page`、`not_submitted`、`invalid_submission` 和 `invalid_input`。
+
+提交后的用户气泡见[事件协议](../protocols/events.md)。
+
 ## 7. 暂不设计
 
 工具别名、Provider 原生工具（如服务端网页搜索）。工具结果图片已有落地通道（`ToolResult.attachments` → `AttachmentStore` → 按 `imageInput` 投影，ADR-0023）；MCP 返回的图片目前仍按占位符处理（见 [mcp.md](mcp.md) 第 6 节），接入时转换为 `ToolResult.attachments`，不修改执行管线的步骤。
