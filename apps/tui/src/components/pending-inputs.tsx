@@ -3,15 +3,35 @@
  * ↑/↓ 选中（输入框为空时），Alt+E 编辑、Alt+X 撤回、Alt+T 切换、Alt+R 继续发送。
  */
 import { Box, Text } from "ink";
+import stringWidth from "string-width";
 
 import { truncateLine } from "../format.js";
 import { workModeDisplayText, type PendingInputItem } from "@nocturne/core/protocol";
 import { useTheme } from "../theme.js";
 
-export function pendingPanelRows(items: number, paused: boolean): number {
+const MAX_ITEMS = 3;
+/** 作品发来的消息每组一行（ADR-0151），最多显示的行数 */
+const MAX_WAKE_LINES = 4;
+
+/** 首条之外多占的行数：只有作品发来的消息保留换行 */
+export function pendingExtraRows(items: readonly PendingInputItem[]): number {
+  return items
+    .slice(0, MAX_ITEMS)
+    .reduce((sum, item) => sum + (wakeLines(item)?.length ?? 1) - 1, 0);
+}
+
+function wakeLines(item: PendingInputItem): string[] | undefined {
+  if (item.openArtifactWake === undefined) return undefined;
+  const lines = item.text.split(/\r?\n/u);
+  return lines.length > MAX_WAKE_LINES
+    ? [...lines.slice(0, MAX_WAKE_LINES - 1), `${lines[MAX_WAKE_LINES - 1] ?? ""} …`]
+    : lines;
+}
+
+export function pendingPanelRows(items: number, paused: boolean, extra = 0): number {
   if (items === 0) return 0;
-  // 标题/提示占一行，条目最多 3 行，超出的折成「还有 N 条」
-  return (paused ? 1 : 0) + Math.min(items, 3) + 1;
+  // 标题/提示占一行，条目最多 3 条，超出的折成「还有 N 条」
+  return (paused ? 1 : 0) + Math.min(items, MAX_ITEMS) + extra + 1;
 }
 
 export function PendingInputsPanel({
@@ -42,7 +62,8 @@ export function PendingInputsPanel({
     );
     used += 1;
   }
-  const show = Math.min(items.length, Math.max(0, height - used - 1));
+  const show = Math.min(items.length, MAX_ITEMS, Math.max(0, height - used - 1));
+  let spare = Math.max(0, height - used - 1 - show);
   for (let i = 0; i < show; i += 1) {
     const item = items[i];
     if (item === undefined) continue;
@@ -61,13 +82,17 @@ export function PendingInputsPanel({
     const hint = active ? `  ${item.id === editing ? "编辑中" : ""}` : "";
     const prefix = `${active ? "›" : " "} ${i + 1} ${label} `;
     const tail = `${attachments}${hint}`;
+    const lines = wakeLines(item);
+    const more = lines?.slice(1, 1 + spare) ?? [];
+    spare -= more.length;
     const text = truncateLine(
       item.mode === "subagent" || item.mode === "shell"
         ? ""
-        : workModeDisplayText(
-            item.text,
-            item.workMode ? { name: item.workMode } : undefined,
-          ).replace(/\n/gu, " "),
+        : (lines?.[0] ??
+            workModeDisplayText(
+              item.text,
+              item.workMode ? { name: item.workMode } : undefined,
+            ).replace(/\n/gu, " ")),
       Math.max(4, width - prefix.length - tail.length - 1),
       "…",
     );
@@ -77,8 +102,18 @@ export function PendingInputsPanel({
         {text}
         {tail}
       </Text>,
+      ...more.map((line, index) => (
+        <Text
+          key={`${item.id}:${index}`}
+          {...(active ? { color: theme.accent } : {})}
+          wrap="truncate"
+        >
+          {" ".repeat(stringWidth(prefix))}
+          {truncateLine(line, Math.max(4, width - stringWidth(prefix) - 1), "…")}
+        </Text>
+      )),
     );
-    used += 1;
+    used += 1 + more.length;
   }
   if (items.length > show && used < height) {
     rows.push(

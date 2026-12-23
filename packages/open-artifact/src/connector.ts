@@ -169,6 +169,47 @@ function extractCommentThreadFromWakeText(
   return undefined;
 }
 
+type WakeRequest = WakeDeliverParams["source"]["requests"][number];
+
+/** 页面用 room.sendToAgentSession() 发来的请求：上游给 page 作品的标签固定为 "page"，且没有 userText */
+const sentByPage = (request: WakeRequest) =>
+  request.label === "page" && request.userText === undefined;
+
+/** 评论作为请求发来时，正文里它所在的那条请求 */
+function commentRequest(text: string, requests: readonly WakeRequest[]): WakeRequest | undefined {
+  const comment = text.search(/^Comment: (?:#\d+ \()?thread /m);
+  const id = [...text.slice(0, Math.max(comment, 0)).matchAll(/^Request: (\S+)\r?$/gm)].at(-1)?.[1];
+  return requests.find((request) => request.id === id) ?? requests[0];
+}
+
+/** ADR-0151 第 6 节：所有者的气泡显示完整原文，每条请求和同时到达的评论都列出 */
+function ownerText(
+  source: WakeDeliverParams["source"],
+  comment: { request: WakeRequest | undefined; text: string } | undefined,
+): string | undefined {
+  const { requests } = source;
+  if (
+    requests.length === 0 ||
+    (requests.length === 1 &&
+      source.threads.length === 0 &&
+      !requests.some((request) => request.userText !== undefined || sentByPage(request)))
+  )
+    return undefined;
+  const said = requests.map((request) => {
+    if (request.userText !== undefined) return request.userText;
+    if (sentByPage(request)) return request.text;
+    if (comment?.request === request && comment.text !== "") return comment.text;
+    // 与上游 summary 同样的一行写法
+    return `${request.label || "Request"} on "${source.title}": ${request.text}`
+      .replace(/\s+/g, " ")
+      .slice(0, 120);
+  });
+  const shown = [...source.threads.map((thread) => thread.text), ...said].filter(
+    (text) => text !== "",
+  );
+  return shown.length > 0 ? shown.join("\n\n") : undefined;
+}
+
 function toWakeDelivery(params: WakeDeliverParams): OpenArtifactWakeDelivery {
   const from = params.source.from;
   const fromKind = from.kind;
@@ -182,19 +223,27 @@ function toWakeDelivery(params: WakeDeliverParams): OpenArtifactWakeDelivery {
         }))
       : undefined;
   let summary = params.source.summary;
-  if (threads === undefined) {
-    const request = params.source.requests[0];
+  let comment: { request: WakeRequest | undefined; text: string } | undefined;
+  if (
+    threads === undefined &&
+    (fromKind !== "owner" ||
+      !params.source.requests.length ||
+      !params.source.requests.every(sentByPage))
+  ) {
+    const request = commentRequest(params.text, params.source.requests);
     const extracted = extractCommentThreadFromWakeText(
       params.text,
       fromKind === "owner" ? request?.userText : undefined,
     );
     if (extracted !== undefined) {
       threads = [extracted];
+      comment = { request, text: extracted.text };
       if (extracted.text !== "") {
         summary = sanitizeWakeText(extracted.text);
       }
     }
   }
+  if (fromKind === "owner") summary = ownerText(params.source, comment) ?? summary;
   return {
     sessionId: params.session ?? null,
     workspace: params.workspace ?? null,

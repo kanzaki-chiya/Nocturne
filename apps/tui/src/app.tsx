@@ -77,7 +77,11 @@ import { BROWSER_OPEN_FAILED, openLocalFile, openLoginBrowser } from "./provider
 import type { DialogMouseFrame } from "./components/dialog/mouse.js";
 import { createPasteStore } from "./paste.js";
 import { resumeLabel } from "./resume-label.js";
-import { PendingInputsPanel, pendingPanelRows } from "./components/pending-inputs.js";
+import {
+  PendingInputsPanel,
+  pendingExtraRows,
+  pendingPanelRows,
+} from "./components/pending-inputs.js";
 import {
   bindLocalPending,
   localPendingItems,
@@ -3987,8 +3991,14 @@ function SessionApp({
         : 0,
     input.split("\n").length,
     fullscreen && !pageOpen ? todoPanelRows(view.todos.length, view.goal) : 0,
-    // 待发输入列表（ADR-0070）：全屏才画，行数随条目数（最多 3 条 + 提示）
-    fullscreen ? pendingPanelRows(pendingInputs.items.length, pendingInputs.paused) : 0,
+    // 待发输入列表（ADR-0070）：全屏才画，行数随条目数（最多 3 条 + 提示）和作品消息的行数
+    fullscreen
+      ? pendingPanelRows(
+          pendingInputs.items.length,
+          pendingInputs.paused,
+          pendingExtraRows(pendingInputs.items),
+        )
+      : 0,
     // Ensemble / 组曲状态块（tui.md §2）：全屏与 --inline 都画，始终读指挥（两者不同时出现）
     boardOpen || suiteOverviewOpen
       ? 0

@@ -7205,7 +7205,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             return { status: "delivered", deduplicated: true };
           }
         }
-        const visibleText = snapshot.summary.trim() !== "" ? snapshot.summary.trim() : text;
+        const visibleText = snapshot.summary.trim() !== "" ? snapshot.summary : text;
         const prepared: PreparedInput = {
           content: [{ type: "text", text: visibleText }],
           appended: visibleText !== text ? [{ type: "text", text }] : [],

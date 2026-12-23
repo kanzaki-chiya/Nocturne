@@ -2,7 +2,11 @@
 import { render } from "ink-testing-library";
 import { describe, expect, it, vi } from "vitest";
 
-import { PendingInputsPanel, pendingPanelRows } from "../src/components/pending-inputs.js";
+import {
+  PendingInputsPanel,
+  pendingExtraRows,
+  pendingPanelRows,
+} from "../src/components/pending-inputs.js";
 
 const item = (id: string, mode: "steer" | "queue", text: string, attachments = 0) => ({
   id,
@@ -14,6 +18,32 @@ const item = (id: string, mode: "steer" | "queue", text: string, attachments = 0
 });
 
 describe("PendingInputsPanel", () => {
+  it("作品待发消息分行显示，给下一条留出位置", async () => {
+    const text = "账单列表：按天分组。\n月度汇总：带柱状图。";
+    const items = [
+      {
+        ...item("a", "queue", text),
+        openArtifactWake: {
+          artifactUrl: "open-artifact://artifact/abc",
+          artifactId: "abc",
+          title: "账单页方案",
+          fromKind: "owner",
+          reason: "request",
+          summary: text,
+        },
+      },
+      item("b", "queue", "下一条"),
+    ];
+    const height = pendingPanelRows(2, false, pendingExtraRows(items));
+    expect(height).toBe(4);
+    const { lastFrame, unmount } = render(
+      <PendingInputsPanel items={items} paused={false} selected={0} width={60} height={height} />,
+    );
+    await vi.waitFor(() =>
+      expect(lastFrame()).toMatch(/按天分组。 *\n +月度汇总：带柱状图。 *\n +2 排队 下一条/),
+    );
+    unmount();
+  });
   it("逐条显示标签与内容，选中项带箭头，插话与排队都可见", async () => {
     const { lastFrame, unmount } = render(
       <PendingInputsPanel

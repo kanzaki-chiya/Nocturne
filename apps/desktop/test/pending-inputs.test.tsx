@@ -34,6 +34,31 @@ function setup(snapshot: { items: PendingInputItem[]; paused: boolean }, running
 }
 
 describe("待发列表", () => {
+  it("桌面与手机共用的作品队列保留来源和换行，编辑时不吞第二行", () => {
+    const text = "账单列表：按天分组。\n月度汇总：带柱状图。";
+    const { container } = setup({
+      items: [
+        item({
+          mode: "queue",
+          text,
+          openArtifactWake: {
+            artifactUrl: "open-artifact://artifact/abc",
+            artifactId: "abc",
+            title: "账单页方案",
+            fromKind: "owner",
+            reason: "request",
+            summary: text,
+          },
+        }),
+      ],
+      paused: false,
+    });
+    const row = container.querySelector(".pi-lines");
+    expect(row?.textContent).toContain("账单页方案");
+    expect(row?.textContent).toContain(text);
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(text);
+  });
   it("执行方式条目在正文前显示图标和名字，省略斜杠命令", () => {
     const { container } = setup({
       items: [item({ mode: "queue", workMode: "plan", text: "修复测试" })],

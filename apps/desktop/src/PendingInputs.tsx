@@ -65,7 +65,7 @@ export function PendingInputs({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const composing = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const items = snapshot.items;
 
   useEffect(() => {
@@ -106,7 +106,7 @@ export function PendingInputs({
     });
   };
 
-  const onEditKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>, item: PendingInputItem) => {
+  const onEditKeyDown = (event: ReactKeyboardEvent, item: PendingInputItem) => {
     // eslint-disable-next-line @typescript-eslint/no-deprecated -- 旧 IME 用 keyCode 229 标记组合中
     if (event.nativeEvent.isComposing || composing.current || event.nativeEvent.keyCode === 229)
       return;
@@ -162,6 +162,9 @@ export function PendingInputs({
           .find((line) => line.trim() !== "")
           ?.trim();
         const trigger = item.schedule;
+        // 作品发来的消息每组一行（ADR-0151），单行输入框会丢掉换行
+        const EditField =
+          item.openArtifactWake !== undefined && item.text.includes("\n") ? "textarea" : "input";
         const rowText = trigger
           ? triggerText(trigger)
           : isShell
@@ -181,7 +184,7 @@ export function PendingInputs({
               <IconLead />
             </span>
             {isEditing ? (
-              <input
+              <EditField
                 ref={input}
                 className="pi-edit"
                 value={text}
@@ -200,7 +203,10 @@ export function PendingInputs({
                 }}
               />
             ) : (
-              <span className="pi-text" title={rowText}>
+              <span
+                className={item.openArtifactWake !== undefined ? "pi-text pi-lines" : "pi-text"}
+                title={rowText}
+              >
                 {isCompact && (
                   <span className="input-label" aria-hidden="true">
                     <Icon name="file_zip" size={ICON_SM} />
