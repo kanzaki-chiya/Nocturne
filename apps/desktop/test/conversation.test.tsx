@@ -18,6 +18,7 @@ import {
   type RuntimeEvent,
   type SessionView,
   type ToolEntry,
+  type TurnChanges,
   type TurnEndReason,
   type UserEntry,
 } from "@nocturne/core/protocol";
@@ -1099,6 +1100,9 @@ function mount(
       | "onResubmit"
       | "pickImages"
       | "onApprovePlan"
+      | "turnChanges"
+      | "onRewindFiles"
+      | "virtualize"
       | "onFork"
       | "busy"
       | "hidePersistentPermissions"
@@ -1207,6 +1211,236 @@ describe("回复与代码复制", () => {
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     return writeText;
   }
+
+  describe("轮末位置", () => {
+    const user = (seq: number, steer = false): UserEntry => ({
+      kind: "user",
+      key: `u${seq}`,
+      seq,
+      turnId: steer ? "turn-1" : `turn-${seq}`,
+      content: [{ type: "text", text: `请求 ${seq}` }],
+      ...(steer ? { steer: true } : {}),
+    });
+    const text = () =>
+      assistant({ text: "检查 `入口`", reasoning: "", finishReason: "tool_calls" });
+    const command = (seq: number, parentCallId?: string) =>
+      tool({
+        seq,
+        key: `cmd${seq}`,
+        callId: `cmd${seq}`,
+        parentCallId,
+        name: "shell",
+        input: { command: `echo ${seq}` },
+        result: undefined,
+      });
+    const end = (seq: number, reason: TurnEndReason = "aborted") => ({
+      kind: "notice" as const,
+      key: `n${seq}`,
+      seq,
+      subtype: "turn_end" as const,
+      message: `Turn 结束（${reason}）`,
+      payload: { reason },
+    });
+    function changes(...seqs: number[]) {
+      const turnChanges = new Map<number, TurnChanges>();
+      for (const seq of seqs)
+        turnChanges.set(seq, {
+          seq,
+          files: [
+            {
+              path: `file${seq}.ts`,
+              status: "added",
+              added: 1,
+              removed: 0,
+              restorable: true,
+              external: false,
+            },
+          ],
+          untrackedCalls: 0,
+        });
+      return { turnChanges, onRewindFiles: vi.fn() };
+    }
+    function order(container: HTMLElement) {
+      return Array.from(
+        container.querySelectorAll("[data-session-seq], .turn-changes, .assistant-actions, .note"),
+        (node) =>
+          node.getAttribute("data-session-seq") ??
+          node.getAttribute("aria-label") ??
+          node.textContent,
+      );
+    }
+
+    it.each([
+      ["aborted", "已中断"],
+      ["error", "发生错误"],
+      ["max_steps", "已达到最大步骤数"],
+    ] as const)("文字后运行命令，卡片与操作栏在 %s 通知之前", (reason, label) => {
+      const view = createSessionView();
+      view.entries = [user(1), text(), command(3), end(4, reason)];
+      expect(order(mount(view, changes(1)).container)).toEqual([
+        "1",
+        "2",
+        "3",
+        "本轮文件更改 1",
+        "回复操作",
+        label,
+      ]);
+    });
+
+    it("文字后只有折叠思考，中断后仍复制上一段原文并保留时间与批准", async () => {
+      const writeText = clipboard();
+      const view = createSessionView();
+      view.plan = { restorePreset: "default" };
+      view.entries = [
+        user(1),
+        text(),
+        assistant({
+          seq: 3,
+          key: "think",
+          messageId: "think",
+          text: "  ",
+          reasoning: "核对入口",
+          time: "2026-10-09T09:00:00Z",
+        }),
+        end(4),
+      ];
+      const onApprovePlan = vi.fn();
+      const { container } = mount(view, { ...changes(1), onApprovePlan });
+      expect(order(container)).toEqual(["1", "2", "3", "本轮文件更改 1", "回复操作", "已中断"]);
+      expect(container.querySelector(".think-h")?.getAttribute("aria-expanded")).toBe("false");
+      const actions = screen.getByRole("group", { name: "回复操作" });
+      expect(actions.querySelector("time")?.dateTime).toBe(text().time);
+      fireEvent.click(within(actions).getByRole("button", { name: "批准" }));
+      expect(onApprovePlan).toHaveBeenCalledOnce();
+      fireEvent.click(within(actions).getByRole("button", { name: "复制回复" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("检查 `入口`"));
+    });
+
+    it("多次调用后跟内嵌子命令和隐藏工具，虚拟列表仍显示轮末操作", () => {
+      const view = createSessionView();
+      view.entries = [
+        user(1),
+        text(),
+        tool(),
+        tool({
+          seq: 4,
+          key: "code",
+          name: "execute",
+          callId: "code",
+          input: { code: "return 1" },
+          result: undefined,
+        }),
+        command(5, "code"),
+        {
+          ...command(6, "code"),
+          status: "error",
+          result: {
+            status: "error",
+            modelContent: "",
+            output: undefined,
+            error: { code: "invalid_input", message: "无效" },
+            truncated: false,
+            spillPath: undefined,
+            durationMs: 1,
+          },
+        },
+        end(7),
+      ];
+      const { container } = mount(view, { ...changes(1), virtualize: true });
+      expect(order(container)).toEqual([
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "本轮文件更改 1",
+        "回复操作",
+        "已中断",
+      ]);
+      expect(container.querySelector(".tool.nested")?.getAttribute("data-session-seq")).toBe("5");
+    });
+
+    it("无文字只在工具和结束通知之间放卡片", () => {
+      const view = createSessionView();
+      view.entries = [user(1), command(2), end(3)];
+      expect(order(mount(view, changes(1)).container)).toEqual([
+        "1",
+        "2",
+        "本轮文件更改 1",
+        "已中断",
+      ]);
+    });
+
+    it("无文件改动，正常结束也在最后一个工具之后放操作栏", () => {
+      const view = createSessionView();
+      view.entries = [user(1), text(), command(3)];
+      expect(order(mount(view).container)).toEqual(["1", "2", "3", "回复操作"]);
+    });
+
+    it("正常结束以文字收尾，卡片和操作栏仍紧贴末段", () => {
+      const view = createSessionView();
+      view.entries = [user(1), command(2), assistant({ seq: 3, reasoning: "" })];
+      const { container } = mount(view, changes(1));
+      expect(order(container)).toEqual(["1", "2", "3", "本轮文件更改 1", "回复操作"]);
+      expect(
+        screen.getByRole("button", { name: "复制回复" }).closest("article")?.dataset.sessionSeq,
+      ).toBe("3");
+    });
+
+    it("运行中插话，后发子命令插在旧行下，不能把插话的卡片带到前一轮", () => {
+      const view = createSessionView();
+      view.currentTurn = { turnId: "turn-1", turnIndex: 1 };
+      view.entries = [
+        user(1),
+        text(),
+        tool({ name: "execute", input: { code: "return 1" }, result: undefined }),
+        user(4, true),
+      ];
+      const rendered = mount(view, changes(4));
+      expect(order(rendered.container)).toEqual(["1", "2", "3", "4"]);
+      view.entries.splice(3, 0, command(5, "call-1"));
+      view.entries.push(command(6), end(7));
+      view.currentTurn = undefined;
+      rendered.rerender(
+        <Conversation view={view} {...conversationProps(rendered)} {...changes(1, 4)} />,
+      );
+      expect(order(rendered.container)).toEqual([
+        "1",
+        "2",
+        "3",
+        "本轮文件更改 1",
+        "回复操作",
+        "5",
+        "4",
+        "6",
+        "本轮文件更改 4",
+        "已中断",
+      ]);
+    });
+
+    it.each([false, true])(
+      "下一条用户消息之前结束，回退后不复用已移除的卡片（插话 %s）",
+      (steer) => {
+        const view = createSessionView();
+        const next = user(4, steer);
+        view.entries = [
+          user(1),
+          text(),
+          command(3),
+          next,
+          { ...command(5), turnId: next.turnId },
+          end(6),
+        ];
+        const props = changes(1, 4);
+        const rendered = mount(view, props);
+        const first = ["1", "2", "3", "本轮文件更改 1", "回复操作"];
+        expect(order(rendered.container)).toEqual([...first, "4", "5", "本轮文件更改 4", "已中断"]);
+        view.entries.splice(3);
+        rendered.rerender(<Conversation view={view} {...conversationProps(rendered)} {...props} />);
+        expect(order(rendered.container)).toEqual(first);
+      },
+    );
+  });
 
   it("两段文字夹工具调用，只在最后一段显示操作栏并只复制该段 Markdown 原文", async () => {
     const writeText = clipboard();

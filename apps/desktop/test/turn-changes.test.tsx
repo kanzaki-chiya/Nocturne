@@ -11,7 +11,7 @@ import {
 import type { RpcSession } from "@nocturne/rpc/client";
 import { Conversation, type ConversationProps } from "../src/Conversation";
 import { createAttachmentImageSource } from "../src/attachment-images";
-import { turnChangeAnchors } from "../src/turn-change-anchors";
+import { turnEndAnchors } from "../src/turn-change-anchors";
 import { TurnChangesCard } from "../src/TurnChangesCard";
 
 afterEach(cleanup);
@@ -42,6 +42,7 @@ it("改动卡归属与按序号逐轮过滤的结果一致", () => {
     const addReply = (turnId: string) => {
       const assistant = reply(++seq, turnId);
       assistant.text = random(2) ? assistant.text : "  ";
+      if (random(2)) assistant.reasoning = "检查结果";
       entries.push(assistant);
     };
     if (random(2)) addReply("before-user");
@@ -75,9 +76,20 @@ it("改动卡归属与按序号逐轮过滤的结果一致", () => {
           entries.splice(random(3) ? entries.length : random(entries.length + 1), 0, tool);
         }
       }
+      if (random(2)) {
+        entries.push({
+          kind: "notice",
+          key: `n${++seq}`,
+          seq,
+          subtype: "turn_end",
+          message: "已中断",
+          payload: { reason: "aborted" },
+        });
+      }
     }
     const users = entries.filter((entry): entry is UserEntry => entry.kind === "user");
-    const currentTurn = random(2) === 1;
+    const currentTurn =
+      random(2) === 1 ? { turnId: `t${turnCount - 1}`, turnIndex: turnCount } : undefined;
     const expected = new Map<string, TurnChanges>();
     for (const [index, user] of users.entries()) {
       const change = changes.get(user.seq);
@@ -89,14 +101,18 @@ it("改动卡归属与按序号逐轮过滤的结果一致", () => {
         continue;
       const nextSeq = users[index + 1]?.seq ?? Infinity;
       const candidates = entries.filter((entry) => entry.seq >= user.seq && entry.seq < nextSeq);
-      const anchor =
-        candidates.findLast((entry) => entry.kind === "assistant" && entry.text.trim() !== "") ??
-        candidates.at(-1);
+      const anchor = candidates
+        .filter((entry) => {
+          if (entry.kind === "assistant") return Boolean(entry.text.trim() || entry.reasoning);
+          return entry.kind === "tool" || entry.kind === "user";
+        })
+        .at(-1);
       if (anchor) expected.set(anchor.key, change);
     }
-    expect([...turnChangeAnchors(entries, users, changes, currentTurn)], `trial ${trial}`).toEqual([
-      ...expected,
-    ]);
+    expect(
+      [...turnEndAnchors(entries, users, changes, currentTurn).changesByKey],
+      `trial ${trial}`,
+    ).toEqual([...expected]);
   }
 });
 

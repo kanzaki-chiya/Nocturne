@@ -259,7 +259,7 @@ import {
   MIN_WIDTH_FOR_RAIL,
   stepTurnIndex,
 } from "./turn-rail";
-import { turnChangeAnchors } from "./turn-change-anchors";
+import { turnEndAnchors } from "./turn-change-anchors";
 import { TurnRail } from "./TurnRail";
 import { goalCheckFailedItems, goalCheckUnavailableReason, isGoalUnverified } from "./goal-check";
 import {
@@ -586,32 +586,6 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       )}
     </>
   );
-}
-
-/**
- * 带复制和时间的回复：每个用户输入之后最后一条有文字的回复。正在进行的轮次不带（当前段和
- * 助理旧段共用这一条规则）。
- */
-export function replyActionKeysOf(
-  entries: readonly ViewEntry[],
-  currentTurn: SessionView["currentTurn"],
-): Set<string> {
-  const replies = new Map<string, string>();
-  const lastSeq = entries.findLast((entry) => entry.kind === "user")?.seq;
-  let userSeq: number | undefined;
-  for (const entry of entries) {
-    if (entry.kind === "user") userSeq = entry.seq;
-    if (
-      entry.kind !== "assistant" ||
-      entry.text.trim() === "" ||
-      entry.turnId === currentTurn?.turnId ||
-      (userSeq !== undefined && userSeq === lastSeq && currentTurn !== undefined)
-    )
-      continue;
-    const key = userSeq === undefined ? entry.turnId : String(userSeq);
-    replies.set(key, entry.key);
-  }
-  return new Set(replies.values());
 }
 
 function replyTime(time: string): string {
@@ -4610,6 +4584,24 @@ function matchesSearchSeq(entry: ViewEntry, seq: number | undefined): boolean {
   return entry.kind === "tool" && entry.completedSeq === seq;
 }
 
+function ReplyActions({
+  reply,
+  onApprovePlan,
+}: {
+  reply: AssistantEntry;
+  onApprovePlan?: (() => void) | undefined;
+}) {
+  return (
+    <div className="assistant-actions" role="group" aria-label="回复操作">
+      {onApprovePlan && <ApprovePlanButton onApprove={onApprovePlan} />}
+      <CopyButton text={reply.text} label="复制回复" />
+      <time dateTime={reply.time} title={reply.time}>
+        {replyTime(reply.time)}
+      </time>
+    </div>
+  );
+}
+
 function EntryView({
   entry,
   searchHit = false,
@@ -4627,7 +4619,7 @@ function EntryView({
   onFork,
   forkLatestOnly,
   fileLinks,
-  showReplyActions,
+  reply,
   onApprovePlan,
   changes,
   renderChanges,
@@ -4695,7 +4687,7 @@ function EntryView({
   onFork?: ConversationProps["onFork"];
   forkLatestOnly?: boolean | undefined;
   fileLinks: ConversationProps["fileLinks"];
-  showReplyActions: boolean;
+  reply?: AssistantEntry | undefined;
   onApprovePlan?: (() => void) | undefined;
   changes?: TurnChanges | undefined;
   renderChanges?: ((turn: TurnChanges) => ReactNode) | undefined;
@@ -4934,7 +4926,7 @@ function EntryView({
         entry.text.trim() === "" &&
         entry.finishReason !== "aborted" &&
         (changesCard === null || changesCard === undefined || changesCard === false) &&
-        !showReplyActions
+        !reply
       ) {
         return null;
       }
@@ -4986,15 +4978,7 @@ function EntryView({
             <p className="conversation-review">回复已中断</p>
           ) : null}
           {changesCard}
-          {showReplyActions && (
-            <div className="assistant-actions" role="group" aria-label="回复操作">
-              {onApprovePlan && <ApprovePlanButton onApprove={onApprovePlan} />}
-              <CopyButton text={entry.text} label="复制回复" />
-              <time dateTime={entry.time} title={entry.time}>
-                {replyTime(entry.time)}
-              </time>
-            </div>
-          )}
+          {reply && <ReplyActions reply={reply} onApprovePlan={onApprovePlan} />}
         </article>
       );
     }
@@ -6607,7 +6591,13 @@ function ConversationContent({
     const rows = history?.parts.map((snapshot) => {
       const { view: old, session: source, times } = snapshot;
       const line = partTimeline(old, times, previous, dayLabel);
-      const replyKeys = replyActionKeysOf(old.entries, old.currentTurn);
+      const { repliesByKey } = turnEndAnchors(
+        old.entries,
+        old.entries.filter((entry) => entry.kind === "user"),
+        undefined,
+        old.currentTurn,
+        { keepReplyAtText: true },
+      );
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
       const plan = chatting
@@ -6650,7 +6640,7 @@ function ConversationContent({
                         onResubmit={undefined}
                         repliesAfter={0}
                         fileLinks={fileLinks}
-                        showReplyActions={!plan && replyKeys.has(entry.key)}
+                        reply={plan ? undefined : repliesByKey.get(entry.key)}
                         searchHit={found}
                         searchExpand={found}
                         hideThink={chatting}
@@ -6774,10 +6764,13 @@ function ConversationContent({
       : entry.seq === firstUserSeq
         ? "task"
         : "nudge";
-  const hasCurrentTurn = view.currentTurn !== undefined;
-  const changesByKey = useMemo(
-    () => turnChangeAnchors(view.entries, users, turnChanges, hasCurrentTurn),
-    [view.entries, users, turnChanges, hasCurrentTurn],
+  const { changesByKey, repliesByKey, latestReplyKey } = useMemo(
+    () =>
+      turnEndAnchors(view.entries, users, turnChanges, view.currentTurn, {
+        keepReplyAtText: history !== undefined || chatting,
+        hasReasoning: (messageId) => parts.has(messageId),
+      }),
+    [view.entries, users, turnChanges, view.currentTurn, history, chatting, parts],
   );
   const renderChanges = useCallback(
     (turn: TurnChanges) =>
@@ -6798,10 +6791,6 @@ function ConversationContent({
       ) : null,
     [onRewindFiles, view.meta?.agent, lastSeq, busy, cwd, session, loadChangeDiff, onViewChanges],
   );
-  const { replyActionKeys, latestReplyKey } = useMemo(() => {
-    const keys = replyActionKeysOf(view.entries, view.currentTurn);
-    return { replyActionKeys: keys, latestReplyKey: [...keys].at(-1) };
-  }, [view.entries, view.currentTurn, entriesVersion]);
   const canApprovePlan = view.plan !== undefined && !busy && onApprovePlan !== undefined;
   const entryKeys = useMemo(
     () => new Set(view.entries.map((entry) => entry.key)),
@@ -7968,6 +7957,11 @@ function ConversationContent({
                   entry.kind === "assistant" ? parts.get(entry.messageId)?.at(-1) : undefined;
                 const compacted = entry.kind === "notice" && entry.subtype === "compacted";
                 const changes = changesByKey.get(entry.key);
+                const reply = chatting ? undefined : repliesByKey.get(entry.key);
+                const approve =
+                  canApprovePlan && reply && reply.key === latestReplyKey
+                    ? onApprovePlan
+                    : undefined;
                 const shell = tool === undefined ? undefined : shellTasks.get(tool.callId);
                 const report = user?.suiteReport;
                 const thread =
@@ -8093,10 +8087,8 @@ function ConversationContent({
                         hideThink={chatting}
                         phoneChat={!!remote && chatting}
                         card={chatPlan?.cards.get(entry.key)}
-                        showReplyActions={!chatting && replyActionKeys.has(entry.key)}
-                        onApprovePlan={
-                          canApprovePlan && entry.key === latestReplyKey ? onApprovePlan : undefined
-                        }
+                        reply={entry.kind === "assistant" ? reply : undefined}
+                        onApprovePlan={entry.kind === "assistant" ? approve : undefined}
                         changes={entry.kind === "assistant" ? changes : undefined}
                         renderChanges={
                           entry.kind === "assistant" && changes !== undefined && !chatting
@@ -8106,9 +8098,15 @@ function ConversationContent({
                       />
                     )}
                     {entry.kind !== "assistant" &&
-                      changes !== undefined &&
                       !chatting &&
-                      renderChanges(changes)}
+                      (reply ? (
+                        <div>
+                          {changes && renderChanges(changes)}
+                          <ReplyActions reply={reply} onApprovePlan={approve} />
+                        </div>
+                      ) : (
+                        changes && renderChanges(changes)
+                      ))}
                     {(byAfterEntry.get(entryIndex + 1) ?? []).map(renderNotice)}
                     {terminalCompactionPos !== undefined &&
                     terminalCompactionPos < view.entries.length &&
@@ -8140,7 +8138,6 @@ function ConversationContent({
                     repliesAfter={0}
                     onResubmit={onResubmit}
                     fileLinks={fileLinks}
-                    showReplyActions={false}
                     streaming
                     showPartial={paused}
                     generatingToolInput={view.live.tools.some(
@@ -8308,7 +8305,6 @@ function ConversationContent({
                           fileLinks={fileLinks}
                           availableSeqs={availableSeqs}
                           onJumpQuote={handleJumpQuote}
-                          showReplyActions={false}
                         />
                       </Fragment>
                     )),
@@ -8340,7 +8336,6 @@ function ConversationContent({
                               repliesAfter={0}
                               onResubmit={onResubmit}
                               fileLinks={fileLinks}
-                              showReplyActions={false}
                               preparing
                               sessionArgument={sessionToolArgument(entry, sessionTitles)}
                               queued={tool.queued === true}
