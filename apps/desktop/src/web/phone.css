@@ -1910,3 +1910,229 @@
 .phone-assistant .conversation-virtual-item:empty {
   display: none;
 }
+
+.phone button.choice-entry {
+  width: 100%;
+  gap: var(--space-2-5);
+  border-radius: var(--radius-card);
+}
+.phone.choice-page {
+  --choice-group-gap: calc(var(--space-8) - var(--space-0-5));
+  --choice-item-gap: calc(var(--space-4) + var(--space-0-5));
+  --choice-safe-bottom: max(var(--space-6), env(safe-area-inset-bottom));
+  z-index: 100;
+  background: var(--a-bg);
+  color: var(--a-text);
+  outline: none;
+  overflow-wrap: anywhere;
+}
+.choice-page .phone-header h1 {
+  text-align: left;
+  margin-left: var(--space-0-5);
+}
+.choice-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) var(--space-4) var(--choice-safe-bottom);
+}
+.choice-list section + section {
+  margin-top: var(--choice-group-gap);
+}
+.choice-list h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-4);
+  font-weight: 600;
+  line-height: 1.3;
+}
+.choice-item + .choice-item {
+  margin-top: var(--choice-item-gap);
+}
+.choice-preview {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  box-shadow: 0 0 0 1px var(--a-border-strong);
+}
+.choice-item.picked .choice-preview {
+  box-shadow: 0 0 0 2px var(--a-accent);
+}
+.choice-item.dim {
+  opacity: 0.42;
+}
+.choice-crop {
+  overflow: clip;
+  color-scheme: light;
+  background: Canvas;
+}
+.choice-preview .choice-crop {
+  pointer-events: none;
+}
+.choice-crop iframe {
+  display: block;
+  color-scheme: light;
+  border: 0;
+  transform-origin: top left;
+}
+.choice-crop img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top;
+}
+.phone .choice-preview button,
+.phone .choice-preview button:hover:not(:disabled) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.phone.choice-page .choice-label {
+  font-weight: 400;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-3);
+  min-height: 44px;
+  padding: 0 var(--space-0-5);
+}
+.choice-radio {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  box-shadow: inset 0 0 0 1.5px var(--a-border-strong);
+  border-radius: 50%;
+  color: transparent;
+}
+.choice-radio:has(:checked) {
+  color: var(--a-on-accent);
+  background: var(--a-accent);
+  box-shadow: none;
+}
+.phone.choice-page .choice-label input,
+.phone.choice-page .choice-seg input {
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  margin: 0;
+}
+.choice-seg label:has(:focus-visible),
+.choice-label:has(:focus-visible) {
+  outline: 2px solid var(--a-accent);
+}
+.choice-rec {
+  line-height: 18px;
+  flex: none;
+  color: var(--a-accent);
+  background: var(--a-accent-subtle);
+  font-size: var(--fs-1);
+  border-radius: var(--radius-pill);
+  padding: 0 var(--space-2);
+}
+.choice-list textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  resize: none;
+  border-radius: var(--radius-3);
+  border: 1px solid var(--a-ctl-border);
+  margin-top: var(--space-2);
+  background: var(--a-bg);
+  color: var(--a-text);
+  padding: var(--space-2-5) var(--space-3);
+  line-height: 1.35;
+  font-size: var(--fs-4);
+  max-height: calc(var(--phone-height, 100dvh) * 0.35);
+  scroll-margin-block: var(--space-3);
+}
+.choice-side {
+  color: var(--a-muted);
+  font-size: var(--fs-1);
+  margin-bottom: var(--space-2);
+}
+.choice-seg {
+  margin-top: var(--space-3);
+  display: flex;
+  background: var(--a-raised);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-3);
+}
+.phone.choice-page .choice-seg label {
+  margin: 0;
+  flex: 1;
+  position: relative;
+  text-align: center;
+  font-size: var(--fs-2);
+  line-height: 40px;
+  color: var(--a-secondary);
+}
+.phone.choice-page .choice-seg label:has(:checked) {
+  border-radius: var(--radius-2);
+  background: var(--a-seg-on);
+  color: var(--a-text);
+  box-shadow: var(--shadow-seg);
+}
+.choice-actions,
+.choice-switch {
+  flex: none;
+  border-top: 1px solid var(--a-border);
+  padding: var(--space-3) var(--space-4) var(--choice-safe-bottom);
+}
+.choice-actions [role="alert"] {
+  text-align: center;
+  color: var(--a-error);
+  font-size: var(--fs-3);
+  margin-bottom: var(--space-2);
+}
+.choice-actions .btn {
+  width: 100%;
+  height: 44px;
+  font-size: var(--fs-3);
+  border-radius: var(--radius-composer);
+}
+.choice-actions .btn:disabled {
+  border-color: transparent;
+  background: var(--a-raised);
+  color: var(--a-muted);
+  opacity: 1;
+}
+.choice-zoom {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--a-border);
+}
+.choice-zoom .choice-crop {
+  margin-inline: auto;
+}
+.choice-switch {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  padding-inline: var(--space-3);
+  padding-top: var(--space-2-5);
+}
+.choice-switch .choice-label {
+  flex: 1;
+  min-width: 0;
+  max-height: 25dvh;
+  overflow: auto;
+}
+.phone .choice-switch .phone-icon-button {
+  color: var(--a-secondary);
+  background: var(--a-raised);
+  border-radius: 50%;
+}

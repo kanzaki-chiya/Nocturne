@@ -247,7 +247,8 @@ HTML/XHTML 删除 `script/style/noscript/svg/iframe/nav/header/footer/aside/form
 - **内容**：`html` 与 `file` 二选一。`file` 按会话工作目录解析，图片按文件内容核对为 PNG、JPEG 或 WebP。一页的内容合计不超过 10 MiB，因为与 daemon 的连接收到过大的单条消息会断开。HTML 引用外部资源或旁边的文件时，结果末尾附英文提示，工具仍算成功。
 - **名称**：组名在页内唯一，方案名在组内唯一，连续空白和控制字符合并成一个空格。提交消息里的固定文字超过 2048 字节时返回 `invalid_input`。
 - **建立**：先创建不打开的 `page` 作品，再写入全部文件并声明 `room`，最后打开。创建之后失败或被中断，只删除这次建立的作品。
-- **作品文件**：`index.html` 是页面，`choices.json` 是带版本号的数据，`options/g<组>-<项>.<类型>` 是内容，`submission.json` 由页面在提交时写入。`submission.json` 的 `state` 为 `pending` 或 `sent`，页面用上游的 `ifMatch` 条件写入抢占，同一页开在两处也只送出一次。
+- **作品文件**：`index.html` 是页面，`choices.json` 是带版本号的数据，`options/g<组>-<项>.<类型>` 是内容。桌面页和[手机](../protocols/rpc.md#手机选择与核对)用同一份 `submission.json`，条件写入 `pending` 占位，会话接收后写回 `sent`。占位内容连续 120 秒不变可接手。
+- **手机提交**：连接器重新校验每组答案和整条消息的 4096 字节上限，无会话身份条件写入，避免消费会话收件箱。用 `wakeMessage()` 生成页面请求，经 `onWake` 投给当前归属会话。每件作品的手机提交共用固定去重标识。接手 Runtime 的占位时先查持久消息和待发输入，已收下就保留原答案并只重试写回，未收下可重新投递。投递失败释放占位。桌面页在发送后、写回前关闭的限制见 [ADR-0152](../decisions/ADR-0152-choose-options-phone.md#后果)。
 - **核对**：`present_result` 只接受 `state` 为 `sent` 的方案页，组必须与方案页完全一致。选中的文件按序号和已知类型拼出路径，不使用 `submission.json` 里的路径，也不跟随符号链接。错误码有 `not_options_page`、`not_submitted`、`invalid_submission` 和 `invalid_input`。
 
 提交后的用户气泡见[事件协议](../protocols/events.md)。

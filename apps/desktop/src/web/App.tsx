@@ -69,6 +69,7 @@ import {
 } from "./icons";
 import { Popover, PopoverOption } from "./Popover";
 import { AssistantScreen, DraftComposer, SessionScreen } from "./SessionScreen";
+import { ChoiceProvider } from "./ChoicePage";
 import { ImageViewerProvider, type ImageViewerControl } from "../ImageViewer";
 import { Switch } from "../ui";
 import type { PhonePanelPage } from "./PhoneSidePanel";
@@ -1849,7 +1850,9 @@ export function PhoneApp({
         <PaneErrorBoundary
           key={JSON.stringify(page.kind === "session" ? { ...page, panel: undefined } : page)}
         >
-          {body}
+          <ChoiceProvider sessions={sessions} hostId={hostId} sessionId={entry?.session.id}>
+            {body}
+          </ChoiceProvider>
         </PaneErrorBoundary>
         {menu === "hosts" && (
           <Popover

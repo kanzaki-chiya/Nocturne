@@ -37,7 +37,6 @@ import {
   type OpenArtifactTheme,
   type OpenArtifactViewTicket,
   type OpenArtifactWakeDelivery,
-  type OpenArtifactWakeResult,
   type ToolDefinition,
 } from "@nocturne/core";
 import { OPEN_ARTIFACT_SESSION_ENV } from "@nocturne/core/protocol";
@@ -45,6 +44,7 @@ import { createSites, daemonSiteApi, type SiteApi } from "./sites.js";
 import { resolveBundledOpenArtifactRuntime } from "./runtime-path.js";
 import { sanitizeWakeText, type KnownArtifactMeta } from "./sanitize.js";
 import { createOpenArtifactTools } from "./tools.js";
+import { createChoiceAccess } from "./choice-access.js";
 
 export interface OpenArtifactConnectorOptions {
   /** 覆盖 Open Artifact home 目录（默认读取 OPEN_ARTIFACTS_HOME 或 ~/.agents/open-artifacts） */
@@ -70,10 +70,7 @@ export interface OpenArtifactConnectorOptions {
   log?: ((line: string) => void) | undefined;
 }
 
-interface RuntimeHandlers {
-  onWake: (wake: OpenArtifactWakeDelivery) => Promise<OpenArtifactWakeResult>;
-  onHostEvent: (event: OpenArtifactHostEvent) => void;
-}
+type RuntimeHandlers = Parameters<NonNullable<OpenArtifactConnector["bindRuntime"]>>[0];
 
 function upstreamUrl(url: string): string {
   const id = openArtifactIdFromUrl(url);
@@ -651,22 +648,17 @@ export function createOpenArtifactConnector(
     });
   };
 
-  const findArtifact = async (id: string, signal: AbortSignal) => {
+  const artifactDetail = async (id: string, signal: AbortSignal) => {
     const daemon = await readDaemon(
       options.home ??
         options.daemon?.env?.OPEN_ARTIFACTS_HOME ??
         options.daemon?.env?.OPEN_ARTIFACT_HOME,
     );
     if (!daemon || signal.aborted) return undefined;
-    const detail = await api<Partial<ArtifactDetail> | null>(
-      daemon,
-      LIBRARY_ROUTES.artifact,
-      undefined,
-      {
-        query: { id },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
-      },
-    );
+    const detail = await api<ArtifactDetail | null>(daemon, LIBRARY_ROUTES.artifact, undefined, {
+      query: { id },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
+    });
     if (
       detail?.id !== id ||
       detail.folderMissing ||
@@ -675,10 +667,36 @@ export function createOpenArtifactConnector(
     ) {
       return undefined;
     }
-    return { type: detail.type, root: detail.root };
+    return detail;
+  };
+
+  const findArtifact = async (id: string, signal: AbortSignal) => {
+    const detail = await artifactDetail(id, signal);
+    return detail && { type: detail.type, root: detail.root };
   };
 
   return {
+    choices: createChoiceAccess({
+      async detail(id) {
+        await ensureHarness();
+        const detail = await artifactDetail(id, AbortSignal.timeout(3000));
+        if (detail?.type !== "page") throw Error();
+        return detail;
+      },
+      async publish(args) {
+        return (await ensureHarness()).call("Artifact", args);
+      },
+      async owner(id, key) {
+        if (!runtimeHandlers?.choiceOwner) throw Error();
+        return runtimeHandlers.choiceOwner(id, key);
+      },
+      async send(params, dedupeKey) {
+        if (!runtimeHandlers) return false;
+        const answer = await runtimeHandlers.onWake({ ...toWakeDelivery(params), dedupeKey });
+        return ["delivered", "resumed", "queued"].includes(answer.status);
+      },
+      closed: () => closed,
+    }),
     tools(scope: { mainSession: boolean }): ToolDefinition[] {
       return createOpenArtifactTools({ callTool, findArtifact, knownArtifacts }, scope);
     },

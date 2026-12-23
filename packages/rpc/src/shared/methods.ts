@@ -19,6 +19,10 @@ import type {
   UpdateSuiteInput,
 } from "@nocturne/core";
 import type {
+  ArtifactChoices,
+  ArtifactChoicesInput,
+  ArtifactChoiceItemInput,
+  SubmitArtifactChoicesInput,
   ExternalSessionQuota,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
@@ -1086,6 +1090,12 @@ export interface RpcMethods {
     params: { sessionId: string; file: string };
     result: { data: string; mimeType: string; bytes: number };
   };
+  "session.readArtifactChoices": { params: ArtifactChoicesInput; result: ArtifactChoices };
+  "session.readArtifactChoiceItem": {
+    params: ArtifactChoiceItemInput;
+    result: { data: string; mimeType: string; bytes: number };
+  };
+  "session.submitArtifactChoices": { params: SubmitArtifactChoicesInput; result: ArtifactChoices };
   "session.subscribe": {
     params: SessionParams & { afterSeq?: number; boundary?: SessionHistoryBoundary };
     /** 回放与实时衔接已完成时返回；`lastSeq` 是已推送的最后一个持久事件的 seq */
@@ -1534,6 +1544,9 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "subagent.unsubscribe": true,
   "session.observe": true,
   "session.observeAttachment": true,
+  "session.readArtifactChoices": true,
+  "session.readArtifactChoiceItem": true,
+  "session.submitArtifactChoices": true,
   "session.subscribe": true,
   "session.unsubscribe": true,
   "session.readAttachment": true,

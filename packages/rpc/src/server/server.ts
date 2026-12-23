@@ -257,6 +257,9 @@ export const REMOTE_METHODS = [
   "suites.open",
   "session.observe",
   "session.observeAttachment",
+  "session.readArtifactChoices",
+  "session.readArtifactChoiceItem",
+  "session.submitArtifactChoices",
   "session.subscribe",
   "session.unsubscribe",
   "session.open",
@@ -2992,6 +2995,40 @@ class Connection implements HubPeer {
         return null;
       },
       "session.observe": (p) => this.observeSession(p),
+      "session.readArtifactChoices": (p) =>
+        this.runtime().readArtifactChoices({
+          sessionId: reqString(p, "sessionId"),
+          artifactId: reqString(p, "artifactId"),
+        }),
+      "session.readArtifactChoiceItem": async (p) => {
+        const result = await this.runtime().readArtifactChoiceItem({
+          sessionId: reqString(p, "sessionId"),
+          artifactId: reqString(p, "artifactId"),
+          group: reqInt(p, "group"),
+          item: reqInt(p, "item"),
+        });
+        if (this.origin === "remote" && result.bytes > remoteAttachmentLimit(this.remoteLimit)) {
+          throw new RpcProtocolError("attachment_too_large", "附件过大，请在电脑上查看");
+        }
+        return { ...result, data: Buffer.from(result.data).toString("base64") };
+      },
+      "session.submitArtifactChoices": async (p) => {
+        const input = {
+          sessionId: reqString(p, "sessionId"),
+          artifactId: reqString(p, "artifactId"),
+        };
+        if (!Array.isArray(p.answers)) throw new InvalidParamsError("answers 必须是数组");
+        const answers = p.answers.map((answer: unknown) => {
+          const row = asParams(answer);
+          return { choice: reqInt(row, "choice"), comment: reqString(row, "comment") };
+        });
+        if (
+          !this.sessions.has(input.sessionId) &&
+          (await this.runtime().readArtifactChoices(input)).ownerHere
+        )
+          this.session(p);
+        return this.runtime().submitArtifactChoices({ ...input, answers });
+      },
       "session.observeAttachment": async (p) => {
         const attachment = await this.runtime().readSessionAttachment({
           sessionId: reqString(p, "sessionId"),

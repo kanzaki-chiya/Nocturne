@@ -322,6 +322,10 @@ import type {
   MemorySettings,
   ModelPricing,
   ModelRef,
+  ArtifactChoices,
+  ArtifactChoicesInput,
+  ArtifactChoiceItemInput,
+  SubmitArtifactChoicesInput,
   OpenArtifactHostEvent,
   OpenArtifactTheme,
   OpenArtifactSitesRequest,
@@ -1388,6 +1392,9 @@ export interface Runtime {
   ): Promise<SessionReadSnapshot>;
   /** 读取顶层会话持久事件登记过的附件，不打开会话、不取锁；子会话拒绝 */
   readSessionAttachment(input: { sessionId: string; file: string }): Promise<ReadAttachmentResult>;
+  readArtifactChoices(input: ArtifactChoicesInput): Promise<ArtifactChoices>;
+  readArtifactChoiceItem(input: ArtifactChoiceItemInput): Promise<ReadAttachmentResult>;
+  submitArtifactChoices(input: SubmitArtifactChoicesInput): Promise<ArtifactChoices>;
   listSessions(filter?: {
     cwd?: string | undefined;
     /** 默认 false：子会话（session.created.parent 存在）不进列表 */
@@ -1894,6 +1901,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     suiteCoordinatorBusy?(): boolean;
     /** 广播到本会话失败时的提示出口 */
     applyFailed(scope: string, error: unknown): void;
+    canReceiveWake(): boolean;
+    hasQueuedWake(key: string): boolean;
     /** Open Artifact 所有者评论唤醒投递（空闲立即开 Turn，忙时排队） */
     deliverOpenArtifactWake?(
       text: string,
@@ -7108,6 +7117,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       pendingSkillEnable = true;
       pendingExternalAgents = true;
     }
+    const canReceiveWake = () =>
+      !closing && session.health === "ok" && meta.parent === undefined && !isSuiteCoordinator;
+    const hasQueuedWake = (key: string) =>
+      pendingInputStore.snapshot().items.some((item) => item.openArtifactWake?.dedupeKey === key);
     const runtimeHooks: OpenSessionHooks = {
       get workspace() {
         return branchWatchPath();
@@ -7184,15 +7197,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ?.renameSession(session.id, currentCwd(), title)
           .catch(() => undefined);
       },
+      canReceiveWake,
+      hasQueuedWake,
       deliverOpenArtifactWake: (text, snapshot) => {
-        if (closing || session.health !== "ok") return { status: "failed" };
-        if (meta.parent !== undefined || isSuiteCoordinator) return { status: "failed" };
+        if (!canReceiveWake()) return { status: "failed" };
         const dedupeKey = snapshot.dedupeKey;
         if (dedupeKey !== undefined && dedupeKey !== "") {
-          const alreadyQueued = pendingInputStore
-            .snapshot()
-            .items.some((item) => item.openArtifactWake?.dedupeKey === dedupeKey);
-          if (alreadyQueued) {
+          if (hasQueuedWake(dedupeKey)) {
             return { status: "delivered", deduplicated: true };
           }
           const alreadyPersisted = session
@@ -9574,6 +9585,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
     return { scope: input.scope, dir: target.dir };
   };
+  const topLevelEvents = async (id: string) => {
+    assertSafeSessionId(id);
+    const events =
+      openSessions.get(id)?.durableEvents() ??
+      (await readLogReadonly(fs, paths.resolve(sessionsDir, `${id}.jsonl`), id)).events;
+    const first = events[0];
+    if (first?.type !== "session.created") {
+      throw new SessionError("session_log_corrupt", "日志第一行不是 session.created");
+    }
+    if (first.payload.parent !== undefined) {
+      throw new RuntimeCommandError("invalid_command", "子会话请通过父会话观察");
+    }
+    return { events, meta: first.payload };
+  };
+  const withChoices = async <T>(
+    input: ArtifactChoicesInput,
+    run: (choices: NonNullable<OpenArtifactConnector["choices"]>) => Promise<T>,
+  ) => {
+    try {
+      const { events } = await topLevelEvents(input.sessionId);
+      const choices = openArtifactConnector?.choices;
+      if (
+        choices &&
+        deriveSessionArtifacts(events).some((a) => a.id === input.artifactId && a.mobileChoices)
+      ) {
+        return await run(choices);
+      }
+    } catch {
+      // 文件系统和 daemon 的错误会带有本机路径或临时地址。
+    }
+    throw new RuntimeCommandError("invalid_command", "方案不可用");
+  };
   const runtime: Runtime = {
     ...createSessionImporter({
       platform,
@@ -11580,26 +11623,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         tailIgnored,
       };
     },
+    readArtifactChoices: (input) => withChoices(input, (choices) => choices.read(input)),
+    readArtifactChoiceItem: (input) => withChoices(input, (choices) => choices.readItem(input)),
+    submitArtifactChoices: (input) => withChoices(input, (choices) => choices.submit(input)),
     async readSessionAttachment(input) {
-      assertSafeSessionId(input.sessionId);
-      const open = openSessions.get(input.sessionId);
-      const events =
-        open !== undefined
-          ? open.durableEvents()
-          : (
-              await readLogReadonly(
-                fs,
-                paths.resolve(sessionsDir, `${input.sessionId}.jsonl`),
-                input.sessionId,
-              )
-            ).events;
-      const first = events[0];
-      if (first?.type !== "session.created") {
-        throw new SessionError("session_log_corrupt", "日志第一行不是 session.created");
-      }
-      if (first.payload.parent !== undefined) {
-        throw new RuntimeCommandError("invalid_command", "子会话请通过父会话观察");
-      }
+      const { events } = await topLevelEvents(input.sessionId);
       return readSessionAttachment(platform, sessionsDir, input.sessionId, events, input.file);
     },
     usageStats,
@@ -11770,6 +11798,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   if (openArtifactConnector?.bindRuntime !== undefined) {
     openArtifactConnector.bindRuntime({
       onHostEvent: emitOpenArtifactHostEvent,
+      async choiceOwner(id, key) {
+        try {
+          const { events, meta } = await topLevelEvents(id);
+          const open = openSessions.get(id);
+          return {
+            canSubmit: open?.canReceiveWake() ?? meta.suite?.role !== "coordinator",
+            received:
+              open?.hasQueuedWake(key) === true ||
+              events.some(
+                (e) => e.type === "message.user" && e.payload.openArtifactWake?.dedupeKey === key,
+              ),
+          };
+        } catch {
+          return { canSubmit: false, received: false };
+        }
+      },
       onWake: async (wake: OpenArtifactWakeDelivery): Promise<OpenArtifactWakeResult> => {
         if (deliveredOpenArtifactWakes.has(wake.dedupeKey)) {
           return { status: "delivered" };

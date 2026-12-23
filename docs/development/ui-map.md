@@ -67,6 +67,7 @@
 |---|---|---|---|
 | Nocturne（欢迎 / 配对） | 未配对电脑时首次打开中继网页，或扫码带入配对链接 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone.test.ts` |
 | 项目 | 已配对电脑时的首页 | `apps/desktop/src/web/App.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-shell.test.tsx` |
+| 选择与核对 | 点会话里的方案卡，点预览放大 | `apps/desktop/src/web/ChoicePage.tsx`、`apps/desktop/src/InlinePage.tsx` | `apps/desktop/test/phone-choices.test.tsx` |
 | 助理 | 首页点「助理」、点通知或从定时任务历史打开，点会话行后返回原位置 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/Conversation.tsx` | `apps/desktop/test/phone-assistant.test.tsx`、`apps/android/test/notifications.test.ts`、`apps/android/test/background.test.ts` |
 | 外部会话 | [手机网页](../apps/desktop.md#8-手机网页) | `apps/desktop/src/web/SessionScreen.tsx`、`apps/desktop/src/web/PhoneComposer.tsx` | `apps/desktop/test/phone-observe.test.tsx` |
 | 项目会话列表 | 首页点任意项目行 | `apps/desktop/src/web/App.tsx`、`apps/desktop/src/web/SessionScreen.tsx` | `apps/desktop/test/phone-ui.test.tsx`、`apps/desktop/test/phone-archive.test.ts` |

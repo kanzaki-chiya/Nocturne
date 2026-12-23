@@ -124,6 +124,108 @@ function makeStubConnector() {
 }
 
 describe("Core Runtime Open Artifact integration (ADR-0125)", () => {
+  it("只允许有效事件中带标记的作品，关闭后只读观察和分叉均保留标记", async () => {
+    const cwd = makeTmp("choices-core-");
+    const { connector } = makeStubConnector();
+    const tool = connector.tools({ mainSession: true })[0];
+    if (!tool) throw Error();
+    const art = { id: "page1", title: "列表", type: "page", url: "open-artifact://artifact/page1" };
+    let action: "old" | "create" | "delete" = "old";
+    tool.execute = async () => ({
+      status: "ok",
+      modelContent: "ok",
+      output: {},
+      artifact: {
+        ...art,
+        ...(action === "create"
+          ? { mobileChoices: true as const }
+          : action === "delete"
+            ? { removed: true }
+            : {}),
+      },
+    });
+    const read = vi.fn(async () => ({
+      title: "列表",
+      kind: "options" as const,
+      groups: [],
+      canSubmit: true,
+      ownerHere: true,
+    }));
+    connector.choices = { read, submit: read, readItem: vi.fn() };
+    let step = 0;
+    const runtime = await createRuntime({
+      cwd,
+      sessionsDir: path.join(cwd, "sessions"),
+      openArtifact: connector,
+      interactive: false,
+      providers: [
+        new FakeProvider({
+          handler: () =>
+            ++step % 2
+              ? [
+                  {
+                    type: "tool_call",
+                    toolCallId: `c${step}`,
+                    name: "Artifact",
+                    input: { action: "create" },
+                  },
+                  { type: "finish", reason: "tool_calls" },
+                ]
+              : [
+                  { type: "text_delta", text: "ok" },
+                  { type: "finish", reason: "stop" },
+                ],
+        }),
+      ],
+    });
+    const session = await runtime.createSession({
+      model: "fake/fake-model",
+      permissionPreset: "auto-edit",
+    });
+    const input = { sessionId: session.id, artifactId: art.id };
+    const denied = async (sessionId: string) => {
+      const ref = { ...input, sessionId };
+      await expect(runtime.readArtifactChoices(ref)).rejects.toMatchObject({
+        code: "invalid_command",
+      });
+      await expect(
+        runtime.readArtifactChoiceItem({ ...ref, group: 0, item: 0 }),
+      ).rejects.toMatchObject({ code: "invalid_command" });
+      await expect(runtime.submitArtifactChoices({ ...ref, answers: [] })).rejects.toMatchObject({
+        code: "invalid_command",
+      });
+    };
+    try {
+      await session.submit({ text: "普通作品" });
+      expect(
+        replaySessionView(session.durableEvents()).artifacts[0]?.mobileChoices,
+      ).toBeUndefined();
+      await denied(session.id);
+      action = "create";
+      await session.submit({ text: "方案" });
+      const fork = await runtime.forkSession(session.id);
+      const other = await runtime.createSession({ model: "fake/fake-model" });
+      await other.close();
+      await denied(other.id);
+      expect(read).not.toHaveBeenCalled();
+      expect(replaySessionView(session.durableEvents()).artifacts[0]?.mobileChoices).toBe(true);
+      action = "delete";
+      await session.submit({ text: "删除" });
+      await session.close();
+      await denied(session.id);
+      const observe = () =>
+        runtime.observeSession({ sessionId: fork }, { onEvent: () => undefined });
+      const before = await observe();
+      expect(before.openHere).toBe(false);
+      await expect(
+        runtime.readArtifactChoices({ ...input, sessionId: fork }),
+      ).resolves.toMatchObject({ title: "列表" });
+      expect(await observe()).toMatchObject({ openHere: false, lastSeq: before.lastSeq });
+    } finally {
+      await session.close();
+      await runtime.close();
+    }
+  });
   it("支持 /artifact 斜杠命令解析、权限同步、作品持久化同库、文件写入通知与评论唤醒去重/隔离", async () => {
     expect(parseWorkModeSlash("/artifact 做一份双方案设计")).toEqual({
       kind: "submit",

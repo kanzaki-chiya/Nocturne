@@ -568,6 +568,20 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
   - `session.observe` 与 `session.observeAttachment` 在 `REMOTE_METHODS` 白名单内，可见内容严格不超过原有 `resumeSession` + `session.subscribe` + `session.readAttachment`。
 - **客户端封装与兼容**：`RpcRuntime.observeSession(input, observer, options?)` 自动生成连接内唯一的 `observeId`、挂载通知路由并在结束或异常时清理；`RpcRuntime.readSessionAttachment(input)` 将 base64 解码为 `Uint8Array`。旧后台未实现 `session.observe`（`-32601 / method_not_found`）时，手机客户端自动退回 `resumeSession` + `session.subscribe`。
 
+### 手机选择与核对
+
+[ADR-0152](../decisions/ADR-0152-choose-options-phone.md) 的三个方法都必传 `sessionId` 和 `artifactId`。每次都按顶层会话的有效持久事件查找未删除且有 `mobileChoices` 标记的作品。读取沿用只读观察，不接管、不写日志。不要传路径、作品地址、目标会话或消息文字。
+
+| 方法 | 追加参数 | 返回 |
+|---|---|---|
+| `session.readArtifactChoices` | 无 | `ArtifactChoices` |
+| `session.readArtifactChoiceItem` | `group`、`item` 为从零开始的整数 | `{ data: base64, mimeType, bytes }`，客户端解码为 `Uint8Array` |
+| `session.submitArtifactChoices` | `answers: { choice: number, comment: string }[]`，按组排列，选择从零开始，核对时 0 通过、1 不通过 | `ArtifactChoices`，含最终 `submission` |
+
+`ArtifactChoices` 包含 `title`、`kind`（`options` 或 `result`）、`groups`（含 `name`、`width`、`height`、`items`，每项有 `name`、`type` 和可选的 `recommended: true`）、`canSubmit`、`ownerHere` 和可选的 `submission`（与 `answers` 同形）。`canSubmit` 表示当前归属会话能收作品消息。`ownerHere` 为真时提交前须按 ADR-0099 接管当前会话。分叉中提交仍送往作品所属会话。已送出的作品重复提交返回原结果。等待占位期间保持请求，断线后先读状态，详见[提交规则](../architecture/tools.md#open-artifact-工具)。
+
+缺少参数或类型有误报 `invalid_params`，归属为当前会话但未接管时提交报 `unknown_session`。无权访问、文件异常、答案无效或投递失败报 `invalid_command`，不透出本机路径和 daemon 错误。超出通道限额报 `attachment_too_large`。旧电脑返回 `method_not_found` 或 `remote_not_allowed` 时保留桌面打开提示。
+
 ## 5. 错误
 
 失败响应是 JSON-RPC error：`code` 取固定数值，`message` 是原来的用户可读文案，`data.code` 是原来的**字符串错误码**，`data.name` 是错误类名。客户端按 `data.code` 分支，与进程内按 `error.code` 分支等价（`RpcError.code`）。

@@ -114,4 +114,4 @@ Antigravity 会话中的「多代理攻坚」由 [agy 的 `/boost`](outside-agen
 
 - **桌面端**：对话中生成作品卡，点击即可在右侧面板打开受限隔离的 Open Artifact 编辑器；在画布中直接修改或选中元素发送评论，评论会送回归属会话并保留你的手动编辑。重启后可从左栏 `Artifacts` 库直接打开查看，或经「对话」按钮跳回所在会话，也可在编辑器内直接导出文件。
 - **终端（TUI / CLI）**：支持 `/artifact <需求>` 创建作品、`/artifact list` 列出当前项目作品，以及 `/artifact open [open-artifact://...]` 在本机浏览器打开。`/artifact open` 也接受 `open-artifacts://artifact/…` 链接。全屏 TUI 中可直接单击作品行打开。
-- **手机端**：展示作品标题与类型，并提示在桌面端打开编辑。
+- **手机端**可以[选择方案与核对成品](remote.md#选择方案与核对成品)。其他作品请在桌面端打开编辑。

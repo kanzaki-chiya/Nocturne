@@ -58,6 +58,8 @@ export interface ToolCompletedArtifact {
   open?: boolean | undefined;
   /** 删除作品时标为 true */
   removed?: boolean | undefined;
+  /** 可在手机上选择或核对（ADR-0152） */
+  mobileChoices?: true;
 }
 
 /** 会话视图中派生的 Open Artifact 作品条目 */
@@ -67,8 +69,42 @@ export interface SessionArtifact {
   title: string;
   type: string;
   summary?: string | undefined;
+  mobileChoices?: true;
   seq: number;
   updatedAt: string;
+}
+
+export interface ArtifactChoicesInput {
+  sessionId: string;
+  artifactId: string;
+}
+
+export interface ArtifactChoiceItemInput extends ArtifactChoicesInput {
+  group: number;
+  item: number;
+}
+
+export interface ArtifactAnswer {
+  choice: number;
+  comment: string;
+}
+
+export interface SubmitArtifactChoicesInput extends ArtifactChoicesInput {
+  answers: ArtifactAnswer[];
+}
+
+export interface ArtifactChoices {
+  title: string;
+  kind: "options" | "result";
+  groups: {
+    name: string;
+    width: number;
+    height: number;
+    items: { name: string; type: "html" | "png" | "jpg" | "webp"; recommended?: true }[];
+  }[];
+  canSubmit: boolean;
+  ownerHere: boolean;
+  submission?: ArtifactAnswer[];
 }
 
 /** Open Artifact 评论/请求唤醒的线程摘要 */
@@ -192,6 +228,7 @@ export function appendSessionArtifactFromCompletion(
     id,
     title: trimmedTitle !== "" ? trimmedTitle : (existing?.title ?? id),
     type: trimmedType !== "" ? trimmedType : (existing?.type ?? "artifact"),
+    ...(artifact.mobileChoices || existing?.mobileChoices ? { mobileChoices: true } : {}),
     ...(artifact.summary !== undefined
       ? { summary: artifact.summary }
       : existing?.summary !== undefined

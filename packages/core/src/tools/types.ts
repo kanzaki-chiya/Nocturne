@@ -1,5 +1,9 @@
 import type { BuiltinPluginClient } from "../plugins/types.js";
 import type {
+  ArtifactChoices,
+  ArtifactChoicesInput,
+  ArtifactChoiceItemInput,
+  SubmitArtifactChoicesInput,
   AssistantInput,
   ExternalAgentConfig,
   ExternalPermissionOption,
@@ -787,8 +791,19 @@ export interface OpenArtifactWakeResult {
  * Core 不依赖 @openartifactsai/harness-kit；packages/open-artifact 提供实现，由 CLI/桌面后台装配。
  */
 export interface OpenArtifactConnector {
+  choices?: {
+    read(input: ArtifactChoicesInput): Promise<ArtifactChoices>;
+    readItem(
+      input: ArtifactChoiceItemInput,
+    ): Promise<{ data: Uint8Array; mimeType: string; bytes: number }>;
+    submit(input: SubmitArtifactChoicesInput): Promise<ArtifactChoices>;
+  };
   tools(scope: { mainSession: boolean }): ToolDefinition[];
   bindRuntime?(handlers: {
+    choiceOwner?(
+      sessionId: string,
+      key: string,
+    ): Promise<{ canSubmit: boolean; received: boolean }>;
     onWake: (wake: OpenArtifactWakeDelivery) => Promise<OpenArtifactWakeResult>;
     onHostEvent: (event: OpenArtifactHostEvent) => void;
   }): void;

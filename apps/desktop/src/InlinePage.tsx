@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useCallback,
   useEffect,
   useId,
@@ -859,6 +861,10 @@ export function PageEntryRow({
   );
 }
 
+export const ChoiceOpener = createContext<
+  ((artifact: ToolCompletedArtifact, opener: HTMLElement) => void) | undefined
+>(undefined);
+
 export interface ArtifactEntryRowProps {
   artifact: ToolCompletedArtifact;
   active?: boolean | undefined;
@@ -869,7 +875,7 @@ export interface ArtifactEntryRowProps {
   completedSeq?: number | undefined;
 }
 
-/** 聊天流中的 Open Artifact 作品卡（ADR-0125）：桌面端点击打开右侧真实编辑器；移动端只显示作品信息与桌面打开提示 */
+/** 聊天流中的 Open Artifact 作品卡（ADR-0125、ADR-0152） */
 export function ArtifactEntryRow({
   artifact,
   active = false,
@@ -881,7 +887,9 @@ export function ArtifactEntryRow({
 }: ArtifactEntryRowProps) {
   const typeLabel = formatArtifactTypeLabel(artifact.type);
   const title = artifact.title || artifact.id;
-  if (remote || onOpenInPanel === undefined) {
+  const openChoices = useContext(ChoiceOpener);
+  const choose = remote && artifact.mobileChoices && !artifact.removed ? openChoices : undefined;
+  if (!choose && (remote || onOpenInPanel === undefined)) {
     return (
       <div
         className={`page-entry-row artifact-entry-row is-remote${searchHit ? " search-hit" : ""}`}
@@ -899,16 +907,22 @@ export function ArtifactEntryRow({
   return (
     <button
       type="button"
-      className={`page-entry-row artifact-entry-row${active ? " is-active" : ""}${searchHit ? " search-hit" : ""}`}
+      className={`page-entry-row artifact-entry-row${choose ? " choice-entry" : ""}${active ? " is-active" : ""}${searchHit ? " search-hit" : ""}`}
       aria-current={active ? "true" : undefined}
       data-session-seq={sessionSeq}
       data-completed-seq={completedSeq}
       data-artifact-url={artifact.url}
-      onClick={onOpenInPanel}
+      onClick={
+        choose
+          ? (e) => {
+              choose(artifact, e.currentTarget);
+            }
+          : onOpenInPanel
+      }
     >
       <Icon name="layout_right" size={ICON_SM} className="page-entry-icon" />
       <span className="page-entry-title">{title}</span>
-      <span className="page-entry-ver">{typeLabel}</span>
+      {!choose && <span className="page-entry-ver">{typeLabel}</span>}
       <Icon name="right_small" size={ICON_SM} className="page-entry-arrow" />
     </button>
   );

@@ -531,6 +531,15 @@ export interface RpcRuntime {
   ): Promise<SessionReadSnapshot>;
   /** 只读读取顶层会话持久事件登记过的附件，不打开会话、不取锁；字节已解码 */
   readSessionAttachment(input: { sessionId: string; file: string }): Promise<ReadAttachmentResult>;
+  readArtifactChoices(
+    input: RpcParams<"session.readArtifactChoices">,
+  ): Promise<RpcResult<"session.readArtifactChoices">>;
+  readArtifactChoiceItem(
+    input: RpcParams<"session.readArtifactChoiceItem">,
+  ): Promise<ReadAttachmentResult>;
+  submitArtifactChoices(
+    input: RpcParams<"session.submitArtifactChoices">,
+  ): Promise<RpcResult<"session.submitArtifactChoices">>;
   /**
    * workspaceRoot（ADR-0051）：下列方法可带 `workspaceRoot` 指定按哪个工作区
    * 合并配置层；缺省为后台启动目录。
@@ -1502,6 +1511,12 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       } finally {
         sessionObserves.delete(observeId);
       }
+    },
+    readArtifactChoices: (input) => call("session.readArtifactChoices", input),
+    submitArtifactChoices: (input) => call("session.submitArtifactChoices", input),
+    async readArtifactChoiceItem(input) {
+      const result = await call("session.readArtifactChoiceItem", input);
+      return { ...result, data: decodeBase64(result.data) };
     },
     async readSessionAttachment(input) {
       const result = await call("session.observeAttachment", input);

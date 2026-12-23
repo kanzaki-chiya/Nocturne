@@ -643,6 +643,7 @@ const payloadSchemas = {
         summary: z.string().optional(),
         open: z.boolean().optional(),
         removed: z.boolean().optional(),
+        mobileChoices: z.literal(true).optional(),
       })
       .optional(),
     sensitiveForModel: z.literal(true).optional(),

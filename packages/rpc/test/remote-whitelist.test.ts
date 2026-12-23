@@ -103,6 +103,17 @@ const STILL_LOCAL = [
 ] as const;
 
 describe("远程白名单（ADR-0052 修订 2026-10-15）", () => {
+  it("只对手机开放会话内的三个方案操作，不扩展外部 agent 的范围", () => {
+    for (const name of [
+      "session.readArtifactChoices",
+      "session.readArtifactChoiceItem",
+      "session.submitArtifactChoices",
+    ]) {
+      expect(REMOTE_METHODS).toContain(name);
+      expect(AGENT_READONLY_METHODS).not.toContain(name);
+      expect(AGENT_RUN_METHODS).not.toContain(name);
+    }
+  });
   it("清单外的方法全部禁止：provider/login/remote/mcp/agents 与设置写入", () => {
     const denied = RPC_METHOD_NAMES.filter(
       (name) => !(REMOTE_METHODS as readonly string[]).includes(name),

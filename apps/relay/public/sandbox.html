@@ -197,6 +197,13 @@
         function renderHtml(payload) {
           if (rendered) return;
           rendered = true;
+          // 方案按原文档解析，保留 doctype 与浏览器默认样式。open() 同时移除外壳监听器。
+          if (payload.choice === true && typeof payload.html === "string") {
+            document.open();
+            document.write(payload.html);
+            document.close();
+            return;
+          }
           instanceId = typeof payload.id === "string" ? payload.id : "";
           fullscreen = payload.fullscreen === true;
           if (payload.pageBridge === true) installPageBridge();

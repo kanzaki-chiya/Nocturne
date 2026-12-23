@@ -17,14 +17,14 @@ import { htmlReferences, readSource, reportValue } from "./page-dependencies.js"
 import { extractCompletedArtifact, sanitizeToolOutput } from "./sanitize.js";
 import type { OpenArtifactToolBackend } from "./tools.js";
 
-const VERSION = 1;
-const DATA_FILE = "choices.json";
-const SUBMISSION_FILE = "submission.json";
+export const VERSION = 1;
+export const DATA_FILE = "choices.json";
+export const SUBMISSION_FILE = "submission.json";
 /** 整条消息上限 4096 字节，一半留给评论 */
-const MAX_FIXED_BYTES = 2048;
-const MAX_JSON_BYTES = 1024 * 1024;
+export const MAX_FIXED_BYTES = 2048;
+export const MAX_JSON_BYTES = 1024 * 1024;
 /** 与 daemon 的连接单条消息到 16 MiB 就会断开，base64 之后要留出余量 */
-const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 const MAX_REPORTED = 20;
 
 const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
@@ -72,7 +72,7 @@ class ChoicesError extends Error {
 
 const utf8 = (text: string) => Buffer.byteLength(text, "utf8");
 /** 名称只占一行：提交的消息每组一行 */
-const cleanName = (text: string) => text.replace(/[\s\p{Cc}\p{Cs}]+/gu, " ").trim();
+export const cleanName = (text: string) => text.replace(/[\s\p{Cc}\p{Cs}]+/gu, " ").trim();
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -178,7 +178,7 @@ async function loadContent(input: ContentInput, label: string, ctx: ToolContext)
   return { label, type: IMAGE_TYPES[mime as keyof typeof IMAGE_TYPES], bytes };
 }
 
-const itemFile = (group: number, item: number, type: ContentType) =>
+export const itemFile = (group: number, item: number, type: ContentType) =>
   `options/g${group + 1}-${item + 1}.${type}`;
 
 function referenceNotice(contents: Content[]): string {
@@ -300,7 +300,7 @@ async function buildPage(
     status: "ok",
     modelContent: `${JSON.stringify(output, null, 2)}${referenceNotice(contents)}\n\n${next(url)}`,
     output,
-    ...(artifact !== undefined ? { artifact } : {}),
+    ...(artifact !== undefined ? { artifact: { ...artifact, mobileChoices: true } } : {}),
   };
 }
 
