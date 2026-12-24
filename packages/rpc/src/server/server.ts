@@ -2106,6 +2106,27 @@ class Connection implements HubPeer {
         this.hub.notifySessionsChanged();
         return null;
       },
+      // 不在 REMOTE_METHODS：会运行本机的 gh，只服务桌面端的会话概览（ADR-0154）
+      "runtime.sessionPullRequests": (p) =>
+        this.runtime().sessionPullRequests({
+          sessionId: reqString(p, "sessionId"),
+          afterTurn: optBool(p, "afterTurn"),
+        }),
+      "runtime.removeSessionPullRequest": (p) =>
+        this.runtime().removeSessionPullRequest({
+          sessionId: reqString(p, "sessionId"),
+          url: reqString(p, "url"),
+        }),
+      "runtime.setSessionPullRequestAutoArchive": (p) => {
+        const enabled = p.enabled;
+        if (typeof enabled !== "boolean") {
+          throw new InvalidParamsError("参数 enabled 必须是布尔值");
+        }
+        return this.runtime().setSessionPullRequestAutoArchive({
+          sessionId: reqString(p, "sessionId"),
+          enabled,
+        });
+      },
       "runtime.listModels": async (p) => {
         const includeDisabled = optBool(p, "includeDisabled");
         return this.runtime().listModels({

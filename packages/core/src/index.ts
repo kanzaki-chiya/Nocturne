@@ -202,7 +202,7 @@ import { createHookRunner, type HookRunnerEntry } from "./hooks/index.js";
 import { appendInputHistory, readInputHistory } from "./input-history.js";
 import { createUsageStats } from "./usage/index.js";
 import type { CreateSuiteInput, SuiteRecord, UpdateSuiteInput } from "./protocol/suite.js";
-import type { UsageStats } from "./protocol/index.js";
+import type { SessionPullRequests, UsageStats } from "./protocol/index.js";
 import type {
   ScheduleChangedPayload,
   ScheduleHistoryEntry,
@@ -219,6 +219,7 @@ import {
   type RunContext,
   type RunOutcome,
 } from "./schedule/index.js";
+import { createPullRequestService } from "./pull-requests/index.js";
 import { createCheckpointRecorder } from "./session/checkpoints.js";
 import { resolveRealSync } from "./permission/worktree.js";
 import { projectAssistantDirectory } from "./session/store.js";
@@ -1367,6 +1368,21 @@ export interface Runtime {
   archiveSession(id: string): Promise<void>;
   /** 恢复归档；只删旁路，不改日志与摘要 mtime（ADR-0080）。 */
   unarchiveSession(id: string): Promise<void>;
+  /**
+   * 会话要显示的 GitHub PR 与自动归档开关（ADR-0154），经本机 `gh` 查询；查询失败时保留上次的
+   * 结果，不抛错。`afterTurn` 表示一轮刚结束：当前分支的 PR 仍未合并时记到会话名下。
+   */
+  sessionPullRequests(input: {
+    sessionId: string;
+    afterTurn?: boolean | undefined;
+  }): Promise<SessionPullRequests>;
+  /** 在这个会话里不再显示一个 PR；不改动 GitHub 上的 PR，也不运行 `gh`。 */
+  removeSessionPullRequest(input: { sessionId: string; url: string }): Promise<SessionPullRequests>;
+  /** 「合并或关闭时自动归档」；子会话、助理与组曲指挥会话不能打开。不运行 `gh`。 */
+  setSessionPullRequestAutoArchive(input: {
+    sessionId: string;
+    enabled: boolean;
+  }): Promise<SessionPullRequests>;
   /** 会话列表可见状态变化（归档、恢复与 submit 自动恢复）；返回取消订阅函数。 */
   onSessionsChanged(listener: () => void): () => void;
   /**
@@ -1854,6 +1870,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     assistantWorkspace,
     platform,
     sessionsDir,
+    onOpen: (session) => {
+      pullRequests.observe(session);
+    },
     onTitleDiagnostic: (sessionId, reason) => {
       diagnostics.record("session.title_sidecar_invalid", { sessionId, reason });
     },
@@ -1876,6 +1895,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             : "session.activity_delete_failed",
         { sessionId, reason, ...(error !== undefined ? { error } : {}) },
       );
+    },
+  });
+  const pullRequests = createPullRequestService({
+    platform,
+    sessionsDir,
+    assistantWorkspace,
+    openSession: (id) => {
+      const open = openSessions.get(id);
+      return open && { events: open.durableEvents(), cwd: open.currentCwd() };
+    },
+    archivedAt: (id) => store.archivedAt(id),
+    archive: (id) => runtime.archiveSession(id),
+    isBusyError: (error) => error instanceof RuntimeCommandError && error.code === "session_busy",
+    enabled: () => scheduler.status().running,
+    record: (kind, data) => {
+      diagnostics.record(kind, data);
     },
   });
   const suiteStore = createSuiteStore(platform, nocturneHome);
@@ -10407,6 +10442,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     stopScheduler: async () => {
       const session = assistants.session();
       if (session) controlsFor(session).prepareShutdown();
+      pullRequests.stopChecks();
       await scheduler.stop();
       await assistants.stop();
     },
@@ -10419,6 +10455,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       wakeOpenedSessions.clear();
       await Promise.all([
         runtime.stopScheduler(),
+        pullRequests.close(),
         imageProcessor.close(),
         sessionSearch.close(),
         pageLibrary.titles.close(),
@@ -11934,7 +11971,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         throw error;
       }
       notifySessionsChanged();
+      // 归档已经成功；开关没关掉时由下一次定时检查补上
+      await pullRequests.archived(id).catch(() => undefined);
     },
+    sessionPullRequests: ({ sessionId, afterTurn }) => pullRequests.query(sessionId, { afterTurn }),
+    removeSessionPullRequest: ({ sessionId, url }) => pullRequests.remove(sessionId, url),
+    setSessionPullRequestAutoArchive: ({ sessionId, enabled }) =>
+      pullRequests.setAutoArchive(sessionId, enabled),
     async unarchiveSession(id) {
       const open = openSessions.get(id);
       try {
@@ -12621,6 +12664,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         message: `定时任务调度器启动失败：${e instanceof Error ? e.message : String(e)}`,
       });
     });
+    pullRequests.startChecks();
   }
   for (const w of scheduleStore.warnings)
     sinkWarnings.push({ code: "schedule_config", message: w });

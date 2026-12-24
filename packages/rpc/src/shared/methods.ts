@@ -34,6 +34,7 @@ import type {
   PageLibraryProjectsResult,
   PageModelInput,
   SessionPage,
+  SessionPullRequests,
   PagePermissionReply,
 } from "@nocturne/core/protocol";
 /**
@@ -745,6 +746,19 @@ export interface RpcMethods {
   "runtime.renameSession": { params: { sessionId: string; title: string }; result: null };
   "runtime.archiveSession": { params: { sessionId: string }; result: null };
   "runtime.unarchiveSession": { params: { sessionId: string }; result: null };
+  /** 会话的 GitHub PR 与自动归档（ADR-0154），只服务本机连接 */
+  "runtime.sessionPullRequests": {
+    params: { sessionId: string; afterTurn?: boolean | undefined };
+    result: SessionPullRequests;
+  };
+  "runtime.removeSessionPullRequest": {
+    params: { sessionId: string; url: string };
+    result: SessionPullRequests;
+  };
+  "runtime.setSessionPullRequestAutoArchive": {
+    params: { sessionId: string; enabled: boolean };
+    result: SessionPullRequests;
+  };
   /**
    * workspaceRoot（ADR-0051）：下列运行时级查询/写方法可携带 workspaceRoot，
    * 指定按哪个工作区合并配置层；缺省为后台启动目录。旧客户端不传不受影响。
@@ -1486,6 +1500,9 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "runtime.renameSession": true,
   "runtime.archiveSession": true,
   "runtime.unarchiveSession": true,
+  "runtime.sessionPullRequests": true,
+  "runtime.removeSessionPullRequest": true,
+  "runtime.setSessionPullRequestAutoArchive": true,
   "runtime.listModels": true,
   "runtime.defaultModel": true,
   "runtime.listRecentModels": true,

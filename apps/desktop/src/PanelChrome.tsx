@@ -23,6 +23,7 @@ import type {
 
 import type { FileIndexEntry } from "./file-refs";
 import { useNow } from "./use-now";
+import { PullRequestRows, type OverviewPullRequests } from "./PullRequestRows";
 import { ShellRows, type OverviewShells } from "./ShellRows";
 import { rankQuickOpen, SUBAGENT_SUMMARY_MAX } from "./side-panel";
 import { elapsedText, runningMs } from "./subagent-panel";
@@ -441,7 +442,7 @@ function EnsembleOverviewRows({ ensemble: group }: { ensemble: OverviewEnsemble 
 }
 
 /**
- * 会话概览浮层（ADR-0060）：项目行、「变更」行、Artifacts、「合奏」、「子代理」和「后台任务」。
+ * 会话概览浮层（ADR-0060）：项目行、「变更」行、PR（ADR-0154）、Artifacts、「合奏」、「子代理」和「后台任务」。
  * 开关只经标题栏按钮与 Esc，点「变更」或作品不关浮层。浮层覆盖在内容上方，对话列不让位。
  */
 export function SessionOverview({
@@ -450,6 +451,7 @@ export function SessionOverview({
   totals,
   rightOffset = 0,
   onOpenChanges,
+  pullRequests,
   artifacts,
   ensemble,
   subagents,
@@ -461,6 +463,7 @@ export function SessionOverview({
   /** 面板盖在对话区上时浮层让到面板左边；对话区放不下时压在面板上，不盖侧边栏 */
   rightOffset?: number;
   onOpenChanges: () => void;
+  pullRequests?: OverviewPullRequests | undefined;
   artifacts?: { items: readonly SessionArtifact[]; onOpen: (item: SessionArtifact) => void };
   /** 进行中的合奏分组；结束或无合奏时隐藏 */
   ensemble?: OverviewEnsemble | undefined;
@@ -504,6 +507,7 @@ export function SessionOverview({
           )}
         </span>
       </button>
+      {pullRequests && <PullRequestRows key={pullRequests.sessionId} {...pullRequests} />}
       {artifacts !== undefined && artifacts.items.length > 0 && (
         <div className="ovpop-group thin-scroll" role="group" aria-label="Artifacts">
           <div className="ovpop-head">Artifacts</div>

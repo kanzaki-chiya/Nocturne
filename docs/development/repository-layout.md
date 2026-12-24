@@ -41,6 +41,7 @@ nocturne/
 │   │   │   ├── index.ts         公开 API（createRuntime 等）
 │   │   │   ├── protocol/        事件、命令、公共类型、SessionView
 │   │   │   ├── session/         日志、发布、状态折叠、恢复、锁
+│   │   │   ├── pull-requests/   会话 PR 记录、GitHub 状态查询、自动归档检查
 │   │   │   ├── agent/           Agent Loop、子代理 launcher
 │   │   │   ├── context/         Context Builder、token 预算、压缩
 │   │   │   ├── provider/        Provider 接口、模型目录

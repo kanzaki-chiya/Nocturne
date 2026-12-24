@@ -760,6 +760,8 @@ export function App({ host }: { host: DesktopHost }) {
             turnOrigin: event.turnId ? assistantView?.turnOrigins?.[event.turnId] : undefined,
           }
         : undefined;
+      if (live && (event.type === "turn.completed" || event.type === "external.turn_completed"))
+        panelRef.current?.onLiveTurnCompleted(sessionId);
       if (live && event.type === "tool.completed" && event.payload.ui !== undefined) {
         const entry = conversations.opened.get(sessionId);
         const toolEntry = entry?.view.entries.find(
@@ -2447,6 +2449,7 @@ export function App({ host }: { host: DesktopHost }) {
       return updated;
     },
     openDirectory: (path) => host.revealItem(path),
+    openLink: openReplyLink,
     providersVersion,
     onAppMessage,
   });

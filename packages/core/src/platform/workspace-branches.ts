@@ -134,6 +134,24 @@ export async function gitCurrentBranch(workspace: string): Promise<string | null
   }
 }
 
+/** 远程地址指向 github.com：https、ssh 与 scp 三种写法，可带用户名 */
+export function isGitHubRemote(url: string): boolean {
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@\s]+@)?(?:www\.|ssh\.)?github\.com[:/]/i.test(url);
+}
+
+/** 当前分支名；不是 Git 仓库、没有指向 github.com 的远程或不在分支上时为 null（ADR-0154 §6） */
+export async function gitHubBranch(workspace: string): Promise<string | null> {
+  if (!hasGitMarker(workspace)) return null;
+  try {
+    const remotes = await git(workspace, ["remote", "-v"]);
+    if (!remotes.split(/\r?\n/).some((line) => isGitHubRemote(line.split(/\s+/)[1] ?? "")))
+      return null;
+    return (await git(workspace, ["symbolic-ref", "--quiet", "--short", "HEAD"])).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveDefaultBaseRef(
   localBranches: ReadonlySet<string>,
   originHeadRaw: string | null,

@@ -71,6 +71,7 @@ function fakeBackend() {
   const client = {
     runtime: {
       listSubagentWorktrees: vi.fn(async () => []),
+      sessionPullRequests: vi.fn(async () => ({ items: [] })),
       deleteSubagentWorktree: vi.fn(async () => undefined),
       readSubagentDiff: vi.fn(async () => ""),
       listSubagents: vi.fn(async (parent: string | { parentSessionId: string }) => {

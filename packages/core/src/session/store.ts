@@ -21,6 +21,7 @@ import { pageDataDir, prunePageData } from "./page-data.js";
 import { acquireSessionLock, lockLooksHeld, type SessionLock } from "./lock.js";
 import { foldEvents } from "./fold.js";
 import { assertLogHead, parseLogBytes } from "./log-parse.js";
+import { pullRequestsPath } from "./pull-requests-path.js";
 import { isUserActivityMessage, SessionImpl } from "./session.js";
 import {
   settlementOrder,
@@ -146,6 +147,8 @@ export interface SessionStoreDeps {
   platform: Platform;
   /** 会话目录：<NOCTURNE_HOME>/sessions */
   sessionsDir: string;
+  /** 会话（含子会话）新建或加载完成、尚未交给调用方时调用；用于挂事件监听 */
+  onOpen?: ((session: Session) => void) | undefined;
   onTitleDiagnostic?: ((id: string, reason: string) => void) | undefined;
   /** 归档旁路损坏、写入或删除失败（ADR-0080）；不参与正常控制流。 */
   onArchiveDiagnostic?:
@@ -908,6 +911,7 @@ export function createSessionStore(deps: SessionStoreDeps): FileSessionStore {
                 fs.unlink(titlePath(id, true)),
                 fs.unlink(activityPath(id)),
                 fs.unlink(archivePath(id)),
+                fs.unlink(pullRequestsPath(paths, sessionsDir, id)),
                 fs.rm(paths.join(sessionsDir, "attachments", id), { recursive: true, force: true }),
                 fs.rm(paths.join(sessionsDir, "checkpoints", id), { recursive: true, force: true }),
               ]);
@@ -937,6 +941,7 @@ export function createSessionStore(deps: SessionStoreDeps): FileSessionStore {
           ...(input.suite !== undefined ? { suite: input.suite } : {}),
           ...(input.agent !== undefined ? { agent: input.agent } : {}),
         });
+        deps.onOpen?.(session);
         return await open(session);
       } catch (e) {
         discard = true;
@@ -975,7 +980,7 @@ export function createSessionStore(deps: SessionStoreDeps): FileSessionStore {
                   : {}),
               }
             : undefined;
-        return new SessionImpl({
+        const session = new SessionImpl({
           id,
           logPath: logPath(id),
           fs,
@@ -986,6 +991,8 @@ export function createSessionStore(deps: SessionStoreDeps): FileSessionStore {
           onExternalTitle: (value, seq) => writeTitle(id, value, seq, true),
           onActivity: (at, seq) => writeActivity(id, at, seq),
         });
+        deps.onOpen?.(session);
+        return session;
       } catch (e) {
         await lock.release();
         throw e;

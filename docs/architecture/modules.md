@@ -74,6 +74,10 @@
 - **依赖**：无。**不能依赖**：一切。
 - 行级差异纯函数：`lineDiff(oldText, newText)` 返回多块 unified diff 与增删行数（每块三行上下文）；编辑距离超过 1000 时退回首尾裁剪单块并标记 `approximate`。`diffLines` 保留工具现有的单块输出。
 
+### pull-requests
+
+识别命令输出中的 PR，维护[会话关联的 PR](sessions.md#会话关联的-pr)，通过本机 `gh` 查询并定时检查自动归档条件。依赖 protocol、session、platform。Runtime 注入会话访问、归档和调度器状态。
+
 ### session
 
 `session/import/` 包含[会话导入](sessions.md#会话导入)的来源读取器和日志转换。Runtime 注入默认模型解析与图片保存，依赖方向不变。

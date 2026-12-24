@@ -221,6 +221,14 @@ Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服
 
 `listSessions` 与 `searchSessions` 新增 `includeArchived`，缺省 false；摘要仅在归档时带 `archivedAt`。归档旁路损坏按未归档处理并记 `session.archive_sidecar_invalid`，不阻塞列表。已归档的会话在开始新一轮（`startTurns` 首个输入准备之前，涵盖 `submit`、`enqueueInput` 空闲与压缩后路径、`pumpQueue` 含「继续发送」、`resumeGoal`、`approvePlan`）时先删除旁路，实际删除了文件才通知列表变化，同一 `startTurns` 接续的下一轮不重复处理；删除失败记 `session.unarchive_failed`，不挡本轮。写入失败记 `session.archive_write_failed`。打开、查看、压缩、回退都不改变归档状态；分叉不复制旁路，新会话默认未归档。`Runtime.onSessionsChanged(listener)` 在归档、恢复及新一轮自动恢复实际删除旁路后通知，供 RPC Hub 并入 `runtime.sessionsChanged` 的合并窗口。
 
+## 会话关联的 PR
+
+[ADR-0154](../decisions/ADR-0154-pull-request-status.md) 的记录保存在 `<sessionsDir>/<id>.pulls.json`。字段 `pulls` 和 `removed` 分别是已记录和已移除的 GitHub PR 链接数组，`autoArchive` 是会话级开关，默认关闭。标题、CI 和合并状态只缓存在内存中。先校验会话 id，同一实例按会话串行更新，跨进程通过独立的 `<id>.pulls.json.lock` 保护读改写，写临时文件后原子改名。空记录不建文件，损坏时记诊断并按空记录读取。丢弃新建会话时删除旁路文件，定时检查也清理已失去日志的记录。
+
+只监听新发生的命令事件。会话或子代理执行 `gh pr create` 或 `gh pr new` 后，输出中独占一行的 PR 链接归最上层会话。查看当前分支不会写入，轮次结束后查询时才记下仍未合并的分支 PR。回退、编辑重发保留记录，分叉不复制，导入不补记。只读观察时也可以更新旁路文件。
+
+打开自动归档会记下当前显示的所有 PR。负责定时任务的进程在启动时及每五分钟合并检查一次，概览查询也会检查。仅当本次查到名下所有 PR 都已合并或关闭，才调用[会话归档](#会话归档)的 `Runtime.archiveSession`，失败保留开关供下次重试。手动或自动归档成功、移除最后一个未合并的 PR 都会关闭开关。
+
 ## 9. 暂不设计
 
 分叉、回退见 [ADR-0041](../decisions/ADR-0041-checkpoints-rewind-fork.md)。跨设备同步、会话分享、断电级持久性选项仍待单独设计。

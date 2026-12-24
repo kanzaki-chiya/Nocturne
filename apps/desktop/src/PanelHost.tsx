@@ -61,6 +61,7 @@ import { hasPrimaryMod } from "./platform";
 import { ConfirmDialog } from "./ProvidersPage";
 import { QuickOpen, SessionOverview, TitlebarButtons, type OverviewSubagents } from "./PanelChrome";
 import type { PrefsStore } from "./prefs";
+import { PullRequestWatcher } from "./pull-request-watch";
 import { projectKey, projectName } from "./session-tree";
 import { FAILED_APP_LIST } from "./FileOpenMenu";
 import {
@@ -285,6 +286,8 @@ export interface SidePanelController {
   artifactApi: ArtifactPaneApi | undefined;
   artifactOrigins: readonly string[] | undefined;
   artifactOriginsVersion: number;
+  /** 仅接收实时轮次结束，回放时不能把当前分支的 PR 记到历史会话。 */
+  onLiveTurnCompleted: (sessionId: string) => void;
   /** 实时收到带 ui 的 tool.completed 时打开/切换对应会话的插件标签并投递参数与结果 */
   onToolCompletedUi: (
     targetSessionId: string,
@@ -336,6 +339,7 @@ export function useSidePanel({
   suitesVersion,
   onUpdateSuite,
   openDirectory,
+  openLink,
   providersVersion,
   onAppMessage,
 }: {
@@ -374,6 +378,8 @@ export function useSidePanel({
   suitesVersion?: number | undefined;
   onUpdateSuite?: ((input: UpdateSuiteInput) => Promise<SuiteRecord>) | undefined;
   openDirectory?: ((path: string) => Promise<void>) | undefined;
+  /** 按「设置 › 浏览器」的链接打开方式打开；缺省用系统浏览器 */
+  openLink?: ((url: string) => void) | undefined;
   providersVersion?: number | undefined;
   onAppMessage?: ((sessionId: string, text: string) => void) | undefined;
 }): SidePanelController {
@@ -2154,6 +2160,19 @@ export function useSidePanel({
     agentSnapshot.revision,
     presentTick,
   ]);
+  // ── PR（ADR-0154）：概览可见且窗口在前台时才查询 ──
+  const pullRequests = useMemo(() => new PullRequestWatcher(), []);
+  useSyncExternalStore(pullRequests.subscribe, pullRequests.getVersion);
+  useEffect(() => {
+    pullRequests.revive();
+    return () => {
+      pullRequests.dispose();
+    };
+  }, [pullRequests]);
+  useEffect(() => {
+    pullRequests.setContext({ runtime, sessionId, visible: overviewVisible && documentVisible });
+  }, [pullRequests, runtime, sessionId, overviewVisible, documentVisible]);
+  const overviewPullRequests = sessionId === null ? undefined : pullRequests.resultFor(sessionId);
   // 打开浮层时查询一次；进入会话时本来就查过，挂载那一次不重复
   const overviewWasVisible = useRef(overviewVisible);
   useEffect(() => {
@@ -2502,6 +2521,25 @@ export function useSidePanel({
           onOpenChanges={() => {
             openChanges();
           }}
+          pullRequests={
+            overviewPullRequests && {
+              ...overviewPullRequests,
+              sessionId: active.session.id,
+              onOpen: (url) => {
+                if (openLink !== undefined) openLink(url);
+                else void host.openUrl(url);
+              },
+              onCopy: (url) => {
+                void fileActions.copy(url).catch(() => undefined);
+              },
+              onAutoArchive: (enabled) => {
+                pullRequests.setAutoArchive(enabled);
+              },
+              onRemove: (url) => {
+                pullRequests.remove(url);
+              },
+            }
+          }
           artifacts={{
             items: overviewArtifacts,
             onOpen: ({ url, title, type }) => {
@@ -2583,6 +2621,9 @@ export function useSidePanel({
     artifactApi,
     artifactOrigins: artifactOriginsState.origins,
     artifactOriginsVersion: artifactOriginsState.version,
+    onLiveTurnCompleted: (id) => {
+      if (id === sessionId) pullRequests.turnCompleted();
+    },
     onToolCompletedUi,
     subagentLinks,
     bodyClass: maximized ? " panel-maximized" : "",

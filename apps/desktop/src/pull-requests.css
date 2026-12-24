@@ -1,0 +1,83 @@
+/* 会话概览里的 PR 行（ADR-0154）：与「变更」行同一排版，「⋯」盖在编号和 CI 标记的位置上 */
+.ovpop-prs {
+  display: grid;
+  grid-auto-rows: max-content;
+  gap: var(--space-0-5);
+  /* 最多露出 8 行，再多在内部滚动 */
+  max-height: calc(var(--item-h) * 8 + var(--space-0-5) * 7);
+  overflow: auto;
+}
+.ovpop-pr {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.ovpop-pr-open {
+  flex: 1;
+}
+.ovpop-pr-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ovpop-pr-icon.draft {
+  color: var(--a-muted);
+}
+.ovpop-pr-icon.open {
+  color: var(--a-success);
+}
+.ovpop-pr-icon.merged {
+  color: var(--a-mark);
+}
+.ovpop-pr-icon.closed {
+  color: var(--a-error);
+}
+.ovpop-pr-n {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  --pr-ci-gap: calc(var(--space-2-5) / 2);
+  gap: var(--pr-ci-gap);
+  color: var(--a-muted);
+  font-variant-numeric: tabular-nums;
+}
+/* 没有标记时位置照留，各行编号对齐 */
+.ovpop-pr-ci {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+.ovpop-pr-ci > .sp-spinner {
+  width: 12px;
+  height: 12px;
+}
+/* 与编号二选一、直接切换：motion.css 的淡入淡出把它排除在外，否则移开时两者会叠在一起 */
+.ovpop .ovpop-pr-more {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: var(--radius-1);
+  color: var(--a-text);
+  opacity: 0;
+  transform: translateY(-50%);
+}
+.ovpop-pr:is(:hover, .menu-open, :has(:focus-visible)) .ovpop-pr-more {
+  opacity: 1;
+}
+.ovpop .ovpop-pr-more:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--a-sel-strong);
+}
+.ovpop-pr:is(:hover, .menu-open, :has(:focus-visible)) .ovpop-pr-n {
+  visibility: hidden;
+}
+.ovpop-pr:is(:hover, .menu-open, :has(:focus-visible)) > .ovpop-pr-open {
+  background: var(--a-sel);
+}

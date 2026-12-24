@@ -3393,6 +3393,48 @@ it("后台会话出错时发系统通知 + 任务栏闪烁 + 侧栏留痕；点�
   expect(host.dismissed).toContain("alpha");
 });
 
+it("PR 只在概览可见且收到实时轮次结束时带 afterTurn，包括外部 agent", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  try {
+    const host = replayHost(
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      ({ method }) =>
+        method === "runtime.sessionPullRequests" ? { result: { items: [] } } : undefined,
+    );
+    render(<App host={host} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^alpha (?:会话|正文)/ }));
+    await screen.findByRole("region", { name: "会话消息" });
+    const calls = () => host.calls.filter((c) => c.method === "runtime.sessionPullRequests");
+    expect(calls()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "会话概览" }));
+    await waitFor(() => expect(calls()).toHaveLength(1));
+    expect(calls()[0]?.params).toEqual({ sessionId: "alpha" });
+    const id = calls()[0]?.backendId;
+    if (id === undefined) throw new Error("缺少概览查询的后台");
+    act(() => host.emitEvent(id, "alpha", turnError("2026-12-25T01:00:00Z")));
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    act(() =>
+      host.emitEvent(id, "alpha", {
+        type: "external.turn_completed",
+        time: "2026-12-25T01:01:00Z",
+        payload: { recipe: "pi", stopReason: "end_turn" },
+      }),
+    );
+    await waitFor(() => expect(calls()).toHaveLength(3));
+    for (const call of calls().slice(1))
+      expect(call.params).toEqual({ sessionId: "alpha", afterTurn: true });
+  } finally {
+    focus.mockRestore();
+  }
+});
+
 it("前台正看着的会话出错不发通知；重放读到的 turn.completed 也不发（ADR-0056）", async () => {
   // 回放里带一条 turn.completed(error)：打开 alpha 时它就是历史，不提醒也不留痕
   const host = replayHost(undefined, undefined, undefined, undefined, (id) =>

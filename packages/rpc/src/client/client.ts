@@ -501,6 +501,9 @@ export interface RpcRuntime {
   renameSession(sessionId: string, title: string): Promise<void>;
   archiveSession(sessionId: string): Promise<void>;
   unarchiveSession(sessionId: string): Promise<void>;
+  sessionPullRequests: Runtime["sessionPullRequests"];
+  removeSessionPullRequest: Runtime["removeSessionPullRequest"];
+  setSessionPullRequestAutoArchive: Runtime["setSessionPullRequestAutoArchive"];
   /** 取消本父会话运行中的后台子代理（ADR-0073），结果照常交付 cancelled */
   cancelSubagent(input: { parentSessionId: string; childSessionId: string }): Promise<void>;
   readSubagentDiff: Runtime["readSubagentDiff"];
@@ -1426,6 +1429,10 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     unarchiveSession: async (sessionId) => {
       await call("runtime.unarchiveSession", { sessionId });
     },
+    sessionPullRequests: (input) => call("runtime.sessionPullRequests", input),
+    removeSessionPullRequest: (input) => call("runtime.removeSessionPullRequest", input),
+    setSessionPullRequestAutoArchive: (input) =>
+      call("runtime.setSessionPullRequestAutoArchive", input),
     readSubagentDiff: (input) => call("subagent.diff", input),
     listSubagentWorktrees: (input) => call("subagent.worktrees", input),
     async deleteSubagentWorktree(input) {
