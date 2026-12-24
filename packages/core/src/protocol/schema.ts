@@ -417,6 +417,7 @@ const payloadSchemas = {
         connection: z.string(),
         input: z.string().optional(),
         sentAt: z.string().optional(),
+        quoteMissing: z.literal(true).optional(),
       })
       .optional(),
     schedule: z

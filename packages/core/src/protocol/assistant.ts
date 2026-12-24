@@ -140,6 +140,47 @@ export interface AssistantChatDelivery {
   status: "sent" | "failed" | "unknown" | "waiting";
 }
 
+/** `failed`：已连上，但最近一次发送没有送达 */
+export type AssistantChatStatus =
+  "disconnected" | "connecting" | "connected" | "expired" | "failed";
+
+/** 聊天平台的连接状态。不含平台账号。 */
+export interface AssistantChatPlatform {
+  platform: string;
+  name: string;
+  status: AssistantChatStatus;
+  /** 平台能否主动发送。为否时不显示「简报和提醒」开关。 */
+  proactive: boolean;
+  briefing: boolean;
+}
+
+export type AssistantChatPairFailure =
+  /** 没有可用的系统凭据后端 */
+  | "no_credential_backend"
+  | "offline"
+  /** 平台拒绝，或返回的内容无效 */
+  | "rejected"
+  /** 平台没有返回扫码人标识 */
+  | "no_user"
+  /** 数字输错太多 */
+  | "code_blocked"
+  /** 二维码连续过期 */
+  | "expired"
+  /** 平台认为已绑定，本机没有能用的凭据 */
+  | "already_bound"
+  /** 助理没有在这个后台运行 */
+  | "unavailable";
+
+export type AssistantChatPairing =
+  /** 二维码内容。过期后换新的，再发一次。 */
+  | { state: "waiting"; qr: string }
+  | { state: "scanned" }
+  /** 等用户输入手机上显示的数字 */
+  | { state: "code" }
+  | { state: "code_wrong" }
+  | { state: "connected" }
+  | { state: "failed"; reason: AssistantChatPairFailure };
+
 export interface AssistantApprovalExpired {
   requestId: string;
   callId: string;

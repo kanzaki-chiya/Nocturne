@@ -341,7 +341,9 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
   const credentialFileNames = [
     ...new Set([
       "credentials.json",
-      ...[...externalPaths].map((p) => p.split("/").at(-1) ?? "").filter((n) => n !== ""),
+      ...[...protectedLexical, ...externalPaths]
+        .map((p) => p.split("/").at(-1) ?? "")
+        .filter((n) => n !== ""),
     ]),
   ];
   const assistantFiles = new Set<string>();

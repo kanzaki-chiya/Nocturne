@@ -44,6 +44,15 @@ interface Dependencies<T extends Handle> {
   memoryCount(id: string): Promise<number>;
   tasks(id: string): Promise<ScheduleTaskOverview[]>;
   pause(task: ScheduleTaskOverview): Promise<void>;
+  /** 聊天软件连接跟着当前段走 */
+  chat?:
+    | {
+        attach(session: T, assistantId: string): void;
+        /** 停止收发。正在进行的发送有几秒时间完成。 */
+        detach(): Promise<unknown>;
+        removed(assistantId: string): Promise<unknown>;
+      }
+    | undefined;
 }
 
 export function approvalRecord({
@@ -148,7 +157,9 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     return old;
   }
   async function release() {
-    await hold()?.close();
+    const old = hold();
+    await deps.chat?.detach();
+    await old?.close();
   }
   function awaitingApproval(id: string) {
     return current?.assistantId === id && (waiting.size > 0 || forwarded);
@@ -188,6 +199,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         await old?.close();
         if (greet) deps.greet(session);
         else deps.recoverReports?.(session);
+        deps.chat?.attach(session, config.id);
       }
     } finally {
       if (!opened && held !== session) await session.close();
@@ -309,6 +321,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         for (const task of await deps.tasks(id)) if (task.enabled) await deps.pause(task);
         await deps.store.remove(id);
         await release();
+        await deps.chat?.removed(id);
         changed();
       }),
     parts: (id: string) => deps.parts(id),

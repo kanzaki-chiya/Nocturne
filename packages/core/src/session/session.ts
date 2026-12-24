@@ -15,7 +15,7 @@ import {
   type EphemeralType,
   type RuntimeEvent,
 } from "../protocol/index.js";
-import { channelContext } from "../assistant/channel.js";
+import { channelContext } from "../protocol/chat-channel.js";
 import { externalSessionTitle } from "../protocol/external-update.js";
 import type { FileSystem } from "../platform/index.js";
 import { foldEvents } from "./fold.js";

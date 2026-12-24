@@ -10,6 +10,16 @@ import { inheritedChannel, inheritedOrigin } from "./assistant/origin.js";
 export { AssistantError } from "./assistant/store.js";
 import { AssistantError, createAssistantStore } from "./assistant/store.js";
 import {
+  createChatHub,
+  type ChatPairingHandle,
+  type ChatSession,
+  type ChatTiming,
+} from "./assistant/chat/hub.js";
+import { createQqAdapter } from "./assistant/chat/qq.js";
+import { CHAT_STATE_FILE, createChatStore } from "./assistant/chat/store.js";
+import { createWeixinAdapter } from "./assistant/chat/weixin.js";
+export type { ChatPairingHandle };
+import {
   ASSISTANT_BASE_PROMPT,
   ASSISTANT_OPENING,
   assistantInstructions,
@@ -19,6 +29,9 @@ import { createSessionManageTool } from "./tools/builtin/sessions.js";
 import { createAssistantSettingsTool } from "./tools/builtin/assistant-settings.js";
 import type {
   AssistantAvatarImage,
+  AssistantChatDelivery,
+  AssistantChatPairing,
+  AssistantChatPlatform,
   AssistantConfig,
   AssistantCreate,
   AssistantOverview,
@@ -643,6 +656,14 @@ export interface RuntimeOptions {
    * 用户级开关是权限规则 `subagent * → deny`。
    */
   subagent?: RuntimeSubagentOptions | undefined;
+  /** 助理的聊天软件入口。平台地址和等待时间只供测试从代码传入，没有对应的配置项。 */
+  assistantChat?:
+    | {
+        weixin?: { api: string; cdn: string } | undefined;
+        qq?: { portal: string; api: string } | undefined;
+        timing?: Partial<ChatTiming> | undefined;
+      }
+    | undefined;
   shell?: { background: boolean } | undefined;
   /** ADR-0049：外部 agent 连接器；Core 只负责委派、权限和共享并发限制。 */
   externalAgents?: ExternalAgentConnector | undefined;
@@ -1130,6 +1151,16 @@ export interface Runtime {
   currentAssistantSession(): RuntimeSession | undefined;
   /** 订阅时同步提供当前句柄，随后通知配置、段和待确认状态变化。 */
   onAssistantChanged(listener: (session: RuntimeSession | undefined) => void): () => void;
+  /** 支持的全部聊天平台和连接状态，不含账号。 */
+  listAssistantChats(): Promise<AssistantChatPlatform[]>;
+  onAssistantChatsChanged(listener: (platforms: AssistantChatPlatform[]) => void): () => void;
+  /** 开始扫码。二维码只交给 `update`；同一平台再次开始时，上一次作废。 */
+  pairAssistantChat(
+    platform: string,
+    update: (state: AssistantChatPairing) => void,
+  ): ChatPairingHandle;
+  disconnectAssistantChat(platform: string): Promise<void>;
+  setAssistantChatBriefing(input: { platform: string; enabled: boolean }): Promise<void>;
   /** 普通定时任务列表，助理任务见 getAssistant。 */
   listSchedules(): Promise<ScheduleListResult>;
   /** 新建（不带 id）或整体替换（带 id）；字段非法抛 `ScheduleError`（带 `field`，客户端据此标到输入框） */
@@ -2835,9 +2866,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const autoApproveAsk = options.permissions?.autoApproveAsk === true;
     // 凭据索引的内置硬拒绝（provider-setup.md 第 4 节）：词法路径与
     // realpath 后的真实路径都进集合（junction/符号链接不能绕过）
-    const credentialsIndexLexical = paths.join(nocturneHome, "credentials.json");
     const realHome = await platform.resolveReal(nocturneHome);
-    const credentialsIndexResolved = paths.join(realHome, "credentials.json");
+    const protectedFiles = ["credentials.json", CHAT_STATE_FILE];
     const externalPaths = [
       ...(resolved?.providers ?? []),
       ...(options.providerConfigs ?? []),
@@ -2889,8 +2919,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ],
         untrustedRules: resolved?.untrustedRules ?? [],
         protectedPaths: {
-          lexical: [credentialsIndexLexical],
-          resolved: [credentialsIndexResolved],
+          lexical: protectedFiles.map((name) => paths.join(nocturneHome, name)),
+          resolved: protectedFiles.map((name) => paths.join(realHome, name)),
         },
         externalCredentialPaths: { lexical: externalPaths, resolved: externalResolved },
         grants: {
@@ -5369,6 +5399,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       PreparedInput,
       { id: string; finish: (outcome: RunOutcome) => void }
     >();
+    /** 由程序投递、要等结果的输入：到点的任务和聊天软件的来信 */
+    const awaited = (input: PreparedInput) => !!input.schedule || !!input.channel?.input;
     let consuming: PreparedInput | undefined;
     function finishScheduled(input: PreparedInput | undefined, outcome: RunOutcome) {
       if (!input) return;
@@ -6850,7 +6882,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 }
               : undefined,
           );
-          if (prepared.schedule) {
+          if (awaited(prepared)) {
             const completed = session.durableEvents().findLast((e) => e.type === "turn.completed");
             finishScheduled(
               prepared,
@@ -6960,7 +6992,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const head = pendingInputStore.takeQueueHead();
         if (head === undefined) return { turnStarted: false, compacted };
         if ("input" in head) {
-          if (head.input.schedule) consuming = head.input;
+          if (awaited(head.input)) consuming = head.input;
           await startTurn(head.input);
           return { turnStarted: true, compacted };
         }
@@ -8871,6 +8903,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         },
         instructions: applyAssistantInstructions,
         refreshPrompt: refreshAssistantPrompt,
+        prepare: (input, signal) => prepareInput(input, signal, "user"),
+        async chatDelivery(payload) {
+          await session.emit("assistant.chat_delivery", payload);
+        },
         greet() {
           const ac = new AbortController();
           const input: PreparedInput = {
@@ -8889,6 +8925,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         deliver(input, signal) {
           assertUsable();
           if (signal.aborted) return Promise.resolve({ result: "aborted" });
+          // 重启后重放的来信是重新读出来的对象
+          if (input.channel?.input) spokenInputs.add(input);
           return new Promise<RunOutcome>((resolve) => {
             const abort = () => {
               if (consuming === input) controller?.abort();
@@ -9263,6 +9301,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       refreshPrompt(): void;
       greet(): void;
       deliver(input: PreparedInput, signal: AbortSignal): Promise<RunOutcome>;
+      prepare(input: SubmitInput, signal: AbortSignal): Promise<PreparedInput>;
+      chatDelivery(payload: AssistantChatDelivery): Promise<void>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
     }
   >();
@@ -9270,6 +9310,54 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const controls = assistantControls.get(session);
     if (!controls) throw new RuntimeCommandError("invalid_command", "助理段不可用");
     return controls;
+  }
+  const chatHub = createChatHub({
+    store: createChatStore(platform, nocturneHome),
+    credentials: () => config?.credentials,
+    adapters: [
+      createWeixinAdapter({
+        version: options.version ?? NOCTURNE_VERSION,
+        endpoints: options.assistantChat?.weixin,
+      }),
+      createQqAdapter({ endpoints: options.assistantChat?.qq }),
+    ],
+    timing: options.assistantChat?.timing,
+    async titles() {
+      const summaries = await store.list({ includeArchived: true }).catch(() => []);
+      return new Map(
+        summaries.flatMap(({ id, firstText }) => (firstText ? [[id, firstText] as const] : [])),
+      );
+    },
+    warn: (code, message) => {
+      diagnostics.record("assistant.chat_warning", { code, message });
+    },
+  });
+  function chatSession(session: RuntimeSession): ChatSession {
+    const controls = controlsFor(session);
+    return {
+      id: session.id,
+      events: () => session.durableEvents(),
+      subscribe: (listener) => session.subscribe(listener),
+      prepare: (input, signal) => controls.prepare(input, signal),
+      deliver: (input) => controls.deliver(input, new AbortController().signal),
+      record: (payload) => controls.chatDelivery(payload),
+      interrupt: () => {
+        session.interrupt();
+      },
+      approve: (requestId, allow, childSessionId) => {
+        const reply = { decision: allow ? ("allow" as const) : ("deny" as const) };
+        return childSessionId === undefined
+          ? session.respondPermission(requestId, reply)
+          : session.respondSubagentPermission(childSessionId, requestId, reply);
+      },
+      answer: (requestId, answers) => session.respondQuestion(requestId, { answers }),
+    };
+  }
+  /** 聊天连接只能由持有助理当前段的后台操作 */
+  function requireChat(platform: string, done: boolean): void {
+    if (!chatHub.has(platform))
+      throw new RuntimeCommandError("invalid_command", "不支持这个聊天软件");
+    if (!done) throw new AssistantError("assistant_unavailable", "当前无法更改聊天连接");
   }
   const partActivity = new Map<string, { targets: string[]; started: boolean }>();
   const assistants = createAssistantController<RuntimeSession>({
@@ -9397,6 +9485,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     tasks: async (id) => (await scopedScheduleAccess(id).list()).tasks,
     async pause(task) {
       await scheduler.pause(task.id);
+    },
+    chat: {
+      attach: (session, id) => {
+        chatHub.attach(chatSession(session), id);
+      },
+      detach: chatHub.detach,
+      removed: chatHub.removed,
     },
   });
   const scheduleStore = createScheduleStore({ platform, home: nocturneHome });
@@ -9850,6 +9945,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       plainWorkspace = directory;
       const current = assistants.session();
       if (current) controlsFor(current).refreshPrompt();
+    },
+    listAssistantChats: () => chatHub.list(),
+    onAssistantChatsChanged: (listener) => chatHub.subscribe(listener),
+    pairAssistantChat(platform, update) {
+      requireChat(platform, true);
+      return chatHub.pair(platform, update);
+    },
+    async disconnectAssistantChat(platform) {
+      requireChat(platform, await chatHub.disconnect(platform));
+    },
+    async setAssistantChatBriefing({ platform, enabled }) {
+      requireChat(platform, await chatHub.setBriefing(platform, enabled));
     },
     deleteAssistant: assistants.remove,
     listAssistantParts: assistants.parts,

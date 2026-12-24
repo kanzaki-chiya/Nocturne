@@ -39,6 +39,8 @@ export interface AssistantChannel {
   input?: string | undefined;
   /** 平台给出的发送时间（ISO 8601） */
   sentAt?: string | undefined;
+  /** 用户引用了一条消息，但取不到原文 */
+  quoteMissing?: true | undefined;
 }
 
 /** ADR-0147：仅助理段写入。旧日志缺来源按 user 显示，新程序输入查不到启动轮按 schedule 执行。 */
