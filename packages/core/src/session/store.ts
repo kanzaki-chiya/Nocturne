@@ -182,6 +182,10 @@ export interface SessionSummarySidecars {
   readArchivedAt(id: string): Promise<string | undefined>;
 }
 
+interface SessionInitializer {
+  createAndOpen<T>(input: CreateSessionInput, open: (session: Session) => Promise<T>): Promise<T>;
+}
+
 interface ImportWriter {
   writeImport(
     id: string,
@@ -204,9 +208,9 @@ export function projectAssistantDirectory(events: DurableEvent[], dir: string) {
       delete event.payload.worktree;
 }
 
-export function createSessionStore(
-  deps: SessionStoreDeps,
-): SessionStore & SessionSummarySidecars & ImportWriter {
+type FileSessionStore = SessionStore & SessionSummarySidecars & ImportWriter & SessionInitializer;
+
+export function createSessionStore(deps: SessionStoreDeps): FileSessionStore {
   const { platform, sessionsDir } = deps;
   const { fs, paths } = platform;
   const legacyExternalTitles = new Map<
@@ -702,7 +706,7 @@ export function createSessionStore(
     }
   }
 
-  return {
+  const store: FileSessionStore = {
     readTitle,
     readArchivedAt,
     async writeImport(id, write) {
@@ -879,23 +883,43 @@ export function createSessionStore(
         await lock.release();
       }
     },
-    async create(input: CreateSessionInput): Promise<Session> {
+    create(input) {
+      return store.createAndOpen(input, (session) => Promise.resolve(session));
+    },
+    async createAndOpen<T>(input: CreateSessionInput, open: (session: Session) => Promise<T>) {
       await fs.mkdir(sessionsDir);
       const id = input.id ?? newSessionId();
       if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("Invalid session ID");
       const lock = await acquireSessionLock(fs, platform, lockPath(id));
+      let session: Session | undefined;
+      let discard = false;
       try {
-        await fs.writeFile(logPath(id), "");
-        const session = new SessionImpl({
+        const pending = new SessionImpl({
           id,
           logPath: logPath(id),
           fs,
           events: [],
-          onClose: () => lock.release(),
+          async onClose() {
+            // 等写队列收束，仍持有创建锁时才回滚。强制接管后的日志归新持有者。
+            if (discard && (await lock.isOwner())) {
+              await Promise.allSettled([
+                fs.unlink(logPath(id)),
+                fs.unlink(titlePath(id)),
+                fs.unlink(titlePath(id, true)),
+                fs.unlink(activityPath(id)),
+                fs.unlink(archivePath(id)),
+                fs.rm(paths.join(sessionsDir, "attachments", id), { recursive: true, force: true }),
+                fs.rm(paths.join(sessionsDir, "checkpoints", id), { recursive: true, force: true }),
+              ]);
+            }
+            await lock.release();
+          },
           onTitle: (value, seq) => writeTitle(id, value, seq),
           onExternalTitle: (value, seq) => writeTitle(id, value, seq, true),
           onActivity: (at, seq) => writeActivity(id, at, seq),
         });
+        await fs.createExclusive(logPath(id), "");
+        session = pending;
         await session.emit("session.created", {
           formatVersion: LOG_FORMAT_VERSION,
           nocturneVersion: input.nocturneVersion,
@@ -913,9 +937,11 @@ export function createSessionStore(
           ...(input.suite !== undefined ? { suite: input.suite } : {}),
           ...(input.agent !== undefined ? { agent: input.agent } : {}),
         });
-        return session;
+        return await open(session);
       } catch (e) {
-        await lock.release();
+        discard = true;
+        if (session) await session.close().catch(() => undefined);
+        else await lock.release();
         throw e;
       }
     },
@@ -1002,4 +1028,5 @@ export function createSessionStore(
       return summaries;
     },
   };
+  return store;
 }

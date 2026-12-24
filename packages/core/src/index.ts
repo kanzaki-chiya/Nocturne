@@ -2459,12 +2459,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   const RESIDENT_CHILD_CONTROLS = Symbol("nocturne.residentChildControls");
 
+  async function sessionWorkspace(root: string, userOnly = false) {
+    const generation = configGeneration;
+    const ws = await config?.forWorkspace(root, { userOnly });
+    return { generation, ws, registry: ws ? buildRegistry(ws.resolved.providers) : registry };
+  }
+
+  function resolveNewSessionModel(providers: ProviderRegistry, ref: ModelRef, resident = false) {
+    try {
+      const resolved = providers.resolve(ref);
+      if (resolved.model.unavailable !== undefined)
+        throw invalidModelError(resolved.model.unavailable.reason, resolved.model);
+      return resolved;
+    } catch (error) {
+      if (error instanceof UnknownModelError)
+        throw invalidModelError(
+          resident ? `替代模型同样无法解析：${error.message}` : error.message,
+        );
+      throw error;
+    }
+  }
+
+  type PreparedSession = Awaited<ReturnType<typeof sessionWorkspace>> & {
+    model: ResolvedModel | undefined;
+  };
+
   async function wrapSession(
     session: Session,
     resume?: { modelOverride?: string | ModelRef | undefined },
     unattended = false,
     residentChild?: ResidentChildAssemblyOptions,
     sessionMcp?: SessionMcpInjection,
+    prepared?: PreparedSession,
   ): Promise<RuntimeSession> {
     // 打开途中取得的 Runtime 级登记与外部资源（MCP 连接）按序登记撤销步骤；
     // 打开失败在此逆序撤销，close 复用同一份。会话锁由调用方 session.close() 释放。
@@ -2481,6 +2507,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         unattended,
         residentChild,
         sessionMcp,
+        prepared,
       );
     } catch (e) {
       await runTeardown().catch(() => undefined);
@@ -2496,6 +2523,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     unattendedOption: boolean,
     residentChild?: ResidentChildAssemblyOptions,
     sessionMcp?: SessionMcpInjection,
+    prepared?: PreparedSession,
   ): Promise<RuntimeSession> {
     const meta = session.state().meta;
     const isSuiteCoordinator = meta.suite?.role === "coordinator";
@@ -2587,13 +2615,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         session.durableEvents().filter((event) => event.type === "message.user").length,
     });
     const openedAt = Date.now();
-    const openGeneration = configGeneration;
-
     // 助理保留主根下的 Grant，但不从可写目录加载配置与指令。
-    const ws =
-      config !== undefined
-        ? await config.forWorkspace(meta.workspaceRoot, { userOnly })
-        : undefined;
+    const workspace = prepared ?? (await sessionWorkspace(meta.workspaceRoot, userOnly));
+    const { ws, generation: openGeneration } = workspace;
     const baseInstructions: InstructionSet = userOnly
       ? {
           ...(options.instructions ??
@@ -2793,8 +2817,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
     // 会话级 ProviderRegistry：基础层 + 可信项目层的 Provider 条目。
     // updateProviders 后在下一次空闲边界经 rebuildProviders 重建。
-    let sessionRegistry =
-      config === undefined ? registry : buildRegistry(resolved?.providers ?? []);
+    let sessionRegistry = workspace.registry;
 
     // 权限策略：预设 + 分层规则 + Grant 集合；setPermissionPreset 重建
     let grantRootId = session.id;
@@ -4254,17 +4277,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       model = makeExternalResolvedModel(session.state().config.model, initialEfforts);
     } else {
       try {
-        model = resolveSessionModel(session.state().config.model);
+        model = prepared?.model ?? resolveSessionModel(session.state().config.model);
         // ADR-0054 §3：恢复会话时会话模型已停用与「未知模型」同路——没有替代
         // 模型时以 invalid_model 拒绝，带替代模型时先写 config_changed 再打开。
         if (resume !== undefined && model.model.disabled !== undefined) {
           throw new DisabledSessionModelError(model.model);
         }
-        // ADR-0026 §5：新建会话选到不可用模型即拒绝；恢复会话对协议不可识别
-        // 的模型允许打开（不可用由下一轮 submit 在发请求前以同一说明结束）。
-        if (resume === undefined && model.model.unavailable !== undefined) {
-          throw invalidModelError(model.model.unavailable.reason, model.model);
-        }
+        // ADR-0026 §5：恢复时允许打开协议不可识别的模型，下一轮提交前再报错。
         warnIfCapabilitiesDefaulted(model.model);
         warnIfEffortClamped(model.model);
       } catch (e) {
@@ -6022,61 +6041,80 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       spec: ResidentChildOpenSpec,
       isParentActive: () => boolean = () => true,
     ): Promise<ResidentChildSession> => {
-      let childRaw: Session;
       if (spec.create) {
-        childRaw = await store.create({
-          id: spec.childSessionId,
-          cwd: spec.cwd,
-          workspaceRoot: spec.workspaceRoot,
-          model: spec.model,
-          ...(spec.recipe ? { agent: { recipe: spec.recipe } } : {}),
-          permissionPreset: session.state().config.permissionPreset,
-          nocturneVersion: options.version ?? NOCTURNE_VERSION,
-          ...(spec.reasoningEffort !== undefined ? { reasoningEffort: spec.reasoningEffort } : {}),
-          parent: { sessionId: session.id, callId: residentCallId(spec.kind, spec.name) },
-          ...(spec.suite !== undefined ? { suite: spec.suite } : {}),
-        });
-      } else {
-        childRaw = await store.load(spec.childSessionId);
-      }
-      let childActive = true;
-      let wrappedChild: RuntimeSession;
-      try {
-        wrappedChild = await wrapSession(
-          childRaw,
-          { modelOverride: spec.model },
-          unattendedOption,
+        // 指挥已检查过自己的清单，成员或线程的实际工作区可能不同。
+        const target = await sessionWorkspace(spec.workspaceRoot);
+        const selected = spec.recipe
+          ? undefined
+          : resolveNewSessionModel(target.registry, spec.model, true);
+        return store.createAndOpen(
           {
-            kind: spec.kind,
-            parentSessionId: session.id,
-            rootSessionId: grantRootId,
-            name: spec.name,
-            preset: spec.preset,
-            worktreePath: spec.worktreePath,
-            extraTools: spec.extraTools,
-            basePrompt: () => spec.basePrompt(),
-            parentGrants: sessionGrants,
-            isActive: () => childActive && isParentActive(),
-            onTurnLifecycle: spec.onTurnLifecycle,
-            ...(sessionInteractive()
-              ? {
-                  permissions: {
-                    parentCallId: residentCallId(spec.kind, spec.name),
-                    profile: spec.preset,
-                    taskSummary: spec.name,
-                    register: (input) => forwardedPermissions.register(input),
-                    clearChild: (childSessionId) => {
-                      forwardedPermissions.clearChild(childSessionId);
-                    },
-                  },
-                }
+            id: spec.childSessionId,
+            cwd: spec.cwd,
+            workspaceRoot: spec.workspaceRoot,
+            model: spec.model,
+            ...(spec.recipe ? { agent: { recipe: spec.recipe } } : {}),
+            permissionPreset: session.state().config.permissionPreset,
+            nocturneVersion: options.version ?? NOCTURNE_VERSION,
+            ...(spec.reasoningEffort !== undefined
+              ? { reasoningEffort: spec.reasoningEffort }
               : {}),
+            parent: { sessionId: session.id, callId: residentCallId(spec.kind, spec.name) },
+            ...(spec.suite !== undefined ? { suite: spec.suite } : {}),
           },
+          (child) =>
+            assembleResidentChild(child, spec, isParentActive, { ...target, model: selected }),
         );
+      }
+      const childRaw = await store.load(spec.childSessionId);
+      try {
+        return await assembleResidentChild(childRaw, spec, isParentActive);
       } catch (e) {
         await childRaw.close().catch(() => undefined);
         throw e;
       }
+    };
+
+    const assembleResidentChild = async (
+      childRaw: Session,
+      spec: ResidentChildOpenSpec,
+      isParentActive: () => boolean,
+      initial?: PreparedSession,
+    ): Promise<ResidentChildSession> => {
+      let childActive = true;
+      const wrappedChild = await wrapSession(
+        childRaw,
+        { modelOverride: spec.model },
+        unattendedOption,
+        {
+          kind: spec.kind,
+          parentSessionId: session.id,
+          rootSessionId: grantRootId,
+          name: spec.name,
+          preset: spec.preset,
+          worktreePath: spec.worktreePath,
+          extraTools: spec.extraTools,
+          basePrompt: () => spec.basePrompt(),
+          parentGrants: sessionGrants,
+          isActive: () => childActive && isParentActive(),
+          onTurnLifecycle: spec.onTurnLifecycle,
+          ...(sessionInteractive()
+            ? {
+                permissions: {
+                  parentCallId: residentCallId(spec.kind, spec.name),
+                  profile: spec.preset,
+                  taskSummary: spec.name,
+                  register: (input) => forwardedPermissions.register(input),
+                  clearChild: (childSessionId) => {
+                    forwardedPermissions.clearChild(childSessionId);
+                  },
+                },
+              }
+            : {}),
+        },
+        undefined,
+        initial,
+      );
       const controls = (
         wrappedChild as unknown as Record<symbol, ResidentChildInternalControls | undefined>
       )[RESIDENT_CHILD_CONTROLS];
@@ -10386,40 +10424,45 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
 
       const suiteId = newSuiteId();
-      const coordRaw = await store.create({
-        cwd: primaryWorkspace,
-        workspaceRoot: primaryWorkspace,
-        model: modelRef,
-        permissionPreset: preset,
-        nocturneVersion: options.version ?? NOCTURNE_VERSION,
-        ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
-        ...(agent ? { agent } : {}),
-        suite: { id: suiteId, role: "coordinator" },
-      });
-      await coordRaw.close();
-
-      const record: SuiteRecord = {
-        version: 1,
-        id: suiteId,
-        name,
-        ...(input.goal !== undefined && input.goal.trim() !== ""
-          ? { goal: input.goal.trim() }
-          : {}),
-        workspaces,
-        instructions: input.instructions ?? "",
-        coordinatorSessionId: coordRaw.id,
-        threadDefaults: {
-          ...(threadDefaults.model !== undefined ? { model: threadDefaults.model } : {}),
-          ...(threadDefaults.reasoningEffort !== undefined
-            ? { reasoningEffort: threadDefaults.reasoningEffort }
-            : {}),
-          ...(threadDefaults.preset !== undefined ? { preset: threadDefaults.preset } : {}),
-          ...(threadDefaults.isolated !== undefined ? { isolated: threadDefaults.isolated } : {}),
+      return store.createAndOpen(
+        {
+          cwd: primaryWorkspace,
+          workspaceRoot: primaryWorkspace,
+          model: modelRef,
+          permissionPreset: preset,
+          nocturneVersion: options.version ?? NOCTURNE_VERSION,
+          ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
+          ...(agent ? { agent } : {}),
+          suite: { id: suiteId, role: "coordinator" },
         },
-        createdAt: new Date().toISOString(),
-      };
-      await suiteStore.save(record);
-      return record;
+        async (coordRaw) => {
+          const record: SuiteRecord = {
+            version: 1,
+            id: suiteId,
+            name,
+            ...(input.goal !== undefined && input.goal.trim() !== ""
+              ? { goal: input.goal.trim() }
+              : {}),
+            workspaces,
+            instructions: input.instructions ?? "",
+            coordinatorSessionId: coordRaw.id,
+            threadDefaults: {
+              ...(threadDefaults.model !== undefined ? { model: threadDefaults.model } : {}),
+              ...(threadDefaults.reasoningEffort !== undefined
+                ? { reasoningEffort: threadDefaults.reasoningEffort }
+                : {}),
+              ...(threadDefaults.preset !== undefined ? { preset: threadDefaults.preset } : {}),
+              ...(threadDefaults.isolated !== undefined
+                ? { isolated: threadDefaults.isolated }
+                : {}),
+            },
+            createdAt: new Date().toISOString(),
+          };
+          await suiteStore.save(record);
+          await coordRaw.close();
+          return record;
+        },
+      );
     },
     async updateSuite(input) {
       if (!isValidSuiteId(input.id)) {
@@ -11138,10 +11181,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         : await platform.resolveReal(
             opts.workspaceRoot ?? (opts.cwd !== undefined ? sessionCwd : workspaceRoot),
           );
-      const defaults =
-        config !== undefined
-          ? (await config.forWorkspace(sessionRoot, { userOnly: !!opts.assistant })).resolved
-          : undefined;
+      const workspace = await sessionWorkspace(sessionRoot, !!opts.assistant);
+      const defaults = workspace.ws?.resolved;
       let externalAgentMeta: { recipe: string } | undefined;
       let preset = normalizePermissionPreset(
         opts.permissionPreset ?? defaults?.permissionPreset ?? DEFAULT_PERMISSION_PRESET,
@@ -11202,8 +11243,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       } else {
         initialModelRef = parseModelRef(opts.model);
       }
-      // 模型解析在 wrapSession 内进行（会话级注册表含项目层条目）；
-      // 失败时关闭已创建的会话，避免遗留打开的日志
       const initialEffort =
         opts.reasoningEffort ?? (useExternalEffortOptions ? undefined : defaults?.reasoningEffort);
       const validateEffort = useExternalEffortOptions
@@ -11215,6 +11254,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           `未知思考档位：${initialEffort}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
         );
       }
+      const model = externalAgentMeta
+        ? undefined
+        : resolveNewSessionModel(workspace.registry, initialModelRef);
       const preparedWorktree =
         !opts.assistant && opts.branch !== undefined
           ? await prepareSessionBranchWorktree({
@@ -11225,60 +11267,60 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               fetchBeforeCreate: defaults?.worktree?.fetchBeforeCreate,
             })
           : undefined;
-      const session = await store.create({
-        cwd: sessionCwd,
-        workspaceRoot: sessionRoot,
-        model: initialModelRef,
-        permissionPreset: preset,
-        nocturneVersion: options.version ?? NOCTURNE_VERSION,
-        ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
-        ...(opts.parent !== undefined ? { parent: opts.parent } : {}),
-        ...(opts.assistant ? { assistant: opts.assistant } : {}),
-        ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
-        ...(opts.client !== undefined ? { client: opts.client } : {}),
-        ...(externalAgentMeta !== undefined ? { agent: externalAgentMeta } : {}),
-      });
-      try {
-        if (preparedWorktree !== undefined) {
-          const previous = await platform.resolveReal(sessionCwd);
-          await session.emit("session.config_changed", {
-            worktree: {
-              current: preparedWorktree.targetCwd,
-              previous,
-              branch: preparedWorktree.branch,
-            },
-            branch: {
-              current: preparedWorktree.branch,
-            },
-          });
-          if (preparedWorktree.createdWorktreeRoot !== undefined) {
-            await registerManagedWorktree(sessionsDir, {
-              kind: "session",
-              repository: preparedWorktree.repository,
-              worktreePath: preparedWorktree.createdWorktreeRoot,
-              branch: preparedWorktree.branch,
-              ownsBranch: preparedWorktree.ownsBranch,
-              sessionId: session.id,
-            }).catch(() => undefined);
+      return store.createAndOpen(
+        {
+          cwd: sessionCwd,
+          workspaceRoot: sessionRoot,
+          model: initialModelRef,
+          permissionPreset: preset,
+          nocturneVersion: options.version ?? NOCTURNE_VERSION,
+          ...(initialEffort !== undefined ? { reasoningEffort: initialEffort } : {}),
+          ...(opts.parent !== undefined ? { parent: opts.parent } : {}),
+          ...(opts.assistant ? { assistant: opts.assistant } : {}),
+          ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
+          ...(opts.client !== undefined ? { client: opts.client } : {}),
+          ...(externalAgentMeta !== undefined ? { agent: externalAgentMeta } : {}),
+        },
+        async (session) => {
+          if (preparedWorktree !== undefined) {
+            const previous = await platform.resolveReal(sessionCwd);
+            await session.emit("session.config_changed", {
+              worktree: {
+                current: preparedWorktree.targetCwd,
+                previous,
+                branch: preparedWorktree.branch,
+              },
+              branch: {
+                current: preparedWorktree.branch,
+              },
+            });
+            if (preparedWorktree.createdWorktreeRoot !== undefined) {
+              await registerManagedWorktree(sessionsDir, {
+                kind: "session",
+                repository: preparedWorktree.repository,
+                worktreePath: preparedWorktree.createdWorktreeRoot,
+                branch: preparedWorktree.branch,
+                ownsBranch: preparedWorktree.ownsBranch,
+                sessionId: session.id,
+              }).catch(() => undefined);
+            }
           }
-        }
-        const wrapped = await wrapSession(
-          session,
-          undefined,
-          opts.interactive === false,
-          undefined,
-          opts.sessionMcp,
-        );
-        if (preparedWorktree?.createdWorktreeRoot !== undefined) {
-          await maybePruneManagedWorktrees();
-        }
-        // recent-models.json：新建会话记录初始模型（含外部 agent 会话）
-        recordRecent(session.state().config.model);
-        return wrapped;
-      } catch (e) {
-        await session.close().catch(() => undefined);
-        throw e;
-      }
+          const wrapped = await wrapSession(
+            session,
+            undefined,
+            opts.interactive === false,
+            undefined,
+            opts.sessionMcp,
+            { ...workspace, model },
+          );
+          if (preparedWorktree?.createdWorktreeRoot !== undefined) {
+            await maybePruneManagedWorktrees();
+          }
+          // recent-models.json：新建会话记录初始模型（含外部 agent 会话）
+          recordRecent(session.state().config.model);
+          return wrapped;
+        },
+      );
     },
     async resumeSession(id, resumeOpts) {
       let pinned = assistants.session();
@@ -11581,25 +11623,31 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         resolvedSettings?.permissionPreset ?? DEFAULT_PERMISSION_PRESET,
       );
       const initialEffort = resolvedSettings?.reasoningEffort;
-      const created = await store.create({
-        cwd: effectiveCwd,
-        workspaceRoot: effectiveRoot,
-        model: modelRef,
-        permissionPreset: isPermissionPresetName(preset) ? preset : DEFAULT_PERMISSION_PRESET,
-        nocturneVersion: options.version ?? NOCTURNE_VERSION,
-        ...(initialEffort !== undefined && isReasoningEffort(initialEffort)
-          ? { reasoningEffort: initialEffort }
-          : {}),
-      });
-      try {
-        await created.emit("session.titled", { title: "代码审查", source: "user" });
-      } finally {
-        await created.close();
-      }
+      resolveNewSessionModel(
+        resolvedSettings ? buildRegistry(resolvedSettings.providers) : registry,
+        modelRef,
+      );
+      const sessionId = await store.createAndOpen(
+        {
+          cwd: effectiveCwd,
+          workspaceRoot: effectiveRoot,
+          model: modelRef,
+          permissionPreset: isPermissionPresetName(preset) ? preset : DEFAULT_PERMISSION_PRESET,
+          nocturneVersion: options.version ?? NOCTURNE_VERSION,
+          ...(initialEffort !== undefined && isReasoningEffort(initialEffort)
+            ? { reasoningEffort: initialEffort }
+            : {}),
+        },
+        async (review) => {
+          await review.emit("session.titled", { title: "代码审查", source: "user" });
+          await review.close();
+          return review.id;
+        },
+      );
       notifySessionsChanged();
       return {
         presentation: "separate",
-        sessionId: created.id,
+        sessionId,
         createdSession: true,
         prompt,
       };

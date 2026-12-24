@@ -15,6 +15,7 @@ import { SessionError } from "./errors.js";
 
 export interface SessionLock {
   readonly path: string;
+  isOwner(): Promise<boolean>;
   /** 释放锁；best-effort，锁已被清理时不报错 */
   release(): Promise<void>;
 }
@@ -92,16 +93,20 @@ export async function acquireSessionLock(
     try {
       await fs.createExclusive(lockPath, body);
       let released = false;
+      const isOwner = async () => {
+        const contents = await fs.readTextFile(lockPath).catch(() => undefined);
+        return contents !== undefined && readLockContent(contents)?.token === mine.token;
+      };
       return {
         path: lockPath,
+        isOwner,
         async release() {
           if (released) return;
           released = true;
           // 只删自己写的锁：force/失效清理后可能已有新持有者。同进程同一毫秒
           // 取的两把锁 pid/hostname/startedAt 全同，归属只能靠随机 token 区分
           try {
-            const cur = readLockContent(await fs.readTextFile(lockPath));
-            if (cur?.token === mine.token) {
+            if (await isOwner()) {
               await fs.unlink(lockPath);
             }
           } catch {
