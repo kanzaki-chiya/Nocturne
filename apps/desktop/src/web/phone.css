@@ -1844,7 +1844,7 @@
 .phone-assistant .assistant-chat .u:focus-within .u-actions {
   display: flex;
 }
-.phone-assistant .assistant-chat .chat-tail .assistant-actions:not(.on) {
+.phone-assistant .assistant-chat .chat-tail .assistant-actions {
   position: static;
   display: none;
 }
@@ -1897,7 +1897,7 @@
 }
 .phone-assistant
   .assistant-chat
-  .chat-tail:has(> .assistant-actions:only-child:not(.on)):not(:focus-within) {
+  .chat-tail:has(> .assistant-actions:only-child):not(:focus-within) {
   --tail-space: calc(-1 * var(--space-2-5));
 }
 .phone-assistant .assistant-chat .a:focus:not(:focus-visible),

@@ -250,6 +250,7 @@ import {
   findConversationMatches,
   pickInitialMatchIndex,
   stepMatchIndex,
+  watchAssistantFind,
 } from "./conversation-find";
 import { ConversationFindBar } from "./ConversationFindBar";
 import {
@@ -330,7 +331,6 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
 /** 桌面助理对话页（ADR-0147 修订第 6 节）；手机不传，仍按普通消息流显示 */
 export interface AssistantChat {
   phone?: boolean;
-  name: string;
   /** 会话的实时状态；已删除时没有 */
   sessionRow: (sessionId: string) => AssistantSessionRowData | undefined;
   onOpenSession: (sessionId: string) => void;
@@ -1450,53 +1450,24 @@ function SessionLink({ id, children }: { id: string; children: ReactNode }) {
   );
 }
 
-/** 一组的尾部：会话行，以及复制、过程和时间 */
+/** 一组的尾部：会话行和回复操作 */
 function ChatTail({
   group,
-  onToggle,
   onApprovePlan,
 }: {
   group: ChatGroup;
-  onToggle: (group: ChatGroup, button: HTMLElement) => void;
   onApprovePlan?: (() => void) | undefined;
 }) {
   const chat = useContext(AssistantChatContext);
   const reply = group.running ? undefined : group.reply;
   const rows = group.sessions.flatMap((id) => chat?.sessionRow(id) ?? []);
-  if (chat === undefined || (rows.length === 0 && !reply && !group.process)) return null;
+  if (chat === undefined || (rows.length === 0 && !reply)) return null;
   return (
     <div className="chat-tail">
       {rows.map((row) => (
         <AssistantSessionRow key={row.id} row={row} onOpen={chat.onOpenSession} />
       ))}
-      {(reply !== undefined || group.process) && (
-        <div
-          className={`assistant-actions${group.expanded || !reply ? " on" : ""}`}
-          role="group"
-          aria-label="回复操作"
-        >
-          {onApprovePlan && <ApprovePlanButton onApprove={onApprovePlan} />}
-          {reply && <CopyButton text={reply.text} label="复制回复" />}
-          {group.process && (
-            <button
-              type="button"
-              className="u-act chat-process"
-              aria-expanded={group.expanded}
-              onClick={(event) => {
-                onToggle(group, event.currentTarget);
-              }}
-            >
-              过程
-              <Icon name="right_small" size={ICON_SM} className="fold-arrow" />
-            </button>
-          )}
-          {reply && (
-            <time dateTime={reply.time} title={reply.time}>
-              {replyTime(reply.time)}
-            </time>
-          )}
-        </div>
-      )}
+      {reply && <ReplyActions reply={reply} onApprovePlan={onApprovePlan} />}
     </div>
   );
 }
@@ -4208,13 +4179,11 @@ function ToolRow({
 }
 
 function AssistantStream({
-  name,
   text,
   waiting,
   openUrl,
   fileLinks,
 }: {
-  name: string;
   text: string;
   waiting: boolean;
   openUrl: OpenUrl;
@@ -4226,14 +4195,12 @@ function AssistantStream({
   useEffect(() => {
     if (waiting && !announced.current) {
       announced.current = true;
-      setAnnouncement(name + "正在回复…");
+      setAnnouncement("正在回复…");
     } else if (!waiting) setAnnouncement("");
-  }, [name, waiting]);
+  }, [waiting]);
   const placeholder = (
     <div className="conversation-markdown" aria-hidden="true">
-      <div className="assistant-replying">
-        <span>{name}</span>正在回复…
-      </div>
+      <div className="assistant-replying">正在回复…</div>
     </div>
   );
   const body = text.trim() !== "";
@@ -4653,13 +4620,13 @@ function EntryView({
   pages,
   pageRow,
   ensembleRow,
-  hideThink = false,
+  assistantMode = false,
   phoneChat = false,
   card,
 }: {
   entry: ViewEntry;
   /** 助理对话页：思考已收起 */
-  hideThink?: boolean | undefined;
+  assistantMode?: boolean | undefined;
   phoneChat?: boolean;
   /** 助理对话页：每日简报的卡片 */
   card?: { clock: string } | undefined;
@@ -4922,7 +4889,7 @@ function EntryView({
       const changesCard = changes && renderChanges?.(changes);
       if (
         !streaming &&
-        (hideThink || (entry.reasoning === "" && reasoningPart === undefined)) &&
+        (assistantMode || (entry.reasoning === "" && reasoningPart === undefined)) &&
         entry.text.trim() === "" &&
         entry.finishReason !== "aborted" &&
         (changesCard === null || changesCard === undefined || changesCard === false) &&
@@ -4938,7 +4905,7 @@ function EntryView({
           tabIndex={phoneChat ? 0 : undefined}
           aria-label={streaming ? "助手实时回复" : "助手消息"}
         >
-          {!hideThink && (
+          {!assistantMode && (
             <Think
               messageId={entry.messageId}
               text={entry.reasoning}
@@ -4953,7 +4920,7 @@ function EntryView({
               <time>{card.clock}</time>
             </div>
           )}
-          {hideThink && !entry.text.trim() ? null : (streaming || entry.receivingExternal) &&
+          {assistantMode && !entry.text.trim() ? null : (streaming || entry.receivingExternal) &&
             !showPartial ? (
             !generatingToolInput &&
             reasoningPart?.active !== true &&
@@ -4983,6 +4950,13 @@ function EntryView({
       );
     }
     case "tool":
+      if (assistantMode && effectiveToolName(entry) === "ask_user" && entry.status === "ok") {
+        return (
+          <div className="assistant-answer" data-session-seq={entry.seq}>
+            {entry.result?.modelContent}
+          </div>
+        );
+      }
       return (
         <ToolEntryView
           entry={entry}
@@ -6402,6 +6376,7 @@ export interface ScrollToSessionSeqParams {
   entries: readonly ViewEntry[];
   entryKeys: readonly string[];
   measuredHeights: ReadonlyMap<string, number>;
+  hidden?: ReadonlySet<string> | undefined;
   scrollEl: HTMLDivElement | null;
   virtualize: boolean;
   followRef: { current: boolean };
@@ -6435,7 +6410,7 @@ export function scrollToSessionSeq(params: ScrollToSessionSeqParams): boolean {
   if (!virtualize) return true;
   const targetIndex = entries.findIndex((entry) => matchesSearchSeq(entry, seq));
   if (targetIndex < 0) return false;
-  const currentOffsets = buildVirtualOffsets(entries, entryKeys, measuredHeights);
+  const currentOffsets = buildVirtualOffsets(entries, entryKeys, measuredHeights, params.hidden);
   const measuredViewport = scrollEl?.clientHeight ?? 0;
   const viewportHeight = measuredViewport > 0 ? measuredViewport : DEFAULT_VIEWPORT_HEIGHT;
   const estScrollTop = Math.max(0, (currentOffsets[targetIndex] ?? 0) - viewportHeight / 2);
@@ -6571,21 +6546,6 @@ function ConversationContent({
     view.status === "waiting_user";
   const chatting = chat !== undefined;
   const dayLabel = chatting ? chatDateLabel : undefined;
-  const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const toggleAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
-  const toggleProcess = useCallback((group: ChatGroup, element: HTMLElement) => {
-    toggleAnchor.current = { element, top: element.getBoundingClientRect().top };
-    setToggled((prev) => ({ ...prev, [group.key]: !group.expanded }));
-  }, []);
-  // 过程在按钮上方展开：把刚点的按钮留在原处
-  useLayoutEffect(() => {
-    const anchor = toggleAnchor.current;
-    const el = scroll.current;
-    toggleAnchor.current = null;
-    if (!anchor?.element.isConnected || !el || follow.current) return;
-    el.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
-    previousTop.current = el.scrollTop;
-  }, [toggled]);
   const older = useMemo(() => {
     let previous: Date | undefined;
     const rows = history?.parts.map((snapshot) => {
@@ -6600,15 +6560,7 @@ function ConversationContent({
       );
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
-      const plan = chatting
-        ? planChat({
-            part: source.id,
-            entries: old.entries,
-            running: false,
-            toggled,
-            targets: [hit],
-          })
-        : undefined;
+      const plan = chatting ? planChat({ entries: old.entries, running: false }) : undefined;
       const mark = (item: TimelineMark) => (inBriefing(item, plan) ? null : renderMark(item));
       return (
         <div
@@ -6643,13 +6595,13 @@ function ConversationContent({
                         reply={plan ? undefined : repliesByKey.get(entry.key)}
                         searchHit={found}
                         searchExpand={found}
-                        hideThink={chatting}
+                        assistantMode={chatting}
                         phoneChat={!!remote && chatting}
                         onOpenSession={remote ? onOpenSession : undefined}
                         card={plan?.cards.get(entry.key)}
                       />
                     )}
-                    {tail && <ChatTail group={tail} onToggle={toggleProcess} />}
+                    {tail && <ChatTail group={tail} />}
                   </Fragment>
                 );
               })}
@@ -6665,17 +6617,7 @@ function ConversationContent({
       );
     });
     return { rows, previous };
-  }, [
-    history?.parts,
-    history?.hit,
-    images,
-    openUrl,
-    fileLinks,
-    chatting,
-    toggled,
-    remote,
-    onOpenSession,
-  ]);
+  }, [history?.parts, history?.hit, images, openUrl, fileLinks, chatting, remote, onOpenSession]);
   const timeline = history
     ? partTimeline(view, history.times, older.previous, dayLabel)
     : undefined;
@@ -6865,12 +6807,18 @@ function ConversationContent({
   }
   const itemNodesByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const anchorRef = useRef<{ key: string; topInViewport: number } | null>(null);
+  const chatPlan = chatting
+    ? planChat({ entries: view.entries, running: view.currentTurn !== undefined })
+    : undefined;
+  const hidden = chatPlan?.hidden;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   const offsets = useMemo(
     () =>
       virtualize
-        ? buildVirtualOffsets(view.entries, entryKeysList, measuredHeightsRef.current)
+        ? buildVirtualOffsets(view.entries, entryKeysList, measuredHeightsRef.current, hidden)
         : new Float64Array(0),
-    [virtualize, view.entries, entryKeysList, entriesVersion],
+    [virtualize, view.entries, entryKeysList, entriesVersion, hidden],
   );
   const offsetsRef = useRef(offsets);
   offsetsRef.current = offsets;
@@ -6942,7 +6890,7 @@ function ConversationContent({
   const measureMountedItems = useCallback(() => {
     for (const [key, node] of itemNodesByKeyRef.current) {
       const height = node.getBoundingClientRect().height;
-      if (height > 0) {
+      if (height > 0 || (hiddenRef.current && !node.hasChildNodes())) {
         measuredHeightsRef.current.set(key, height);
       }
     }
@@ -6966,6 +6914,7 @@ function ConversationContent({
         entries: entriesRef.current,
         entryKeys: entryKeysListRef.current,
         measuredHeights: measuredHeightsRef.current,
+        hidden: hiddenRef.current,
         scrollEl: scroll.current,
         virtualize,
         followRef: follow,
@@ -7008,6 +6957,7 @@ function ConversationContent({
           entries: entriesRef.current,
           entryKeys: entryKeysListRef.current,
           measuredHeights: measuredHeightsRef.current,
+          hidden: hiddenRef.current,
           scrollEl: scroll.current,
           virtualize: true,
           followRef: follow,
@@ -7171,6 +7121,32 @@ function ConversationContent({
   const [findFocusNonce, setFindFocusNonce] = useState(0);
   const [findCurrentSeq, setFindCurrentSeq] = useState<number | undefined>();
   const [findFallbackSeq, setFindFallbackSeq] = useState<number | undefined>();
+  const assistantFind = useRef<ReturnType<typeof watchAssistantFind> | undefined>(undefined);
+  const [chatCount, setChatCount] = useState({ currentIndex: -1, total: 0 });
+  useLayoutEffect(() => {
+    if (!chatting || !findOpen || !debouncedFindQuery.trim() || !rootRef.current) return;
+    const watcher = watchAssistantFind(
+      rootRef.current,
+      debouncedFindQuery,
+      (currentIndex, total) => {
+        setChatCount((prev) =>
+          prev.currentIndex === currentIndex && prev.total === total
+            ? prev
+            : { currentIndex, total },
+        );
+      },
+      () => {
+        follow.current = false;
+        setFollowing(false);
+      },
+    );
+    assistantFind.current = watcher;
+    return () => {
+      watcher.disconnect();
+      assistantFind.current = undefined;
+      clearConversationHighlights();
+    };
+  }, [chatting, findOpen, debouncedFindQuery]);
   const findDebounceTimerRef = useRef<number | undefined>(undefined);
   const findOpenRef = useRef(findOpen);
   findOpenRef.current = findOpen;
@@ -7222,7 +7198,7 @@ function ConversationContent({
     setFindQuery(nextQuery);
     setDebouncedFindQuery(nextQuery);
     setFindFocusNonce((n) => n + 1);
-    if (nextQuery.trim() === "") {
+    if (chatting || nextQuery.trim() === "") {
       setFindCurrentSeq(undefined);
       setFindFallbackSeq(undefined);
       return;
@@ -7246,7 +7222,7 @@ function ConversationContent({
       setFindCurrentSeq(target.seq);
       jumpToSeq(target.seq);
     }
-  }, [getViewportFirstEntryIndex, jumpToSeq]);
+  }, [chatting, getViewportFirstEntryIndex, jumpToSeq]);
 
   const closeFind = useCallback(() => {
     if (findDebounceTimerRef.current !== undefined) {
@@ -7277,6 +7253,7 @@ function ConversationContent({
       findDebounceTimerRef.current = window.setTimeout(() => {
         findDebounceTimerRef.current = undefined;
         setDebouncedFindQuery(value);
+        if (chatting) return;
         const matches = findConversationMatches(entriesRef.current, value);
         if (matches.length === 0) {
           setFindCurrentSeq(undefined);
@@ -7290,7 +7267,7 @@ function ConversationContent({
         }
       }, FIND_DEBOUNCE_MS);
     },
-    [getViewportFirstEntryIndex, jumpToSeq],
+    [chatting, getViewportFirstEntryIndex, jumpToSeq],
   );
 
   const stepFind = useCallback(
@@ -7303,6 +7280,10 @@ function ConversationContent({
       const queryChanged = query !== debouncedFindQueryRef.current;
       if (queryChanged) {
         setDebouncedFindQuery(query);
+      }
+      if (chatting) {
+        if (!queryChanged) assistantFind.current?.step(direction);
+        return;
       }
       const matches = findConversationMatches(entriesRef.current, query);
       if (matches.length === 0) {
@@ -7322,7 +7303,7 @@ function ConversationContent({
         jumpToSeq(target.seq);
       }
     },
-    [getViewportFirstEntryIndex, jumpToSeq],
+    [chatting, getViewportFirstEntryIndex, jumpToSeq],
   );
 
   useEffect(() => {
@@ -7370,8 +7351,8 @@ function ConversationContent({
   }, []);
 
   const findMatches = useMemo(
-    () => (findOpen ? findConversationMatches(view.entries, debouncedFindQuery) : []),
-    [findOpen, view.entries, entriesVersion, debouncedFindQuery],
+    () => (findOpen && !chatting ? findConversationMatches(view.entries, debouncedFindQuery) : []),
+    [chatting, findOpen, view.entries, entriesVersion, debouncedFindQuery],
   );
   const findCurrentIndex = useMemo(() => {
     if (!findOpen || findMatches.length === 0 || findCurrentSeq === undefined) return -1;
@@ -7381,6 +7362,7 @@ function ConversationContent({
     findOpen && findCurrentIndex >= 0 ? findMatches[findCurrentIndex]?.seq : undefined;
 
   useLayoutEffect(() => {
+    if (chatting) return;
     if (!findOpen || debouncedFindQuery.trim() === "") {
       clearConversationHighlights();
       setFindFallbackSeq(undefined);
@@ -7393,6 +7375,7 @@ function ConversationContent({
         : undefined;
     setFindFallbackSeq((prev) => (prev === nextFallback ? prev : nextFallback));
   }, [
+    chatting,
     findOpen,
     debouncedFindQuery,
     activeFindSeq,
@@ -7567,15 +7550,6 @@ function ConversationContent({
 
   const showTurnRail =
     enableTurnNav && !chatting && turns.length >= MIN_TURNS_FOR_RAIL && !railNarrow;
-  const chatPlan = chatting
-    ? planChat({
-        part: session.id,
-        entries: view.entries,
-        running: view.currentTurn !== undefined,
-        toggled,
-        targets: [activeFindSeq, searchTarget?.seq],
-      })
-    : undefined;
   const chatMark = (item: TimelineMark) =>
     chat?.hero || inBriefing(item, chatPlan) ? null : renderMark(item);
 
@@ -7642,6 +7616,7 @@ function ConversationContent({
         view.entries,
         entryKeysListRef.current,
         measuredHeightsRef.current,
+        hiddenRef.current,
       );
       offsetsRef.current = currentOffsets;
       // 旧段在虚拟列表外，窗口偏移从当前段的列表顶部计算。
@@ -7691,8 +7666,8 @@ function ConversationContent({
       {enableFind && findOpen ? (
         <ConversationFindBar
           query={findQuery}
-          currentIndex={findCurrentIndex}
-          total={findMatches.length}
+          currentIndex={chatting ? chatCount.currentIndex : findCurrentIndex}
+          total={chatting && debouncedFindQuery.trim() ? chatCount.total : findMatches.length}
           focusNonce={findFocusNonce}
           onQueryChange={handleFindQueryChange}
           onPrev={() => {
@@ -7941,7 +7916,6 @@ function ConversationContent({
                   <ChatTail
                     key="chat-tail"
                     group={group}
-                    onToggle={toggleProcess}
                     onApprovePlan={
                       canApprovePlan && group.reply?.key === latestReplyKey
                         ? onApprovePlan
@@ -8084,7 +8058,7 @@ function ConversationContent({
                         compactionPendingSucceededSeq={
                           compacted ? pendingMatchedSucceededSeq : undefined
                         }
-                        hideThink={chatting}
+                        assistantMode={chatting}
                         phoneChat={!!remote && chatting}
                         card={chatPlan?.cards.get(entry.key)}
                         reply={entry.kind === "assistant" ? reply : undefined}
@@ -8347,7 +8321,6 @@ function ConversationContent({
                     chat && view.currentTurn && !paused && view.status !== "failed" && (
                       <AssistantStream
                         key={view.currentTurn.turnId}
-                        name={chat.name}
                         text={liveReply?.text ?? ""}
                         waiting={waitingForReply}
                         openUrl={openUrl}

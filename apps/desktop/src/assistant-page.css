@@ -154,13 +154,12 @@
   z-index: 1;
 }
 .assistant-replying {
-  display: flex;
   color: var(--a-muted);
   white-space: nowrap;
 }
-.assistant-replying > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.assistant-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .assistant-chat .a:not(.assistant-card) > .conversation-markdown {
   width: fit-content;
@@ -193,7 +192,6 @@
 .assistant-row,
 .assistant-dir,
 .assistant-link,
-.chat-process,
 .assistant-memory-head {
   display: flex;
   align-items: center;
@@ -247,11 +245,11 @@
   --tail-space: calc(-1 * var(--space-2));
   margin-top: var(--tail-space);
 }
-.chat-tail:has(> .assistant-actions:only-child:not(.on)) {
+.chat-tail:has(> .assistant-actions:only-child) {
   height: 0;
   --tail-space: calc(-1 * var(--space-4));
 }
-.chat-tail .assistant-actions:not(.on) {
+.chat-tail .assistant-actions {
   position: absolute;
   top: 100%;
   opacity: 0;
@@ -263,9 +261,6 @@
 .chat-tail:focus-within .assistant-actions,
 .a:hover + .chat-tail .assistant-actions {
   opacity: 1;
-}
-.chat-process[aria-expanded="true"] svg {
-  transform: rotate(90deg);
 }
 .assistant-spin {
   flex: none;

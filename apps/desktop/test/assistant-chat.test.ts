@@ -91,26 +91,36 @@ const entries = [
   },
   { kind: "assistant", key: "r", seq: 5, turnId: "t", text: "**今天**", reasoning: "想一想" },
 ] as unknown as ViewEntry[];
-it("完成的简报只保留回复卡和成功派发的唯一会话，失败行一并收起，过程可以展开", () => {
-  const input = { part: "p", entries, running: false, toggled: {} };
+it("完成的简报只保留回复卡和成功派发的唯一会话，失败行始终隐藏", () => {
+  const input = { entries, running: false };
   const p = planChat(input);
   expect(p.groups[0]?.sessions).toEqual(["run"]);
   expect(p.cards.get("r")?.clock).toBe("08:00");
   expect([...p.hidden]).toEqual(["q", "a", "b", "c"]);
-  expect(p.groups[0]?.process).toBe(true);
-  const expanded = planChat({ ...input, toggled: { "p:1": true } });
-  expect([...expanded.hidden]).toEqual(["q"]);
-  expect(planChat({ ...input, targets: [5] }).hidden.has("b")).toBe(true);
-  expect(planChat({ ...input, targets: [4] }).hidden.has("c")).toBe(false);
-  expect(planChat({ ...input, targets: [3], toggled: { "p:1": false } }).hidden.has("b")).toBe(
-    false,
-  );
+  expect(p.tails.get("r")?.reply?.key).toBe("r");
   const active = planChat({ ...input, running: true, entries: entries.slice(0, 4) });
   expect(active.hidden.has("a")).toBe(true);
   expect(active.hidden.has("b")).toBe(true);
   expect(active.hidden.has("c")).toBe(true);
-  expect(active.active?.process).toBe(false);
+  expect(active.active?.sessions).toEqual(["run"]);
   expect(active.cards.size).toBe(0);
+});
+it("运行中与结束后均隐藏代码子命令、失败和被拒工具，只保留页面、作品与回答", () => {
+  const items = [
+    { key: "code", name: "execute" },
+    { key: "nested", name: "shell", parentCallId: "code" },
+    { key: "failed", status: "error", result: { error: { code: "invalid_input" } } },
+    { key: "denied", status: "denied" },
+    { key: "running", status: "running" },
+    { key: "page", inlineFiles: [{ file: "index.html" }] },
+    { key: "art", result: { artifact: { title: "星图" } } },
+    { key: "answer", target: { name: "ask_user" } },
+  ].map((item) => ({ kind: "tool", status: "ok", ...item })) as unknown as ViewEntry[];
+  for (const running of [true, false]) {
+    const plan = planChat({ entries: items, running });
+    expect([...plan.hidden]).toEqual(["code", "nested", "failed", "denied", "running"]);
+    expect(plan.tails.size).toBe(0);
+  }
 });
 it("会话链接只接受单个非空标识，删除后不再生成行", () => {
   expect(sessionLinkId("nocturne://session/run")).toBe("run");

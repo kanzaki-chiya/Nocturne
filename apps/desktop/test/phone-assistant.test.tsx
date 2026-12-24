@@ -596,6 +596,48 @@ it("手机收到会话链接，打开后返回原位置", async () => {
   expect(screen.getByRole("region", { name: "会话消息" })).toBe(stream);
   expect(stream.scrollTop).toBe(71);
 });
+it("手机工具运行、嵌套调用失败及无回复结束均不显示操作行", async () => {
+  const p = await phone(computer(false, false, true));
+  await p.open("p2");
+  const emit = (type: string, seq: number, payload: object) =>
+    p.calls.get("p2")?.({ type, seq, sessionId: "p2", turnId: "t", time, payload } as RuntimeEvent);
+  const quiet = () => {
+    expect(p.container.querySelector(".tool,.chat-process,.chat-tail")).toBeNull();
+    expect(p.container.textContent).not.toContain("隐藏的子命令");
+  };
+  act(() => {
+    emit("turn.started", 4, { turnIndex: 1 });
+    emit("tool.started", 5, {
+      name: "execute",
+      callId: "code",
+      input: { code: "run()" },
+      subjects: [],
+      permission: { action: "allow", source: "user" },
+    });
+    emit("tool.started", 6, {
+      name: "shell",
+      callId: "sub",
+      parentCallId: "code",
+      input: { command: "隐藏的子命令" },
+      subjects: [],
+      permission: { action: "allow", source: "user" },
+    });
+  });
+  await waitFor(() => expect(p.container.querySelector(".assistant-replying")).toBeTruthy());
+  quiet();
+  act(() => {
+    emit("tool.completed", 7, {
+      name: "shell",
+      callId: "sub",
+      status: "error",
+      error: { code: "failed", message: "隐藏的子命令" },
+    });
+    emit("tool.completed", 8, { name: "execute", callId: "code", status: "ok" });
+    emit("turn.completed", 9, { reason: "done", usage: { inputTokens: 10, outputTokens: 1 } });
+  });
+  await waitFor(() => expect(p.container.querySelector(".assistant-replying")).toBeNull());
+  quiet();
+});
 it("手机等待回复时显示气泡，未导航的目标会话实时变为待确认", async () => {
   const p = await phone(computer(false, false, true));
   await p.open("p2");
@@ -603,7 +645,7 @@ it("手机等待回复时显示气泡，未导航的目标会话实时变为待�
     p.calls.get("p2")?.({ type, seq, sessionId: "p2", turnId: "t", time, payload } as RuntimeEvent);
   act(() => emit("turn.started", 4, { turnIndex: 1 }));
   await waitFor(() =>
-    expect(p.container.querySelector(".assistant-replying")?.textContent).toContain("正在回复…"),
+    expect(p.container.querySelector(".assistant-replying")?.textContent).toBe("正在回复…"),
   );
   act(() => {
     emit("tool.started", 5, {

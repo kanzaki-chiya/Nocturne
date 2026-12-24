@@ -38,6 +38,7 @@ interface SearchLog {
   end: number;
   sessionId?: string | undefined;
   external: boolean;
+  assistant: boolean;
   head: SessionLogSummary;
   fallback: SessionLogSummary;
   body: BodyEntry[];
@@ -214,6 +215,7 @@ export function createSessionSearch(
       end: previous?.end ?? 0,
       sessionId: previous?.sessionId,
       external: previous?.external ?? false,
+      assistant: previous?.assistant ?? false,
       head: { ...previous?.head },
       fallback: { ...previous?.fallback },
       body: previous?.body.slice() ?? [],
@@ -239,6 +241,7 @@ export function createSessionSearch(
         ) {
           log.sessionId = first.sessionId;
           log.external = first.payload.agent !== undefined;
+          log.assistant = first.payload.assistant !== undefined;
         } else {
           break;
         }
@@ -248,12 +251,14 @@ export function createSessionSearch(
       log.end = end;
       const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
       if (type === "tool.completed") {
+        if (log.assistant) continue;
         log.hasTools = true;
         if (tailMatch !== undefined || !couldMatch(text)) continue;
       } else if (type !== undefined && !BODY_TYPES.has(type)) continue;
       const event = decode(text);
       if (event === undefined) continue;
       if (event.type === "tool.completed") {
+        if (log.assistant) continue;
         log.hasTools = true;
         tailMatch ??= match(event);
         continue;

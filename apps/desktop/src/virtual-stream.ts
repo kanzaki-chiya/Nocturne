@@ -40,6 +40,7 @@ export function buildVirtualOffsets(
   entries: readonly ViewEntry[],
   keys: readonly string[],
   measuredHeights: ReadonlyMap<string, number>,
+  hidden?: ReadonlySet<string>,
 ): Float64Array {
   const count = entries.length;
   const offsets = new Float64Array(count + 1);
@@ -49,6 +50,11 @@ export function buildVirtualOffsets(
     const key = keys[i];
     const entry = entries[i];
     const measured = key !== undefined ? measuredHeights.get(key) : undefined;
+    // 隐藏的助理条目本身不占位，附在同一节点上的日期、通知等仍按实测高度计算。
+    if (entry && hidden?.has(entry.key)) {
+      total += measured ?? 0;
+      continue;
+    }
     const estimate = entry !== undefined ? estimateEntryHeight(entry) : 48;
     if (estimate > 0) total += measured !== undefined && measured > 0 ? measured : estimate;
   }

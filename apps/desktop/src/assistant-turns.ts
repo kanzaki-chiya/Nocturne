@@ -1,16 +1,14 @@
 /**
- * 助理对话页的分组规则（ADR-0147 修订第 6 节）：一条输入和它之后的内容为一组，决定过程收起、
- * 简报卡片和会话行。纯函数，不依赖 React；手机不用这里的规则。
+ * 桌面和手机助理对话按输入分组，决定简报卡片、会话行和回复操作（ADR-0147 第 6 节）。
  */
 import {
   inlineFilesOfTool,
-  isHiddenToolResult,
   type AssistantEntry,
   type ToolEntry,
   type ViewEntry,
 } from "@nocturne/core/protocol";
 
-import { dateSeparatorLabel, isDeliveredNotifyTool } from "./assistant-ui";
+import { dateSeparatorLabel } from "./assistant-ui";
 import { formatLocalClock } from "./local-time";
 
 const SESSION_LINK = /^nocturne:\/\/session\/([^/?#\s]+)$/;
@@ -22,7 +20,7 @@ export function sessionLinkId(href: string): string | undefined {
 
 const toolName = (entry: ToolEntry) => entry.target?.name ?? entry.name;
 
-/** 工具行里带有给用户看的内容（内嵌页面、作品、提问的回答），不算过程，始终显示 */
+/** 工具行里带有给用户看的内容（内嵌页面、作品、提问的回答），始终显示 */
 function showsContent(entry: ToolEntry): boolean {
   return (
     (toolName(entry) === "ask_user" && entry.status === "ok") ||
@@ -46,12 +44,8 @@ function dispatchedSession(entry: ToolEntry): string | undefined {
 }
 
 export interface ChatGroup {
-  key: string;
   turnIds: ReadonlySet<string>;
   running: boolean;
-  /** 有可以收起的过程 */
-  process: boolean;
-  expanded: boolean;
   /** 最后一条有文字的回复：复制和时间取它 */
   reply: AssistantEntry | undefined;
   /** 本组里派过活的会话，按首次出现的顺序，不重复 */
@@ -72,26 +66,13 @@ export interface ChatPlan {
   active: ChatGroup | undefined;
 }
 
-export function planChat(input: {
-  part: string;
-  entries: readonly ViewEntry[];
-  running: boolean;
-  /** 用户手动展开或收起过的组 */
-  toggled: Readonly<Record<string, boolean>>;
-  /** 搜索命中的条目：所在的组自动展开 */
-  targets?: readonly (number | undefined)[] | undefined;
-}): ChatPlan {
-  const { entries, toggled } = input;
-  const slices: { key: string; items: ViewEntry[] }[] = [];
+export function planChat(input: { entries: readonly ViewEntry[]; running: boolean }): ChatPlan {
+  const { entries } = input;
+  const slices: ViewEntry[][] = [];
   for (const entry of entries) {
-    if ((entry.kind === "user" && !entry.steer) || slices.length === 0)
-      slices.push({
-        key: `${input.part}:${entry.kind === "user" ? entry.seq : "start"}`,
-        items: [],
-      });
-    slices.at(-1)?.items.push(entry);
+    if ((entry.kind === "user" && !entry.steer) || slices.length === 0) slices.push([]);
+    slices.at(-1)?.push(entry);
   }
-  if (slices.length === 0 && input.running) slices.push({ key: `${input.part}:start`, items: [] });
   const hidden = new Set<string>();
   const cards = new Map<string, { clock: string }>();
   const tails = new Map<string, ChatGroup>();
@@ -100,30 +81,16 @@ export function planChat(input: {
   // 换段时写进新段开头的摘要：分段不显示给用户
   const seed = entries[0];
   if (seed?.kind === "notice" && seed.subtype === "compacted") hidden.add(seed.key);
-  slices.forEach(({ key, items }, index) => {
+  slices.forEach((items, index) => {
     const running = input.running && index === slices.length - 1;
     const tools = items.filter((item) => item.kind === "tool");
     const replies = items.filter((item) => item.kind === "assistant");
-    const steps = tools.filter(
-      (item) =>
-        !showsContent(item) &&
-        !isDeliveredNotifyTool(item) &&
-        !isHiddenToolResult(item.status, item.result?.error?.code),
-    );
-    const hit = input.targets?.some(
-      (seq) =>
-        seq !== undefined && steps.some((tool) => tool.seq === seq || tool.completedSeq === seq),
-    );
-    const expanded = !running && (hit === true || toggled[key] === true);
     const reply = replies.findLast((item) => item.text.trim() !== "");
     const head = items[0];
     const schedule = head?.kind === "user" ? head.schedule : undefined;
     const group: ChatGroup = {
-      key,
       turnIds: new Set(replies.map((item) => item.turnId)),
       running,
-      process: !running && steps.length > 0,
-      expanded,
       reply,
       sessions: [
         ...new Set(tools.map(dispatchedSession).filter((id): id is string => id !== undefined)),
@@ -138,10 +105,11 @@ export function planChat(input: {
       cards.set(reply.key, group.briefing);
       hidden.add(head.key);
     }
-    if (!expanded) for (const step of steps) hidden.add(step.key);
+    for (const tool of tools) if (!showsContent(tool)) hidden.add(tool.key);
     if (running) active = group;
-    else {
-      const end = items.at(-1);
+    else if (reply || group.sessions.length > 0) {
+      // 尾随工具可能各占一个手机虚拟列表节点，操作行要和回复在同一节点里。
+      const end = items.findLast((item) => !hidden.has(item.key)) ?? items.at(-1);
       if (end) tails.set(end.key, group);
     }
   });

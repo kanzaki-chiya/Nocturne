@@ -477,7 +477,7 @@ describe("跨会话全文搜索", () => {
     expect(results[0]?.seq).toBe(3);
   });
 
-  it("助理段的定时输入不进正文索引，用户消息、助手回复和工具结果照常命中，回退照常裁剪", async () => {
+  it("助理段跳过定时输入与工具结果，用户消息和回复照常命中，回退照常裁剪", async () => {
     const { dir, search } = fixture();
     const id = "assistant-part";
     writeLog(dir, id, [
@@ -505,15 +505,41 @@ describe("跨会话全文搜索", () => {
     expect(await search("待办清单")).toEqual([
       expect.objectContaining({ sessionId: id, seq: 4, snippet: "已经写进待办清单" }),
     ]);
-    expect(await search("报税截止日")).toEqual([
-      expect.objectContaining({ sessionId: id, seq: 5, snippet: "todo.md 里有报税截止日" }),
-    ]);
+    expect(await search("报税截止日")).toEqual([]);
     appendFileSync(
       path.join(dir, `${id}.jsonl`),
       `${event(id, 6, "session.rewound", { targetSeq: 4, mode: "conversation", files: [] })}\n`,
     );
     expect(await search("待办清单")).toEqual([]);
     expect(await search("域名续费")).toEqual([expect.objectContaining({ sessionId: id, seq: 3 })]);
+  });
+
+  it("助理段冷查、缓存追加和归档后只搜标题与正文，编码会话仍搜工具", async () => {
+    const { dir, platform, search } = fixture();
+    const store = createSessionStore({ platform, sessionsDir: dir });
+    const id = "part";
+    writeLog(dir, id, [
+      created(id, { assistant: { assistantId: "a", part: 2 } }),
+      user(id, 2, "观测日程"),
+      assistant(id, 3, [{ type: "text", text: "周四看星星" }]),
+      tool(id, 4, "内部文件名"),
+    ]);
+    writeLog(dir, "code", [created("code"), tool("code", 2, "内部文件名")]);
+    const onlyCode = [{ sessionId: "code", seq: 2 }];
+    expect(await search("内部文件名")).toMatchObject(onlyCode);
+    expect(await search("内部文件名")).toMatchObject(onlyCode);
+    appendFileSync(path.join(dir, `${id}.jsonl`), `${tool(id, 5, "新工具输出")}\n`);
+    expect(await search("新工具输出")).toEqual([]);
+    await store.setArchivedAt(id, "2026-12-04T00:00:00Z");
+    writeFileSync(
+      path.join(dir, `${id}.title.json`),
+      JSON.stringify({ title: "观星计划", seq: 6 }),
+    );
+    const all = { includeArchived: true };
+    expect(await search("内部文件名", all)).toMatchObject(onlyCode);
+    expect(await search("新工具输出", all)).toEqual([]);
+    expect(await search("观星计划", all)).toMatchObject([{ sessionId: id }]);
+    expect(await search("周四看星星", all)).toMatchObject([{ sessionId: id, seq: 3 }]);
   });
 
   it("只有 origin 为 schedule、没有 schedule 字段的消息仍按正文搜索", async () => {

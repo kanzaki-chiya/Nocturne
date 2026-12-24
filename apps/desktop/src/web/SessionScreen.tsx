@@ -153,7 +153,7 @@ export function AssistantScreen({
       </h1>
       <SessionScreen
         {...props}
-        assistantChat={{ phone: true, name: overview.name, sessionRow, onOpenSession }}
+        assistantChat={{ phone: true, sessionRow, onOpenSession }}
         key={entry.session.id}
         entry={entry}
         assistantHistory={{ ...history, current, times: entry.assistantTimes }}

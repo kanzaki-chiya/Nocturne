@@ -295,6 +295,11 @@ export function applyConversationHighlights(
     }
   }
 
+  showHighlights(currentRanges, otherRanges);
+  return { currentMounted, currentHasDomMatch: currentRanges.length > 0 };
+}
+
+function showHighlights(currentRanges: Range[], otherRanges: Range[]): void {
   const runtime = getHighlightRuntime();
   if (runtime !== undefined) {
     if (otherRanges.length > 0) {
@@ -308,6 +313,78 @@ export function applyConversationHighlights(
       runtime.registry.delete(HIGHLIGHT_CURRENT);
     }
   }
+}
 
-  return { currentMounted, currentHasDomMatch: currentRanges.length > 0 };
+/** 桌面助理各段都已挂载。使用可见条目定位，避免不同段的 seq 重复，也涵盖没有消息 seq 的卡片。 */
+export function watchAssistantFind(
+  root: HTMLElement,
+  query: string,
+  onCount: (currentIndex: number, total: number) => void,
+  onJump: () => void,
+) {
+  const needle = query.toLowerCase();
+  const pane = root.closest(".mainpane") ?? root;
+  const scroll = root.querySelector(".conversation-scroll");
+  let current: HTMLElement | undefined;
+  function update(direction?: 1 | -1 | "initial") {
+    const nodes = pane.querySelectorAll<HTMLElement>(
+      [
+        ".assistant-chat .u-text",
+        ".assistant-chat article.a",
+        ".assistant-chat .assistant-session",
+        ".assistant-chat .assistant-answer",
+        ".assistant-chat .page-entry-row",
+        ".assistant-chat .inline-page",
+        ".assistant-chat .assistant-record",
+        ".assistant-chat .assistant-event[data-session-seq]",
+        ".assistant-chat .conversation-notice",
+        ".assistant-chat .conversation-requests .ask",
+        ".question-dock .qcard",
+      ].join(","),
+    );
+    const matches: { node: HTMLElement; ranges: Range[] }[] = [];
+    for (const node of nodes) {
+      if (!node.textContent.toLowerCase().includes(needle)) continue;
+      const ranges = collectElementMatchRanges(node, needle);
+      if (ranges.length) matches.push({ node, ranges });
+    }
+    let index = matches.findIndex(({ node }) => node === current);
+    if (typeof direction === "number") index = stepMatchIndex(index, matches.length, direction);
+    else if (index < 0) {
+      const top = scroll?.getBoundingClientRect().top ?? 0;
+      index = matches.findIndex(({ node }) => node.getBoundingClientRect().bottom >= top);
+      if (index < 0) index = matches.length - 1;
+    }
+    current = matches[index]?.node;
+    showHighlights(
+      matches[index]?.ranges ?? [],
+      matches.flatMap((m, i) => (i === index ? [] : m.ranges)),
+    );
+    onCount(index, matches.length);
+    if (direction !== undefined && current) {
+      onJump();
+      current.scrollIntoView({ block: "center" });
+    }
+  }
+  update("initial");
+  const observer = new MutationObserver((changes) => {
+    if (
+      changes.some(({ target }) => {
+        const el = target instanceof Element ? target : target.parentElement;
+        return (
+          el?.closest(".conversation-scroll,.conversation-requests,.question-dock") != null ||
+          el === pane ||
+          el === root
+        );
+      })
+    )
+      update();
+  });
+  observer.observe(pane, { childList: true, characterData: true, subtree: true });
+  return {
+    step: update,
+    disconnect: () => {
+      observer.disconnect();
+    },
+  };
 }
