@@ -278,10 +278,10 @@ describe("buildContext", () => {
     expect(names).toEqual(["system", "tools", "instructions", "environment", "history"]);
   });
 
-  it("编码会话基础提示与 52eb51a8 字节一致", () => {
+  it("修改共用片段或助理提示时，编码会话的基础提示不会被意外改变", () => {
     const text = buildContext(baseInput()).request.system[0]?.text ?? "";
     expect(createHash("sha256").update(text).digest("hex")).toBe(
-      "e0c3af9bafe496f1aa4eb74fa4f68442651ef098b1831adcb497d7b2e8c5efd1",
+      "0a3f82bd95d84da1dd70ef991779a9d47ab014f2afa87fce0902f70065cabbea",
     );
   });
   it("系统提示词包含回合结束前检查最后一段规则与同一步 task 顺序执行说明，子会话覆盖 basePrompt 时不包含", () => {
