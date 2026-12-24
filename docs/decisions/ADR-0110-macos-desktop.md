@@ -124,7 +124,7 @@ Tauri 自带的通知插件在桌面端没有点击回调（见 `notify.rs` 文�
 
 新增 `.github/workflows/macos.yml`。触发条件：推送 `main`、推送 `macos/**` 分支、手动触发。它与 `ci.yml` 相互独立，失败不影响 Windows 检查。包含两个任务：
 
-- **测试**：`pnpm build` 后，跑 `packages/core`、`packages/rpc`、`packages/mcp`、`apps/cli`、`apps/tui` 的 vitest。
+- **测试**在 `pnpm build` 后依次运行 `packages/core`、`packages/open-artifact`、`packages/rpc`、`packages/mcp`、`apps/cli`、`apps/tui`、`apps/relay` 的 Vitest 测试，每个包使用 `--maxWorkers=2`。
   - 只在 Windows 上成立的测试，用 `skipIf` 跳过并写明原因；
   - 其余失败按平台缺陷修复。
 - **桌面端**：

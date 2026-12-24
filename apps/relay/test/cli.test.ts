@@ -9,6 +9,7 @@ import { build } from "tsdown";
 import { RelayServer } from "../src/server.js";
 import { adminAddress, requestAdmin, startAdmin } from "../src/admin.js";
 import { fetchSafeListen } from "../../../scripts/test/ports.mjs";
+import { makeAdminDir } from "./admin-dir.js";
 
 let bundle: string, entry: string, manifest: string, dir: string;
 beforeAll(async () => {
@@ -37,7 +38,7 @@ afterAll(async () => {
   await rm(bundle, { recursive: true, force: true });
 });
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "relay-"));
+  dir = await makeAdminDir("relay-");
 });
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {

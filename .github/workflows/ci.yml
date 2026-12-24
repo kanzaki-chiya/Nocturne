@@ -84,6 +84,9 @@ jobs:
       - name: 构建
         run: pnpm build
 
+      - name: 中继测试
+        run: pnpm --dir apps/relay test --maxWorkers=2
+
       - name: 打包中继
         run: node scripts/pack-relay.mjs
 

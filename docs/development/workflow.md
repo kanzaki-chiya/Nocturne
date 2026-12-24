@@ -57,7 +57,7 @@
 
 GitHub Actions 的 `ci` 工作流（`.github/workflows/ci.yml`）在推送 main 与 Pull Request 时于 windows-latest 干净检出上依次跑 typecheck、lint、format:check、depcheck、build、test（不含 cargo test 与冒烟），并在 test 后检查工作区是否干净。发布流水线复用该提交的检查结果，见第 8.1 节。
 
-另有并行的 Ubuntu 中继部署任务：构建后运行 `pack-relay.mjs`、`smoke-relay.mjs`，再调用 `apps/relay/deploy/ci-smoke.sh` 构建 Docker 镜像、验证静态网页、容器内管理命令、数据卷重启持久化和正常停止；不推送镜像。
+并行的 Ubuntu 任务 `relay-docker` 在构建后先运行 `pnpm --dir apps/relay test --maxWorkers=2`，覆盖中继包全部测试，再运行 `pack-relay.mjs` 和 `smoke-relay.mjs`。最后调用 `apps/relay/deploy/ci-smoke.sh` 构建 Docker 镜像，验证静态网页、容器内管理命令、正常重启和强制结束后的数据持久化、同卷重复启动保护及正常停止。此任务不推送镜像。
 
 ```bash
 pnpm install        # 安装依赖

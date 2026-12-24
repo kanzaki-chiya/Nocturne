@@ -1,5 +1,4 @@
-import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { request as httpRequest, createServer } from "node:http";
 import { createPublicKey, verify } from "node:crypto";
@@ -19,6 +18,7 @@ import { RelayServer, type RelayLog } from "../src/server.js";
 import { startAdmin, requestAdmin } from "../src/admin.js";
 import { SANDBOX_CSP, staticCsp } from "../src/csp.js";
 import { fetchSafeListen, listenFetchSafe } from "../../../scripts/test/ports.mjs";
+import { makeAdminDir } from "./admin-dir.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
 function required<T>(value: T | undefined | null): T {
@@ -30,7 +30,7 @@ afterEach(async () => {
   cleanups.length = 0;
 });
 async function fixture(limits = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "relay-r3-"));
+  const dir = await makeAdminDir("relay-r3-");
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const logs: RelayLog[] = [];
   const relay = new RelayServer(
@@ -96,7 +96,7 @@ async function rawAuth(
 }
 describe("relay", () => {
   it("容器监听 0.0.0.0 可由本机访问，管理 socket 位于数据目录", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "relay-container-listen-"));
+    const dir = await makeAdminDir("relay-container-listen-");
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const relay = new RelayServer({
       listen: await fetchSafeListen("0.0.0.0"),
