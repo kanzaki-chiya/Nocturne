@@ -1,5 +1,5 @@
 /**
- * ADR-0147 修订（2026-12-22）：自动创建与开场、说话改设置、保存时机、自动换段、形象。
+ * ADR-0147 修订（2026-12-22）：自动创建与开场、说话改设置、保存时机、固定目录、形象。
  * 隔离的 NOCTURNE_HOME，FakeProvider 脚本化模型。
  */
 import {
@@ -10,12 +10,14 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resolveWorkspaceProject } from "../src/platform/project-key.js";
 import { loadConfig } from "../src/config/index.js";
 import {
   createRuntime,
@@ -84,6 +86,7 @@ async function setup(
     home?: string | undefined;
     background?: boolean | undefined;
     trusted?: boolean;
+    trustedRoots?: string[];
     scheduler?: boolean;
   } = {},
 ) {
@@ -103,6 +106,7 @@ async function setup(
   const { queue, provider } = scripted();
   const config = await loadConfig(createPlatform(), { nocturneHome: home });
   if (options.trusted) await config.setWorkspaceTrusted(ws, true);
+  for (const root of options.trustedRoots ?? []) await config.setWorkspaceTrusted(root, true);
   const runtime = await createRuntime({
     cwd: ws,
     sessionsDir: path.join(home, "sessions"),
@@ -405,10 +409,9 @@ describe("设置工具", () => {
     const extra = path.join(home, "extra");
     mkdirSync(extra);
     const session = required(runtime.currentAssistantSession());
-    // 换段会换掉会话：首个目录保持不变，只增删第二个
     await runtime.updateAssistant({ id: existing.id, workspaces: [ws] });
-    await vi.waitFor(() => expect(runtime.currentAssistantSession()?.id).not.toBe(session.id));
-    const current = required(runtime.currentAssistantSession());
+    expect(runtime.currentAssistantSession()).toBe(session);
+    const current = session;
     const start = provider.requests.length;
     const decisions = ["allow", "deny"] as const;
     const subjects: unknown[] = [];
@@ -529,218 +532,330 @@ describe("schedule 工具的类别", () => {
   });
 });
 
-describe("自动换段", () => {
+describe("固定目录", () => {
   const { id } = existing;
-  const parts = async (runtime: Runtime) => (await runtime.listAssistantParts(id)).length;
-  /** 给换段留出足够时间后，仍然没有换 */
-  const stays = async (runtime: Runtime, session: RuntimeSession) => {
-    // eslint-disable-next-line no-restricted-syntax -- 反向断言：确认条件不满足时一直没有换段
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(runtime.currentAssistantSession()?.id).toBe(session.id);
-  };
-  const moved = (runtime: Runtime, session: RuntimeSession) =>
-    vi.waitFor(
-      () => {
-        const next = required(runtime.currentAssistantSession());
-        expect(next.id).not.toBe(session.id);
-        return next;
-      },
-      { timeout: 5_000, interval: 10 },
+  it("增删和交换首项后连发两条，原会话和完整历史保留", async () => {
+    const { runtime, ws, provider, home } = await setup({ assistant: {} });
+    const s = required(runtime.currentAssistantSession());
+    await s.submit({ text: "门牌号42" });
+    await runtime.updateAssistant({ id, addWorkspaces: [ws] });
+    await Promise.all([
+      s.enqueueInput("queue", { text: "第一句" }),
+      s.enqueueInput("queue", { text: "第二句" }),
+    ]);
+    await idle(s);
+    for (const workspaces of [[home, ws], [ws, home], []]) {
+      await runtime.updateAssistant({ id, workspaces });
+      await s.submit({ text: "继续" });
+      expect(runtime.currentAssistantSession()).toBe(s);
+      expect(await runtime.listAssistantParts(id)).toHaveLength(1);
+      expect(JSON.stringify(provider.requests.at(-1)?.messages)).toMatch(
+        /门牌号42.*第一句.*第二句/,
+      );
+    }
+    expect(inputs(s).map((e) => e.payload.content[0])).toEqual(
+      ["门牌号42", "第一句", "第二句", "继续", "继续", "继续"].map((text) => ({
+        type: "text",
+        text,
+      })),
     );
-
-  it("首个目录变化且空闲时换段，执行目录是新目录，摘要进入新段", async () => {
-    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    await session.submit({ text: "记住门牌号是 42" });
-    queue.push(text("SUMMARY-门牌号 42"));
-    const changed = vi.fn();
-    runtime.onAssistantChanged(changed);
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    const next = await moved(runtime, session);
-    expect(next.state().meta.workspaceRoot).toBe(ws);
-    expect(next.state().meta.assistant).toEqual({ assistantId: id, part: 2 });
-    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(next));
-    expect(expectAssistantBase(required(provider.requests[1]).system)).toBe(
-      provider.requests[0]?.system[0]?.text,
-    );
-    await next.submit({ text: "门牌号是多少" });
-    expect(JSON.stringify(provider.requests.at(-1)?.messages)).toContain("SUMMARY-门牌号 42");
-    expect(JSON.stringify(replaySessionView(next.durableEvents()).entries)).not.toContain(
-      "SUMMARY-门牌号 42",
-    );
-    expect(await parts(runtime)).toBe(2);
   });
-
-  it("摘要失败仍换段", async () => {
-    const { runtime, queue, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    await session.submit({ text: "hi" });
-    const failure: FakeScript = [{ type: "throw", error: new Error("simulated failure") }];
-    queue.push(failure, failure, failure, failure);
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    const next = await moved(runtime, session);
-    expect(next.durableEvents().some((e) => e.type === "context.compacted")).toBe(false);
-  });
-
-  it("非首个目录变化不换段", async () => {
-    const { runtime, ws, home } = await setup({ assistant: {} });
-    const first = required(runtime.currentAssistantSession());
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    const session = await moved(runtime, first);
-    await runtime.updateAssistant({ id, addWorkspaces: [home] });
-    await stays(runtime, session);
-    await runtime.updateAssistant({ id, removeWorkspaces: [home] });
-    await stays(runtime, session);
-    expect(await parts(runtime)).toBe(2);
-  });
-
-  it("有待发输入时不换，发完后换", async () => {
-    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    queue.push([{ type: "wait" }]);
-    const running = session.submit({ text: "work" });
-    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
-    await session.enqueueInput("queue", { text: "later" });
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    session.interrupt();
-    await running;
-    expect(session.pendingInputs().paused).toBe(true);
-    await stays(runtime, session);
-    const [item] = session.pendingInputs().items;
-    await session.cancelInput(required(item).id);
-    await moved(runtime, session);
-  });
-
-  it("等待确认时不换，确认后换", async () => {
-    const { runtime, queue, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    queue.push(call("assistant_settings", { instructions: "Reply briefly." }));
-    const running = session.submit({ text: "改指令" });
-    await vi.waitFor(async () =>
-      expect((await runtime.getAssistant())?.awaitingApproval).toBe(true),
-    );
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    await stays(runtime, session);
-    const request = required(
-      session.durableEvents().find((e) => e.type === "permission.requested"),
-    );
-    await session.respondPermission(request.payload.requestId, { decision: "allow" });
-    await running;
-    await moved(runtime, session);
-  });
-
-  it("等待回答时不换，回答后换", async () => {
-    const { runtime, queue, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    let requestId: string | undefined;
-    session.subscribe((event) => {
-      if (event.type === "question.requested") requestId = event.payload.requestId;
-    });
-    queue.push(call("ask_user", { questions: [{ question: "Which day?" }] }));
-    const running = session.submit({ text: "ask" });
-    await vi.waitFor(() => expect(requestId).toBeDefined());
-    expect((await runtime.getAssistant())?.awaitingAnswer).toBe(true);
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    await stays(runtime, session);
-    await session.respondQuestion(required(requestId), {
-      answers: [{ selected: [], text: "Monday" }],
-    });
-    await running;
-    await moved(runtime, session);
-    expect((await runtime.getAssistant())?.awaitingAnswer).toBe(false);
-  });
-
-  it("有未结清的派发时不换，收到回报后换；派发过的会话跨段保留", async () => {
-    const main = scripted();
-    const target = scripted("target");
-    const { runtime, ws } = await setup({
-      assistant: {},
-      providers: [main.provider, target.provider],
-    });
-    const session = required(runtime.currentAssistantSession());
-    const other = await runtime.createSession({ model: "target/fake-1" });
-    const gate = Promise.withResolvers<FakeScript>();
-    target.queue.push(() => gate.promise);
-    session.subscribe((event) => {
-      if (event.type === "permission.requested")
-        void session.respondPermission(event.payload.requestId, { decision: "allow" });
-    });
-    main.queue.push(call("session_send", { sessionId: other.id, prompt: "do it" }));
-    await session.submit({ text: "派出去" });
-    await idle(session);
-    expect((await runtime.getAssistant())?.dispatched).toEqual([other.id]);
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    await stays(runtime, session);
-    gate.resolve(text("finished"));
-    await moved(runtime, session);
-    expect(inputs(session).some((e) => e.payload.sessionReport?.kind === "final")).toBe(true);
-    expect((await runtime.getAssistant())?.dispatched).toEqual([other.id]);
-    await other.close();
-  });
-
-  it("有后台任务时不换，结束后换", async () => {
-    const { runtime, queue, ws } = await setup({ assistant: {}, background: true });
-    const session = required(runtime.currentAssistantSession());
-    queue.push(
-      call("shell", { command: 'node -e "setTimeout(()=>{},1200)"', background: true, name: "w" }),
-    );
-    await session.submit({ text: "run" });
-    expect(session.isIdle()).toBe(false);
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    await stays(runtime, session);
-    await moved(runtime, session);
-    expect(inputs(session).some((e) => e.payload.backgroundShell)).toBe(true);
-  }, 20_000);
-
-  it("换段前改回原值则取消", async () => {
-    const { runtime, queue, provider, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    queue.push([{ type: "wait" }]);
-    const running = session.submit({ text: "work" });
-    await vi.waitFor(() => expect(provider.waitState.waiting).toBe(1));
-    await runtime.updateAssistant({ id, workspaces: [ws] });
-    await runtime.updateAssistant({ id, workspaces: [] });
-    session.interrupt();
-    await running;
-    await stays(runtime, session);
-    expect(await parts(runtime)).toBe(1);
-  });
-
-  it("重启后继续尚未进行的换段", async () => {
+  it("首次创建、重启及删除重建保留文件，记忆和作品没有项目", async () => {
     const first = await setup({ assistant: {} });
-    const session = required(first.runtime.currentAssistantSession());
-    first.queue.push([{ type: "wait" }]);
-    const running = session.submit({ text: "work" });
-    await vi.waitFor(() => expect(first.provider.waitState.waiting).toBe(1));
-    await first.runtime.updateAssistant({ id, workspaces: [first.ws] });
-    await first.runtime.close();
-    await running;
-    expect(await parts(first.runtime)).toBe(1);
-    const second = await setup({ home: first.home });
-    await vi.waitFor(async () => expect(await parts(second.runtime)).toBe(2), { timeout: 5_000 });
-    const next = await moved(second.runtime, session);
-    expect(next.state().meta.workspaceRoot).toBe(first.ws);
-  });
-
-  it("换段期间提交的输入落到新段", async () => {
-    const { runtime, queue, ws } = await setup({ assistant: {} });
-    const session = required(runtime.currentAssistantSession());
-    await session.submit({ text: "hi" });
-    const summary = Promise.withResolvers<FakeScript>();
-    const started = Promise.withResolvers<undefined>();
-    queue.push(() => {
-      started.resolve(undefined);
-      return summary.promise;
+    const dir = path.join(first.home, "assistant-workspace");
+    expect(existsSync(dir)).toBe(true);
+    expect((await first.runtime.describeMemory({ workspaceRoot: dir })).project).toBeUndefined();
+    expect(await resolveWorkspaceProject(createPlatform(), first.home, dir)).toEqual({
+      key: "default",
+      name: "对话",
+      isDefault: true,
     });
-    await runtime.updateAssistant({ id, workspaces: [ws] });
+    const note = path.join(dir, "note.md");
+    writeFileSync(note, "hello");
+    await first.runtime.close();
+    const { runtime, ws } = await setup({ home: first.home });
+    const s = required(runtime.currentAssistantSession());
+    expect(s.state().meta.cwd).toBe(dir);
+    expect(
+      s
+        .describeContext()
+        .request.system.map((b) => b.text)
+        .join(" "),
+    ).toContain(ws);
+    runtime.setPlainWorkspace(first.ws);
+    expect(
+      s
+        .describeContext()
+        .request.system.map((b) => b.text)
+        .join(" "),
+    ).toContain(first.ws);
+    expect(s.state().meta.cwd).toBe(dir);
+    await runtime.deleteAssistant(id);
+    await runtime.createAssistant({});
+    await idle(required(runtime.currentAssistantSession()));
+    expect(readFileSync(note, "utf8")).toBe("hello");
+    expect(runtime.currentAssistantSession()?.state().meta.cwd).toBe(dir);
+  });
+  it.each([true, false])(
+    "旧日志普通对话=%s，恢复只变内存目录，保留历史，忽略 movedFrom",
+    async (plain) => {
+      const first = await setup({ assistant: {} });
+      const { home, file } = first;
+      const old = plain ? first.ws : tmp("nct-old-project-");
+      const s = required(first.runtime.currentAssistantSession());
+      await s.submit({ text: "旧对话原文" });
+      await first.runtime.close();
+      const log = path.join(home, "sessions", s.id + ".jsonl");
+      const lines = readFileSync(log, "utf8").split("\n");
+      const head = required(s.durableEvents().find((e) => e.type === "session.created"));
+      lines[0] = JSON.stringify({
+        ...head,
+        payload: { ...head.payload, cwd: old, workspaceRoot: old },
+      });
+      writeFileSync(log, lines.join("\n"));
+      writeFileSync(
+        file,
+        JSON.stringify({
+          version: 1,
+          assistants: [{ ...existing, workspaces: [old], movedFrom: null }],
+        }),
+      );
+      const { runtime, provider, queue } = await setup({ home });
+      const next = required(runtime.currentAssistantSession());
+      const dir = path.join(home, "assistant-workspace");
+      const expected = { cwd: dir, workspaceRoot: dir };
+      expect(next.id).toBe(s.id);
+      expect(next.state().meta).toMatchObject(expected);
+      expect(next.durableEvents()[0]?.payload).toMatchObject(expected);
+      expect((await runtime.listSessions()).find((row) => row.id === s.id)).toMatchObject(expected);
+      await runtime.updateAssistant({ id, removeWorkspaces: [old] });
+      expect(readFileSync(file, "utf8")).not.toContain("movedFrom");
+      queue.push(
+        call("shell", { command: `node -e "require('fs').writeFileSync('here',process.cwd())"` }),
+        call("shell", { command: "echo test", cwd: old }),
+      );
+      await next.submit({ text: "接着聊" });
+      expect(readFileSync(path.join(dir, "here"), "utf8")).toBe(dir);
+      expect(
+        next
+          .durableEvents()
+          .filter((e) => e.type === "tool.completed")
+          .at(-1)?.payload,
+      ).toMatchObject({ status: "error", error: { code: "invalid_input" } });
+      expect(JSON.stringify(provider.requests[0]?.messages)).toContain("旧对话原文");
+      expect(provider.requests[0]?.system.map((b) => b.text).join(" ")).toContain(dir);
+      expect(readFileSync(log, "utf8").split("\n")[0]).toBe(lines[0]);
+    },
+  );
+  it("工作范围在同一轮生效，联接不能越界，内置子代理沿用", async () => {
+    const a = tmp("nct-a-");
+    const b = tmp("nct-b-");
+    const out = tmp("nct-out-");
+    const link = path.join(b, "link");
+    symlinkSync(out, link, "junction");
+    const { runtime, queue } = await setup({
+      assistant: { permissionPreset: "auto-edit", workspaces: [a, b] },
+    });
+    const s = required(runtime.currentAssistantSession());
+    const requests: string[] = [];
+    s.subscribe((e) => {
+      if (e.type === "permission.requested") {
+        const kind = e.payload.subjects[0]?.kind;
+        if (kind === "read") requests.push(required(e.payload.subjects[0]).target);
+        void s.respondPermission(e.payload.requestId, {
+          decision: kind === "read" ? "deny" : "allow",
+        });
+      }
+    });
+    const file = path.join(b, "test.txt");
+    writeFileSync(file, "子代理可读");
+    writeFileSync(path.join(out, "outside"), "x");
+    queue.push(
+      call("shell", { command: "echo first", cwd: a }),
+      call("shell", { command: "echo second", cwd: b }),
+      call("shell", { command: "echo outside", cwd: link }),
+      call("read", { path: path.join(link, "outside") }),
+      call("task", { task: "读取文件", preset: "explore" }),
+      call("read", { path: file }),
+      call("finish", { result: "ok" }),
+      call("assistant_settings", { removeWorkspaces: [b] }),
+      call("read", { path: file }),
+      call("shell", { command: "echo removed", cwd: b }),
+    );
+    await s.submit({ text: "检查工作区" });
+    expect(
+      s
+        .durableEvents()
+        .filter((e) => e.type === "tool.completed")
+        .map((e) => e.payload.status),
+    ).toEqual(["ok", "ok", "error", "denied", "ok", "ok", "denied", "error"]);
+    expect(requests).toEqual([path.join(link, "outside"), file]);
+  });
+  it("保留旧段及第二段开头的隐藏摘要，只让最大编号接收消息", async () => {
+    const first = await setup({ assistant: {} });
+    const { home } = first;
+    const s = required(first.runtime.currentAssistantSession());
+    await s.submit({ text: "最早的记录" });
+    await first.runtime.close();
+    const head = required(s.durableEvents().find((e) => e.type === "session.created"));
+    const sessionId = "202612240010-abcd0123";
+    const created = {
+      ...head,
+      sessionId,
+      payload: {
+        ...head.payload,
+        assistant: { assistantId: id, part: 2 },
+        cwd: first.ws,
+        workspaceRoot: first.ws,
+      },
+    };
+    const summary = {
+      ...head,
+      sessionId,
+      seq: 2,
+      type: "context.compacted",
+      payload: { kind: "summary", throughSeq: 1, summary: "旧段摘要" },
+    };
+    writeFileSync(
+      path.join(home, "sessions", sessionId + ".jsonl"),
+      [created, summary].map((e) => JSON.stringify(e) + "\n").join(""),
+    );
+    const { runtime, provider } = await setup({ home });
+    const current = required(runtime.currentAssistantSession());
+    expect(current.id).toBe(sessionId);
+    expect((await runtime.listAssistantParts(id)).map((p) => p.part)).toEqual([1, 2]);
+    expect(replaySessionView(current.durableEvents()).entries).toEqual([]);
+    await current.submit({ text: "新消息" });
+    expect(JSON.stringify(provider.requests[0]?.messages)).toContain("旧段摘要");
+    const old = await runtime.resumeSession(s.id);
+    await expect(old.submit({ text: "old" })).rejects.toMatchObject({ code: "invalid_command" });
+    await old.close();
+    const events: unknown[] = [];
+    const observed = await runtime.observeSession(
+      { sessionId: s.id },
+      { onEvent: (event) => events.push(event) },
+    );
+    expect(observed.cwd).toBe(path.join(home, "assistant-workspace"));
+    expect(JSON.stringify(events)).toContain("最早的记录");
+  });
+  it("目录内和子目录的指令、配置、技能和角色均不加载，用户级保留", async () => {
+    const home = tmp("nct-home-");
+    const dir = path.join(home, "assistant-workspace");
+    const other = tmp("nct-listed-");
+    const write = (root: string, p: string, data: string) => {
+      const target = path.join(root, p);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, data);
+    };
+    write(home, "AGENTS.md", "USER-ONLY-NOTE");
+    write(
+      home,
+      "skills/user-test/SKILL.md",
+      "---\nname: user-test\ndescription: user skill\n---\nuser body",
+    );
+    write(
+      home,
+      "config.json",
+      JSON.stringify({
+        mcp: { servers: { personal: { command: "node", args: ["-e", ""] } } },
+        hooks: { PostToolUse: [{ command: "node", args: ["-e", "process.exit(0)"] }] },
+        subagents: {
+          profiles: { reader: { description: "USER-ONLY-ROLE", tools: "explore", enabled: true } },
+        },
+      }),
+    );
+    for (const root of [dir, other])
+      for (const base of [root, path.join(root, "sub")]) {
+        write(base, "AGENTS.md", "BLOCKED-NOTE");
+        write(base, "fixture.txt", "text");
+        write(
+          base,
+          ".nocturne/config.json",
+          JSON.stringify({
+            permissions: { rules: [{ kind: "read", pattern: "**", action: "deny" }] },
+            mcp: { servers: { project: { command: "node", args: ["-e", ""] } } },
+            hooks: { PreToolUse: [{ command: "node", args: ["-e", "process.exit(2)"] }] },
+          }),
+        );
+        write(
+          base,
+          ".nocturne/agents/blocked.md",
+          "---\nname: blocked-agent\ndescription: BLOCKED-ROLE\n---\ntext",
+        );
+        write(
+          base,
+          ".nocturne/skills/blocked-skill/SKILL.md",
+          "---\nname: blocked-skill\ndescription: BLOCKED-SKILL\n---\ntext",
+        );
+      }
+    const { runtime, provider, queue } = await setup({
+      home,
+      assistant: { workspaces: [other] },
+      trustedRoots: [dir, other],
+    });
+    const root = { workspaceRoot: dir };
+    expect((await runtime.describeHooks(root)).hooks.map((h) => h.point)).toEqual(["PostToolUse"]);
+    expect((await runtime.describeMcpServers(root)).servers.map((s) => s.id)).toEqual(["personal"]);
+    expect((await runtime.describeProjectSubagents(root)).agents).toEqual([]);
+    const s = required(runtime.currentAssistantSession());
+    queue.push(
+      ...[dir, other].map((root) => call("read", { path: path.join(root, "sub/fixture.txt") })),
+    );
+    await s.submit({ text: "检查" });
+    expect(
+      s
+        .durableEvents()
+        .filter((e) => e.type === "tool.completed")
+        .map((e) => e.payload.status),
+    ).toEqual(["ok", "ok"]);
+    expect(s.durableEvents().some((e) => e.type === "instructions.loaded")).toBe(false);
+    const requests = JSON.stringify(provider.requests);
+    expect(requests).toContain("USER-ONLY-NOTE");
+    expect(requests).toContain("USER-ONLY-ROLE");
+    expect(requests).toContain("user-test");
+    expect(requests).not.toMatch(/BLOCKED-|blocked-skill|blocked-agent/);
+    expect(s.describeSkills().skills.map((row) => row.name)).not.toContain("blocked-skill");
+  });
+  it("本项目允许只存在独立目录名下", async () => {
+    const { runtime, ws, home, queue } = await setup({
+      assistant: { permissionPreset: "default" },
+    });
+    const s = required(runtime.currentAssistantSession());
+    s.subscribe((e) => {
+      if (e.type === "permission.requested")
+        void s.respondPermission(e.payload.requestId, { decision: "allow", remember: "project" });
+    });
+    queue.push(call("shell", { command: "echo hello" }));
+    await s.submit({ text: "执行" });
+    expect(
+      await runtime.listGrants({ workspace: path.join(home, "assistant-workspace") }),
+    ).toMatchObject([{ kind: "shell", target: "echo hello" }]);
+    expect(await runtime.listGrants({ workspace: ws })).toEqual([]);
+  });
+  it("自动压缩期间输入只入队一次", async () => {
+    const { runtime, queue } = await setup({
+      assistant: {},
+      settings: { compaction: { threshold: 1 } },
+    });
+    const s = required(runtime.currentAssistantSession());
+    await s.submit({ text: "前文" });
+    const gate = Promise.withResolvers<FakeScript>();
+    const started = Promise.withResolvers<true>();
+    queue.push(() => {
+      started.resolve(true);
+      return gate.promise;
+    });
+    const run = s.submit({ text: "继续" });
     await started.promise;
-    const sent = session.enqueueInput("queue", { text: "送到新段" });
-    summary.resolve(text("SUMMARY"));
-    await sent;
-    const next = await moved(runtime, session);
-    await idle(next);
-    expect(JSON.stringify(inputs(next))).toContain("送到新段");
-    expect(JSON.stringify(inputs(session))).not.toContain("送到新段");
+    const sent = s.enqueueInput("queue", { text: "压缩期间" });
+    gate.resolve(text("摘要"));
+    await Promise.all([run, sent]);
+    await idle(s);
+    expect(s.durableEvents().some((e) => e.type === "context.compacted")).toBe(true);
+    expect(
+      inputs(s).filter((e) => JSON.stringify(e.payload.content).includes("压缩期间")),
+    ).toHaveLength(1);
+    expect(s.pendingInputs().items).toHaveLength(0);
   });
 });
 
@@ -905,7 +1020,7 @@ it("整理高权限目标、列表更新、只列归档、恢复且不改助理�
   });
   await target.close();
 });
-it("两个开关独立合并，改名、换段和重启保留", async () => {
+it("两个开关独立合并，改名、改目录和重启保留", async () => {
   const { runtime, home } = await setup({ assistant: {} });
   const id = existing.id;
   expect((await runtime.getAssistant())?.alwaysAllow).toBeUndefined();
@@ -915,7 +1030,7 @@ it("两个开关独立合并，改名、换段和重启保留", async () => {
     runtime.updateAssistant({ id, avatar: { figure: "cat" } }),
     runtime.updateAssistant({ id, name: "小云" }),
   ]);
-  await runtime.newAssistantPart(id);
+  await runtime.updateAssistant({ id, workspaces: [home] });
   await runtime.close();
   const next = await setup({ home });
   expect(await next.runtime.getAssistant()).toMatchObject({

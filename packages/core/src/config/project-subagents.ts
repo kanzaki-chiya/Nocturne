@@ -56,6 +56,7 @@ export function toProjectSubagentOverview(
 export async function discoverProjectSubagents(
   platform: Platform,
   input: {
+    userOnly?: boolean;
     workspaceRoot: string;
     cwd: string;
     /** 是否扫描 `.claude/agents`（受 `skills.sources.claude` 控制，缺省 true） */
@@ -63,6 +64,7 @@ export async function discoverProjectSubagents(
   },
 ): Promise<ProjectSubagentsDiscovery> {
   const { fs, paths } = platform;
+  if (input.userOnly) return { agents: [], active: [], warnings: [] };
   const includeClaude = input.includeClaude !== false;
   const workspaceRoot = paths.resolve(input.workspaceRoot, ".");
   const startDir = paths.resolve(input.cwd, ".");

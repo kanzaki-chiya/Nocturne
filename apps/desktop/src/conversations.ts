@@ -412,7 +412,7 @@ export class Conversations {
   private agentSessions: ReadonlySet<string> = new Set();
   /**
    * 常开会话（助理当前段，ADR-0147）：从启动起一直订阅，用于通知与侧栏的「待确认」；
-   * 空闲且没被选中也不关。换段后旧段移出，按原规则关闭。
+   * 空闲且没被选中也不关。删除助理后旧段移出，按原规则关闭。
    */
   private pinned: ReadonlySet<string> = new Set();
 

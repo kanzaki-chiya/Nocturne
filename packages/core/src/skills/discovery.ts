@@ -88,6 +88,7 @@ export async function discoverSkills(
   platform: Platform,
   input: {
     nocturneHome: string;
+    userOnly?: boolean;
     workspaceRoot: string;
     cwd: string;
     config?: SkillsConfig | undefined;
@@ -161,7 +162,7 @@ export async function discoverSkills(
     });
   }
   let dir = paths.resolve(input.cwd, ".");
-  while (paths.isWithin(input.workspaceRoot, dir)) {
+  while (!input.userOnly && paths.isWithin(input.workspaceRoot, dir)) {
     add(dir, "project");
     if (paths.equals(dir, input.workspaceRoot)) break;
     const parent = paths.dirname(dir);

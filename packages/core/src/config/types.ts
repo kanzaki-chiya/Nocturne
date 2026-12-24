@@ -810,7 +810,7 @@ export interface RuntimeConfig {
   /** providers.json 损坏/版本不符时的人读说明（runtime.warning 的 provider_setup_invalid） */
   readonly providerSetupWarning?: string | undefined;
   base: ResolvedConfig;
-  forWorkspace(workspaceRoot: string): Promise<WorkspaceConfig>;
+  forWorkspace(workspaceRoot: string, options?: { userOnly: boolean }): Promise<WorkspaceConfig>;
   /** nctrn trust / untrust：原子写 <NOCTURNE_HOME>/trust.json */
   setWorkspaceTrusted(workspaceRoot: string, trusted: boolean): Promise<void>;
 

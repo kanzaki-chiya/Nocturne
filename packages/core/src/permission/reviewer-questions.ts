@@ -164,6 +164,7 @@ export function formatAskReason(answers: ReviewAnswers, reason?: string): string
 /** 运行时提示词上下文；全部可选，缺失按未知处理。 */
 export interface ReviewPromptContext {
   workspaceRoot?: string | undefined;
+  additionalRoots?: readonly string[] | undefined;
   nocturneHome?: string | undefined;
   trustedRemotes?: string[] | string | undefined;
   reviewerRules?: { ask?: string | undefined; allow?: string | undefined } | undefined;
@@ -175,6 +176,9 @@ export function promptContextFromInput(
 ): ReviewPromptContext {
   return {
     workspaceRoot: input.environment?.workspaceRoot ?? input.cwd,
+    ...(input.environment?.additionalRoots
+      ? { additionalRoots: input.environment.additionalRoots }
+      : {}),
     nocturneHome: input.environment?.nocturneHome,
     trustedRemotes: input.trustedRemotes,
     reviewerRules: input.reviewerRules,
@@ -210,8 +214,13 @@ export function buildEnvironmentBlock(context?: ReviewPromptContext): string {
       : "会话开始时 git remote -v 的结果";
   return (
     `环境：工作目录 ${workspace}，其中的文件可以自由读写；` +
+    (context?.additionalRoots?.length
+      ? `其他工作目录 ${JSON.stringify(context.additionalRoots)}；`
+      : "") +
     `可信 remote（会话开始时读取）：${remoteText}；` +
-    `Nocturne 数据目录 ${home} 和主目录下的配置文件不属于工作区；` +
+    (context?.additionalRoots
+      ? `除工作目录 ${workspace} 外，Nocturne 数据目录 ${home} 和主目录下的配置文件仍受保护；`
+      : `Nocturne 数据目录 ${home} 和主目录下的配置文件不属于工作区；`) +
     `其余网络地址、远程主机、包注册表、云服务都算外部。`
   );
 }

@@ -742,6 +742,7 @@ export function createToolExecutor(
         signal: combined,
         subjects: outcome.subjects,
         permissions: {
+          additionalRoots: scope.gate.additionalRoots,
           check: (req: SubjectRequest) => scope.gate.checkLexical(req),
         },
         fs: scope.platform.fs,

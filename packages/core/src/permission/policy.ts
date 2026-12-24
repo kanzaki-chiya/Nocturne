@@ -44,6 +44,9 @@ export interface RulePolicyOptions {
   worktree?: { root: string; cwd: string } | undefined;
   /** 已解析为真实路径的工作区根目录 */
   workspaceRoot: string;
+  /** 额外真实根随设置更新，主根仍用于解析相对路径和项目授权。 */
+  additionalRoots?: () => readonly string[];
+  resolveShellPath?: (target: string) => string;
   /** 路径比较是否大小写敏感（来自 platform 的文件系统信息） */
   caseSensitive: boolean;
   /** 内置预设名；缺省 "default" */
@@ -255,6 +258,8 @@ function subjectDesc(s: PermissionSubject): string {
 
 export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
   const { workspaceRoot, caseSensitive, autoApproveAsk = false } = options;
+  const extraRoots = options.worktree ? undefined : options.additionalRoots;
+  const roots = () => (extraRoots ? [workspaceRoot, ...extraRoots()] : workspaceRoot);
   const presetName = options.preset ?? "default";
   const presetRulesList =
     options.baseRules ??
@@ -396,26 +401,58 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
     list: readonly { rule: PermissionRule; origin: RuleOrigin; index: number | undefined }[],
     s: PermissionSubject,
   ): RuleHit | undefined {
-    for (let i = list.length - 1; i >= 0; i--) {
-      const entry = list[i];
-      if (entry === undefined) continue;
-      const { rule, origin, index } = entry;
-      if (rule.kind !== undefined && rule.kind !== "*" && rule.kind !== s.kind) continue;
-      if (rule.where !== undefined && rule.where !== s.where) continue;
-      const matches =
-        origin === "preset" && "exactResolvedPath" in rule && rule.exactResolvedPath === true
-          ? s.resolved !== undefined &&
-            normalizePathText(s.resolved, caseSensitive) === rule.pattern
-          : matchPattern(rule.pattern, s, workspaceRoot, caseSensitive);
-      if (!matches) continue;
-      return {
-        origin,
-        index,
-        rule,
-        description: withLabel(describeHit(origin, index, presetName), rule),
-      };
+    if (!extraRoots || !isPathKind(s.kind)) return matchRoot(workspaceRoot);
+    const dirs = [workspaceRoot, ...extraRoots()];
+    let hit: RuleHit | undefined;
+    for (const root of dirs) {
+      const candidate = matchRoot(root);
+      if (!candidate) continue;
+      if (candidate.rule?.action === "deny") return candidate;
+      // 预设的兜底命中不能盖过另一根上的显式规则。
+      if (
+        !hit ||
+        (hit.origin === "preset" && candidate.origin !== "preset") ||
+        ((hit.origin === "preset") === (candidate.origin === "preset") &&
+          candidate.rule?.action === "ask")
+      )
+        hit = candidate;
     }
-    return undefined;
+    return hit;
+
+    function matchRoot(root: string): RuleHit | undefined {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const entry = list[i];
+        if (entry === undefined) continue;
+        const { rule, origin, index } = entry;
+        if (rule.kind !== undefined && rule.kind !== "*" && rule.kind !== s.kind) continue;
+        if (rule.where !== undefined && rule.where !== s.where) continue;
+        // 主根内的普通文件不因上层目录也加入范围而命中祖先的 .nocturne。
+        // 主根自身的嵌套保护、绝对路径和用户规则仍逐一匹配。
+        if (
+          root !== workspaceRoot &&
+          origin === "preset" &&
+          rule.pattern === "**/.nocturne/**" &&
+          computeWhere(workspaceRoot, [root], caseSensitive) === "workspace" &&
+          computeWhere(s.target, workspaceRoot, caseSensitive) === "workspace" &&
+          s.resolved &&
+          computeWhere(s.resolved, workspaceRoot, caseSensitive) === "workspace"
+        )
+          continue;
+        const matches =
+          origin === "preset" && "exactResolvedPath" in rule && rule.exactResolvedPath === true
+            ? s.resolved !== undefined &&
+              normalizePathText(s.resolved, caseSensitive) === rule.pattern
+            : matchPattern(rule.pattern, s, root, caseSensitive, root !== workspaceRoot);
+        if (!matches) continue;
+        return {
+          origin,
+          index,
+          rule,
+          description: withLabel(describeHit(origin, index, presetName), rule),
+        };
+      }
+      return undefined;
+    }
   }
 
   function decideSubject(
@@ -615,9 +652,10 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
     if (presetName === "smart" && action === "ask" && hit.origin === "preset") {
       if (s.kind === "shell") {
         const route = classifySmartShell(s.target, shellDialect(s.shell), {
-          workspaceRoot,
+          workspaceRoot: roots(),
+          resolvePath: options.resolveShellPath,
           caseSensitive,
-          cwd: evalOptions?.session?.cwd,
+          cwd: extraRoots ? (s.shellCwd ?? evalOptions?.session?.cwd) : evalOptions?.session?.cwd,
           approvedEdits: evalOptions?.session?.approvedEdits,
         });
         if (route.kind === "allow") {
@@ -869,9 +907,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
       const evaluated = subjects.map((s) => ({
         ...s,
         where:
-          s.resolved !== undefined
-            ? computeWhere(s.resolved, workspaceRoot, caseSensitive)
-            : s.where,
+          s.resolved !== undefined ? computeWhere(s.resolved, roots(), caseSensitive) : s.where,
       }));
 
       // 多主体合并：任一 deny → deny；否则任一 ask → ask；否则 allow（5.3）

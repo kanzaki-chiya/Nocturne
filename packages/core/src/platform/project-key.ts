@@ -24,27 +24,28 @@ export interface WorkspaceProjectIdentity {
 }
 
 /**
- * 判断工作区是否为默认普通对话目录 `<NOCTURNE_HOME>/workspace`。
+ * 普通对话和助理的固定目录均不建立项目。
  */
 export async function isDefaultWorkspace(
   platform: Platform,
   nocturneHome: string,
   workspaceRoot: string,
 ): Promise<boolean> {
-  const defaultWs = platform.paths.join(nocturneHome, "workspace");
+  const dirs = ["workspace", "assistant-workspace"].map((name) =>
+    platform.paths.join(nocturneHome, name),
+  );
   if (
-    platform.paths.equals(
-      platform.paths.resolve(".", workspaceRoot),
-      platform.paths.resolve(".", defaultWs),
+    dirs.some((dir) =>
+      platform.paths.equals(
+        platform.paths.resolve(".", workspaceRoot),
+        platform.paths.resolve(".", dir),
+      ),
     )
-  ) {
+  )
     return true;
-  }
-  const [realWs, realDefault] = await Promise.all([
-    platform.resolveReal(workspaceRoot),
-    platform.resolveReal(defaultWs),
-  ]);
-  return platform.paths.equals(realWs, realDefault);
+  const real = await platform.resolveReal(workspaceRoot);
+  const roots = await Promise.all(dirs.map((dir) => platform.resolveReal(dir)));
+  return roots.some((dir) => platform.paths.equals(real, dir));
 }
 
 /**

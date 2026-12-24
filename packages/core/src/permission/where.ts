@@ -18,11 +18,17 @@ function normalizeComparable(path: string, caseSensitive: boolean): string {
  */
 export function computeWhere(
   resolved: string,
-  workspaceRoot: string,
+  workspaceRoot: string | readonly string[],
   caseSensitive: boolean,
 ): SubjectWhere {
   const target = normalizeComparable(resolved, caseSensitive);
-  const root = normalizeComparable(workspaceRoot, caseSensitive);
-  if (target === root || target.startsWith(`${root}/`)) return "workspace";
+  if (typeof workspaceRoot === "string") {
+    const root = normalizeComparable(workspaceRoot, caseSensitive);
+    return target === root || target.startsWith(`${root}/`) ? "workspace" : "outside";
+  }
+  for (const dir of workspaceRoot) {
+    const root = normalizeComparable(dir, caseSensitive);
+    if (target === root || target.startsWith(root === "/" ? root : `${root}/`)) return "workspace";
+  }
   return "outside";
 }

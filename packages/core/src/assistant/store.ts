@@ -34,9 +34,7 @@ export class AssistantError extends Error {
   }
 }
 
-/** 文件里的条目。`movedFrom` 是当前段的首个工作目录（null 为没有），只在它与配置不同、等待换段时存在。 */
 export interface StoredAssistant extends AssistantConfig {
-  movedFrom?: string | null | undefined;
   openingPending?: true | undefined;
 }
 
@@ -76,18 +74,16 @@ export function createAssistantStore(platform: Platform, home: string) {
       .optional(),
     avatar: z.unknown().transform(normalizeAssistantAvatar).optional(),
     openingPending: z.literal(true).optional().catch(undefined),
-    movedFrom: z.string().nullable().optional().catch(undefined),
   });
   const envelope = z.object({ version: z.literal(1), assistants: z.array(z.unknown()) });
 
   function parse(raw: unknown) {
     const result = schema.safeParse(raw);
     if (!result.success) return result;
-    const { avatar, movedFrom, ...rest } = result.data;
+    const { avatar, ...rest } = result.data;
     const data: StoredAssistant = {
       ...rest,
       ...(avatar ? { avatar } : {}),
-      ...(movedFrom !== undefined ? { movedFrom } : {}),
     };
     return { success: true as const, data };
   }
@@ -171,9 +167,6 @@ export function createAssistantStore(platform: Platform, home: string) {
     return parsed.data;
   }
 
-  const sameDir = (a: string | null, b: string | null) =>
-    a === null || b === null ? a === b : paths.equals(a, b);
-
   return {
     async get(id?: string): Promise<StoredAssistant | undefined> {
       const { entries } = await read();
@@ -199,12 +192,11 @@ export function createAssistantStore(platform: Platform, home: string) {
       return commit(async (entries) => {
         const before = existing(entries, id);
         // 省略或 undefined 的字段保持原值，null 清除（只用于可选字段）
-        const merged: Record<string, unknown> = Object.fromEntries(
-          Object.entries({
-            ...before,
-            ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
-          }).filter(([, value]) => value !== null),
-        );
+        const merged: Record<string, unknown> = {
+          ...before,
+          ...Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)),
+        };
+        if (input.reasoningEffort === null) delete merged.reasoningEffort;
         if (addWorkspaces || removeWorkspaces) {
           const dirs = (input.workspaces ?? before.workspaces).filter(
             (dir) => !removeWorkspaces?.some((old) => paths.equals(old, dir)),
@@ -217,10 +209,6 @@ export function createAssistantStore(platform: Platform, home: string) {
           merged.alwaysAllow = { ...before.alwaysAllow, ...alwaysAllow };
         merged.avatar = mergeAvatar(before.avatar, avatar);
         const next = await checked(merged, before.workspaces);
-        const origin =
-          before.movedFrom === undefined ? (before.workspaces[0] ?? null) : before.movedFrom;
-        if (sameDir(origin, next.workspaces[0] ?? null)) delete next.movedFrom;
-        else next.movedFrom = origin;
         entries.set(id, next);
         return next;
       });
@@ -238,13 +226,6 @@ export function createAssistantStore(platform: Platform, home: string) {
         if (!entry.openingPending) return false;
         delete entry.openingPending;
         return true;
-      });
-    },
-    /** 新段已经用上当前的首个工作目录 */
-    settle(id: string): Promise<void> {
-      return commit((entries) => {
-        const entry = entries.get(id);
-        if (entry) delete entry.movedFrom;
       });
     },
     async remove(id: string): Promise<void> {

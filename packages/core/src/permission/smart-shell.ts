@@ -323,7 +323,8 @@ export function matchCodeRunnerSegment(
 // ── 路径 ──────────────────────────────────────────────────
 
 export interface SmartShellContext {
-  workspaceRoot: string;
+  workspaceRoot: string | readonly string[];
+  resolvePath?: ((target: string) => string) | undefined;
   caseSensitive: boolean;
   /** 会话 cwd；缺省时相对路径无法解析。 */
   cwd?: string | undefined;
@@ -336,9 +337,9 @@ function resolveLexical(target: string, ctx: SmartShellContext): string | undefi
   if (target === "" || /^[~$%]|`|[*?[\]]/.test(target) || VARIABLE_TEXT.test(target))
     return undefined;
   const absolute = /^(?:[\\/]|[A-Za-z]:[\\/])/.test(target);
-  if (absolute) return normalizePathText(target, ctx.caseSensitive);
-  if (ctx.cwd === undefined || ctx.cwd === "") return undefined;
-  return normalizePathText(`${ctx.cwd}/${target}`, ctx.caseSensitive);
+  if (!absolute && !ctx.cwd) return undefined;
+  const path = absolute ? target : `${ctx.cwd}/${target}`;
+  return normalizePathText(ctx.resolvePath?.(path) ?? path, ctx.caseSensitive);
 }
 
 function insideWorkspace(normalized: string, ctx: SmartShellContext): boolean {

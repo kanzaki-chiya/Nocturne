@@ -118,12 +118,17 @@ export function matchPattern(
   subject: PermissionSubject,
   workspaceRoot: string,
   caseSensitive: boolean,
+  additionalRoot = false,
 ): boolean {
   if (isPathKind(subject.kind)) {
     // `**` 作为"所有路径"的显式写法：预设用它配合 where 区分工作区内/外，
     // 相对模式词法上拼到 workspaceRoot 之下无法表达"工作区外"，必须特判
     if (pattern === "**") return true;
-    const re = globToRegExp(normalizePattern(pattern, workspaceRoot, caseSensitive));
+    const normalized = normalizePattern(pattern, workspaceRoot, caseSensitive);
+    // 列表可以包含 POSIX 文件系统根，拼接相对模式时只留一个分隔符。
+    const re = globToRegExp(
+      additionalRoot && workspaceRoot === "/" ? normalized.replace(/^\/\//, "/") : normalized,
+    );
     const candidates = [subject.target, subject.resolved]
       .filter((v): v is string => v !== undefined && v !== "")
       .map((v) => normalizePathText(v, caseSensitive));

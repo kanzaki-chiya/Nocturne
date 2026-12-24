@@ -211,7 +211,10 @@ export function createShellTool(
       if (input.cwd !== undefined) {
         const lexical = ctx.paths.resolve(ctx.cwd, input.cwd);
         const real = await resolveRealPath(ctx.fs, ctx.paths, lexical);
-        if (!ctx.paths.isWithin(ctx.workspaceRoot, real)) {
+        if (
+          !ctx.paths.isWithin(ctx.workspaceRoot, real) &&
+          !ctx.permissions.additionalRoots?.().some((root) => ctx.paths.isWithin(root, real))
+        ) {
           return {
             status: "error",
             modelContent: `cwd 解析到工作区外：${input.cwd} → ${real}`,

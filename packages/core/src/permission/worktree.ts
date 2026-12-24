@@ -36,7 +36,7 @@ export function findSiblingWorktree(
     : { other: hit, current: currentRoot };
 }
 
-function resolveRealSync(target: string): string {
+export function resolveRealSync(target: string): string {
   const abs = path.resolve(target);
   const missing: string[] = [];
   let current = abs;

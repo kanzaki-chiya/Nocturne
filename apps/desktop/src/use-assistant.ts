@@ -1,7 +1,7 @@
 /**
  * 助理的全局状态（ADR-0147、docs/apps/desktop.md「助理」）：从后台握手起读取 `assistant.get`，
  * 收到 `assistant.changed`、`schedule.changed` 后重读；当前段作为常开会话一直订阅，
- * 换段、后台重启、重连、换模型后重新订阅到当前段。
+ * 删除后重建、后台重启、重连、换模型后重新订阅到当前段。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantOverview, ScheduleSchedulerStatus } from "@nocturne/core/protocol";

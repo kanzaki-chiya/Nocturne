@@ -169,7 +169,7 @@ const modelList: ToolDefinition = {
 const sessionStart: ToolDefinition = {
   name: "session_start",
   description:
-    "在已信任工作区启动一个顶层会话并提交任务，立即返回 sessionId；本轮随后结束并等待自动回报，不要轮询。回报格式为 <session-report>，最终回报含目标轮次完整最终答复。",
+    "在指定目录启动顶层会话并提交任务（有项目配置时须先信任），立即返回 sessionId；本轮随后结束并等待自动回报，不要轮询。回报格式为 <session-report>，最终回报含目标轮次完整最终答复。",
   inputSchema: {
     type: "object",
     properties: {

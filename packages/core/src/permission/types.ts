@@ -180,6 +180,7 @@ export type PermissionRespondOutcome = "ok" | "invalid_reply" | "unknown_request
  * ask 的等待与取消封装在 gate 内部；checkLexical 供枚举工具过滤结果。
  */
 export interface PermissionGate {
+  additionalRoots?: (() => readonly string[]) | undefined;
   check(
     subjects: PermissionSubject[],
     callId: string,
@@ -327,7 +328,9 @@ export interface ReviewInput {
   /** 会话开始时 `git remote -v` 的结果（每项 `name url`）；拿不到为空列表 */
   trustedRemotes?: string[] | undefined;
   facts?: ReviewFacts | undefined;
-  environment?: { workspaceRoot: string; nocturneHome: string } | undefined;
+  environment?:
+    | { workspaceRoot: string; nocturneHome: string; additionalRoots?: readonly string[] }
+    | undefined;
   reviewerRules?: ReviewerRules | undefined;
 }
 export interface ReviewResult {

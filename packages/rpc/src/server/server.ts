@@ -2419,11 +2419,14 @@ class Connection implements HubPeer {
       "assistant.setAvatarImage": (p) =>
         this.runtime().setAssistantImage({ id: reqString(p, "id"), data: reqString(p, "data") }),
       "assistant.readAvatarImage": (p) => this.runtime().readAssistantImage(reqString(p, "id")),
+      "runtime.setPlainWorkspace": (p) => {
+        this.runtime().setPlainWorkspace(reqString(p, "directory"));
+        return null;
+      },
       "assistant.delete": async (p) => {
         await this.runtime().deleteAssistant(reqString(p, "id"));
         return null;
       },
-      "assistant.newPart": (p) => this.runtime().newAssistantPart(reqString(p, "id")),
       "assistant.listParts": (p) => this.runtime().listAssistantParts(reqString(p, "id")),
       "schedule.list": () => this.runtime().listSchedules(),
       "schedule.save": (p) =>

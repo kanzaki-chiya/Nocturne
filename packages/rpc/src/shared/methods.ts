@@ -850,11 +850,8 @@ export interface RpcMethods {
     params: { id: string };
     result: Awaited<ReturnType<Runtime["readAssistantImage"]>>;
   };
+  "runtime.setPlainWorkspace": { params: { directory: string }; result: null };
   "assistant.delete": { params: { id: string }; result: null };
-  "assistant.newPart": {
-    params: { id: string };
-    result: Awaited<ReturnType<Runtime["newAssistantPart"]>>;
-  };
   "assistant.listParts": {
     params: { id: string };
     result: Awaited<ReturnType<Runtime["listAssistantParts"]>>;
@@ -1486,8 +1483,8 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "assistant.update": true,
   "assistant.setAvatarImage": true,
   "assistant.readAvatarImage": true,
+  "runtime.setPlainWorkspace": true,
   "assistant.delete": true,
-  "assistant.newPart": true,
   "assistant.listParts": true,
   "schedule.list": true,
   "schedule.save": true,

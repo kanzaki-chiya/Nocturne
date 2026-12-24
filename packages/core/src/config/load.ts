@@ -740,17 +740,20 @@ export async function loadConfig(
     return sharedGrantStore(platform, grantsDir, await platform.resolveReal(workspaceRoot));
   }
 
-  async function forWorkspace(workspaceRoot: string): Promise<WorkspaceConfig> {
+  async function forWorkspace(
+    workspaceRoot: string,
+    { userOnly = false } = {},
+  ): Promise<WorkspaceConfig> {
     const realRoot = await platform.resolveReal(workspaceRoot);
     const canonical = paths.canonicalize(realRoot);
-    const trusted = trustedSet.has(canonical);
+    const trusted = !userOnly && trustedSet.has(canonical);
     const projectPath = paths.join(realRoot, PROJECT_CONFIG_DIR, PROJECT_CONFIG_NAME);
 
     const warnings: string[] = [];
     let projectFile;
     let projectPresent = false;
     try {
-      projectFile = await loadConfigFile(fs, projectPath, "project");
+      projectFile = userOnly ? undefined : await loadConfigFile(fs, projectPath, "project");
       if (!trusted) {
         warnings.push(...(projectFile?.externalAgentWarnings ?? []));
         warnings.push(...(projectFile?.worktreeWarnings ?? []));
@@ -779,7 +782,7 @@ export async function loadConfig(
       { kind: "env", file: envLayer.file },
       { kind: "cli", file: cliLayer.file },
     ];
-    workspaceLayers.set(workspaceRoot, layers);
+    if (!userOnly) workspaceLayers.set(workspaceRoot, layers);
     const resolved = mergeWithModelsDev(layers).resolved;
     // mcpServers 标注来源目录：相对 cwd 按该层配置文件所在目录解析（config.md 第 2 节）
     resolved.mcpServers = resolved.mcpServers.map((s) => ({

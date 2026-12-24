@@ -5,7 +5,6 @@ import {
   approvalRecord,
   createAssistantController,
   expiredApprovals,
-  type AssistantHandoverSummary,
 } from "./assistant/controller.js";
 import { inheritedOrigin } from "./assistant/origin.js";
 export { AssistantError } from "./assistant/store.js";
@@ -208,6 +207,8 @@ import {
   type RunOutcome,
 } from "./schedule/index.js";
 import { createCheckpointRecorder } from "./session/checkpoints.js";
+import { resolveRealSync } from "./permission/worktree.js";
+import { projectAssistantDirectory } from "./session/store.js";
 import { assertSafeSessionId, readLogReadonly } from "./session/readonly-log.js";
 import { rewindTargets, restoreCheckpointFiles } from "./session/rewind.js";
 import { createTurnChanges } from "./session/turn-changes.js";
@@ -1124,7 +1125,7 @@ export interface Runtime {
   setAssistantImage(input: { id: string; data: string }): Promise<AssistantConfig>;
   readAssistantImage(id: string): Promise<AssistantAvatarImage | null>;
   deleteAssistant(id: string): Promise<void>;
-  newAssistantPart(id: string): Promise<AssistantPartSummary>;
+  setPlainWorkspace(directory: string): void;
   listAssistantParts(id: string): Promise<AssistantPartSummary[]>;
   currentAssistantSession(): RuntimeSession | undefined;
   /** 订阅时同步提供当前句柄，随后通知配置、段和待确认状态变化。 */
@@ -1789,7 +1790,22 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const subagentRegistry = createSubagentRegistry();
   const backgroundSubagents = new BackgroundSubagents();
 
+  const assistantWorkspace = await platform.resolveReal(
+    paths.join(nocturneHome, "assistant-workspace"),
+  );
+  async function projectSettingsInput(input: { workspaceRoot?: string | undefined }) {
+    return input.workspaceRoot &&
+      paths.equals(await platform.resolveReal(input.workspaceRoot), assistantWorkspace)
+      ? {}
+      : input;
+  }
+  async function ensureAssistantWorkspace() {
+    await fs.mkdir(assistantWorkspace, { mode: 0o700 });
+    return assistantWorkspace;
+  }
+  let plainWorkspace = cwd;
   const store = createSessionStore({
+    assistantWorkspace,
     platform,
     sessionsDir,
     onTitleDiagnostic: (sessionId, reason) => {
@@ -1914,6 +1930,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   }
   const openSessions = new Map<string, OpenSessionHooks>();
   const dispatchSessions = new Map<string, { runtime: RuntimeSession; usable: () => boolean }>();
+  const pendingTrust = new Set<string>();
   const dispatchManager = createSessionDispatchManager({
     read: async (id) => {
       assertSafeSessionId(id);
@@ -1948,11 +1965,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     trust: async (cwd) => {
       const canonical = await platform.resolveReal(cwd);
-      if (!config || !(await config.forWorkspace(canonical)).projectConfig.trusted)
+      const project = (await config?.forWorkspace(canonical))?.projectConfig;
+      if (
+        project
+          ? project.present && !project.trusted
+          : await fs.exists(paths.join(canonical, ".nocturne", "config.json"))
+      ) {
+        if (!pendingTrust.has(canonical)) {
+          pendingTrust.add(canonical);
+          grantsChanged({ workspace: canonical });
+        }
         throw Object.assign(
-          new Error("session_start 只能使用已信任工作区，请由用户先信任该工作区"),
+          new Error(`请在「设置 › 授权」中选择 ${canonical} 并点击「信任此项目」`),
           { code: "workspace_untrusted" },
         );
+      }
       return canonical;
     },
     defaults: (cwd) => ({
@@ -2473,6 +2500,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const meta = session.state().meta;
     const isSuiteCoordinator = meta.suite?.role === "coordinator";
     const assistantId = meta.assistant?.assistantId;
+    const userOnly = assistantId !== undefined;
+    const settingsRoot = userOnly ? undefined : meta.workspaceRoot;
+    if (userOnly) await ensureAssistantWorkspace();
     const assistantPromptOptions = assistantId
       ? { basePrompt: ASSISTANT_BASE_PROMPT, retainBasePromptInTranscript: true }
       : {};
@@ -2559,19 +2589,42 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const openedAt = Date.now();
     const openGeneration = configGeneration;
 
-    // 项目层与项目指令都按会话记录的 workspaceRoot/cwd 加载（config.md 第 6 节）
-    const ws = config !== undefined ? await config.forWorkspace(meta.workspaceRoot) : undefined;
-    const baseInstructions =
-      options.instructions ?? (await sessionInstructions(meta.workspaceRoot, meta.cwd));
+    // 助理保留主根下的 Grant，但不从可写目录加载配置与指令。
+    const ws =
+      config !== undefined
+        ? await config.forWorkspace(meta.workspaceRoot, { userOnly })
+        : undefined;
+    const baseInstructions: InstructionSet = userOnly
+      ? {
+          ...(options.instructions ??
+            (await loadInstructions(platform, meta.workspaceRoot, meta.cwd, nocturneHome))),
+          project: [],
+          userOnly: true,
+        }
+      : (options.instructions ?? (await sessionInstructions(meta.workspaceRoot, meta.cwd)));
     let instructions = baseInstructions;
-    function applyAssistantInstructions(config: AssistantConfig) {
+    let roots: readonly string[] = [];
+    const additionalRoots = userOnly ? () => roots : undefined;
+    let assistantConfig: AssistantConfig | undefined;
+    async function applyAssistantInstructions(config: AssistantConfig) {
+      const resolvedRoots = await Promise.all(
+        config.workspaces.map((dir) => platform.resolveReal(dir).catch(() => undefined)),
+      );
+      const next = resolvedRoots.filter((dir): dir is string => dir !== undefined);
+      if (roots.length !== next.length || next.some((dir, i) => dir !== roots[i])) roots = next;
+      assistantConfig = config;
+      refreshAssistantPrompt();
+    }
+    function refreshAssistantPrompt() {
+      const config = assistantConfig;
+      if (!config) return;
       assistantPermissions = config.alwaysAllow;
       contextCache = undefined;
       instructions = {
         ...baseInstructions,
         project: [
           ...baseInstructions.project,
-          { source: "assistants.json", content: assistantInstructions(config) },
+          { source: "assistants.json", content: assistantInstructions(config, plainWorkspace) },
         ],
       };
     }
@@ -2593,6 +2646,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       nocturneHome,
       workspaceRoot: meta.workspaceRoot,
       cwd: projectCwd,
+      userOnly,
       config: config?.skillConfig(),
       pluginSkillDirs: pluginResolution.skillDirs,
     });
@@ -2602,6 +2656,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let projectSubagentsDiscovery = await discoverProjectSubagents(platform, {
       workspaceRoot: meta.workspaceRoot,
       cwd: projectCwd,
+      userOnly,
       includeClaude: includeClaudeProjectSubagents(config?.skillConfig()),
     });
     warnings.push(...projectSubagentsDiscovery.warnings);
@@ -2688,10 +2743,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       resolved:
         settingsConfig !== undefined
           ? () => {
-              const current = settingsConfig.resolvedSettings(meta.workspaceRoot, envShellValue);
+              const current = settingsConfig.resolvedSettings(settingsRoot, envShellValue);
               const source =
                 settingsConfig
-                  .describeSettings(meta.workspaceRoot, envShellValue)
+                  .describeSettings(settingsRoot, envShellValue)
                   .find((item) => item.key === "shell")?.source ?? "default";
               return {
                 spec: specFromConfigFields(current.shell, current.shellPath),
@@ -2758,10 +2813,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 凭据索引的内置硬拒绝（provider-setup.md 第 4 节）：词法路径与
     // realpath 后的真实路径都进集合（junction/符号链接不能绕过）
     const credentialsIndexLexical = paths.join(nocturneHome, "credentials.json");
-    const credentialsIndexResolved = paths.join(
-      await platform.resolveReal(nocturneHome),
-      "credentials.json",
-    );
+    const realHome = await platform.resolveReal(nocturneHome);
+    const credentialsIndexResolved = paths.join(realHome, "credentials.json");
     const externalPaths = [
       ...(resolved?.providers ?? []),
       ...(options.providerConfigs ?? []),
@@ -2782,6 +2835,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       options.policy ??
       createRulePolicy({
         workspaceRoot: isolatedWorkspace ?? currentWorkspaceRoot(),
+        ...(additionalRoots && !isolatedWorkspace && !worktree
+          ? { additionalRoots, resolveShellPath: resolveRealSync }
+          : {}),
         ...(worktree ? { worktree } : {}),
         caseSensitive: platform.caseSensitivePaths,
         preset: isPermissionPresetName(presetName) ? presetName : "default",
@@ -2794,7 +2850,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             .map((s) => s.realPath),
           sessionsDir,
           sessionId: policySessionId,
-          nocturneHome,
+          nocturneHome: userOnly ? realHome : nocturneHome,
         },
         rules: [
           ...(resolved?.rules ?? []).filter(
@@ -2875,8 +2931,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let reviewerKey: string | undefined;
     const getReviewer = (): SecurityReviewer | undefined => {
       if (options.permissions?.reviewer !== undefined) return options.permissions.reviewer;
-      const wsSettings =
-        config === undefined ? resolved : config.resolvedSettings(meta.workspaceRoot);
+      const wsSettings = config === undefined ? resolved : config.resolvedSettings(settingsRoot);
       const selected = wsSettings?.permissionReviewer;
       if (!selected || selected.backend === "off") return undefined;
       const decisionModel = selected.backend === "decision" ? wsSettings.decisionModel : undefined;
@@ -2959,6 +3014,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await remotesRead;
     });
     const reviewSources: ReviewInputSources = {
+      additionalRoots,
       userMessages,
       projectNotes: () =>
         projectNotesFrom([
@@ -2970,7 +3026,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       reviewerRules: () =>
         config === undefined
           ? resolved?.permissionReviewerRules
-          : config.resolvedSettings(meta.workspaceRoot).permissionReviewerRules,
+          : config.resolvedSettings(settingsRoot).permissionReviewerRules,
       environment: {
         get workspaceRoot() {
           return currentWorkspaceRoot();
@@ -3263,7 +3319,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         tools.register(memoryTools.delete);
       }
     }
-    if (meta.parent === undefined) {
+    if (!userOnly && meta.parent === undefined) {
       tools.register(
         createSwitchWorktreeTool({
           async switchWorktree(rawTarget) {
@@ -3277,7 +3333,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               paths.resolve(currentCwd(), rawTarget),
             );
             const customSubagentRoot = resolveWorktreeRootPath(
-              config?.resolvedSettings(meta.workspaceRoot).worktree?.subagentRoot,
+              config?.resolvedSettings(settingsRoot).worktree?.subagentRoot,
             );
             const customSubagentRootReal =
               customSubagentRoot !== undefined
@@ -3367,12 +3423,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           nocturneHome,
           workspaceRoot: meta.workspaceRoot,
           cwd: projectCwd,
+          userOnly,
           config: config?.skillConfig(),
           pluginSkillDirs: await resolveActivePluginSkillDirs(platform, pluginDiscoveryOptions),
         });
         projectSubagentsDiscovery = await discoverProjectSubagents(platform, {
           workspaceRoot: meta.workspaceRoot,
           cwd: projectCwd,
+          userOnly,
           includeClaude: includeClaudeProjectSubagents(config?.skillConfig()),
         });
       }
@@ -3589,7 +3647,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         (tool) => !(residentChild?.preset === "explore" && tool.traits.mutates),
       );
       const mode =
-        config?.resolvedSettings(meta.workspaceRoot).mcpToolSearch ??
+        config?.resolvedSettings(settingsRoot).mcpToolSearch ??
         resolved?.mcpToolSearch ??
         options.mcpToolSearch ??
         "auto";
@@ -3742,7 +3800,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           if (pendingMcp) {
             pendingMcp = false;
             const next = config
-              ? (await config.forWorkspace(meta.workspaceRoot)).resolved.mcpServers
+              ? (await config.forWorkspace(meta.workspaceRoot, { userOnly })).resolved.mcpServers
               : [];
             const nextPlugins = await resolvePlugins(platform, {
               ...pluginDiscoveryOptions,
@@ -3857,7 +3915,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ...Object.values(JEV_ENDPOINTS).map((entry) => entry.env),
         ...Object.values(GEMINI_DECISION_ENDPOINTS).map((entry) => entry.env),
         ...(() => {
-          const current = config?.resolvedSettings(meta.workspaceRoot);
+          const current = config?.resolvedSettings(settingsRoot);
           const reviewer = current?.permissionReviewer ?? resolved?.permissionReviewer;
           const decisionModel = current?.decisionModel ?? resolved?.decisionModel;
           const envs: string[] = [];
@@ -4092,7 +4150,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const rebuildProviders = async (): Promise<void> => {
       if (!providersDirty || config === undefined) return;
       providersDirty = false;
-      const wsNew = await config.forWorkspace(meta.workspaceRoot).catch(() => undefined);
+      const wsNew = await config
+        .forWorkspace(meta.workspaceRoot, { userOnly })
+        .catch(() => undefined);
       const entries = wsNew?.resolved.providers ?? config.base.providers;
       reviewerKey = undefined;
       // 凭据变量剥离名单随配置重算：向导/手写条目新增的 apiKeyEnv 即时生效
@@ -4584,7 +4644,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         return resolvePricing(sessionRegistry, ref)?.pricing;
       };
-      const resolvedSettingsNow = config?.resolvedSettings(session.state().meta.workspaceRoot);
+      const resolvedSettingsNow = config?.resolvedSettings(settingsRoot);
       const defaultTaskModel = resolvedSettingsNow?.modelRoles?.task;
       const defaultTaskPricing = pricingForModel(defaultTaskModel);
       const configuredProfiles = resolvedSettingsNow?.subagentProfiles ?? {};
@@ -4790,8 +4850,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             ),
           resolveModel: (ref) => resolveModelRole(sessionRegistry, ref, "task"),
           resolveProfile: (name, currentModel) => {
-            const taskRole = config?.resolvedSettings(session.state().meta.workspaceRoot).modelRoles
-              ?.task;
+            const taskRole = config?.resolvedSettings(settingsRoot).modelRoles?.task;
             const effectiveCurrent = currentModel ?? model;
             const resolvedTaskRole = resolveModelRole(sessionRegistry, taskRole, "task");
             if (
@@ -4816,14 +4875,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           model: () =>
             resolveModelRole(
               sessionRegistry,
-              config?.resolvedSettings(session.state().meta.workspaceRoot).modelRoles?.task,
+              config?.resolvedSettings(settingsRoot).modelRoles?.task,
               "task",
             ) ?? model,
           permissionPreset: () => session.state().config.permissionPreset,
           visionModel: () =>
             resolveModelRole(
               sessionRegistry,
-              config?.resolvedSettings(session.state().meta.workspaceRoot).modelRoles?.vision,
+              config?.resolvedSettings(settingsRoot).modelRoles?.vision,
               "vision",
             ),
           reviewer: getReviewer,
@@ -4831,10 +4890,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           // 子会话继承父会话的思考档位（ADR-0018 §4；受子模型可用档位约束，
           // 就近降档在 launcher 内完成）
           reasoningEffort: () => session.state().config.reasoningEffort,
-          compactionThreshold: () =>
-            config?.resolvedSettings(session.state().meta.workspaceRoot).compactionThreshold,
-          compactionPruneLimit: () =>
-            config?.resolvedSettings(session.state().meta.workspaceRoot).compactionPruneLimit,
+          compactionThreshold: () => config?.resolvedSettings(settingsRoot).compactionThreshold,
+          compactionPruneLimit: () => config?.resolvedSettings(settingsRoot).compactionPruneLimit,
           nocturneVersion: options.version ?? NOCTURNE_VERSION,
           turnConfig,
           parentFailedSignal: session.failedSignal,
@@ -4876,7 +4933,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           },
           worktrees: activeWorktrees,
           worktreeOptions: () => {
-            const resolved = config?.resolvedSettings(session.state().meta.workspaceRoot);
+            const resolved = config?.resolvedSettings(settingsRoot);
             return {
               subagentRoot: resolved?.worktree?.subagentRoot,
               branchPrefix: resolved?.git?.branchPrefix,
@@ -5224,7 +5281,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       model: () =>
         resolveModelRole(
           sessionRegistry,
-          config?.resolvedSettings(meta.workspaceRoot).modelRoles?.smol,
+          config?.resolvedSettings(settingsRoot).modelRoles?.smol,
           "smol",
         ) ?? model,
       permission: (page, title, modelName, signal) =>
@@ -5592,7 +5649,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           model.model.capabilities.imageInput ||
           resolveModelRole(
             sessionRegistry,
-            config?.resolvedSettings(session.state().meta.workspaceRoot).modelRoles?.vision,
+            config?.resolvedSettings(settingsRoot).modelRoles?.vision,
             "vision",
           ) !== undefined,
         signal: effectiveSignal,
@@ -5748,7 +5805,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       toolName: UPDATE_GOAL_TOOL_NAME,
       write: writeGoal,
       check: () => {
-        const settings = config?.resolvedSettings(meta.workspaceRoot) ?? resolved;
+        const settings = config?.resolvedSettings(settingsRoot) ?? resolved;
         switch (settings?.goalCheck?.backend) {
           case "smol": {
             const smol =
@@ -6066,7 +6123,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       inspectRepository: (dir) => inspectWorktreeRepository(dir),
       create: (input) =>
         runWorktreeTask(async () => {
-          const resolved = config?.resolvedSettings(session.state().meta.workspaceRoot);
+          const resolved = config?.resolvedSettings(settingsRoot);
           const record = await createWorktree({
             childSessionId: input.childSessionId,
             parentSessionId,
@@ -6147,8 +6204,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             }));
         },
         availableProfiles: () => {
-          const configured =
-            config?.resolvedSettings(session.state().meta.workspaceRoot).subagentProfiles ?? {};
+          const configured = config?.resolvedSettings(settingsRoot).subagentProfiles ?? {};
           return Object.entries(configured).flatMap(([name, profile]) => {
             if (!profile.enabled) return [];
             if (
@@ -6275,8 +6331,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             }));
         },
         availableProfiles: () => {
-          const configured =
-            config?.resolvedSettings(session.state().meta.workspaceRoot).subagentProfiles ?? {};
+          const configured = config?.resolvedSettings(settingsRoot).subagentProfiles ?? {};
           return Object.entries(configured).flatMap(([name, profile]) => {
             if (!profile.enabled) return [];
             if (
@@ -6331,7 +6386,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
 
     /**
-     * 用一次模型调用生成当前历史的 L2 摘要，不写事件。压缩和助理换段共用。
+     * 用一次模型调用生成当前历史的 L2 摘要，不写事件。
      */
     const summarizeHistory = async (signal: AbortSignal): Promise<ContextCompactedPayload> => {
       await rebuildProviders();
@@ -6353,7 +6408,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (bytes !== undefined)
           attachmentData.set(ref.sha256, Buffer.from(bytes).toString("base64"));
       }
-      const gitPreferences = config?.resolvedSettings(environment.workspaceRoot).git;
+      const gitPreferences = config?.resolvedSettings(settingsRoot).git;
       const plan = buildContext({
         ...assistantPromptOptions,
         ...(memorySnapshot !== undefined ? { memory: memorySnapshot } : {}),
@@ -6693,18 +6748,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 : {}),
             skills: catalog,
             memory: () => memorySnapshot,
-            gitPreferences: () => config?.resolvedSettings(session.state().meta.workspaceRoot).git,
+            gitPreferences: () => config?.resolvedSettings(settingsRoot).git,
             refreshMemory: refreshMemorySnapshot,
             visionModel: () =>
               resolveModelRole(
                 sessionRegistry,
-                config?.resolvedSettings(session.state().meta.workspaceRoot).modelRoles?.vision,
+                config?.resolvedSettings(settingsRoot).modelRoles?.vision,
                 "vision",
               ),
-            compactionThreshold: config?.resolvedSettings(session.state().meta.workspaceRoot)
-              .compactionThreshold,
-            compactionPruneLimit: config?.resolvedSettings(session.state().meta.workspaceRoot)
-              .compactionPruneLimit,
+            compactionThreshold: config?.resolvedSettings(settingsRoot).compactionThreshold,
+            compactionPruneLimit: config?.resolvedSettings(settingsRoot).compactionPruneLimit,
             session,
             model,
             tools: turnTools.tools,
@@ -7032,7 +7085,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const titleModel =
         resolveModelRole(
           sessionRegistry,
-          config?.resolvedSettings(meta.workspaceRoot).modelRoles?.smol,
+          config?.resolvedSettings(settingsRoot).modelRoles?.smol,
           "smol",
         ) ?? model;
       const text = event.payload.content
@@ -7387,7 +7440,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         homeDir: skillDiscovery.homeDir,
       }),
       describeExternalAgents: async () =>
-        config?.describeExternalAgents({ workspaceRoot: meta.workspaceRoot }) ?? {
+        config?.describeExternalAgents({ workspaceRoot: settingsRoot }) ?? {
           agents: [],
           warnings: [],
         },
@@ -7818,9 +7871,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (compacting()) {
           // 压缩不占 Turn：等它收尾后按普通提交立即开始（ADR-0070 §1 空闲路径）
           await compactSettled;
-          // 助理换段期间提交的输入送到新段，附件也落在新段
-          const next = assistantId ? assistants.session() : undefined;
-          if (next && next.id !== session.id) return next.enqueueInput(mode, input);
           assertUsable();
           if (busy() || compacting()) {
             const prepared = await prepareInput(input, new AbortController().signal, "user");
@@ -8203,8 +8253,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         // 重建（rebuildProviders），热停用后到下一次提交前是旧的。这里按重建相同的
         // 组成（当前合并层条目 + 在用实例保留 + 最新停用集合）现场重建再解析，
         // 停用后立刻反映；listModels/defaultModel 同为每次现算（读同一来源）。
-        const root = session.state().meta.workspaceRoot;
-        const resolved = config?.resolvedSettings(root);
+        const resolved = config?.resolvedSettings(settingsRoot);
         const fresh = buildRegistry(resolved?.providers ?? [], [model.provider]);
         const vision = resolveModelRole(fresh, resolved?.modelRoles?.vision, "vision");
         return {
@@ -8397,7 +8446,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const specs =
           activeTurnTools?.specs(editTool) ??
           (codeModeEnabled() ? codeModeSpecs(tools, editTool) : tools.specs(editTool));
-        const resolved = config?.resolvedSettings(environment.workspaceRoot);
+        const resolved = config?.resolvedSettings(settingsRoot);
         const compactionThreshold = resolved?.compactionThreshold;
         const compactionPruneLimit = resolved?.compactionPruneLimit;
         const gitPreferences = resolved?.git;
@@ -8773,6 +8822,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await session.emit("assistant.notified", { title, body });
         },
         instructions: applyAssistantInstructions,
+        refreshPrompt: refreshAssistantPrompt,
         greet() {
           const ac = new AbortController();
           const input: PreparedInput = {
@@ -8787,53 +8837,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               message: error instanceof Error ? error.message : String(error),
             });
           });
-        },
-        settled() {
-          return (
-            isIdle() &&
-            !busy() &&
-            !compacting() &&
-            session.health === "ok" &&
-            pendingInputStore.size === 0 &&
-            session.state().goal?.status !== "active" &&
-            replaySessionView(session.durableEvents()).dispatches.length === 0
-          );
-        },
-        async handover(swap) {
-          const ac = new AbortController();
-          let settle!: () => void;
-          compactController = ac;
-          compactSettled = new Promise<void>((resolve) => {
-            settle = resolve;
-          });
-          session.emitEphemeral("runtime.status", { status: "compacting" });
-          try {
-            await swap(async () => {
-              try {
-                return await summarizeHistory(ac.signal);
-              } catch {
-                // 上次压缩后没有新内容或请求失败：沿用已有的摘要，没有就不带
-                const last = session
-                  .durableEvents()
-                  .findLast((e) => e.type === "context.compacted" && e.payload.kind === "summary");
-                return last?.type === "context.compacted"
-                  ? { kind: "summary", summary: last.payload.summary }
-                  : undefined;
-              }
-            });
-          } finally {
-            compactController = undefined;
-            compactSettled = undefined;
-            settle();
-            if (!closing) session.emitEphemeral("runtime.status", { status: "idle" });
-          }
-        },
-        async seed(summary) {
-          await session.emit(
-            "context.compacted",
-            { ...summary, throughSeq: session.state().lastSeq },
-            {},
-          );
         },
         deliver(input, signal) {
           assertUsable();
@@ -9208,13 +9211,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       usable(): boolean;
       busy(): boolean;
       notify(title: string, body: string): Promise<void>;
-      instructions(config: AssistantConfig): void;
+      instructions(config: AssistantConfig): Promise<void>;
+      refreshPrompt(): void;
       greet(): void;
-      settled(): boolean;
-      handover(
-        swap: (summarize: () => Promise<AssistantHandoverSummary | undefined>) => Promise<void>,
-      ): Promise<void>;
-      seed(summary: AssistantHandoverSummary): Promise<void>;
       deliver(input: PreparedInput, signal: AbortSignal): Promise<RunOutcome>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
     }
@@ -9260,12 +9259,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             model: config.model,
             permissionPreset: config.permissionPreset,
             reasoningEffort: config.reasoningEffort,
-            cwd: config.workspaces[0] ?? cwd,
-            workspaceRoot: config.workspaces[0] ?? workspaceRoot,
             assistant: { assistantId: config.id, part },
           }),
     defaultModel() {
-      const ref = runtime.defaultModel();
+      const ref = runtime.defaultModel({ workspaceRoot: assistantWorkspace });
       if (!ref) throw new AssistantError("no_model", "没有可用模型", "model");
       return `${ref.provider}/${ref.model}`;
     },
@@ -9275,9 +9272,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     greet: (session) => {
       controlsFor(session).greet();
     },
-    settled: (session) => controlsFor(session).settled(),
-    handover: (session, swap) => controlsFor(session).handover(swap),
-    seed: (session, summary) => controlsFor(session).seed(summary),
     async activity(parts, held) {
       const ids = new Set<string>();
       let started = false;
@@ -9316,14 +9310,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
       return { dispatched: [...ids], started };
     },
-    warn(error) {
-      const warning = { code: "assistant_part_failed", message: String(error) };
-      sinkWarnings.push(warning);
-      diagnostics.record("schedule.warning", warning);
-    },
     async apply(session, assistant, promptOnly) {
       if (promptOnly) {
-        controlsFor(session).instructions(assistant);
+        await controlsFor(session).instructions(assistant);
         return;
       }
       const ref = session.state().config.model;
@@ -9335,7 +9324,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       // off 与缺省在发送侧都省略思考参数（clampReasoningEffort）。
       const fallback =
         assistant.reasoningEffort === undefined && config !== undefined
-          ? (await config.forWorkspace(session.state().meta.workspaceRoot)).resolved.reasoningEffort
+          ? config.resolvedSettings().reasoningEffort
           : undefined;
       const effort =
         assistant.reasoningEffort ??
@@ -9347,7 +9336,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           : currentEffort !== undefined && currentEffort !== "off"
       )
         await session.setReasoningEffort(effort ?? "off");
-      controlsFor(session).instructions(assistant);
+      await controlsFor(session).instructions(assistant);
     },
     expired: (session, payload) => controlsFor(session).expired(payload),
     async memoryCount(id) {
@@ -9379,7 +9368,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 
   async function runScheduledTask(task: ScheduledTask, ctx: RunContext): Promise<RunOutcome> {
     if (task.target) {
-      const session = await assistants.settledSession();
+      const session = assistants.session();
       if (!session || session.state().meta.assistant?.assistantId !== task.target.assistantId)
         throw new Error("assistant_unavailable");
       const controls = controlsFor(session);
@@ -9764,7 +9753,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     listGrantWorkspaces: () =>
       grantConfig().listGrantWorkspaces(
-        [...openSessions.values()].map((hooks) => hooks.skillModel.workspaceRoot),
+        [
+          ...pendingTrust,
+          ...[...openSessions.values()].map((hooks) => hooks.skillModel.workspaceRoot),
+        ],
         (message) => {
           for (const hooks of openSessions.values()) hooks.grantWarning(message);
           diagnostics.record("grants.warning", { message });
@@ -9790,6 +9782,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     async setWorkspaceTrusted(input) {
       const workspace = grantWorkspace(input);
       await grantConfig().setWorkspaceTrusted(workspace, z.boolean().parse(input.trusted));
+      if (input.trusted) pendingTrust.delete(await platform.resolveReal(workspace));
       grantsChanged({ workspace });
     },
     onGrantsChanged(listener) {
@@ -9803,8 +9796,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     updateAssistant: assistants.save,
     setAssistantImage: ({ id, data }) => assistants.setImage(id, data),
     readAssistantImage: assistants.readImage,
+    setPlainWorkspace(directory) {
+      if (!paths.isAbsolute(directory))
+        throw new RuntimeCommandError("invalid_command", "工作目录必须为绝对路径");
+      plainWorkspace = directory;
+      const current = assistants.session();
+      if (current) controlsFor(current).refreshPrompt();
+    },
     deleteAssistant: assistants.remove,
-    newAssistantPart: assistants.newPart,
     listAssistantParts: assistants.parts,
     currentAssistantSession: assistants.session,
     onAssistantChanged(listener) {
@@ -9868,7 +9867,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const cfg = requireMcpConfig(),
         root = input.workspaceRoot ?? workspaceRoot;
       const result = await cfg.describeMcpServers(
-        mcpInput(z.object({ workspaceRoot: workspaceField }), input),
+        await projectSettingsInput(mcpInput(z.object({ workspaceRoot: workspaceField }), input)),
       );
       for (const s of result.servers)
         if (
@@ -9888,11 +9887,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
       return result;
     },
-    describeHooks: (input = {}) => {
+    describeHooks: async (input = {}) => {
       const parsed = z.object({ workspaceRoot: workspaceField }).parse(input);
       return config !== undefined
-        ? config.describeHooks(parsed)
-        : Promise.resolve({ hooks: [], warnings: [] });
+        ? config.describeHooks(await projectSettingsInput(parsed))
+        : { hooks: [], warnings: [] };
     },
     describeExternalAgents: (input = {}) =>
       requireExternalAgentConfig().describeExternalAgents(
@@ -10051,6 +10050,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         nocturneHome,
         workspaceRoot: root,
         cwd: root,
+        userOnly: paths.equals(root, assistantWorkspace),
         config: config?.skillConfig(),
         pluginSkillDirs: await resolveActivePluginSkillDirs(platform, pluginDiscoveryOptions),
       });
@@ -10079,6 +10079,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const discovery = await discoverProjectSubagents(platform, {
         workspaceRoot: root,
         cwd: root,
+        userOnly: paths.equals(root, assistantWorkspace),
         includeClaude: includeClaudeProjectSubagents(config?.skillConfig()),
       });
       return {
@@ -11127,12 +11128,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     async createSession(opts) {
       // 会话级工作区（ADR-0051）：未指定目录时保留 Runtime 的 cwd 和工作区根
-      const sessionCwd = opts.cwd !== undefined ? paths.resolve(opts.cwd, ".") : cwd;
-      const sessionRoot = await platform.resolveReal(
-        opts.workspaceRoot ?? (opts.cwd !== undefined ? sessionCwd : workspaceRoot),
-      );
+      const sessionCwd = opts.assistant
+        ? await ensureAssistantWorkspace()
+        : opts.cwd !== undefined
+          ? paths.resolve(opts.cwd, ".")
+          : cwd;
+      const sessionRoot = opts.assistant
+        ? sessionCwd
+        : await platform.resolveReal(
+            opts.workspaceRoot ?? (opts.cwd !== undefined ? sessionCwd : workspaceRoot),
+          );
       const defaults =
-        config !== undefined ? (await config.forWorkspace(sessionRoot)).resolved : undefined;
+        config !== undefined
+          ? (await config.forWorkspace(sessionRoot, { userOnly: !!opts.assistant })).resolved
+          : undefined;
       let externalAgentMeta: { recipe: string } | undefined;
       let preset = normalizePermissionPreset(
         opts.permissionPreset ?? defaults?.permissionPreset ?? DEFAULT_PERMISSION_PRESET,
@@ -11207,7 +11216,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
       }
       const preparedWorktree =
-        opts.branch !== undefined
+        !opts.assistant && opts.branch !== undefined
           ? await prepareSessionBranchWorktree({
               projectCwd: sessionCwd,
               branch: opts.branch.name,
@@ -11617,6 +11626,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           paths.resolve(sessionsDir, `${input.sessionId}.jsonl`),
           input.sessionId,
         );
+        projectAssistantDirectory(snapshot.events, assistantWorkspace);
         events = snapshot.events;
         tailIgnored = snapshot.tailIgnored;
       }
@@ -11833,7 +11843,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     },
     defaultModel(input) {
       const root = input?.workspaceRoot ?? workspaceRoot;
-      const model = config?.resolvedSettings(root).model;
+      const settings = config?.resolvedSettings(
+        paths.equals(root, assistantWorkspace) ? undefined : root,
+      );
+      const model = settings?.model;
       if (model === undefined || model === "") return undefined;
       let ref: ModelRef;
       try {
@@ -11845,7 +11858,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       // （设置值本身保留，重新启用立即恢复；不另设停用集合判定）。
       try {
         const resolved = (
-          config !== undefined ? buildRegistry(config.resolvedSettings(root).providers) : registry
+          settings !== undefined ? buildRegistry(settings.providers) : registry
         ).resolve(ref);
         return resolved.model.disabled !== undefined ? undefined : ref;
       } catch {
@@ -12015,6 +12028,7 @@ async function loadInstructions(
   platform: Platform,
   workspaceRoot: string,
   cwd: string,
+  userOnlyHome?: string,
 ): Promise<InstructionSet> {
   const { fs, paths } = platform;
 
@@ -12028,7 +12042,8 @@ async function loadInstructions(
     return { source, content: text.slice(0, INSTRUCTION_FILE_LIMIT), truncated: true };
   };
 
-  const user = await readFile(paths.join(platform.nocturneHome(), "AGENTS.md"));
+  const user = await readFile(paths.join(userOnlyHome ?? platform.nocturneHome(), "AGENTS.md"));
+  if (userOnlyHome !== undefined) return { user, project: [] };
 
   // workspaceRoot → cwd 路径上的各级目录（自顶向下）
   const dirs: string[] = [workspaceRoot];

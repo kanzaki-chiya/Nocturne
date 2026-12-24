@@ -324,6 +324,12 @@ const read: ToolDefinition<{ path: string; offset?: number; limit?: number }> = 
 
 图片仍使用第 3 节现有 ToolResult.attachments，不改变结果形状。MCP 连接器对所有 MCP image 做通用、受预算的解码与映射，不按工具名特殊处理；执行器/模型能力/客户端沿现有附件通道，origin=mcp。见 [mcp.md 第 6 节](../architecture/mcp.md#6-调用与结果映射)。
 
+## 派发会话
+
+所有顶层会话的 `session_start` 都可以在无项目配置的目录启动。目标有项目配置且未信任时返回 `workspace_untrusted`，说明目标路径和「设置 › 授权」入口。用户信任后即可重试，见[信任模型](../architecture/config.md#3-项目配置的信任模型)。
+
+`shell` 的 `cwd` 必须在主根或调用方提供的额外真实根内。未传 `cwd` 时仍使用会话目录，详见[路径判定](../architecture/permissions.md#4-路径主体的解析)。
+
 ## 整理会话
 
 顶层助理段在用户来源轮次提供 `session_manage({ action, sessionId, title? })`。仅 `rename` 需要标题，`archive` 和 `unarchive` 不接受标题。主体为 `session`，目标为动作加冒号和会话 id，不计提权。只读预设拒绝，其余预设允许，显式规则可收紧。不能整理助理段和子会话，忙时不能归档。调用 Runtime 后返回会话 id 和动作或原始失败原因，成功时通知列表刷新。

@@ -54,6 +54,7 @@ export interface GateGrantSink {
 
 /** 审查输入的来源（ADR-0057 §7）：由 runtime 注入，gate 只在送审时取值并按预算裁剪 */
 export interface ReviewInputSources {
+  additionalRoots?: (() => readonly string[]) | undefined;
   /** 全部用户消息（按时间顺序）；gate 按 8000 字总预算、单条 2000 字裁剪 */
   userMessages?: (() => string[]) | undefined;
   /** 已加载项目指令文件拼接后的前 2000 字 */
@@ -249,12 +250,15 @@ export function createPolicyGate(
     return ASK_OPTIONS;
   }
 
+  let reviewedRoots: readonly string[] | undefined;
   async function review(
     reviewer: SecurityReviewer,
     evaluation: ReturnType<PermissionPolicy["evaluate"]>,
     signal: AbortSignal,
   ) {
-    if (reviewer !== cachedReviewer) {
+    const roots = options.additionalRoots?.();
+    if (reviewer !== cachedReviewer || roots !== reviewedRoots) {
+      reviewedRoots = roots;
       cachedGrants.length = 0;
       cachedReasons.clear();
       cachedReviewer = reviewer;
@@ -333,7 +337,14 @@ export function createPolicyGate(
             ...(projectNotes !== undefined ? { projectNotes } : {}),
             ...(trustedRemotes !== undefined ? { trustedRemotes } : {}),
             ...(facts !== undefined ? { facts } : {}),
-            ...(options.environment !== undefined ? { environment: options.environment } : {}),
+            ...(options.environment !== undefined
+              ? {
+                  environment: {
+                    ...options.environment,
+                    ...(roots ? { additionalRoots: roots } : {}),
+                  },
+                }
+              : {}),
             ...(reviewerRules !== undefined ? { reviewerRules } : {}),
           };
           return reviewer.review(input, controller.signal);
@@ -852,6 +863,7 @@ export function createPolicyGate(
       return outcome;
     },
 
+    additionalRoots: options.additionalRoots,
     checkLexical(request: SubjectRequest) {
       // permissions.md 4.4：枚举结果位于已解析根目录之下，词法路径即可判定
       const evaluation = policy.evaluate(

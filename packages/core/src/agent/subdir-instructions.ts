@@ -17,6 +17,7 @@ export async function loadSubdirInstructions(input: {
   history: readonly HistoryEntry[];
   subjects: readonly PermissionSubject[];
 }): Promise<InstructionsLoadedPayload | undefined> {
+  if (input.instructions.userOnly) return undefined;
   const {
     platform: { fs, paths },
     workspaceRoot,

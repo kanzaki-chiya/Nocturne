@@ -69,6 +69,7 @@ export function createSkillDiscoveryCache(platform: Platform) {
         platform.homeDir(),
         input.nocturneHome,
         input.workspaceRoot,
+        input.userOnly ?? false,
         input.cwd,
         input.config?.sources?.agents ?? true,
         input.config?.sources?.claude ?? true,

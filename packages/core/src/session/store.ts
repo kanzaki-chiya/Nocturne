@@ -140,6 +140,9 @@ async function readLogHead(
 }
 
 export interface SessionStoreDeps {
+  /** 仅投影到内存中的目录，保留旧日志。 */
+  assistantWorkspace?: string;
+
   platform: Platform;
   /** 会话目录：<NOCTURNE_HOME>/sessions */
   sessionsDir: string;
@@ -190,6 +193,17 @@ interface ImportWriter {
     }>,
   ): Promise<{ sessionId: string; skipped: number }>;
 }
+export function projectAssistantDirectory(events: DurableEvent[], dir: string) {
+  const first = events[0];
+  if (first?.type !== "session.created" || !first.payload.assistant) return;
+  first.payload.cwd = dir;
+  first.payload.workspaceRoot = dir;
+  // 旧段可能切换过工作树，重放时也只使用固定目录。
+  for (const event of events)
+    if (event.type === "session.config_changed" && event.payload.worktree)
+      delete event.payload.worktree;
+}
+
 export function createSessionStore(
   deps: SessionStoreDeps,
 ): SessionStore & SessionSummarySidecars & ImportWriter {
@@ -612,6 +626,8 @@ export function createSessionStore(
         event = decodeDurableEvent(text.split("\n", 1)[0] ?? "");
       }
       if (event.type !== "session.created") return undefined;
+      if (event.payload.assistant && deps.assistantWorkspace)
+        projectAssistantDirectory([event], deps.assistantWorkspace);
       if (event.payload.parent !== undefined && filter.includeSubagents !== true) {
         return undefined;
       }
@@ -909,6 +925,8 @@ export function createSessionStore(
       const lock: SessionLock = await acquireSessionLock(fs, platform, lockPath(id), options);
       try {
         const loaded = await loadEvents(id);
+        if (deps.assistantWorkspace)
+          projectAssistantDirectory(loaded.events, deps.assistantWorkspace);
         await reconcileTitle(id, loaded.events);
         await reconcileExternalTitle(id, loaded.events).catch(() => {
           deps.onTitleDiagnostic?.(id, "external_title_reconcile_failed");

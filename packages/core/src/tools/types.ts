@@ -360,7 +360,10 @@ export interface ToolContext extends ToolScope {
   /** 已批准的、解析后的主体 */
   subjects: PermissionSubject[];
   /** 只读策略查询：枚举类工具逐条过滤结果；词法判定，不触发确认 */
-  permissions: { check(subject: SubjectRequest): PermissionAction };
+  permissions: {
+    check(subject: SubjectRequest): PermissionAction;
+    additionalRoots?: (() => readonly string[]) | undefined;
+  };
   fs: FileSystem;
   process: ProcessRunner;
   readState: ReadStateStore;

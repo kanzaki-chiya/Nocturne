@@ -42,12 +42,14 @@ ${SAFETY_RULES}
 - Give times in the user's local time.`;
 
 /** 用户可更改的助理设置。 */
-export function assistantInstructions(config: AssistantConfig): string {
+export function assistantInstructions(config: AssistantConfig, plainWorkspace: string): string {
   const figure = config.avatar?.figure ?? ASSISTANT_DEFAULT_FIGURE;
   const look = figure === "image" ? undefined : config.avatar?.looks?.[figure];
   return [
     `Name: ${config.name}`,
     `Avatar: ${figure}${look ? " " + JSON.stringify(look) : ""}`,
+    "Commands run in your own folder by default, so use full paths for listed projects.",
+    `When no project is specified, start sessions in ${plainWorkspace}.`,
     ...config.workspaces.map((dir) => `Workspace: ${dir}`),
     ...(config.instructions.trim() === "" ? [] : [config.instructions]),
   ].join("\n");

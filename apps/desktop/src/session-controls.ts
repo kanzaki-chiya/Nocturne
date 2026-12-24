@@ -280,7 +280,7 @@ export interface SessionControls {
 /** 会话内输入框与状态栏共用的会话数据（模型/档位/预设/Shell）。 */
 /**
  * 选择框改的不是会话自身而是上层配置时传入（助理，ADR-0147）：模型、思考档位、权限预设
- * 写到配置里，换段后不会变回去；运行或等待确认期间三项都禁用。
+ * 写到配置里，重启后不会变回去；运行或等待确认期间三项都禁用。
  */
 export interface SessionConfigTarget {
   busy: boolean;

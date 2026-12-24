@@ -1761,7 +1761,8 @@ export function App({ host }: { host: DesktopHost }) {
       bumpPrefs();
       workspaceRef.current = target;
       try {
-        await pool.ensure();
+        const client = await pool.ensure();
+        await client.runtime.setPlainWorkspace(target);
       } catch (error) {
         return errMessage(error);
       }

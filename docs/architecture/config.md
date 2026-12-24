@@ -307,6 +307,10 @@ CLI 注入无状态的 `createAcpConnector(platform)`。Core 从当前合并配�
 
 ## 3. 项目配置的信任模型
 
+[助理](assistant.md#固定目录)以 `userOnly` 打开工作区，保留固定目录的 Grant，不读该目录或列表项目中的配置、Hook、MCP、技能或子代理定义。用户层照常生效。
+
+`session_start` 只拦截存在项目配置且尚未信任的目标。被拦截的真实路径暂存于当前 Runtime，参与 `listGrantWorkspaces` 枚举，无需先有会话或授权。用户信任后从待处理集合移除，重试立即使用新的信任状态。
+
 `modelRoles` 属于 `settings.json` 白名单，与用户配置、可信项目配置逐角色合并。三个值均为 `provider/model`；不可信项目忽略整段，避免改变数据接收方。`describeModelRoles()` 返回每个角色的 `configured`、生效 `model`、`source` 与 `available`，`SettingItem` 含 `modelRoles.task`、`modelRoles.vision`、`modelRoles.smol`。未知服务商、清单外模型、不可用模型或不支持图片的 vision 发 `runtime.warning(model_role_unavailable)` 并按未配置处理。`setModelRole` 原子保存单个角色，`null` 清除设置层值；设置页也可通过 `updateSettings` 一次保存多个 `modelRoles.*` 补丁。task/smol 未配置时跟随会话模型，vision 未配置时停用（[ADR-0040](../decisions/ADR-0040-model-roles.md)）。角色在使用时读取当前工作区设置。
 
 `RuntimeSession.visionInfo()` 返回 `imageInput`、`available` 与可用时的 `model`（provider/model），供客户端决定图片入口提示。task 继承父会话思考档位并按子模型就近降档；vision 与 smol 请求不携带档位。模型角色设置页只修改草稿，统一保存后落盘，界面与过滤规则见 [tui.md §11](../apps/tui.md#11-鼠标折叠与-settings-设置页)。

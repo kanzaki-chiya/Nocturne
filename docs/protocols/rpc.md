@@ -309,8 +309,10 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `assistant.setAvatarImage` | 仅本机，`{ id, data }`（Base64）→ 更新后的配置 |
 | `assistant.readAvatarImage` | 本机和远程，`{ id }` → `{ mimeType, data }` 或 `null` |
 | `assistant.delete` | `{ id }` → `null` |
-| `assistant.newPart` | `{ id }` → `{ assistantId, part, sessionId, createdAt }` |
-| `assistant.listParts` | `{ id }` → 上述段摘要数组，按 part 升序 |
+| `assistant.listParts` | `{ id }` → `{ assistantId, part, sessionId, createdAt }[]`，按 part 升序，最大编号为当前段 |
+| `runtime.setPlainWorkspace` | 仅本机，`{ directory }` → `null`。传普通对话绝对路径，更新本进程的助理派发提示 |
+
+`assistant.update` 保留当前段。列会话、恢复和只读观察返回[固定目录](../architecture/assistant.md#固定目录)，旧日志也一样。
 
 `runtime.listSessions` 在运行时可以带 `runningSince`（ISO 时间），供[桌面会话行](../apps/desktop.md#助理)显示时长。
 

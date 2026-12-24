@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -532,7 +532,33 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
     expect(replaySessionView(f.source.durableEvents()).dispatches).toHaveLength(0);
   });
 
-  it("无效目标、子会话、提权、不信任及跨进程锁返回明确错误", async () => {
+  it("派发信任：有配置先出现在授权页，信任后立即可开", async () => {
+    const f = await setup(done);
+    const cwd = realpathSync.native(directory());
+    const start = () => f.invoke("session_start", { cwd, prompt: "检查", model: "target/fake-1" });
+    mkdirSync(path.join(cwd, ".nocturne"));
+    writeFileSync(path.join(cwd, ".nocturne", "config.json"), "{}");
+    expect(await start()).toMatchObject({
+      payload: { error: { code: "workspace_untrusted", message: expect.stringContaining(cwd) } },
+    });
+    expect(await f.runtime.listGrantWorkspaces()).toContainEqual({
+      workspace: cwd,
+      trusted: false,
+      grantCount: 0,
+      hasProjectConfig: true,
+    });
+    await f.runtime.setWorkspaceTrusted({ workspace: cwd, trusted: true });
+    expect(await start()).toMatchObject({ payload: { status: "ok" } });
+    await vi.waitFor(() => expect(finalReports(f.source)).toHaveLength(1));
+  });
+  it("派发信任：无项目配置无需信任", async () => {
+    const f = await setup(done);
+    expect(
+      await f.invoke("session_start", { cwd: directory(), prompt: "检查", model: "target/fake-1" }),
+    ).toMatchObject({ payload: { status: "ok" } });
+    await vi.waitFor(() => expect(finalReports(f.source)).toHaveLength(1));
+  });
+  it("无效目标、子会话、提权及跨进程锁返回明确错误", async () => {
     const f = await setup(done);
     expect(
       await f.invoke("session_send", { sessionId: f.source.id, prompt: "self" }),
@@ -548,9 +574,6 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
         error: { code: "invalid_input", message: expect.stringContaining(f.target.id) },
       },
     });
-    expect(
-      await f.invoke("session_start", { cwd: directory(), prompt: "untrusted" }),
-    ).toMatchObject({ payload: { status: "error", error: { code: "workspace_untrusted" } } });
     const low = await f.runtime.createSession({
       model: "fake/fake-1",
       permissionPreset: "default",

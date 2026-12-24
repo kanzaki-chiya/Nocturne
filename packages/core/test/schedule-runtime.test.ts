@@ -333,7 +333,6 @@ describe("助理", () => {
           : provider.waitState.waiting === 1,
       ).toBe(true),
     );
-    await expect(runtime.newAssistantPart(id)).rejects.toMatchObject({ code: "assistant_busy" });
     const before = replaySessionView(session.durableEvents());
     const task = await runtime.saveSchedule({
       ...check(id),
@@ -694,19 +693,8 @@ describe("助理", () => {
     expect(view.assistantRecords).toMatchObject([
       { type: "assistant.notified", time: expect.any(String), payload: { title: "T", body: "B" } },
     ]);
-    const second = await runtime.newAssistantPart(id);
-    expect(second.part).toBe(2);
-    expect(
-      runtime
-        .currentAssistantSession()
-        ?.durableEvents()
-        .some((e) => e.type === "message.user"),
-    ).toBe(false);
     expect((await runtime.getAssistant())?.memoryCount).toBe(1);
-    const old = await runtime.resumeSession(session.id);
-    await expect(old.submit({ text: "old" })).rejects.toMatchObject({ code: "invalid_command" });
-    expect(replaySessionView(old.durableEvents()).assistantRecords).toEqual(view.assistantRecords);
-    await old.close();
+    expect(await runtime.listAssistantParts(id)).toHaveLength(1);
   });
 
   it("用户轮后消费排队简报，后续用户轮中断不影响任务结果", async () => {

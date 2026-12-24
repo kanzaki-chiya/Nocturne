@@ -21,6 +21,7 @@ export type { InstructionFile } from "../protocol/index.js";
 
 /** 项目指令集（context.md 第 3 节第 3 项） */
 export interface InstructionSet {
+  userOnly?: boolean;
   /** 用户级 <NOCTURNE_HOME>/AGENTS.md */
   user?: InstructionFile | undefined;
   /** 从 workspaceRoot 到 cwd 各级目录的 AGENTS.md，按层级顺序 */

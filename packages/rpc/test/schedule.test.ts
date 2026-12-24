@@ -3,6 +3,8 @@
  * （list / history / runNow 放开，save / delete 只在本机）。
  * 任务与历史写在 connectManyWithConfig 的临时 NOCTURNE_HOME 下，不碰真实目录。
  */
+import path from "node:path";
+import { realpathSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcClient } from "@nocturne/rpc/client";
 import { REMOTE_METHODS } from "@nocturne/rpc/server";
@@ -58,7 +60,7 @@ const greeting = [
   { type: "finish" as const, reason: "stop" as const },
 ];
 
-/** 新建的助理会先发开场（ADR-0147 修订第 1 节），等这一轮结束再改模型、档位或换段 */
+/** 新建的助理会先发开场（ADR-0147 修订第 1 节），等这一轮结束再改模型或档位 */
 async function openingSettled(api: RpcClient["runtime"], id: string): Promise<void> {
   await vi.waitFor(async () => {
     const current = (await api.getAssistant(id))?.current?.sessionId;
@@ -95,9 +97,6 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
     data: { field: "name" },
     message: "助理设置无效",
   });
-  await expect(api.newAssistantPart("absent")).rejects.toMatchObject({
-    code: "assistant_not_found",
-  });
   const { id } = await api.createAssistant(config);
   await expect(api.createAssistant(config)).rejects.toMatchObject({ code: "assistant_exists" });
   await expect(api.updateAssistant({ id, workspaces: ["relative"] })).rejects.toMatchObject({
@@ -118,6 +117,14 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   });
   if (!first?.current) throw new Error("缺少当前段");
   const { session } = await other.resumeSession(first.current.sessionId);
+  const fixed = realpathSync.native(path.join(h.home, "assistant-workspace"));
+  await api.setPlainWorkspace(h.ws);
+  await expect(other.setPlainWorkspace(h.ws)).rejects.toMatchObject({ code: "remote_not_allowed" });
+  expect((await session.state()).meta).toMatchObject({ cwd: fixed, workspaceRoot: fixed });
+  expect((await other.listSessions()).find((row) => row.id === session.id)).toMatchObject({
+    cwd: fixed,
+    workspaceRoot: fixed,
+  });
   await expect(session.setPermissionPreset("bypass")).rejects.toMatchObject({
     code: "remote_not_allowed",
   });
@@ -163,9 +170,8 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   await api.setAssistantImage({ id, data });
   expect(await other.readAssistantImage(id)).toMatchObject({ data });
   await openingSettled(api, id);
-  const second = await api.newAssistantPart(id);
-  expect(second.part).toBe(2);
-  expect(await other.listAssistantParts(id)).toEqual([first?.current, second]);
+  await api.updateAssistant({ id, workspaces: [h.ws] });
+  expect(await other.listAssistantParts(id)).toEqual([first.current]);
   await api.deleteAssistant(id);
   expect(await other.getAssistant()).toBeNull();
   await h.client.shutdown();

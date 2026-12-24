@@ -6,7 +6,6 @@ import type {
   AssistantOverview,
   AssistantPartSummary,
   AssistantUpdate,
-  ContextCompactedPayload,
   DurableEvent,
   PermissionRequestedPayload,
   RuntimeEvent,
@@ -20,11 +19,7 @@ interface Handle {
   durableEvents(): readonly DurableEvent[];
   close(): Promise<void>;
   isIdle(): boolean;
-  onIdle(listener: () => void): () => void;
 }
-
-/** 旧段的对话摘要；没有可摘要的内容或生成失败时为 undefined */
-export type AssistantHandoverSummary = Omit<ContextCompactedPayload, "throughSeq">;
 
 interface Dependencies<T extends Handle> {
   store: ReturnType<typeof createAssistantStore>;
@@ -33,27 +28,18 @@ interface Dependencies<T extends Handle> {
   parts(id: string): Promise<AssistantPartSummary[]>;
   opened(part: AssistantPartSummary): T | undefined;
   open(config: AssistantConfig, part: number, sessionId?: string): Promise<T>;
-  /** `promptOnly`：会话正忙，只更新系统提示，下一轮生效 */
+  /** `promptOnly`：会话正忙，仅更新即时权限与下一轮的系统提示 */
   apply(session: T, config: AssistantConfig, promptOnly?: boolean): Promise<void>;
   /** 省略模型时的默认；没有可用模型时抛错 */
   defaultModel(): string;
   /** 新建后请助理先开口，不等它说完 */
   greet(session: T): void;
   recoverReports?(session: T): void;
-  /** 空闲且没有待发输入、等待中的确认或提问、未结清的派发和后台任务 */
-  settled(session: T): boolean;
-  /** 占住旧段执行换段。期间提交的输入等换段结束后送到新段。 */
-  handover(
-    session: T,
-    swap: (summarize: () => Promise<AssistantHandoverSummary | undefined>) => Promise<void>,
-  ): Promise<void>;
-  seed(session: T, summary: AssistantHandoverSummary): Promise<void>;
   /** 全部段派发过的会话，以及用户是否发过消息 */
   activity(
     parts: readonly AssistantPartSummary[],
     held: T | undefined,
   ): Promise<Pick<AssistantOverview, "dispatched" | "started">>;
-  warn(error: unknown): void;
   expired(session: T, payload: AssistantApprovalExpired): Promise<void>;
   memoryCount(id: string): Promise<number>;
   tasks(id: string): Promise<ScheduleTaskOverview[]>;
@@ -103,7 +89,6 @@ export function expiredApprovals(
 /** 去掉存储层的记账字段 */
 function publicConfig(stored: StoredAssistant): AssistantConfig {
   const config = { ...stored };
-  delete config.movedFrom;
   delete config.openingPending;
   return config;
 }
@@ -112,8 +97,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   let held: T | undefined;
   let current: AssistantPartSummary | undefined;
   let unsubscribe: (() => void) | undefined;
-  /** 首个工作目录已变，等当前段空闲后换段 */
-  let moving = false;
   const waiting = new Set<string>();
   let asking: string | undefined;
   let forwarded = false;
@@ -136,7 +119,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     );
     return result;
   }
-  /** 换上新的当前段，返回换下的段。同步完成，调度和提交不会看到没有当前段的空档。 */
   function hold(session?: T, summary?: AssistantPartSummary) {
     const old = held;
     unsubscribe?.();
@@ -147,7 +129,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     held = session;
     current = summary;
     if (session) {
-      const offEvents = session.subscribe((event) => {
+      unsubscribe = session.subscribe((event) => {
         if (event.type === "permission.requested") waiting.add(event.payload.requestId);
         else if (event.type === "permission.resolved" && event.payload.requestId)
           waiting.delete(event.payload.requestId);
@@ -159,18 +141,9 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
           asking = undefined;
         } else if (event.type === "subagent.permissions")
           forwarded = event.payload.pending.length > 0;
-        else if (event.type === "input.pending") {
-          // 撤回最后一条待发输入不会经过轮次结束
-          tryMove();
-          return;
-        } else if (event.type !== "session.dispatched") return;
+        else if (event.type !== "session.dispatched") return;
         changed();
       });
-      const offIdle = session.onIdle(tryMove);
-      unsubscribe = () => {
-        offEvents();
-        offIdle();
-      };
     }
     return old;
   }
@@ -180,13 +153,12 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   function awaitingApproval(id: string) {
     return current?.assistantId === id && (waiting.size > 0 || forwarded);
   }
-  async function openPart(config: AssistantConfig, fresh: boolean) {
+  async function openPart(config: AssistantConfig) {
     const previous = (await deps.parts(config.id)).at(-1);
-    const part = fresh ? (previous?.part ?? 0) + 1 : (previous?.part ?? 1);
+    const part = previous?.part ?? 1;
     // 等待调度锁时客户端可能已打开当前段。接管原句柄，激活失败也不能关闭客户端的订阅。
-    const opened = !fresh && previous && deps.enabled() ? deps.opened(previous) : undefined;
-    const session =
-      opened ?? (await deps.open(config, part, fresh ? undefined : previous?.sessionId));
+    const opened = previous && deps.enabled() ? deps.opened(previous) : undefined;
+    const session = opened ?? (await deps.open(config, part, previous?.sessionId));
     const created = session.durableEvents()[0];
     if (!created) {
       if (!opened) await session.close();
@@ -200,8 +172,8 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     };
     return { session, opened, summary };
   }
-  async function activate(config: StoredAssistant, fresh: boolean) {
-    const { session, opened, summary } = await openPart(config, fresh);
+  async function activate(config: StoredAssistant) {
+    const { session, opened, summary } = await openPart(config);
     try {
       await deps.apply(session, config);
       if (deps.enabled()) {
@@ -213,48 +185,15 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         }
         const greet = config.openingPending && (await deps.store.claimOpening(config.id));
         const old = hold(session, summary);
-        moving = !fresh && config.movedFrom !== undefined;
         await old?.close();
         if (greet) deps.greet(session);
-        else if (!fresh) deps.recoverReports?.(session);
+        else deps.recoverReports?.(session);
       }
-      if (fresh && config.movedFrom !== undefined) await deps.store.settle(config.id);
     } finally {
       if (!opened && held !== session) await session.close();
     }
     changed();
     return summary;
-  }
-  /** 首个工作目录变化后，等当前段空闲再换段（ADR-0147 修订第 5 节） */
-  function tryMove() {
-    if (!moving) return;
-    void serial(async () => {
-      const old = held;
-      if (!moving || !old || !deps.usable(old) || !deps.settled(old)) return;
-      const config = await deps.store.get(current?.assistantId);
-      if (config?.movedFrom === undefined) {
-        moving = false;
-        return;
-      }
-      if (!deps.settled(old)) return;
-      await deps.handover(old, async (summarize) => {
-        const summary = await summarize();
-        const next = await openPart(config, true);
-        try {
-          await deps.apply(next.session, config);
-          if (summary) await deps.seed(next.session, summary);
-          await deps.store.settle(config.id);
-          hold(next.session, next.summary);
-          moving = false;
-        } finally {
-          if (held !== next.session) await next.session.close();
-        }
-      });
-      await old.close();
-      changed();
-    }).catch((error: unknown) => {
-      deps.warn(error);
-    });
   }
   async function get(id?: string): Promise<AssistantOverview | null> {
     const config = await deps.store.get(id);
@@ -276,7 +215,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   }
   // 调度检查和客户端打开共用串行队列。取锁失败时保留原段，不另开一段。
   async function ensure(sessionId?: string) {
-    const session = await serial(async () => {
+    return serial(async () => {
       if (!deps.enabled()) return undefined;
       if (held && !deps.usable(held)) {
         await release();
@@ -287,11 +226,9 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       if (!config) return undefined;
       if (sessionId && (await deps.parts(config.id)).at(-1)?.sessionId !== sessionId)
         return undefined;
-      await activate(config, false);
+      await activate(config);
       return held;
     });
-    tryMove();
-    return session;
   }
   return {
     get,
@@ -299,8 +236,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     changed,
     awaitingApproval,
     session: () => held,
-    /** 换段进行中时等它结束，再给出当前段 */
-    settledSession: () => serial(() => Promise.resolve(held)),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -325,19 +260,19 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
           instructions: input.instructions ?? "",
         });
         try {
-          await activate(config, false);
+          await activate(config);
         } catch (error) {
           await deps.store.restore(config.id, undefined);
           throw error;
         }
         return publicConfig(config);
       }),
-    save: async (input: AssistantUpdate) => {
-      const config = await serial(async () => {
+    save: (input: AssistantUpdate) =>
+      serial(async () => {
         const before = await deps.store.get(input.id);
         if (!before) throw new AssistantError("assistant_not_found", "助理不存在");
         const busy = held !== undefined && !held.isIdle();
-        // 只有这三项要改会话本身，其余从下一轮的系统提示生效
+        // 只有这三项要改会话本身，其余更新不需要等待当前轮结束
         if (
           busy &&
           ((input.model !== undefined && input.model !== before.model) ||
@@ -350,19 +285,15 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         const next = await deps.store.update(input);
         try {
           if (held) await deps.apply(held, next, busy);
-          else if (deps.enabled()) await activate(next, false);
+          else if (deps.enabled()) await activate(next);
         } catch (error) {
           await deps.store.restore(next.id, before);
           if (held) await deps.apply(held, before, busy);
           throw error;
         }
-        if (held) moving = next.movedFrom !== undefined;
         changed();
         return publicConfig(next);
-      });
-      tryMove();
-      return config;
-    },
+      }),
     setImage: (id: string, data: string) =>
       serial(async () => {
         const config = await deps.store.setImage(id, data);
@@ -379,13 +310,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         await deps.store.remove(id);
         await release();
         changed();
-      }),
-    newPart: (id: string) =>
-      serial(async () => {
-        const config = await deps.store.get(id);
-        if (!config) throw new AssistantError("assistant_not_found", "助理不存在");
-        if (held && !held.isIdle()) throw new AssistantError("assistant_busy", "助理正忙");
-        return activate(config, true);
       }),
     parts: (id: string) => deps.parts(id),
   };

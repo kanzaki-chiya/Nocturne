@@ -768,11 +768,39 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
             t.traits.topLevelOnly !== true &&
             (t.traits.editTool === undefined || t.traits.editTool === childEditTool),
         );
+        // 隔离后，继续派生的内置子会话也不能重新取得父级的额外目录。
+        const isolated = deps.reviewSources?.additionalRoots ? worktree : undefined;
+        const reviewSources = isolated
+          ? {
+              ...deps.reviewSources,
+              additionalRoots: undefined,
+              environment: {
+                workspaceRoot: isolated.workspaceRoot,
+                nocturneHome:
+                  deps.reviewSources?.environment?.nocturneHome ?? deps.platform.nocturneHome(),
+              },
+            }
+          : deps.reviewSources;
         if (deps.depth + 1 < deps.limits.maxDepth) {
           pool.push(
             createTaskTool(
               createSubagentLauncher({
                 ...deps,
+                ...(isolated
+                  ? {
+                      reviewSources,
+                      makePolicy: (
+                        id: string,
+                        root?: string,
+                        restriction?: { root: string; cwd: string },
+                      ) =>
+                        deps.makePolicy(
+                          id,
+                          root ?? isolated.workspaceRoot,
+                          restriction ?? { root: isolated.worktree, cwd: isolated.cwd },
+                        ),
+                    }
+                  : {}),
                 model: () => childModel,
                 reasoningEffort: () => childEffort,
                 ...(deps.resolveProfile !== undefined
@@ -946,7 +974,7 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
             preset: () => deps.permissionPreset(),
             reviewer: () => deps.reviewer?.(),
             cwd: worktree?.cwd ?? ctx.cwd,
-            ...deps.reviewSources,
+            ...reviewSources,
             caseSensitive: deps.platform.caseSensitivePaths,
             newRequestId: (callId) => `perm-${childSessionRef.id}-${++childPermCounter}-${callId}`,
             ...(deps.grants !== undefined ? { grants: deps.grants } : {}),

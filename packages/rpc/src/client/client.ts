@@ -416,8 +416,8 @@ export interface RpcRuntime {
   setAssistantImage: Runtime["setAssistantImage"];
   readAssistantImage: Runtime["readAssistantImage"];
   updateAssistant: Runtime["updateAssistant"];
+  setPlainWorkspace(directory: string): Promise<void>;
   deleteAssistant: Runtime["deleteAssistant"];
-  newAssistantPart: Runtime["newAssistantPart"];
   listAssistantParts: Runtime["listAssistantParts"];
   listSchedules(): Promise<ScheduleListResult>;
   saveSchedule(input: ScheduleSaveInput): Promise<ScheduleTaskOverview>;
@@ -1314,10 +1314,12 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     updateAssistant: (input) => call("assistant.update", input),
     setAssistantImage: (input) => call("assistant.setAvatarImage", input),
     readAssistantImage: (id) => call("assistant.readAvatarImage", { id }),
+    setPlainWorkspace: async (directory) => {
+      await call("runtime.setPlainWorkspace", { directory });
+    },
     deleteAssistant: async (id) => {
       await call("assistant.delete", { id });
     },
-    newAssistantPart: (id) => call("assistant.newPart", { id }),
     listAssistantParts: (id) => call("assistant.listParts", { id }),
     listSchedules: () => call("schedule.list", {}),
     saveSchedule: (input) => call("schedule.save", input),
