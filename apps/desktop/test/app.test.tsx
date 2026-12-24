@@ -124,10 +124,10 @@ function replayHost(
     });
   };
   /** 外壳推一条 JSON-RPC 通知（providersChanged 等）给客户端 */
-  const pushNotify = (backendId: number, method: string) => {
+  const pushNotify = (backendId: number, method: string, params: object = {}) => {
     channels.get(backendId)?.({
       kind: "lines",
-      lines: [JSON.stringify({ jsonrpc: "2.0", method, params: {} })],
+      lines: [JSON.stringify({ jsonrpc: "2.0", method, params })],
     });
   };
   /** 后台进程退出：closed 消息携带 stderr 尾部，随后缓冲回收、通道移除 */
@@ -697,6 +697,123 @@ afterEach(() => {
 });
 
 const cachePaths = { sessionsDir: "Z:/isolated/sessions", plainWorkspace: "Z:/plain" };
+
+it("Artifacts 连续收到 200 个 artifact_changed 时最多读两轮、并发为一并显示最后的标题", async () => {
+  const projects = "runtime.listPageProjects";
+  const pages = "runtime.listPages";
+  const host = replayHost([], undefined, ({ method }) => method === projects || method === pages);
+  render(<App host={host} />);
+  await screen.findByRole("button", { name: /^alpha 会话/ });
+  fireEvent.click(screen.getByRole("button", { name: /^Artifacts/ }));
+  const reply = async (method: string, title = "") => {
+    await waitFor(() => expect(host.deferred[0]?.request.method).toBe(method));
+    const id = "art_200";
+    const ref = `open-artifact://artifact/${id}`;
+    const item = {
+      kind: "artifact",
+      ref,
+      originKey: ref,
+      origin: { sessionId: "alpha", page: id },
+      artifact: { id, type: "page", url: ref },
+      sessionId: "alpha",
+      sessionTitle: "会话",
+      page: id,
+      projectKey: "alpha",
+      updatedAt: "2026-10-01T00:00:00Z",
+      title,
+    };
+    await act(async () =>
+      host.deferred
+        .shift()
+        ?.respond(method === projects ? { projects: [] } : { projectKey: "", items: [item] }),
+    );
+  };
+  await reply(projects);
+  await reply(pages, "初稿");
+  await screen.findByText("初稿");
+  const backend = host.calls.find((call) => call.method === projects)?.backendId;
+  if (backend === undefined) throw Error("未打开作品列表");
+  const start = host.calls.length;
+  let peak = 0;
+  for (let i = 1; i <= 200; i++) {
+    const id = `art_${i}`;
+    await act(async () =>
+      host.providerNotify(backend, "openArtifact.event", {
+        kind: "artifact_changed",
+        id,
+        change: "updated",
+        sessionId: null,
+        artifactType: "page",
+        url: `open-artifact://artifact/${id}`,
+        title: `标题 ${i}`,
+      }),
+    );
+    peak = Math.max(peak, host.deferred.length);
+  }
+  const count = (method: string) =>
+    host.calls.slice(start).filter((c) => c.method === method).length;
+  expect.soft(count(projects)).toBeLessThanOrEqual(2);
+  expect(peak).toBe(1);
+  await reply(projects);
+  // 第一轮项目扫描返回后已过时，不应再发出配套的列表读取。
+  await reply(projects);
+  await reply(pages, "标题 200");
+  await screen.findByText("标题 200");
+  expect(count(projects)).toBeLessThanOrEqual(2);
+  expect(count(pages)).toBeLessThanOrEqual(2);
+  expect(host.deferred).toHaveLength(0);
+});
+
+it("列表连续刷新期间逐件改名，删除只关闭对应的作品标签", async () => {
+  const host = replayHost();
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByText("alpha 会话"));
+  await within(await screen.findByRole("region", { name: "会话消息" })).findByText("alpha 正文");
+  const backend = resumeCalls(host, "alpha")[0]?.backendId;
+  if (backend === undefined) throw Error("未打开会话");
+  const notify = (event: object) => host.providerNotify(backend, "openArtifact.event", event);
+  const tab = (title: string) =>
+    screen.queryAllByRole("tab", { hidden: true }).find((el) => el.title === title);
+  for (const id of ["a", "b"]) {
+    const url = `open-artifact://artifact/${id}`;
+    await act(async () =>
+      notify({
+        kind: "open",
+        sessionId: "alpha",
+        ticket: {
+          id,
+          url,
+          title: `原名 ${id}`,
+          type: "page",
+          allowedOrigins: [],
+          viewUrl: "",
+          embedUrl: "",
+        },
+      }),
+    );
+    await waitFor(() => expect(tab(`原名 ${id}`)).toBeDefined());
+  }
+  fireEvent.click(screen.getByRole("button", { name: /^Artifacts/ }));
+  const change = (id: string, action: "updated" | "removed") =>
+    notify({
+      kind: "artifact_changed",
+      sessionId: null,
+      id,
+      url: `open-artifact://artifact/${id}`,
+      title: `新名 ${id}`,
+      artifactType: "page",
+      change: action,
+    });
+  await act(async () => {
+    change("a", "updated");
+    change("b", "updated");
+  });
+  expect(tab("新名 a")).toBeDefined();
+  expect(tab("新名 b")).toBeDefined();
+  await act(async () => change("a", "removed"));
+  expect(tab("新名 a")).toBeUndefined();
+  expect(tab("新名 b")).toBeDefined();
+});
 
 it("缓存首帧即显示；只有缓存时不迁移项目或刷新通知，真实列表整体替换并保留同行 DOM", async () => {
   const host = replayHost([], undefined, (request) => request.method === "runtime.listSessions");

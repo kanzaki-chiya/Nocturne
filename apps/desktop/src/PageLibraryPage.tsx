@@ -235,6 +235,8 @@ function CardThumbnail({
   );
 }
 
+const REFRESH_QUIET_MS = 80;
+
 export function PageLibraryPage({
   api,
   projectKey,
@@ -263,6 +265,8 @@ export function PageLibraryPage({
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const savedScrollTopRef = useRef(0);
+  const reading = useRef<Promise<void> | null>(null);
+  const previous = useRef({ api, projectKey, version, changedAt: -Infinity });
 
   const openViewer = (item: PageLibraryItem, trigger: HTMLButtonElement) => {
     savedScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
@@ -284,6 +288,11 @@ export function PageLibraryPage({
   }, [viewerItem]);
 
   useEffect(() => {
+    // 首条通知立即读，连续通知只在停下来后补读。初次打开和切换项目不计入这批通知。
+    const last = previous.current;
+    const changed = api === last.api && projectKey === last.projectKey && version !== last.version;
+    const changedAt = changed ? performance.now() : -Infinity;
+    previous.current = { api, projectKey, version, changedAt };
     if (api === undefined) return;
     const controller = new AbortController();
     const load = async () => {
@@ -300,9 +309,23 @@ export function PageLibraryPage({
         // 保持上一次成功的数据或空态，不额外展示说明文字（ADR-0114 第 4 节）
       }
     };
-    void load();
+    // RPC 发出后无法取消。即便换了项目也等它结束，等待期间只有最新一轮能继续。
+    const refresh = async () => {
+      if (reading.current) await reading.current;
+      if (controller.signal.aborted) return;
+      reading.current = load();
+      await reading.current;
+      reading.current = null;
+    };
+    let timer: number | undefined;
+    if (changed && changedAt - last.changedAt < REFRESH_QUIET_MS) {
+      timer = window.setTimeout(() => void refresh(), REFRESH_QUIET_MS);
+    } else {
+      void refresh();
+    }
     return () => {
       controller.abort();
+      window.clearTimeout(timer);
     };
   }, [api, projectKey, version]);
 

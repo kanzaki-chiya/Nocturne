@@ -205,7 +205,7 @@ async function renderRecentLibrary(initialColumns: number, recentCount = 13) {
       columns = next;
       act(resize);
     },
-    refresh: () => rerender(<Harness version={1} />),
+    refresh: (version = 1) => rerender(<Harness version={version} />),
     reopen: () => {
       rerender(<Harness visible={false} version={1} />);
       rerender(<Harness version={1} />);
@@ -552,6 +552,60 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     expect(screen.getByRole("region", { name: "日常记账" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "对话" }));
     expect(onOpenPage).toHaveBeenCalledWith(chatItems[0]);
+  });
+
+  it("首件变更立即刷新，读取快于通知时也只在连续变化结束后补读一次", async () => {
+    const { api, refresh } = await renderRecentLibrary(2);
+    const data = await api.listPages();
+    const first = data.items[0];
+    if (!first) throw Error("missing fixture");
+    api.listPageProjects.mockClear();
+    api.listPages.mockClear();
+    vi.useFakeTimers();
+    try {
+      for (let i = 1; i <= 200; i++) {
+        api.listPages.mockResolvedValue({ ...data, items: [{ ...first, title: `标题 ${i}` }] });
+        refresh(i);
+        if (i === 1) expect(api.listPageProjects).toHaveBeenCalledTimes(1);
+        await act(async () => vi.advanceTimersByTimeAsync(5));
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      expect(api.listPageProjects).toHaveBeenCalledTimes(2);
+      expect(api.listPages).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("标题 200")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("旧项目读取未结束时切换项目，串行读取新项目且丢弃迟到结果", async () => {
+    const { api, project, refresh } = await renderRecentLibrary(2);
+    const data = await api.listPages();
+    const first = data.items[0];
+    if (!first) throw Error("missing fixture");
+    let finish!: (result: PageLibraryListResult) => void;
+    api.listPages.mockClear().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    api.listPageProjects.mockClear();
+    refresh();
+    await waitFor(() => expect(api.listPages).toHaveBeenCalledTimes(1));
+    refresh(2);
+    fireEvent.click(project);
+    fireEvent.click(screen.getByRole("option", { name: "Alpha" }));
+    expect(api.listPageProjects).toHaveBeenCalledTimes(1);
+    api.listPages.mockResolvedValue({
+      projectKey: "alpha",
+      items: [{ ...first, title: "新项目标题" }],
+    });
+    await act(async () => finish({ ...data, items: [{ ...first, title: "迟到的标题" }] }));
+    await screen.findByText("新项目标题");
+    expect(api.listPages).toHaveBeenLastCalledWith({ projectKey: "alpha" });
+    expect(api.listPageProjects).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("迟到的标题")).toBeNull();
   });
 
   it("作品改名后刷新和重新打开都按新标题搜索，旧标题不再命中", async () => {
