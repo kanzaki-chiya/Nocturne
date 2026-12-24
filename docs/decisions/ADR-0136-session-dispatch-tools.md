@@ -51,7 +51,7 @@ Nocturne 的会话要操作别的会话，现在只能绕道对外 MCP 桥（[AD
 - **能力注入**：由 Runtime 以 `ToolContext.sessions` 注入，和 `history`、`notes`、`pages` 一样，tools 层不依赖 session 模块。
 - **工具声明**：`session_list`、`model_list` 不声明权限主体。其余工具都声明 `session` 主体，见第 4 节。
 - **跨进程锁**：目标被另一个进程持有锁时，报 `session_locked`，说明要先在那个进程里关掉它。
-- **工作区信任**：`session_start` 的 `cwd` 必须是已信任的工作区，否则报 `workspace_untrusted`。信任只能由用户决定。
+- **工作区信任**（2026-12-24 修订）：`cwd` 有项目配置但还没有信任时，`session_start` 报 `workspace_untrusted`；没有项目配置的目录直接可用。原来要求一律先信任，但没有项目配置的目录在界面上没有信任入口，用户无法满足。信任仍只能由用户决定，错误说明指向「设置 › 授权」，被拒的目录要能在那一页找到。不沿用手机「已有会话用过即可」的例外。
 
 ### 2. 新会话的权限预设
 
