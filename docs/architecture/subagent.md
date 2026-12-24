@@ -46,7 +46,7 @@ Subagent 是"一个工具启动一个受控子会话"：父会话中的模型调
 
 `permissionSubjects` 返回 `[{ kind: "subagent", target }]`：`target` 为预设名（`general`/`explore`）或 `"custom"`（`tools` 白名单）。新增的 `subagent` 主体类别让用户能在规则层把"派生子代理"本身当作受控动作（如 `subagent * → deny` 即为本特性的用户级开关），各预设的默认值见 [permissions.md](permissions.md) 第 6 节（`default`/`auto-edit` 下 `explore` 默认放行、`general`/`custom` 需确认）。
 
-工具描述如实说明权限边界：在交互式父会话中，需要确认的操作会向父会话请求用户确认（第 7 节）；只读/探索任务仍优先用 `explore`。在非交互宿主（定时任务、`nctrn -p` 等）下子会话无交互，需要确认的操作会被拒绝、由子代理在结果中说明或由父代理处理。
+编码会话和助理共用 `context/prompt-sections.ts` 的委派提示。交互式父会话中，内置子代理通过父会话转发审批请求。非交互运行（如 `nctrn -p`）和 `task` 启动的外部 agent 在执行期间仍需确认的操作会被拒绝，详见第 7 节和第 17 节。
 
 **ToolResult**：
 

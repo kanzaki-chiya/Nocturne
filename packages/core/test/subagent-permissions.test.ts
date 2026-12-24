@@ -2286,6 +2286,14 @@ describe("subagent 权限转发：显式超时暂停、并发混排、生命周�
 
     const parentEntry = intCap.seen.find((p) => !p.isChild);
     const childInt = intCap.seen.find((p) => p.isChild);
+    expect(parentEntry?.systemPrompt).toContain(
+      "built-in subagents forward approval requests to the user",
+    );
+    expect(parentEntry?.systemPrompt).toContain(
+      "Non-interactive sessions deny actions that still need approval",
+    );
+    expect(parentEntry?.systemPrompt).toContain("requests from external agents run by task");
+    expect(parentEntry?.systemPrompt).not.toContain("Subagents can't ask the user for approval");
     expect(parentEntry?.taskDesc).toContain("在交互会话下转给用户确认");
     expect(parentEntry?.taskDesc).toContain("在非交互会话（定时任务、-p）下被拒绝");
     expect(parentEntry?.taskDesc).toContain("执行期权限请求经过非交互判定，剩余询问会被拒绝");
