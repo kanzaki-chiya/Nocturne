@@ -6,7 +6,7 @@ import {
   createAssistantController,
   expiredApprovals,
 } from "./assistant/controller.js";
-import { inheritedOrigin } from "./assistant/origin.js";
+import { inheritedChannel, inheritedOrigin } from "./assistant/origin.js";
 export { AssistantError } from "./assistant/store.js";
 import { AssistantError, createAssistantStore } from "./assistant/store.js";
 import {
@@ -5376,12 +5376,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       scheduledInputs.delete(input);
       if (consuming === input) consuming = undefined;
     }
-    const originFor = (input: PreparedInput) =>
-      input.origin ?? inheritedOrigin(session.durableEvents(), input);
+    /** 程序写入的输入（回报、后台结果）从启动它的那一轮继承来源和聊天 */
+    const inheritedSource = (input: PreparedInput) => {
+      const events = session.durableEvents();
+      return { origin: inheritedOrigin(events, input), channel: inheritedChannel(events, input) };
+    };
     const pendingInputStore = new PendingInputs(
       (snapshot) => session.emitEphemeral("input.pending", snapshot),
       undefined,
-      assistantId ? originFor : undefined,
+      assistantId ? inheritedSource : undefined,
     );
     /** 子会话不参与待发输入（ADR-0070 §5）；活动 Ensemble 常驻成员除外（ADR-0089 §6、§10） */
     const assertLeaderWritable = () => {
@@ -5879,7 +5882,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         appended: [{ type: "text", text: workModeBlock("goal", body) }],
         workMode: { name: "goal", body, source: "runtime" },
       };
-      if (assistantId) input.origin = turnOrigin ?? originFor(input);
+      if (assistantId)
+        Object.assign(input, turnOrigin ? { origin: turnOrigin } : inheritedSource(input));
       return input;
     };
     // ── 计划模式（ADR-0076 §5）：预设与 plan 写在同一条 config_changed ──
@@ -6649,7 +6653,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const earlyTools = isSuiteCoordinator && externalAgentController !== undefined;
           if (earlyTools) await refreshResidentTools(ac.signal);
           const prepared = await prepare();
-          turnOrigin = assistantId ? originFor(prepared) : undefined;
+          if (assistantId && !prepared.origin) Object.assign(prepared, inheritedSource(prepared));
+          turnOrigin = assistantId ? prepared.origin : undefined;
           directAssistantTurn = spokenInputs.has(prepared);
           openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
@@ -6837,7 +6842,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             prepared.dispatch,
             prepared.sessionReport,
             assistantId
-              ? { origin: turnOrigin, schedule: prepared.schedule, opening: prepared.opening }
+              ? {
+                  origin: turnOrigin,
+                  channel: prepared.channel,
+                  schedule: prepared.schedule,
+                  opening: prepared.opening,
+                }
               : undefined,
           );
           if (prepared.schedule) {

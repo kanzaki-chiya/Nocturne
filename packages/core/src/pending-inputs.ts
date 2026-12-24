@@ -60,7 +60,9 @@ export class PendingInputs {
   constructor(
     private readonly emit: (snapshot: PendingInputsSnapshot) => void,
     private readonly newId: () => string = () => randomUUID(),
-    private readonly assistantOrigin?: (input: PreparedInput) => "user" | "schedule",
+    private readonly assistantSource?: (
+      input: PreparedInput,
+    ) => Pick<PreparedInput, "origin" | "channel">,
   ) {}
 
   get size(): number {
@@ -95,6 +97,7 @@ export class PendingInputs {
         id: entry.id,
         mode: entry.mode,
         ...(entry.input.origin ? { origin: entry.input.origin } : {}),
+        ...(entry.input.channel ? { channel: entry.input.channel } : {}),
         ...(entry.input.schedule ? { schedule: entry.input.schedule } : {}),
         ...(entry.input.backgroundShell?.name !== undefined
           ? { shellName: entry.input.backgroundShell.name }
@@ -134,8 +137,8 @@ export class PendingInputs {
 
   /** 追加一条到队尾；调用方决定空闲时是否改走普通提交 */
   add(mode: PendingInputMode, input: PreparedInput, forcePaused = false): string {
-    if (this.assistantOrigin) input.origin ??= this.assistantOrigin(input);
-    const automatic = !!input.schedule || (!!this.assistantOrigin && mode === "session");
+    if (this.assistantSource && !input.origin) Object.assign(input, this.assistantSource(input));
+    const automatic = this.automatic(mode, input);
     const entry: Entry = {
       id: this.newId(),
       mode,
@@ -213,7 +216,7 @@ export class PendingInputs {
       input: entry.input,
       restore: () => {
         if (this.entries.includes(entry)) return;
-        if (this.paused && !(this.assistantOrigin && entry.mode === "session")) {
+        if (this.paused && !this.automatic(entry.mode, entry.input)) {
           entry.paused = true;
           if (entry.mode === "steer") entry.mode = "queue";
         }
@@ -296,12 +299,21 @@ export class PendingInputs {
     return this.entries.find((candidate) => candidate.id === id)?.mode;
   }
 
-  /** 非 done 结束时暂停剩余条目。助理的计划触发不暂停，压缩保留原模式。 */
+  /** 不受暂停影响：助理的计划触发、会话回报，以及用户在聊天软件里发来的消息 */
+  private automatic(mode: PendingInputMode, input: PreparedInput | undefined): boolean {
+    return (
+      !!input?.schedule ||
+      !!input?.channel?.input ||
+      (!!this.assistantSource && mode === "session")
+    );
+  }
+
+  /** 非 done 结束时暂停剩余条目。自动继续的条目不暂停，压缩保留原模式。 */
   pauseAll(): void {
     this.paused = true;
     if (this.entries.length === 0) return;
     for (const entry of this.entries) {
-      if (entry.input?.schedule || (this.assistantOrigin && entry.mode === "session")) continue;
+      if (this.automatic(entry.mode, entry.input)) continue;
       if (
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&
@@ -362,7 +374,7 @@ export class PendingInputs {
 
   /** Turn 以 done 结束：之后收束的子代理结果不再按暂停追加（ADR-0073 §3） */
   turnDone(): void {
-    this.paused = this.assistantOrigin !== undefined && this.entries.some((entry) => entry.paused);
+    this.paused = this.assistantSource !== undefined && this.entries.some((entry) => entry.paused);
   }
 
   /** 解除暂停（ADR-0070 §4） */

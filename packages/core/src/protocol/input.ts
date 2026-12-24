@@ -73,6 +73,7 @@ export function steerMessage(item: PreparedInput, messageId: string): MessageUse
   return {
     messageId,
     ...(item.origin ? { origin: item.origin } : {}),
+    ...(item.channel ? { channel: item.channel } : {}),
     content: preparedContent(item),
     ...(item.attachments?.length ? { attachments: item.attachments } : {}),
     ...(item.files?.length ? { files: item.files } : {}),

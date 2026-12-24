@@ -400,11 +400,25 @@ const payloadSchemas = {
   }),
   "turn.started": z.object({ turnIndex: z.number().int() }),
   "assistant.notified": z.object({ title: z.string(), body: z.string() }),
+  "assistant.chat_delivery": z.object({
+    turnId: z.string(),
+    platform: z.string(),
+    connection: z.string(),
+    status: z.enum(["sent", "failed", "unknown", "waiting"]),
+  }),
   "assistant.approval_snapshot": z.object({ pending: z.array(assistantApprovalSchema) }),
   "assistant.approval_expired": assistantApprovalSchema,
   "message.user": z.object({
     localTimeContext: z.string().optional(),
     origin: z.enum(["user", "schedule"]).optional(),
+    channel: z
+      .object({
+        platform: z.string(),
+        connection: z.string(),
+        input: z.string().optional(),
+        sentAt: z.string().optional(),
+      })
+      .optional(),
     schedule: z
       .object({
         taskId: z.string(),
@@ -901,6 +915,7 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("turn.started", payloadSchemas["turn.started"]),
   envelope("message.user", payloadSchemas["message.user"]),
   envelope("assistant.notified", payloadSchemas["assistant.notified"]),
+  envelope("assistant.chat_delivery", payloadSchemas["assistant.chat_delivery"]),
   envelope("assistant.approval_expired", payloadSchemas["assistant.approval_expired"]),
   envelope("assistant.approval_snapshot", payloadSchemas["assistant.approval_snapshot"]),
   envelope("message.assistant", payloadSchemas["message.assistant"]),

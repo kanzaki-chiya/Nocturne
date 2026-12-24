@@ -4,6 +4,7 @@
  */
 import type {
   AssistantPart,
+  AssistantChatDelivery,
   AssistantNotification,
   AssistantApprovalExpired,
 } from "./assistant.js";
@@ -626,6 +627,7 @@ export interface DurablePayloadMap {
   "page.comment_resolved": { page: string; comment: string };
   "turn.started": TurnStartedPayload;
   "assistant.notified": AssistantNotification;
+  "assistant.chat_delivery": AssistantChatDelivery;
   /** 转发等待变化，或后台退出前的未决操作。仅供恢复，不代表可答复的请求。 */
   "assistant.approval_snapshot": { pending: AssistantApprovalExpired[] };
   "assistant.approval_expired": AssistantApprovalExpired;
@@ -764,6 +766,7 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "message.assistant",
   "tool.started",
   "assistant.notified",
+  "assistant.chat_delivery",
   "assistant.approval_snapshot",
   "assistant.approval_expired",
   "permission.requested",

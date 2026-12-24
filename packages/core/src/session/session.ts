@@ -15,6 +15,7 @@ import {
   type EphemeralType,
   type RuntimeEvent,
 } from "../protocol/index.js";
+import { channelContext } from "../assistant/channel.js";
 import { externalSessionTitle } from "../protocol/external-update.js";
 import type { FileSystem } from "../platform/index.js";
 import { foldEvents } from "./fold.js";
@@ -263,9 +264,10 @@ export class SessionImpl implements Session {
         user.schedule?.trigger === "catchup"
           ? ` Originally scheduled for ${format(new Date(user.schedule.scheduledAt))}.`
           : "";
+      const channel = user.channel ? ` ${channelContext(user.channel, now, format)}` : "";
       payload = {
         ...user,
-        localTimeContext: `[Local time at input: ${format(now)}.${planned}]`,
+        localTimeContext: `[Local time at input: ${format(now)}.${planned}${channel}]`,
       } as DurablePayload<T>;
     }
     const event = {

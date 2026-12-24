@@ -29,9 +29,23 @@ export interface SessionSchedule {
 
 export type AssistantTaskKind = "briefing" | "check" | "reminder";
 
+/** 聊天软件来源（ADR-0147 第二期）。只含本机标识，不含平台账号。 */
+export interface AssistantChannel {
+  /** 平台标识，如 `weixin`、`qq`。客户端遇到不认识的值按普通消息显示。 */
+  platform: string;
+  /** 本机分配的连接标识，重新扫码后更换 */
+  connection: string;
+  /** 本机分配的来信标识。由会话回报等追溯得来的输入没有这个字段。 */
+  input?: string | undefined;
+  /** 平台给出的发送时间（ISO 8601） */
+  sentAt?: string | undefined;
+}
+
 /** ADR-0147：仅助理段写入。旧日志缺来源按 user 显示，新程序输入查不到启动轮按 schedule 执行。 */
 export interface AssistantInput {
   origin?: "user" | "schedule" | undefined;
+  /** 来自或追溯到聊天软件的输入。只决定回复发到哪里，不参与权限判定。 */
+  channel?: AssistantChannel | undefined;
   /** 仅到点投递有触发行。继承 schedule 权限的回报、派发和唤醒没有这个字段。 */
   schedule?: (SessionSchedule & { kind: AssistantTaskKind }) | undefined;
   /** 新建助理后的开场输入。由程序写入，任何客户端都不显示正文。 */

@@ -1,4 +1,5 @@
 import type { AssistantPart } from "./assistant.js";
+import type { AssistantChatDelivery } from "./assistant.js";
 import type { AssistantInput } from "./types.js";
 import { userMessageContent } from "./input.js";
 import { formatQuestionAnswers } from "./question.js";
@@ -115,6 +116,8 @@ export interface SessionView {
     | undefined;
   /** 轮次权限来源。是否显示计划触发行只看 UserEntry.schedule。 */
   turnOrigins?: Record<string, NonNullable<AssistantInput["origin"]>> | undefined;
+  /** 各轮回复发到聊天软件的结果，每个连接一条 */
+  chatDeliveries?: Record<string, Omit<AssistantChatDelivery, "turnId">[]> | undefined;
   /** 尚未收到最终回报的顶层会话派发（ADR-0136 §3）。 */
   dispatches: SessionDispatch[];
   backgroundShells: BackgroundShellTask[];
@@ -787,6 +790,15 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
           event.payload,
         );
       break;
+    case "assistant.chat_delivery": {
+      const { turnId: target, ...delivery } = event.payload;
+      const all = (view.chatDeliveries ??= {});
+      all[target] = [
+        ...(all[target] ?? []).filter((d) => d.connection !== delivery.connection),
+        delivery,
+      ];
+      break;
+    }
     case "message.user": {
       if (turnId && !event.payload.steer && event.payload.origin)
         (view.turnOrigins ??= {})[turnId] = event.payload.origin;
@@ -823,6 +835,7 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       view.entries.push({
         kind: "user",
         ...(event.payload.origin ? { origin: event.payload.origin } : {}),
+        ...(event.payload.channel ? { channel: event.payload.channel } : {}),
         ...(event.payload.schedule ? { schedule: event.payload.schedule } : {}),
         key: `u:${event.payload.messageId}`,
         seq: event.seq,

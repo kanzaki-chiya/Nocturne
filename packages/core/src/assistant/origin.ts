@@ -2,8 +2,8 @@ import type { AssistantInput, DurableEvent, PreparedInput } from "../protocol/in
 
 type Origin = NonNullable<AssistantInput["origin"]>;
 
-/** 只信任能追溯到启动轮首条消息的结果。回报可能晚于其他轮次到达。 */
-export function inheritedOrigin(events: readonly DurableEvent[], input: PreparedInput): Origin {
+/** 启动这项工作的那一轮的首条消息。回报可能晚于其他轮次到达。 */
+function launchMessage(events: readonly DurableEvent[], input: PreparedInput) {
   const result = input.backgroundShell ?? input.subagent;
   const report = input.sessionReport;
   let turnId: string | undefined;
@@ -37,9 +37,25 @@ export function inheritedOrigin(events: readonly DurableEvent[], input: Prepared
         !e.payload.workMode.source,
     )?.turnId;
   }
-  if (!turnId) return "schedule";
+  if (!turnId) return undefined;
   const first = events.find(
     (e) => e.turnId === turnId && e.type === "message.user" && !e.payload.steer,
   );
-  return first?.type === "message.user" && first.payload.origin === "user" ? "user" : "schedule";
+  return first?.type === "message.user" ? first.payload : undefined;
+}
+
+/** 只信任能追溯到启动轮首条消息的结果。 */
+export function inheritedOrigin(events: readonly DurableEvent[], input: PreparedInput): Origin {
+  return launchMessage(events, input)?.origin === "user" ? "user" : "schedule";
+}
+
+/** 结果要发回的聊天。来信标识只属于原来那条消息，不继承。 */
+export function inheritedChannel(
+  events: readonly DurableEvent[],
+  input: PreparedInput,
+): AssistantInput["channel"] {
+  const message = launchMessage(events, input);
+  if (message?.origin !== "user" || !message.channel) return undefined;
+  const { platform, connection } = message.channel;
+  return { platform, connection };
 }

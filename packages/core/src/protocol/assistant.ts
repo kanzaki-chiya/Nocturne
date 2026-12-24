@@ -129,6 +129,17 @@ export interface AssistantNotification {
   body: string;
 }
 
+/**
+ * 一轮回复发到聊天软件的结果。`waiting` 是断网未发出、恢复后补发；
+ * `unknown` 是不确定平台是否已收到，不重发。同一轮以最后一条为准。
+ */
+export interface AssistantChatDelivery {
+  turnId: string;
+  platform: string;
+  connection: string;
+  status: "sent" | "failed" | "unknown" | "waiting";
+}
+
 export interface AssistantApprovalExpired {
   requestId: string;
   callId: string;
