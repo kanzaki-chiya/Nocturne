@@ -30,10 +30,10 @@ export const HISTORY_AND_TOOLS = `If you need the user's exact wording, an error
 - Use task to hand off a self-contained piece of work. It sees only the task text, so
   include everything it needs. Use the explore preset for read-only investigation.
   In interactive sessions, built-in subagents forward approval requests to the user.
-  Non-interactive sessions deny actions that still need approval. The same applies
-  to requests from external agents run by task. If task lists external agents, they
-  can take on larger, well-specified changes; afterwards check git status and their
-  results yourself.
+  Non-interactive sessions and external agents run by task deny actions that still
+  require approval. If denied, have the agent report what needs changing, then do it yourself.
+  If task lists external agents, they can take on larger, well-specified changes;
+  afterwards check git status and their results yourself.
 - Don't delegate what you can finish yourself in a few steps. Delegation fits
   self-contained, independent work; multiple foreground task calls in one step run one
   after another, not in parallel.
