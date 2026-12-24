@@ -1,6 +1,6 @@
 # ADR-0138：外部 agent 会话（Antigravity）
 
-> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件）、2026-12-23（合奏成员、组曲线程、多代理攻坚；指挥与协调者）、2026-12-22（内置浏览器） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
+> 状态：已接受 ｜ 修订：2026-12-03（二期：插话、提问、订阅额度）、2026-12-05（外部模型进最近使用）、2026-12-07（外部工具结果图片）、2026-12-22（分叉、技能、执行方式、压缩、只还原文件）、2026-12-23（合奏成员、组曲线程、多代理攻坚；指挥与协调者）、2026-12-22（内置浏览器）、2026-12-25（等用户确认、工具加载；助理见 ADR-0153） ｜ 相关：[ADR-0049](ADR-0049-external-agent-subagent.md)、[ADR-0130](ADR-0130-external-agents-settings.md)、[ADR-0132](ADR-0132-external-agents-batch1.md)、[ADR-0136](ADR-0136-session-dispatch-tools.md)、[ADR-0074](ADR-0074-mcp-server-for-outside-agents.md)、[permissions.md](../architecture/permissions.md)、[events.md](../protocols/events.md)
 
 ## 背景
 
@@ -113,10 +113,10 @@ Antigravity Additional Terms of Service（2026-12-01 版）第 6 条：
 
 ### 8. 硬性约束（条款边界）
 
-1. 运行未修改的 agy。不拒绝或关闭它的原生工具，不替换它调用的外部程序，不改它的系统提示。系统提示只能通过 agy 声明的 `systemPrompt.append` 追加。一期什么都不追加，项目说明由 agy 自己读取。
+1. 运行未修改的 agy。不拒绝或关闭它的原生工具，不替换它调用的外部程序，不改它的系统提示。系统提示只能通过 agy 声明的 `systemPrompt.append` 追加。一期什么都不追加，项目说明由 agy 自己读取。[ADR-0153](ADR-0153-assistant-antigravity.md) 第 5 节提议为助理追加说明。
 2. 遥测、自动更新等保持 agy 的默认设置，不加 `--disable-telemetry`。
 3. 只用 agy 当前登录的那一个账号。不读 agy 的凭据文件，不直连 Google 接口，不轮换账号。
-4. 不把其他会话或其他模型的历史灌给 agy（第 1、2 节）。
+4. 不把其他会话或其他模型的历史灌给 agy（第 1、2 节）。[ADR-0153](ADR-0153-assistant-antigravity.md) 第 3 节提议为助理切换模型增加一处例外。
 5. `initialize` 的 `clientInfo` 如实写 Nocturne 自己的名字和版本，不冒充其他客户端。
 6. MCP 只经 ACP `session/new` 和 `session/resume` 的 `mcpServers` 参数接入。
 
@@ -466,3 +466,46 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 ### 确认记录
 
 2026-12-22 用户确认：外部 agent 会话可以操作内置浏览器，电脑操控先不放开。
+
+## 修订（2026-12-25）等用户确认与工具加载
+
+> 状态：提议，待用户确认。
+
+给助理测 Antigravity 模型时发现两个现有缺陷，影响所有 Antigravity 会话。
+
+### 实测依据（2026-12-25，agy 1.6.4，临时目录）
+
+- agy 的 [MCP 文档](https://antigravity.google/docs/mcp)写明每次工具调用默认限时 3 分钟。Nocturne 的工具在执行中等用户确认或回答，满 180 秒时 agy 发来 `notifications/cancelled`，确认卡片随之失效。直接加载工具时，模型接着又调用了一次，等于再弹一张卡。
+- 经 ACP 传入的 MCP 服务改不了这个限时：在服务条目、它的 `_meta`、会话的 `_meta` 里写 `timeoutSeconds` 都不生效。每 20 秒发一次进度通知也不续时。MCP 服务发起的表单被 agy 直接取消，不转给 ACP 客户端。
+- agy 调用 Nocturne 的工具之前，先发 `session/request_permission`，里面有工具名和完整入参，直接调用和 `call_mcp_tool` 两种形式都是如此。这个请求等 4.5 分钟和 40 分钟后再答复允许，调用都照常成功，过夜没有测。`default`、`accept-edits` 和 `plan` 模式都会发，带 `--dangerously-skip-permissions` 启动时不发。
+- 用 `accept-edits` 模式启动，由客户端对 agy 的每个权限请求自动答复允许，与带 `--dangerously-skip-permissions` 启动对比：新建、改名和删除文件，在工作目录外写文件，运行命令，用子代理写文件，结果相同。Nocturne 工具的确认仍然收得到。
+- agy 默认按需加载工具，把每个工具的说明写进 `~/.gemini/antigravity-cli/mcp/<服务名>/`。这个目录按服务名共用，后启动的会话工具较少时，会删掉前一个会话的说明文件（实测 19 个变成 5 个）。
+- `_meta.antigravity.eagerMcpServers` 让工具直接出现在模型的工具声明里，不写文件。它有总量上限，超出的工具被静默丢掉：40 个约 1500 字符的工具剩 37 个，60 个约 4000 字符的剩 15 个，合计都在 5.5 万字符以上。
+
+### 1. 在权限请求阶段执行
+
+- agy 为 Nocturne 的工具发来 `session/request_permission` 时，正文第 3 节原来是立即答复允许，等 MCP 调用到达后再执行。改为收到请求就用其中的工具名和入参开始执行，结束后再答复允许，随后到达的 MCP 调用直接取这次的结果。等用户确认或回答的时间不再受 agy 的工具限时影响。
+- 能否提前执行仍按正文第 3 节和 2026-12-23 第二次修订第 5 节的识别判断。识别不出 Nocturne 工具的配方（opencode、Oh My Pi）维持原来的流程，它们的限时没有实测。
+- 每次调用只执行一次，日志里只有一对 `tool.started` / `tool.completed`，`callId` 用请求里的 `toolCallId`。权限、Hook、并发和轮次检查与原来相同。
+- MCP 调用按工具名对应已有的结果，同名的有多个时再用入参区分。有待取结果时不重新执行，避免重复开会话或建任务。
+- 用户拒绝、规则拒绝和执行失败时，也答复 agy 允许，由 MCP 返回 Nocturne 的结果。对 agy 答复拒绝会让这一轮直接结束，模型没有机会说明原因。
+- 中断、进程退出时取消执行中的调用，没有被取走的结果丢弃，日志里的记录保留。
+- 执行期间 agy 认为自己在等权限，所以运行中到达的用户消息和回报要等执行结束才能发出，与正文第 10 节「等待权限」的处理相同。
+- 没有先发权限请求的调用（用户在 agy 自己的设置里放行了这个工具）按原来的流程执行，仍有 3 分钟限时。
+
+### 2. `bypass` 的实现方式
+
+- `bypass` 不再带 `--dangerously-skip-permissions` 启动，改为 agy 的 `accept-edits` 模式，由 Nocturne 的权限层对 agy 原生操作的每个请求答复「允许一次」，不显示卡片。用户看到的效果不变。
+- 原因是带这个参数时 agy 不发权限请求，第 1 节用不上，而 `bypass` 下建定时任务、定时轮次写记忆和提问仍然要等用户。
+- 进出 `bypass` 因此不用重启进程。用户在 agy 设置里写的拒绝规则会生效。
+- agy 自己的提问不自动回答。中断后和没有进行中的轮次时到达的请求，照旧取消。
+- opencode、Oh My Pi 没有 `bypass` 映射，不受影响。
+
+### 3. 直接加载工具
+
+- 启动或接回 Antigravity 会话时声明直接加载 Nocturne 的 MCP 服务，键名写进配方数据。代价是工具说明每轮都随请求发送，助理的 19 个工具约多 2000 token。
+- 工具说明合计超过 4 万字符时不声明，维持按需加载，避免工具被丢掉。
+
+### 4. 文档
+
+- 需要同步：`sessions.md`（外部 agent 会话）、`permissions.md`（预设映射、自动放行）、`site-docs/outside-agents.md`。
