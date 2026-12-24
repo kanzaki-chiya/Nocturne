@@ -212,6 +212,8 @@ export interface ProviderHarnessOptions extends HarnessOptions {
   noProviderConfig?: boolean;
   /** 启用定时任务调度器（ADR-0064）；任务与历史写在这份配置的临时 NOCTURNE_HOME 下 */
   scheduler?: boolean;
+  /** 聊天平台的本机假服务地址 */
+  assistantChat?: RuntimeOptions["assistantChat"];
   /** 启用本机外部 agent 管道（ADR-0074 §2） */
   agentPipe?: boolean | string;
   /** 外部 agent 配对确认超时毫秒数 */
@@ -296,6 +298,7 @@ export async function connectWithConfig(
         ...(options.mcp ? { mcp: options.mcp } : {}),
         ...(options.externalAgents ? { externalAgents: options.externalAgents } : {}),
         ...(options.scheduler === true ? { scheduler: true } : {}),
+        ...(options.assistantChat ? { assistantChat: options.assistantChat } : {}),
         config,
         providers: [provider],
         interactive: init.interactive,
