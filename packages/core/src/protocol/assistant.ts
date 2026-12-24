@@ -168,8 +168,10 @@ export type AssistantChatPairFailure =
   | "expired"
   /** 平台认为已绑定，本机没有能用的凭据 */
   | "already_bound"
-  /** 助理没有在这个后台运行 */
-  | "unavailable";
+  /** 助理没有在这个后台运行，或中途换了后台 */
+  | "unavailable"
+  /** 又开始了一次扫码，或连接被断开 */
+  | "superseded";
 
 export type AssistantChatPairing =
   /** 二维码内容。过期后换新的，再发一次。 */

@@ -302,9 +302,7 @@ export class PendingInputs {
   /** 不受暂停影响：助理的计划触发、会话回报，以及用户在聊天软件里发来的消息 */
   private automatic(mode: PendingInputMode, input: PreparedInput | undefined): boolean {
     return (
-      !!input?.schedule ||
-      !!input?.channel?.input ||
-      (!!this.assistantSource && mode === "session")
+      !!input?.schedule || !!input?.channel?.input || (!!this.assistantSource && mode === "session")
     );
   }
 

@@ -96,6 +96,8 @@ import type {
   RewindTarget,
   RuntimeEvent,
   RuntimeSession,
+  AssistantChatPairing,
+  AssistantChatPlatform,
   ScheduleChangedPayload,
   ScheduleHistoryEntry,
   ScheduleListResult,
@@ -856,6 +858,19 @@ export interface RpcMethods {
     params: { id: string };
     result: Awaited<ReturnType<Runtime["listAssistantParts"]>>;
   };
+  /** 助理的聊天软件连接。以下 `assistant.*Chat*` 方法和通知都只在本机可用。 */
+  "assistant.listChats": { params: Record<string, never>; result: AssistantChatPlatform[] };
+  /** `pairingId` 由客户端生成。二维码和进度经 `assistant.chatPairing` 只发给这个连接，连接断开即取消。 */
+  "assistant.startChatPairing": { params: { platform: string; pairingId: string }; result: null };
+  /** 提交手机上显示的数字；没有在等数字或格式不对时返回 false */
+  "assistant.submitChatPairingCode": {
+    params: { pairingId: string; code: string };
+    result: boolean;
+  };
+  "assistant.cancelChatPairing": { params: { pairingId: string }; result: null };
+  "assistant.disconnectChat": { params: { platform: string }; result: null };
+  /** 「简报和提醒」开关，`proactive` 为否的平台不能用 */
+  "assistant.setChatBriefing": { params: { platform: string; enabled: boolean }; result: null };
   "schedule.list": { params: Record<string, never>; result: ScheduleListResult };
   "schedule.save": { params: ScheduleSaveInput; result: ScheduleTaskOverview };
   "schedule.delete": { params: { id: string }; result: null };
@@ -1353,6 +1368,10 @@ export interface RpcServerNotifications {
    * `taskId` 缺省表示整体变化。
    */
   "assistant.changed": Record<string, never>;
+  /** 聊天软件的连接状态变了，只发给本机连接 */
+  "assistant.chatsChanged": { platforms: AssistantChatPlatform[] };
+  /** 扫码进度，只发给发起扫码的连接 */
+  "assistant.chatPairing": { pairingId: string } & AssistantChatPairing;
   "schedule.changed": ScheduleChangedPayload;
   "grants.changed": GrantsChangedPayload;
   /** 登录会话完成或失败（含取消）；绝不先于对应 login.start/startDraft 的响应到达 */
@@ -1486,6 +1505,12 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "runtime.setPlainWorkspace": true,
   "assistant.delete": true,
   "assistant.listParts": true,
+  "assistant.listChats": true,
+  "assistant.startChatPairing": true,
+  "assistant.submitChatPairingCode": true,
+  "assistant.cancelChatPairing": true,
+  "assistant.disconnectChat": true,
+  "assistant.setChatBriefing": true,
   "schedule.list": true,
   "schedule.save": true,
   "schedule.delete": true,

@@ -259,8 +259,8 @@ export function createChatHub(options: ChatHubOptions) {
     }));
   }
   let published = "";
-  function publish() {
-    const platforms = overview(chats);
+  function publish(stored = chats) {
+    const platforms = overview(stored);
     const next = JSON.stringify(platforms);
     if (next === published) return;
     published = next;
@@ -1172,14 +1172,16 @@ export function createChatHub(options: ChatHubOptions) {
   async function detach() {
     unsubscribe?.();
     unsubscribe = undefined;
-    for (const pairing of pairings.values()) pairing.abort();
+    for (const pairing of pairings.values()) pairing.abort(new ChatPairError("unavailable"));
     await Promise.all([...links.values()].map((link) => close(link, true)));
     if (held) await save().catch(() => undefined);
     held = undefined;
     turn = undefined;
     notedTurn = undefined;
+    // 连接还在，只是不归这个后台管了
+    const kept = chats;
     chats = {};
-    publish();
+    publish(kept);
   }
 
   async function adopt(adapter: ChatAdapter, credential: ChatCredential) {
@@ -1274,7 +1276,7 @@ export function createChatHub(options: ChatHubOptions) {
       };
     },
     disconnect: (platform: string) => {
-      pairings.get(platform)?.abort();
+      pairings.get(platform)?.abort(new ChatPairError("superseded"));
       return serial(async () => {
         if (!held) return false;
         if (chats[platform]) await forget(platform);
@@ -1297,7 +1299,7 @@ export function createChatHub(options: ChatHubOptions) {
     pair(platform: string, update: (state: AssistantChatPairing) => void): ChatPairingHandle {
       const adapter = adapters.get(platform);
       if (!adapter) throw new Error(`unknown chat platform ${platform}`);
-      pairings.get(platform)?.abort();
+      pairings.get(platform)?.abort(new ChatPairError("superseded"));
       const control = new AbortController();
       const { signal } = control;
       pairings.set(platform, control);
@@ -1334,8 +1336,10 @@ export function createChatHub(options: ChatHubOptions) {
                   });
                 }),
             });
-            signal.throwIfAborted();
-            await serial(() => adopt(adapter, credential));
+            await serial(async () => {
+              signal.throwIfAborted();
+              await adopt(adapter, credential);
+            });
             return;
           } catch (error) {
             const renew =
@@ -1351,9 +1355,11 @@ export function createChatHub(options: ChatHubOptions) {
             report({ state: "connected" });
           },
           (error: unknown) => {
-            if (signal.aborted) return;
-            options.warn("chat_pair_failed", `${platform} ${failureOf(error)}`);
-            report({ state: "failed", reason: failureOf(error) });
+            // 发起的一方自己取消时没有原因，不用再通知
+            if (signal.aborted && !(signal.reason instanceof ChatPairError)) return;
+            const reason = failureOf(signal.aborted ? signal.reason : error);
+            options.warn("chat_pair_failed", `${platform} ${reason}`);
+            update({ state: "failed", reason });
           },
         )
         .finally(() => {

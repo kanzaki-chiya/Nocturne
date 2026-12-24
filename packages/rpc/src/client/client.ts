@@ -419,6 +419,14 @@ export interface RpcRuntime {
   setPlainWorkspace(directory: string): Promise<void>;
   deleteAssistant: Runtime["deleteAssistant"];
   listAssistantParts: Runtime["listAssistantParts"];
+  /** 聊天软件连接；状态经 `onNotification("assistant.chatsChanged")` 通知 */
+  listAssistantChats: Runtime["listAssistantChats"];
+  /** 二维码和进度经 `onNotification("assistant.chatPairing")` 通知，`pairingId` 由调用方生成 */
+  startAssistantChatPairing(input: { platform: string; pairingId: string }): Promise<void>;
+  submitAssistantChatPairingCode(input: { pairingId: string; code: string }): Promise<boolean>;
+  cancelAssistantChatPairing(input: { pairingId: string }): Promise<void>;
+  disconnectAssistantChat: Runtime["disconnectAssistantChat"];
+  setAssistantChatBriefing: Runtime["setAssistantChatBriefing"];
   listSchedules(): Promise<ScheduleListResult>;
   saveSchedule(input: ScheduleSaveInput): Promise<ScheduleTaskOverview>;
   deleteSchedule(input: { id: string }): Promise<void>;
@@ -1321,6 +1329,20 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
       await call("assistant.delete", { id });
     },
     listAssistantParts: (id) => call("assistant.listParts", { id }),
+    listAssistantChats: () => call("assistant.listChats", {}),
+    startAssistantChatPairing: async (input) => {
+      await call("assistant.startChatPairing", input);
+    },
+    submitAssistantChatPairingCode: (input) => call("assistant.submitChatPairingCode", input),
+    cancelAssistantChatPairing: async (input) => {
+      await call("assistant.cancelChatPairing", input);
+    },
+    disconnectAssistantChat: async (platform) => {
+      await call("assistant.disconnectChat", { platform });
+    },
+    setAssistantChatBriefing: async (input) => {
+      await call("assistant.setChatBriefing", input);
+    },
     listSchedules: () => call("schedule.list", {}),
     saveSchedule: (input) => call("schedule.save", input),
     deleteSchedule: async (input) => {

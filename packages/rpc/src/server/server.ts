@@ -32,6 +32,7 @@ import {
   updateSetupProvider,
   type AddProviderInput,
   type ApplicationTarget,
+  type ChatPairingHandle,
   type ContentBlock,
   type CreateSessionOptions,
   type CreateSuiteInput,
@@ -521,6 +522,8 @@ class Connection implements HubPeer {
   private readonly draftLogins = new Map<string, RuntimeConfig>();
   /** 进行中的登录会话（loginId → 条目）；完成或取消时移出并推 login.completed */
   private readonly logins = new Map<string, LoginEntry>();
+  /** 本连接发起的聊天软件扫码（pairingId → 句柄）；断开时全部取消 */
+  private readonly chatPairings = new Map<string, ChatPairingHandle>();
 
   constructor(
     private readonly options: RpcServerOptions,
@@ -968,6 +971,8 @@ class Connection implements HubPeer {
         entry.resolveStarted();
         entry.session.cancel();
       }
+      for (const pairing of this.chatPairings.values()) pairing.cancel();
+      this.chatPairings.clear();
       // 本连接的未提交草稿绑定其创建配置；丢弃只释放内存，不写盘也不消费登录
       for (const [draftId, record] of this.providerDrafts) {
         discardProvider(record.config, draftId);
@@ -2428,6 +2433,44 @@ class Connection implements HubPeer {
         return null;
       },
       "assistant.listParts": (p) => this.runtime().listAssistantParts(reqString(p, "id")),
+      "assistant.listChats": () => this.runtime().listAssistantChats(),
+      "assistant.startChatPairing": (p) => {
+        const pairingId = reqString(p, "pairingId");
+        if (this.chatPairings.has(pairingId))
+          throw new InvalidParamsError("参数 pairingId 已在使用");
+        const handle = this.runtime().pairAssistantChat(reqString(p, "platform"), (state) => {
+          if (state.state === "connected" || state.state === "failed")
+            this.chatPairings.delete(pairingId);
+          this.send({
+            jsonrpc: "2.0",
+            method: "assistant.chatPairing",
+            params: { pairingId, ...state },
+          });
+        });
+        this.chatPairings.set(pairingId, handle);
+        return null;
+      },
+      "assistant.submitChatPairingCode": (p) =>
+        this.chatPairings.get(reqString(p, "pairingId"))?.submitCode(reqString(p, "code")) ?? false,
+      "assistant.cancelChatPairing": (p) => {
+        const pairingId = reqString(p, "pairingId");
+        this.chatPairings.get(pairingId)?.cancel();
+        this.chatPairings.delete(pairingId);
+        return null;
+      },
+      "assistant.disconnectChat": async (p) => {
+        await this.runtime().disconnectAssistantChat(reqString(p, "platform"));
+        return null;
+      },
+      "assistant.setChatBriefing": async (p) => {
+        const enabled = optBool(p, "enabled");
+        if (enabled === undefined) throw new InvalidParamsError("参数 enabled 必须是布尔值");
+        await this.runtime().setAssistantChatBriefing({
+          platform: reqString(p, "platform"),
+          enabled,
+        });
+        return null;
+      },
       "schedule.list": () => this.runtime().listSchedules(),
       "schedule.save": (p) =>
         this.runtime().saveSchedule(p as unknown as Parameters<Runtime["saveSchedule"]>[0]),

@@ -106,6 +106,7 @@ export class Hub {
   private readonly sessionTrackers = new Map<string, HubSessionStatusTracker>();
   private sessionsChangedTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubscribeAssistant: (() => void) | undefined;
+  private unsubscribeChats: (() => void) | undefined;
   private pinnedAssistant: RuntimeSession | undefined;
   private unsubscribeSchedule: (() => void) | undefined;
   private unsubscribeSessions: (() => void) | undefined;
@@ -288,6 +289,13 @@ export class Hub {
       for (const peer of this.peers)
         if (peer.initialized)
           peer.send({ jsonrpc: "2.0", method: "assistant.changed", params: {} });
+    });
+    this.unsubscribeChats?.();
+    this.unsubscribeChats = handle.runtime.onAssistantChatsChanged((platforms) => {
+      if (this.stopping) return;
+      for (const peer of this.peers)
+        if (peer.initialized && peer.origin === "local")
+          peer.send({ jsonrpc: "2.0", method: "assistant.chatsChanged", params: { platforms } });
     });
     this.unsubscribeSchedule = handle.runtime.onScheduleChanged((payload) => {
       this.notifyScheduleChanged(payload);
@@ -578,6 +586,8 @@ export class Hub {
     this.unsubscribeSchedule = undefined;
     this.unsubscribeAssistant?.();
     this.unsubscribeAssistant = undefined;
+    this.unsubscribeChats?.();
+    this.unsubscribeChats = undefined;
     this.pinnedAssistant = undefined;
     this.unsubscribeSessions?.();
     this.unsubscribeSessions = undefined;
