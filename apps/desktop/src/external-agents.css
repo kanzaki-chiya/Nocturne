@@ -18,25 +18,47 @@
 }
 /* 受管详情的订阅额度行（ADR-0138 §12）：重置时间、定宽进度条、右对齐的剩余百分比；
    进度条与警告色同上下文弹层。进度条与百分比不拆开，窄宽时重置时间先换行 */
+.external-agents-page .quota-group {
+  container: quota / inline-size;
+}
+.external-agents-page .quota-group .card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto var(--w-field-sm) max-content;
+  column-gap: var(--space-2);
+}
+.external-agents-page .quota-row,
 .external-agents-page .quota-row .ctl {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  column-gap: var(--space-2);
+}
+.external-agents-page .quota-row .ctl {
+  grid-column: 2 / -1;
+  margin-left: 0;
   font-variant-numeric: tabular-nums;
 }
 .external-agents-page .quota-reset {
   text-align: right;
 }
-.external-agents-page .quota-meter {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-}
 .external-agents-page .quota-track {
-  display: block;
-  width: var(--w-field-sm);
+  grid-column: -3;
   height: var(--space-1);
   overflow: hidden;
   border-radius: var(--radius-pill);
   background: var(--a-raised);
+}
+@container quota (width < 32em) {
+  .external-agents-page .quota-group .card {
+    grid-template-columns: fit-content(35%) minmax(0, 1fr) max-content;
+  }
+  .external-agents-page .quota-track {
+    width: min(100%, var(--w-field-sm));
+    justify-self: end;
+  }
+  .external-agents-page .quota-reset {
+    grid-column: 1 / -1;
+  }
 }
 .external-agents-page .quota-fill {
   display: block;
@@ -45,8 +67,7 @@
   background: var(--a-secondary);
 }
 .external-agents-page .quota-remaining {
-  flex: none;
-  min-width: 5.5em;
+  grid-column: -2;
   text-align: right;
   white-space: nowrap;
 }

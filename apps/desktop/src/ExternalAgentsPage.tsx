@@ -150,7 +150,7 @@ function useExternalAgentQuota(
 /** 一个额度组一张卡片：每个窗口一行，右侧依次是重置时间、定宽进度条与剩余百分比 */
 function QuotaGroup({ group, now }: { group: ExternalSessionQuota["groups"][number]; now: Date }) {
   return (
-    <SettingsGroup title={group.name}>
+    <SettingsGroup title={group.name} className="quota-group">
       {sortQuotaWindows(group.windows).map(({ label, remainingPercent, resetsAt }, index) => {
         const resetLabel = quotaResetLabel(resetsAt, now);
         const displayedPercent = quotaDisplayPercent(remainingPercent);
@@ -165,19 +165,17 @@ function QuotaGroup({ group, now }: { group: ExternalSessionQuota["groups"][numb
                 {resetLabel}
               </time>
             )}
-            <span className="quota-meter">
-              <span
-                className="quota-track"
-                role="progressbar"
-                aria-label={`${group.name} ${label}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={remainingPercent}
-              >
-                <span className="quota-fill" style={{ width: `${remainingPercent}%` }} />
-              </span>
-              <span className="val quota-remaining">剩余 {displayedPercent}%</span>
+            <span
+              className="quota-track"
+              role="progressbar"
+              aria-label={`${group.name} ${label}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={remainingPercent}
+            >
+              <span className="quota-fill" style={{ width: `${remainingPercent}%` }} />
             </span>
+            <span className="val quota-remaining">剩余 {displayedPercent}%</span>
           </SettingsRow>
         );
       })}
