@@ -979,6 +979,8 @@ describe("桌面助理正在回复", () => {
     expect(screen.getByText("4/4")).toBeTruthy();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByText("1/4")).toBeTruthy();
+    fireEvent.change(input, { target: { value: "file.ts" } });
+    await screen.findByText("0/0");
     fireEvent.change(input, { target: { value: "清单.pdf" } });
     await screen.findByText("1/1");
     fireEvent.change(input, { target: { value: "private" } });
@@ -1305,6 +1307,7 @@ function mount(
       | "turnChanges"
       | "onRewindFiles"
       | "virtualize"
+      | "remote"
       | "onFork"
       | "busy"
       | "hidePersistentPermissions"
