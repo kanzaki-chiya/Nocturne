@@ -78,6 +78,7 @@ export class RelayServer {
   private flush: ReturnType<typeof setInterval> | undefined;
   private dirty = false;
   private registration = Promise.resolve();
+  private readonly shutdown = new AbortController();
   constructor(
     input: ConfigInput,
     private readonly logger: (log: RelayLog) => void = (log) => {
@@ -201,6 +202,7 @@ export class RelayServer {
         }
         chunks.push(data);
       }
+      if (this.shutdown.signal.aborted) return;
       const operation = this.registration.then(async () => {
         try {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
@@ -570,6 +572,7 @@ export class RelayServer {
           this.send(peer, { t: "error", code: "protocol_error" });
           break;
         }
+        if (this.shutdown.signal.aborted) return;
         if (this.store.data.devices.some((d) => d.id === msg.id && d.revokedAt)) {
           this.send(peer, { t: "error", code: "revoked" });
           break;
@@ -638,9 +641,10 @@ export class RelayServer {
           const devices = this.store.data.devices.filter(
             (d) => d.hostId === hostId && !d.revokedAt && d.push,
           );
-          count = (await Promise.all(devices.map((d) => this.pushService.send(d)))).filter(
-            Boolean,
-          ).length;
+          count = (
+            await Promise.all(devices.map((d) => this.pushService.send(d, this.shutdown.signal)))
+          ).filter(Boolean).length;
+          if (this.shutdown.signal.aborted) return;
           await this.store.save();
           this.log("push", peer);
         }
@@ -710,6 +714,7 @@ export class RelayServer {
     return addr.port;
   }
   async close(): Promise<void> {
+    this.shutdown.abort();
     clearInterval(this.heartbeat);
     clearInterval(this.flush);
     for (const peer of this.peers) peer.ws.terminate();

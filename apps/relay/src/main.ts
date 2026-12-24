@@ -52,19 +52,25 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     if (values.limits)
       input.limits = JSON.parse(values.limits) as NonNullable<ConfigInput["limits"]>;
     const relay = new RelayServer(await loadConfig(input));
-    await relay.start();
-    let admin;
+    const admin = await startAdmin(relay);
     try {
-      admin = await startAdmin(relay);
+      await relay.start();
     } catch (error) {
-      await relay.close();
+      admin.close();
       throw error;
     }
+    let stopping = false;
     const stop = (): void => {
-      admin.close();
-      void relay.close().catch(() => {
-        process.exitCode = 1;
-      });
+      if (stopping) return;
+      stopping = true;
+      void relay
+        .close()
+        .finally(() => {
+          admin.close();
+        })
+        .catch(() => {
+          process.exitCode = 1;
+        });
     };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

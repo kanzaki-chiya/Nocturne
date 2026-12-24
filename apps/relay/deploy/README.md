@@ -101,6 +101,8 @@ iOS 16.4 及以上要先用 Safari 添加到主屏幕，再从主屏幕应用配
 
 先备份。Node 方式安装新 tgz：`sudo npm install -g ./nocturne-relay-<version>.tgz --prefix /usr/local`，然后 `sudo systemctl restart nocturne-relay`。Docker 替换 tgz、更新 `.env` 的 RELAY_TGZ，运行 `docker compose up -d --build`。
 
+如果旧版本在异常退出后因残留的 `admin.sock` 卡在 `EADDRINUSE … admin.sock`，换上新版本并启动即可自动恢复，无需手动删除文件。
+
 手机网页由中继提供，不做离线页面缓存；升级后重新打开或刷新即可。电脑端和中继版本差太多时网页提示协议不兼容，建议两边一起升级。
 
 ## 7. 常见问题
@@ -112,6 +114,7 @@ iOS 16.4 及以上要先用 Safari 添加到主屏幕，再从主屏幕应用配
 | 提示需要安全连接 | 必须走可信 HTTPS，不能直接使用服务器 IP 的 HTTP 页面 |
 | 收不到推送 | 系统/浏览器通知权限，iOS 是否主屏幕应用，服务端推送出站网络；更换 vapid.json 后关闭再开启通知 |
 | 管理命令提示未运行 | 服务是否启动，用户和 data-dir 是否一致；Docker 是否在容器中执行 |
+| 提示该数据目录已有中继在运行 | 用 `systemctl status nocturne-relay` 或 `docker ps` 查运行中的实例，核对 `--data-dir`、`NOCTURNE_RELAY_DATA_DIR` 或 `docker inspect <容器名>` 的 `Mounts`。按第 3 节执行 `host list` 确认管理通道可用。同一目录或数据卷只运行一个实例，不要删除 `admin.sock` |
 
 ## 安全边界
 

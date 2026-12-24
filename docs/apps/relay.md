@@ -41,7 +41,11 @@ nocturne-relay device revoke <id> [--data-dir <目录>]
 
 expires 支持正整数 h/d，默认 7 天。invite create 输出明文邀请一次；invite list 仅显示有效邀请 hash 前 8 位、备注、过期时间。服务未运行时「中继未运行」，退出码 1。管理命令只连接服务，不直接改数据文件。吊销立即断开 4003，并拒绝重新认证。
 
-管理通道为逐行 JSON request/response；POSIX dataDir/admin.sock（0600），Windows `\\.\pipe\nocturne-relay-<SHA-256(dataDir绝对路径)前16位hex>`。依赖 OS 权限，不设令牌。不抢占已有 socket。
+管理通道为逐行 JSON request/response；POSIX dataDir/admin.sock（0600），Windows `\\.\pipe\nocturne-relay-<SHA-256(dataDir绝对路径)前16位hex>`。依赖 OS 权限，不设令牌。
+
+`serve` 加载配置后，先占用管理通道，再读取登记数据、打开推送密钥并监听对外端口。服务就绪后才执行管理命令。停止时先停止接收请求，最后一次写盘完成后才释放管理通道。通道已被占用时提示「该数据目录已有中继在运行」，退出码 1。
+
+Linux 和 macOS 启动时只清理经 `lstat` 确认为 socket、连接返回 `ECONNREFUSED` 且删除前复核仍为同一文件的 `admin.sock`。普通文件、目录、符号链接、权限错误、超时和其他探测错误都会中止启动并保留原路径。Windows 命名管道随进程退出自动释放。
 
 ## 网络、安全与日志
 

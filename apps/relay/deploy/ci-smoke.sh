@@ -9,6 +9,7 @@ tgz="$root/dist/relay/nocturne-relay-$version.tgz"
 test -f "$tgz"
 context="$(mktemp -d)"
 name="nocturne-relay-smoke-$$"
+second="$name-second"
 volume="nocturne-relay-smoke-$$"
 image="nocturne-relay:smoke-$$"
 invite=""
@@ -31,6 +32,7 @@ cleanup() {
     if [[ $status -ne 0 && "$container_started" == true ]]; then
         safe_logs || true
     fi
+    docker rm -f "$second" >/dev/null 2>&1 || true
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker volume rm "$volume" >/dev/null 2>&1 || true
     rm -rf -- "$context"
@@ -48,16 +50,17 @@ docker run -d --name "$name" -p 127.0.0.1:8787:8787 \
     -v "$volume:/data" "$image" >/dev/null
 container_started=true
 
-ready=false
-for _ in $(seq 1 30); do
-    if curl --fail --silent --output /dev/null http://127.0.0.1:8787/healthz; then
-        ready=true
-        break
-    fi
-    sleep 1
-done
-[[ "$ready" == true ]] || { echo '中继健康检查超时' >&2; exit 1; }
-[[ "$(curl --fail --silent http://127.0.0.1:8787/healthz)" == ok ]]
+wait_healthy() {
+    for _ in $(seq 1 30); do
+        if [[ "$(curl --fail --silent http://127.0.0.1:8787/healthz)" == ok ]]; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo '中继健康检查超时' >&2
+    return 1
+}
+wait_healthy
 curl --fail --silent http://127.0.0.1:8787/v1/info | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const d=JSON.parse(s);if(d.protocol!==1||!d.relayVersion||!d.vapidPublicKey)process.exit(1)})'
 curl --fail --silent http://127.0.0.1:8787/ | grep -Fq 'manifest.webmanifest'
 curl --fail --silent http://127.0.0.1:8787/manifest.webmanifest | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const d=JSON.parse(s);if(d.name!=="Nocturne"||d.start_url!=="/")process.exit(1)})'
@@ -66,21 +69,27 @@ invite="$(docker exec "$name" nocturne-relay invite create --note smoke-persist)
 code="${invite##*/}"
 [[ "$invite" == "nocturne-invite:127.0.0.1:8787/"* && "$code" =~ ^[A-Za-z0-9_-]{24}$ ]]
 docker restart "$name" >/dev/null
-ready=false
-for _ in $(seq 1 30); do
-    if curl --fail --silent --output /dev/null http://127.0.0.1:8787/healthz; then
-        ready=true
-        break
-    fi
-    sleep 1
-done
-[[ "$ready" == true ]] || { echo '重启后健康检查超时' >&2; exit 1; }
+wait_healthy
 list="$(docker exec "$name" nocturne-relay invite list)"
 grep -Fq 'smoke-persist' <<< "$list"
 if grep -Fq -- "$code" <<< "$list" || grep -Fq -- "$invite" <<< "$list"; then
     echo '邀请列表泄露邀请码明文' >&2
     exit 1
 fi
+docker kill "$name" >/dev/null
+docker start "$name" >/dev/null
+wait_healthy
+list="$(docker exec "$name" nocturne-relay invite list)"
+grep -Fq 'smoke-persist' <<< "$list"
+
+docker run -d --name "$second" -e NOCTURNE_RELAY_PUBLIC_ORIGIN=http://127.0.0.1:8787 \
+    -v "$volume:/data" "$image" >/dev/null
+second_exit="$(timeout 10 docker wait "$second")"
+[[ "$second_exit" == 1 ]] || { echo "第二个中继退出码异常（ExitCode=$second_exit）" >&2; exit 1; }
+docker logs "$second" 2>&1 | grep -Fq '该数据目录已有中继在运行'
+[[ "$(curl --fail --silent http://127.0.0.1:8787/healthz)" == ok ]]
+list="$(docker exec "$name" nocturne-relay invite list)"
+grep -Fq 'smoke-persist' <<< "$list"
 safe_logs
 stop_started=$SECONDS
 docker stop -t 10 "$name" >/dev/null

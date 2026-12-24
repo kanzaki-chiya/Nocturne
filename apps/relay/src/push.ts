@@ -51,7 +51,7 @@ export class PushService {
       return false;
     }
   }
-  async send(device: DeviceRecord): Promise<boolean> {
+  async send(device: DeviceRecord, shutdown: AbortSignal): Promise<boolean> {
     const sub = device.push;
     if (!sub || !this.allowed(sub.endpoint)) return false;
     const encode = (value: object): string =>
@@ -71,7 +71,7 @@ export class PushService {
       const response = await fetch(sub.endpoint, {
         method: "POST",
         redirect: "manual",
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.any([shutdown, AbortSignal.timeout(10000)]),
         headers: {
           "Content-Length": "0",
           TTL: "86400",

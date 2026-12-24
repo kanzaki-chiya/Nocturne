@@ -1,5 +1,7 @@
-import { createServer, connect, type Server } from "node:net";
-import { chmod, unlink } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { linkSync, lstatSync, unlinkSync, type BigIntStats } from "node:fs";
+import { chmod, mkdir } from "node:fs/promises";
+import { createServer, connect, type Server, type Socket } from "node:net";
 import { resolve, join } from "node:path";
 import { hash } from "./store.js";
 import type { RelayServer } from "./server.js";
@@ -80,8 +82,94 @@ export async function executeAdmin(relay: RelayServer, req: AdminRequest): Promi
     return { ok: false, output: error instanceof Error ? error.message : "管理命令失败" };
   }
 }
-export async function startAdmin(relay: RelayServer): Promise<Server> {
+const occupied = "该数据目录已有中继在运行";
+
+async function probe(address: string): Promise<BigIntStats | undefined> {
+  const file = lstatSync(address, { bigint: true, throwIfNoEntry: false });
+  if (!file) return;
+  if (!file.isSocket()) throw new Error(`${address} 不是 socket`);
+  await new Promise<void>((done, reject) => {
+    const client = connect(address);
+    client.once("connect", () => {
+      client.destroy();
+      reject(new Error(occupied));
+    });
+    client.setTimeout(1000, () => {
+      client.destroy();
+      reject(new Error(`连接 ${address} 超时`));
+    });
+    client.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ECONNREFUSED") done();
+      else reject(error);
+    });
+  });
+  return file;
+}
+
+function removeIfSame(address: string, file: BigIntStats, checkChangeTime: boolean): boolean {
+  const current = lstatSync(address, { bigint: true, throwIfNoEntry: false });
+  if (
+    !current?.isSocket() ||
+    current.dev !== file.dev ||
+    current.ino !== file.ino ||
+    (checkChangeTime && current.ctimeNs !== file.ctimeNs)
+  )
+    return false;
+  unlinkSync(address);
+  return true;
+}
+
+async function listen(server: Server, dir: string): Promise<(() => void) | undefined> {
+  const address = adminAddress(dir);
+  const windows = process.platform === "win32";
+  if (!windows) await mkdir(dir, { recursive: true, mode: 0o700 });
+  const stale = windows ? undefined : await probe(address);
+  // Node 关闭时会无条件删除监听路径。用私有名字监听，再以硬链接独占公开路径。
+  const path = windows ? address : join(dir, randomBytes(7).toString("base64url"));
+  try {
+    await new Promise<void>((done, reject) => {
+      server.once("error", reject);
+      server.listen(path, () => {
+        server.removeListener("error", reject);
+        done();
+      });
+    });
+    if (windows) return;
+    await chmod(path, 0o600);
+    const own = lstatSync(path, { bigint: true });
+    // 最后一次核对、删除和独占创建之间不让出事件循环。link 不会覆盖已有文件。
+    if (stale && !removeIfSame(address, stale, true)) throw new Error(occupied);
+    linkSync(path, address);
+    // 增减硬链接会更新 ctime。监听期间内核仍持有自己的 inode。
+    const release = (): void => {
+      removeIfSame(address, own, false);
+    };
+    try {
+      unlinkSync(path);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return release;
+  } catch (error) {
+    if (server.listening) server.close();
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EADDRINUSE" || code === "EEXIST") throw new Error(occupied);
+    throw error;
+  }
+}
+
+export async function startAdmin(
+  relay: RelayServer,
+): Promise<{ close(callback?: () => void): void }> {
+  const clients = new Set<Socket>();
   const server = createServer((socket) => {
+    if (!relay.http.listening) {
+      socket.destroy();
+      return;
+    }
+    clients.add(socket);
+    socket.once("close", () => clients.delete(socket));
     let buffer = "",
       size = 0;
     socket.setTimeout(10000, () => {
@@ -92,7 +180,7 @@ export async function startAdmin(relay: RelayServer): Promise<Server> {
     });
     socket.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 16384) {
+      if (!relay.http.listening || size > 16384) {
         socket.destroy();
         return;
       }
@@ -111,23 +199,17 @@ export async function startAdmin(relay: RelayServer): Promise<Server> {
       })();
     });
   });
-  const address = adminAddress(relay.config.dataDir);
-  // 不移除已有 socket：避免第二个服务抢占正在运行的管理通道。
-  await new Promise<void>((done, reject) => {
-    server.once("error", reject);
-    server.listen(address, () => {
-      server.removeListener("error", reject);
-      done();
-    });
-  });
-  if (process.platform !== "win32") await chmod(address, 0o600);
-  server.on("close", () => {
-    if (process.platform !== "win32")
-      void unlink(address).catch(() => {
-        /* socket 已移除。 */
-      });
-  });
-  return server;
+  const release = await listen(server, relay.config.dataDir);
+  return {
+    close(callback) {
+      for (const socket of clients) socket.destroy();
+      try {
+        release?.();
+      } finally {
+        server.close(callback);
+      }
+    },
+  };
 }
 export function requestAdmin(dataDir: string, request: AdminRequest): Promise<AdminResponse> {
   return new Promise((done, reject) => {
