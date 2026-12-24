@@ -805,7 +805,10 @@ export interface OpenArtifactConnector {
       key: string,
     ): Promise<{ canSubmit: boolean; received: boolean }>;
     onWake: (wake: OpenArtifactWakeDelivery) => Promise<OpenArtifactWakeResult>;
-    onHostEvent: (event: OpenArtifactHostEvent) => void;
+    /** 已知标题，用于重连时比较完整作品列表。 */
+    artifactTitles?(): ReadonlyMap<string, { title: string; at: number }>;
+    /** 作品更新时间仅用于本地标题排序，不写入宿主事件。 */
+    onHostEvent: (event: OpenArtifactHostEvent, updatedAt?: string) => void;
   }): void;
   syncSession(access: OpenArtifactSessionAccess, options?: { ensure?: boolean }): Promise<void>;
   setSessionStatus(sessionId: string, workspace: string, status: "running" | "idle"): Promise<void>;

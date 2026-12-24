@@ -554,6 +554,28 @@ describe("项目页面库桌面端（ADR-0114）", () => {
     expect(onOpenPage).toHaveBeenCalledWith(chatItems[0]);
   });
 
+  it("作品改名后刷新和重新打开都按新标题搜索，旧标题不再命中", async () => {
+    const { api, refresh, reopen } = await renderRecentLibrary(2);
+    const data = await api.listPages();
+    const first = data.items[0];
+    if (!first) throw Error("missing fixture");
+    const changed = {
+      ...first,
+      kind: "artifact" as const,
+      artifact: { id: "a", type: "page", url: "open-artifact://artifact/a" },
+      title: "山顶观星计划",
+    };
+    api.listPages.mockResolvedValue({ ...data, items: [changed] });
+    refresh();
+    await screen.findByText("山顶观星计划");
+    reopen();
+    await screen.findByText("山顶观星计划");
+    const search = screen.getByPlaceholderText("搜索");
+    fireEvent.change(search, { target: { value: first.title } });
+    expect(screen.queryByText("山顶观星计划")).toBeNull();
+    fireEvent.change(search, { target: { value: "山顶观星" } });
+    expect(screen.getByText("山顶观星计划")).toBeTruthy();
+  });
   it("「对话」切到目标会话并打开面板页面标签到最新版", async () => {
     const makeView = (sessionId: string, title: string, version: number) => {
       const created: DurableEvent = {

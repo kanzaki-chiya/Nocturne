@@ -464,6 +464,106 @@ describe("createOpenArtifactConnector", () => {
     expect(stopDaemon).not.toHaveBeenCalled();
   });
 
+  it("连接和重连用现有服务分页补标题，删除或实时更新优先于在途结果", async () => {
+    const listeners = new Map<string, (value: unknown) => void>();
+    const a = {
+      url: "open-artifacts://artifact/a",
+      title: "断线改名",
+      type: "page",
+      updatedAt: "2026-11-01T00:00:00Z",
+    };
+    const b = { ...a, url: "open-artifacts://artifact/b", title: "第二页" };
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ artifacts: [a], next_cursor: "1" })
+      .mockResolvedValueOnce({ artifacts: [b] });
+    const fake = {
+      connected: true,
+      on: (key: string, cb: (val: unknown) => void) => listeners.set(key, cb),
+      call,
+      embedOrigins: async () => ({ entries: [] }),
+      viewUrl: async () => "http://localhost:1234/a/a",
+      close: vi.fn(),
+    } as unknown as Harness;
+    const create = vi.fn(async () => fake);
+    const connector = createOpenArtifactConnector({ harnessFactory: create, embedMode: "none" });
+    const events: OpenArtifactHostEvent[] = [];
+    connector.bindRuntime?.({
+      onHostEvent: (e) => events.push(e),
+      onWake: async () => ({ status: "failed" }),
+    });
+    const changes = () =>
+      events.filter((e) => e.kind === "artifact_changed").map((e) => [e.id, e.change, e.title]);
+    try {
+      expect(create).not.toHaveBeenCalled();
+      await connector.resolveLocalUrl(a.url);
+      await vi.waitFor(() =>
+        expect(changes()).toEqual([
+          ["a", "updated", "断线改名"],
+          ["b", "updated", "第二页"],
+        ]),
+      );
+      expect(call.mock.calls[1]?.[1]).toMatchObject({ cursor: "1" });
+      const { promise, resolve: finish } = Promise.withResolvers<unknown>();
+      call.mockReturnValueOnce(promise);
+      listeners.get("state")?.("disconnected");
+      listeners.get("state")?.("connected");
+      listeners.get("artifact")?.({ change: "removed", artifact: { ...a, id: "a" } });
+      listeners.get("artifact")?.({
+        change: "updated",
+        artifact: { ...b, id: "b", title: "刚刚改名" },
+      });
+      finish({ artifacts: [a, b] });
+      await promise;
+      expect(changes().slice(2)).toEqual([
+        ["a", "removed", "断线改名"],
+        ["b", "updated", "刚刚改名"],
+      ]);
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      connector.close();
+    }
+  });
+  it("完整列表移除断线期间删除的作品，服务失败或缺页时保留", async () => {
+    const listeners = new Map<string, (value: unknown) => void>();
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ error: { code: "offline" } })
+      .mockResolvedValueOnce({ artifacts: [], total: 1 })
+      .mockResolvedValueOnce({ artifacts: [], total: 0 });
+    const harness = {
+      connected: true,
+      on: (key: string, fn: (arg: unknown) => void) => listeners.set(key, fn),
+      call,
+      embedOrigins: async () => ({ entries: [] }),
+      viewUrl: async () => "http://localhost:1234/a/a",
+      close: vi.fn(),
+    } as unknown as Harness;
+    const connector = createOpenArtifactConnector({
+      harnessFactory: async () => harness,
+      embedMode: "none",
+    });
+    const changes: OpenArtifactHostEvent[] = [];
+    connector.bindRuntime?.({
+      artifactTitles: () => new Map([["a", { title: "已删除", at: 1 }]]),
+      onHostEvent: (e) => {
+        if (e.kind === "artifact_changed") changes.push(e);
+      },
+      onWake: async () => ({ status: "failed" }),
+    });
+    try {
+      await connector.resolveLocalUrl("open-artifact://artifact/a");
+      listeners.get("state")?.("connected");
+      await call.mock.results[1]?.value;
+      expect(changes).toEqual([]);
+      listeners.get("state")?.("connected");
+      await call.mock.results[2]?.value;
+      expect(changes).toMatchObject([{ change: "removed", id: "a" }]);
+    } finally {
+      connector.close();
+    }
+  });
   it("uses the local Library record when publishing files to an existing Page", async () => {
     const id = "art_testpage01";
     const url = `open-artifact://artifact/${id}`;

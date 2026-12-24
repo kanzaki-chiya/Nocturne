@@ -1,4 +1,13 @@
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -123,6 +132,165 @@ function makeStubConnector() {
     emitHost: (ev: OpenArtifactHostEvent) => onHostEvent?.(ev),
   };
 }
+
+function titleFixture() {
+  const cwd = makeTmp("titles-");
+  const sessionsDir = path.join(cwd, "sessions");
+  mkdirSync(sessionsDir);
+  const stub = makeStubConnector();
+  const start = () =>
+    createRuntime({
+      cwd,
+      sessionsDir,
+      openArtifact: stub.connector,
+      providers: [new FakeProvider({})],
+    });
+  function write(sessionId: string, id: string, title: string, time = "2026-01-01T00:00:00.000Z") {
+    const log = path.join(sessionsDir, `${sessionId}.jsonl`);
+    const created = {
+      type: "session.created",
+      sessionId,
+      seq: 1,
+      time,
+      payload: {
+        formatVersion: 1,
+        nocturneVersion: "0.81.0",
+        cwd,
+        workspaceRoot: cwd,
+        model: { provider: "fake", model: "fake-model" },
+        permissionPreset: "default",
+      },
+    };
+    const done = {
+      type: "tool.completed",
+      sessionId,
+      turnId: "t",
+      time,
+      seq: 2,
+      payload: {
+        callId: "one",
+        name: "Artifact",
+        status: "ok",
+        modelContent: "",
+        durationMs: 1,
+        artifact: { id, url: `open-artifact://artifact/${id}`, title, type: "page" },
+      },
+    };
+    writeFileSync(log, JSON.stringify(created) + "\n" + JSON.stringify(done) + "\n");
+    return log;
+  }
+  function change(id: string, title: string, change: "updated" | "removed" = "updated") {
+    stub.emitHost({
+      kind: "artifact_changed",
+      sessionId: null,
+      id,
+      title,
+      change,
+      artifactType: "page",
+      url: `open-artifact://artifact/${id}?private=never-store`,
+    });
+  }
+  return { stub, start, write, change, sessionsDir };
+}
+
+describe("作品库标题", () => {
+  it("同一作品跨会话与热缓存改名，重启保留，之后的会话事件优先，删除清理标题", async () => {
+    const { stub, start, write, change, sessionsDir } = titleFixture();
+    const file = write("s1", "art_1", "初稿");
+    const original = readFileSync(file);
+    write("s2", "art_1", "定稿", "2026-01-02T00:00:00Z");
+    const open = vi.spyOn(stub.connector, "openView");
+    const resolve = vi.spyOn(stub.connector, "resolveLocalUrl");
+    let rt = await start();
+    const items = async () => (await rt.listPages({ allProjects: true })).items;
+    try {
+      const first = await items();
+      expect(first).toMatchObject([{ title: "定稿", sessionId: "s2" }]);
+      change("art_1", "山顶观星计划");
+      expect(await items()).toEqual([{ ...first[0], title: "山顶观星计划" }]);
+      await rt.close();
+      rt = await start();
+      expect((await rt.listPages()).items).toMatchObject([{ title: "山顶观星计划" }]);
+      expect(
+        readFileSync(path.join(sessionsDir, "artifact-titles.db")).includes("never-store"),
+      ).toBe(false);
+      write("s3", "art_1", "后来的会话标题", new Date(Date.now() + 1000).toISOString());
+      expect(await items()).toMatchObject([{ title: "后来的会话标题" }]);
+      rmSync(path.join(sessionsDir, "s3.jsonl"));
+      change("art_1", "", "removed");
+      await rt.close();
+      rt = await start();
+      expect(await items()).toEqual(first);
+      expect(open).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(stub.synced).toEqual([]);
+      expect(readFileSync(file)).toEqual(original);
+    } finally {
+      await rt.close();
+    }
+  });
+  it("两个后台同时改名，写锁释放后各自的更新都能从另一个后台读到", async () => {
+    const first = titleFixture();
+    first.write("one", "art_a", "旧甲");
+    first.write("two", "art_b", "旧乙");
+    const second = makeStubConnector();
+    const a = await first.start();
+    const b = await createRuntime({
+      cwd: path.dirname(first.sessionsDir),
+      sessionsDir: first.sessionsDir,
+      openArtifact: second.connector,
+      providers: [new FakeProvider({})],
+    });
+    const lock = new DatabaseSync(path.join(first.sessionsDir, "artifact-titles.db"));
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+      first.change("art_a", "新甲");
+      second.emitHost({
+        kind: "artifact_changed",
+        change: "updated",
+        sessionId: null,
+        id: "art_b",
+        url: "open-artifact://artifact/art_b",
+        title: "新乙",
+        artifactType: "page",
+      });
+      expect((await a.listPages()).items.map((i) => i.title)).toContain("新甲");
+      lock.exec("ROLLBACK");
+      for (const runtime of [a, b])
+        await vi.waitFor(async () =>
+          expect((await runtime.listPages()).items.map((i) => i.title).sort()).toEqual(
+            ["新甲", "新乙"].sort(),
+          ),
+        );
+    } finally {
+      lock.close();
+      await Promise.all([a.close(), b.close()]);
+    }
+    const reopened = await first.start();
+    try {
+      expect((await reopened.listPages()).items.map((i) => i.title).sort()).toEqual(
+        ["新甲", "新乙"].sort(),
+      );
+    } finally {
+      await reopened.close();
+    }
+  });
+  it.each(["corrupt", "unavailable"])("标题库 %s 不影响列表或当前进程收到的改名", async (mode) => {
+    const { start, write, change, sessionsDir } = titleFixture();
+    write("s1", "a", "旧名");
+    const db = path.join(sessionsDir, "artifact-titles.db");
+    if (mode === "corrupt") writeFileSync(db, "broken");
+    else mkdirSync(db);
+    const rt = await start();
+    try {
+      expect((await rt.listPages()).items).toMatchObject([{ title: "旧名" }]);
+      change("a", "新名");
+      expect((await rt.listPages()).items).toMatchObject([{ title: "新名" }]);
+    } finally {
+      await rt.close();
+    }
+  });
+});
 
 describe("Core Runtime Open Artifact integration (ADR-0125)", () => {
   it("关闭的方案会话并发读取只解析一次，追加、打开、删除和回退后重新核对", async () => {

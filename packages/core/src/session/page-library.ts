@@ -32,6 +32,7 @@ import { sessionTitleUpdate } from "../protocol/session-title.js";
 import { isSafeAttachmentFilename, readSessionAttachment } from "./attachment-read.js";
 import { copyPageDataFile } from "./page-data.js";
 import { assertSafeSessionId, readLogReadonly } from "./readonly-log.js";
+import { createArtifactTitles } from "./artifact-titles.js";
 import type { SessionStore, SessionSummary } from "./types.js";
 
 const PAGES_CACHE_VERSION = 3;
@@ -95,6 +96,7 @@ export interface ResolvedProjectPage {
 }
 
 export interface PageLibrary {
+  titles: ReturnType<typeof createArtifactTitles>;
   listPages(input?: {
     projectKey?: string | undefined;
     workspaceRoot?: string | undefined;
@@ -365,6 +367,8 @@ export function createPageLibrary(deps: PageLibraryDeps): PageLibrary {
   const { platform, store, sessionsDir, nocturneHome, defaultWorkspaceRoot } = deps;
   const { fs, paths } = platform;
 
+  const titles = createArtifactTitles(paths.join(sessionsDir, "artifact-titles.db"));
+
   function logPath(id: string): string {
     return paths.join(sessionsDir, `${id}.jsonl`);
   }
@@ -513,13 +517,20 @@ export function createPageLibrary(deps: PageLibraryDeps): PageLibrary {
   }
 
   return {
+    titles,
     async listPages(input) {
       const projectKey = input?.allProjects === true ? undefined : await targetProjectKey(input);
       const scanned = await scanTopLevelSessions(projectKey);
-      return {
-        projectKey: projectKey ?? "",
-        items: mergeInstancesToLibraryItems(scanned.pages, scanned.artifacts),
-      };
+      const items = mergeInstancesToLibraryItems(scanned.pages, scanned.artifacts);
+      if (scanned.artifacts.length) {
+        const latest = titles.snapshot();
+        for (const item of items) {
+          if (!item.artifact) continue;
+          const entry = latest.get(item.artifact.id);
+          if (entry && entry.at >= parseTimeMs(item.updatedAt)) item.title = entry.title;
+        }
+      }
+      return { projectKey: projectKey ?? "", items };
     },
 
     async listPagesWithPaths(input) {

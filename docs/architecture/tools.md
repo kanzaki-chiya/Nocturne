@@ -232,6 +232,8 @@ HTML/XHTML 删除 `script/style/noscript/svg/iframe/nav/header/footer/aside/form
 
 ### Open Artifact 工具
 
+`bindRuntime` 可通过 `artifactTitles()` 取得上次已知的标题与时间。`onHostEvent` 的第二个可选参数传递作品原始更新时间或缺失记录的核对时间，仅用于[本机列表标题](sessions.md#artifacts-列表标题)，不改变宿主事件或会话日志。
+
 `Artifact` 仅开放 `quickstart`、`list`、`publish`、`move`、`read`、`history`、`open`、`call`、`adopt`、`import`、`delete`。`quickstart` 收到一般需求时先列出类型，再带选定的 `type` 调用。`library_folder` 是参数，可用于创建和移动作品。`call` 的 `name` 由作品类型定义。分享动作、站点或局域网分享参数及分享面板均不向模型开放。权限见[权限主体](permissions.md)，版本选择见 [ADR-0150](../decisions/ADR-0150-open-artifacts-upgrade.md)。
 
 工具结果写入 `tool.completed` 前，`packages/open-artifact` 会移除宿主生成的本机查看地址和嵌入链接。收件箱 `messages[]` 中的开始表单和评论消息可能带有交接说明，过滤只作用于最后一个 `---` 分隔线后的宿主页脚。用户正文中的本机地址、分隔线和仿页脚文字原样保留。宿主视图票据仅供[本机连接](../protocols/rpc.md)使用。

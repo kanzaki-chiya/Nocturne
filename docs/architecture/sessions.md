@@ -183,6 +183,14 @@ interface SessionRecovery {
 
 目标模式的状态 `SessionState.goal` 与计划模式的状态 `SessionState.plan` 由 `session.config_changed` 的 `goal`、`plan` 字段折叠（[ADR-0076](../decisions/ADR-0076-work-modes.md) §2）：与预设一样对全部事件推进（折叠本身不看回退），恢复与分叉原样继承；回退到设定目标或进入计划的那条消息时，由 Runtime 另写 `config_changed` 停止目标（`reason: "rewound"`）或放弃计划（ADR-0076 §2）；目标的轮数与时长从持久事件算出（自最近一次变为 active 起的核对说明条数、各 Turn 的 `turn.started` 到 `turn.completed` 墙钟时间），恢复后照常累计。恢复会话不会因目标为 active 自动开 Turn。
 
+### Artifacts 列表标题
+
+`session/page-library.ts` 仍按有效会话事件和 `.pages.json` 归并作品。`session/artifact-titles.ts` 只覆盖列表项的标题，按作品 ID 比较作品更新时间与最新会话作品事件时间，较新的生效。没有记录时使用会话标题字段 `tool.completed.artifact.title`。作品排序、来源、缩略图键和会话日志保持不变。
+
+Core 接收 `artifact_changed` 和成功的会话作品事件，在 `<sessionsDir>/artifact-titles.db` 中仅保存 ID、标题与毫秒时间，删除作品即移除该记录。多后台用 SQLite 写事务按 ID 合并，旧更新不能覆盖新标题。进程内先更新待写集合，忙时异步重试，关闭时等写入结束。读取以 `data_version` 判断其他连接的提交，未变时复用内存映射。缓存损坏、不可读或写入失败不阻止列出作品。
+
+连接器首次连上本机服务和重连时，在已有连接上异步分页调用 `Artifact.list`，仅完整响应才用于核对缺失的作品。同步期间收到的实时变更优先。打开列表不启动服务、不新建连接、不等待同步。离线时使用上次已知标题。
+
 ## 会话导入
 
 桌面通过[本机 RPC](../protocols/rpc.md#31-runtime)读取 Claude Code 或 Codex 主对话的快照。`session/import/` 的读取器提供 `list` 与 `read`。同一 Runtime 内，同一来源的并发 `list` 共享正在进行的请求，成功或失败后均释放。找不到来源数据或程序时返回空列表。Claude Code 列表仅在 `projects` 根目录存在但读取失败时整体报错。单个项目目录或会话文件读取失败时跳过该项，其余会话照常返回。跳过的项不保留缓存，下次列出时重新读取。Codex 列表的其他读取错误交给调用方重试。

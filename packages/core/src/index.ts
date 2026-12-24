@@ -1973,7 +1973,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   const wakeOpenedSessions = new Map<string, RuntimeSession>();
   const openArtifactConnector = options.openArtifact;
   const openArtifactEventListeners = new Set<(event: OpenArtifactHostEvent) => void>();
-  const emitOpenArtifactHostEvent = (event: OpenArtifactHostEvent): void => {
+  const emitOpenArtifactHostEvent = (event: OpenArtifactHostEvent, updatedAt?: string): void => {
+    if (event.kind === "artifact_changed") {
+      const removed = event.change === "removed";
+      pageLibrary.titles.remember(
+        event.id,
+        removed ? undefined : event.title,
+        updatedAt ? Date.parse(updatedAt) : Date.now(),
+      );
+    }
     for (const listener of openArtifactEventListeners) {
       try {
         listener(event);
@@ -6982,6 +6990,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const titleController = new AbortController();
     let titleSettled: Promise<void> | undefined;
     const unsubscribeTitle = session.subscribe((event) => {
+      if (
+        event.type === "tool.completed" &&
+        event.payload.status === "ok" &&
+        event.payload.artifact
+      ) {
+        const artifact = event.payload.artifact;
+        pageLibrary.titles.remember(
+          artifact.id,
+          artifact.removed ? undefined : artifact.title,
+          Date.parse(event.time),
+        );
+      }
       if (meta.agent && event.type === "permission.resolved" && event.payload.requestId)
         residentPermForwarder?.onPendingSettled(event.payload.requestId);
       if (event.type === "permission.resolved" && event.payload.remember !== undefined) {
@@ -9821,6 +9841,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         runtime.stopScheduler(),
         imageProcessor.close(),
         sessionSearch.close(),
+        pageLibrary.titles.close(),
         ...wakeSessions.map((s) => s.close().catch(() => undefined)),
         Promise.resolve(openArtifactConnector?.close()).catch(() => undefined),
       ]);
@@ -11842,6 +11863,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   };
   if (openArtifactConnector?.bindRuntime !== undefined) {
     openArtifactConnector.bindRuntime({
+      artifactTitles: () => pageLibrary.titles.snapshot(),
       onHostEvent: emitOpenArtifactHostEvent,
       async choiceOwner(id, key) {
         try {

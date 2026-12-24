@@ -431,6 +431,98 @@ export function createOpenArtifactConnector(
     }
   };
 
+  // 只在已有连接建立时补齐断线期间的改名。翻页时后到的实时报告（包括删除）优先。
+  let syncing: Set<string> | undefined;
+  async function syncTitles(harness: Harness) {
+    const connected = () => harness.connected && !closed;
+    if (!runtimeHandlers || !connected()) return;
+    const prior = runtimeHandlers.artifactTitles?.();
+    const seen = new Set<string>();
+    const changed = new Set<string>();
+    syncing = changed;
+    let cursor: string | undefined;
+    try {
+      do {
+        const page = await harness.call("Artifact", {
+          action: "list",
+          scope: "all",
+          limit: 200,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (syncing !== changed || !connected() || page.error || !Array.isArray(page.artifacts))
+          return;
+        for (const row of page.artifacts as (Record<string, unknown> | null)[]) {
+          if (
+            !row ||
+            typeof row.url !== "string" ||
+            typeof row.title !== "string" ||
+            !row.title.trim() ||
+            typeof row.type !== "string" ||
+            typeof row.updatedAt !== "string" ||
+            !Number.isFinite(Date.parse(row.updatedAt))
+          )
+            continue;
+          const id = openArtifactIdFromUrl(row.url);
+          if (!id) continue;
+          seen.add(id);
+          if (changed.has(id)) continue;
+          const existing = knownArtifacts.get(id);
+          const cached = prior?.get(id);
+          const updatedAt = Date.parse(row.updatedAt);
+          if (cached && cached.at > updatedAt) {
+            knownArtifacts.set(id, { ...existing, title: cached.title, type: row.type });
+            continue;
+          }
+          knownArtifacts.set(id, { ...existing, title: row.title, type: row.type });
+          if (cached?.title === row.title && cached.at === updatedAt) continue;
+          runtimeHandlers.onHostEvent(
+            {
+              kind: "artifact_changed",
+              sessionId: null,
+              id,
+              url: stableOpenArtifactUrl(row.url),
+              title: row.title,
+              artifactType: row.type,
+              change: "updated",
+            },
+            row.updatedAt,
+          );
+        }
+        if (page.next_cursor === undefined) {
+          // 缺页、重复或不完整的响应都不能用来判断删除。
+          if (prior && page.total === seen.size) {
+            for (const [id, cached] of prior) {
+              if (seen.has(id) || changed.has(id)) continue;
+              knownArtifacts.delete(id);
+              runtimeHandlers.onHostEvent(
+                {
+                  kind: "artifact_changed",
+                  sessionId: null,
+                  id,
+                  url: stableOpenArtifactUrl(artifactUrl(id)),
+                  title: cached.title,
+                  artifactType: "artifact",
+                  change: "removed",
+                },
+                new Date(cached.at).toISOString(),
+              );
+            }
+          }
+          return;
+        }
+        if (
+          typeof page.next_cursor !== "string" ||
+          Number(page.next_cursor) <= Number(cursor ?? 0) ||
+          !Number.isSafeInteger(Number(page.next_cursor))
+        )
+          return;
+        cursor = page.next_cursor;
+      } while (connected());
+    } finally {
+      if (syncing === changed) syncing = undefined;
+    }
+  }
+
   const ensureHarness = async (): Promise<Harness> => {
     if (closed) {
       throw new Error("Open Artifact connector has been closed");
@@ -525,7 +617,9 @@ export function createOpenArtifactConnector(
       }
       harnessInstance = harness;
 
+      let initializing = true;
       harness.on("state", (state) => {
+        if (state !== "connected") syncing = undefined;
         if (state === "disconnected" && !closed) {
           cachedLocalOrigins = [];
           cachedSiteOrigins = [];
@@ -533,6 +627,7 @@ export function createOpenArtifactConnector(
           emitHostEvent({ kind: "origins", allowedOrigins: [] });
         }
         if (state === "connected") {
+          if (!initializing) void syncTitles(harness).catch(() => undefined);
           void Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]).then(() => {
             emitHostEvent({ kind: "origins", allowedOrigins: allowedOrigins() });
           });
@@ -578,6 +673,8 @@ export function createOpenArtifactConnector(
       });
 
       harness.on("artifact", (report) => {
+        if (closed) return;
+        syncing?.add(report.artifact.id);
         if (report.change === "removed") {
           knownArtifacts.delete(report.artifact.id);
         } else {
@@ -586,20 +683,25 @@ export function createOpenArtifactConnector(
             type: report.artifact.type,
           });
         }
-        emitHostEvent({
-          kind: "artifact_changed",
-          sessionId: report.session ?? null,
-          url: stableOpenArtifactUrl(report.artifact.url),
-          id: report.artifact.id,
-          title: report.artifact.title,
-          artifactType: report.artifact.type,
-          change: report.change,
-        });
+        runtimeHandlers?.onHostEvent(
+          {
+            kind: "artifact_changed",
+            sessionId: report.session ?? null,
+            url: stableOpenArtifactUrl(report.artifact.url),
+            id: report.artifact.id,
+            title: report.artifact.title,
+            artifactType: report.artifact.type,
+            change: report.change,
+          },
+          report.change === "removed" ? undefined : report.artifact.updatedAt,
+        );
       });
 
       if (!harness.connected) {
         await harness.ready();
       }
+      initializing = false;
+      void syncTitles(harness).catch(() => undefined);
       await Promise.all([refreshLocalOrigins(harness), refreshSiteOrigins()]);
       if (useSites) {
         siteTimer = setInterval(() => {
