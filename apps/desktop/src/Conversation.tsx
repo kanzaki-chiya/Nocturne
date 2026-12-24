@@ -282,6 +282,7 @@ import {
 import type { AssistantSessionRow as AssistantSessionRowData } from "./assistant-activity";
 import { AssistantSessionRow, StateDot } from "./AssistantSessionRow";
 import {
+  assistantAnswerText,
   chatDateLabel,
   planChat,
   sessionLinkId,
@@ -4951,9 +4952,11 @@ function EntryView({
     }
     case "tool":
       if (assistantMode && effectiveToolName(entry) === "ask_user" && entry.status === "ok") {
+        const answer = assistantAnswerText(entry);
+        if (!answer) return null;
         return (
           <div className="assistant-answer" data-session-seq={entry.seq}>
-            {entry.result?.modelContent}
+            {answer}
           </div>
         );
       }

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import {
   createSessionView,
   reduceSessionView,
+  replaySessionView,
   type AssistantEntry,
   type DurableEvent,
   type ImageAttachment,
@@ -744,6 +745,7 @@ describe("桌面助理正在回复", () => {
     const answer = tool({ name: "ask_user" });
     const art = tool({ key: "art", seq: 4, callId: "a" });
     if (!answer.result || !art.result) throw Error("fixture");
+    answer.result.output = { answers: [{ question: "何时出发？", selected: ["周五"] }] };
     answer.result.modelContent = "问：何时出发？\n答：周五";
     art.result.artifact = {
       id: "demo",
@@ -774,6 +776,77 @@ describe("桌面助理正在回复", () => {
     expect(container.textContent).toContain("行程作品");
     expect(container.textContent).toContain("行程页面");
     expect(container.querySelector(".tool,.chat-tail")).toBeNull();
+  });
+  it.each([false, true])(
+    "问答回放与旧段只显示结构化选择、补充、拒答和附件名称，手机=%s",
+    (phone) => {
+      const output = {
+        answers: [
+          { question: "地点？", selected: ["山顶", "湖边"], text: "带上支架" },
+          { question: "几点？", declined: true },
+          {
+            question: "参考资料？",
+            selected: [],
+            files: [{ label: "资料.pdf", file: "file-1.pdf" }],
+            images: [{ label: "C:\\private\\照片.png" }, { file: "img-2.png" }],
+            references: '<attachment name="资料.pdf" path="Z:/private/资料.pdf" size="10" />',
+          },
+        ],
+      };
+      const record = {
+        type: "tool.completed",
+        seq: 3,
+        sessionId: "old",
+        turnId: "turn-1",
+        time: "2026-12-24T08:00:00Z",
+        payload: {
+          callId: "ask",
+          name: "ask_user",
+          status: "ok",
+          durationMs: 2,
+          output,
+          modelContent: "给模型的答复 <attachment path='Z:/private'> 请按你的判断继续",
+        },
+      } as const;
+      const replay = () => replaySessionView([JSON.parse(JSON.stringify(record)) as DurableEvent]);
+      const current = { assistantId: "a", sessionId: "now", part: 2, createdAt: record.time };
+      const { container } = mount(replay(), {
+        assistantChat: { ...chat, phone },
+        remote: phone,
+        assistantHistory: {
+          current,
+          load: vi.fn(),
+          times: undefined,
+          error: undefined,
+          hit: null,
+          parts: [
+            {
+              part: { ...current, part: 1, sessionId: "old" },
+              view: replay(),
+              session: { readOnly: true, id: "old", readAttachment: vi.fn() },
+              times: new Map(),
+            },
+          ],
+        },
+      });
+      const answers = container.querySelectorAll(".assistant-answer");
+      expect(answers).toHaveLength(2);
+      for (const node of answers)
+        expect(node.textContent).toBe(
+          "问：地点？\n答：山顶、湖边；补充：带上支架\n问：几点？\n答：用户拒绝回答\n问：参考资料？\n答：资料.pdf、照片.png、img-2.png",
+        );
+    },
+  );
+  it("缺少结构化回答的旧日志只保留已知问题，不回显模型文本或空行", () => {
+    const view = createSessionView();
+    const old = tool({ name: "ask_user", input: { questions: [{ question: "原问题？" }] } });
+    if (!old.result) throw Error("fixture");
+    old.result.output = undefined;
+    old.result.modelContent = "请按你的判断继续 <attachment path='Z:/private' />";
+    view.entries = [old, { ...old, key: "missing", input: undefined, seq: 5, callId: "old2" }];
+    const { container } = mount(view, { assistantChat: chat });
+    expect(container.querySelectorAll(".assistant-answer")).toHaveLength(1);
+    expect(container.textContent).toBe("问：原问题？");
   });
   it.each(["permission", "question"])("等待 %s 保留卡片且不出现过程、工具或占位", (kind) => {
     const view = active();
@@ -841,7 +914,13 @@ describe("桌面助理正在回复", () => {
     const view = createSessionView();
     const answer = tool({ key: "answer", seq: 4, callId: "ask", name: "ask_user" });
     if (!answer.result) throw Error("fixture");
-    answer.result.modelContent = "问：时间？\n答：星图周五发";
+    answer.result.output = {
+      answers: [
+        { question: "时间？", selected: [], text: "星图周五发", files: [{ label: "清单.pdf" }] },
+      ],
+    };
+    answer.result.modelContent =
+      '问：时间？\n答：星图周五发\n<attachment name="清单.pdf" path="Z:/private/清单.pdf" />';
     view.entries = [
       {
         kind: "user",
@@ -900,7 +979,9 @@ describe("桌面助理正在回复", () => {
     expect(screen.getByText("4/4")).toBeTruthy();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByText("1/4")).toBeTruthy();
-    fireEvent.change(input, { target: { value: "file.ts" } });
+    fireEvent.change(input, { target: { value: "清单.pdf" } });
+    await screen.findByText("1/1");
+    fireEvent.change(input, { target: { value: "private" } });
     await screen.findByText("0/0");
   });
   it("旧段即使收到旧的工具命中也不显示工具或思考", ({ onTestFinished }) => {

@@ -20,6 +20,60 @@ export function sessionLinkId(href: string): string | undefined {
 
 const toolName = (entry: ToolEntry) => entry.target?.name ?? entry.name;
 
+function answerFileNames(files: unknown): string[] {
+  if (!Array.isArray(files)) return [];
+  const names: string[] = [];
+  for (const item of files) {
+    const file = item as { label?: unknown; file?: unknown } | null;
+    const name = typeof file?.label === "string" && file.label !== "" ? file.label : file?.file;
+    if (typeof name !== "string") continue;
+    const basename = name.split(/[\\/]/).at(-1);
+    if (basename) names.push(basename);
+  }
+  return names;
+}
+
+/** 只投影用户能看到的字段。旧日志缺少回答时仍可从输入恢复题目。 */
+export function assistantAnswerText(entry: ToolEntry): string {
+  const input = (entry.target?.input ?? entry.input) as
+    { questions?: { question?: unknown }[] } | undefined;
+  const output = entry.result?.output as
+    | {
+        answers?: {
+          question?: unknown;
+          declined?: unknown;
+          selected?: unknown;
+          text?: unknown;
+          files?: unknown;
+          images?: unknown;
+        }[];
+      }
+    | undefined;
+  const questions = Array.isArray(input?.questions) ? input.questions : [];
+  const answers = Array.isArray(output?.answers) ? output.answers : [];
+  const lines: string[] = [];
+  for (let i = 0; i < Math.max(questions.length, answers.length); i++) {
+    const answer = answers[i];
+    const question = answer?.question ?? questions[i]?.question;
+    if (typeof question === "string" && question) lines.push(`问：${question}`);
+    if (!answer) continue;
+    if (answer.declined === true) {
+      lines.push("答：用户拒绝回答");
+      continue;
+    }
+    const parts: string[] = [];
+    if (Array.isArray(answer.selected)) {
+      const choices = answer.selected.filter((x): x is string => typeof x === "string").join("、");
+      if (choices) parts.push(choices);
+    }
+    if (typeof answer.text === "string" && answer.text) parts.push(`补充：${answer.text}`);
+    const names = [...answerFileNames(answer.files), ...answerFileNames(answer.images)];
+    if (names.length) parts.push(names.join("、"));
+    lines.push(`答：${parts.join("；") || "（未回答）"}`);
+  }
+  return lines.join("\n");
+}
+
 /** 工具行里带有给用户看的内容（内嵌页面、作品、提问的回答），始终显示 */
 function showsContent(entry: ToolEntry): boolean {
   return (
