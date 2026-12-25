@@ -160,6 +160,12 @@ interface Link {
   delivered: Set<StoredBatch>;
   stopping: boolean;
   cards: Card[];
+  /**
+   * 已经在聊天里处理过的请求：只提示到别处的已经提示过，能答的已经答过。
+   * 同一个请求再次出现（子代理每次带全部待确认项、重新订阅补发）时不再发。
+   * 请求结束时清掉，所以不会一直增长。
+   */
+  handled: Map<string, Card>;
   typing: NodeJS.Timeout | undefined;
 }
 
@@ -735,10 +741,15 @@ export function createChatHub(options: ChatHubOptions) {
   // ── 确认与提问 ──
 
   function addCard(link: Link, card: Card) {
-    if (link.cards.some((item) => item.id === card.id)) return;
+    if (link.handled.has(card.id) || link.cards.some((item) => item.id === card.id)) return;
     link.cards.push(card);
     showCard(link);
     refreshTyping(link);
+  }
+  /** 请求结束：不再显示，处理过的记录也一起清掉 */
+  function endCards(link: Link, match: (card: Card) => boolean) {
+    for (const [id, card] of link.handled) if (match(card)) link.handled.delete(id);
+    dropCards(link, match);
   }
   function dropCards(link: Link, match: (card: Card) => boolean) {
     if (!link.cards.some(match)) return;
@@ -813,7 +824,10 @@ export function createChatHub(options: ChatHubOptions) {
     }
     background(link, save());
     // 只能在电脑上处理的，不挡住后面的卡片
-    if (notice && !buttons && sent.status !== "offline") dropCards(link, (item) => item === card);
+    if (notice && !buttons && sent.status !== "offline") {
+      link.handled.set(card.id, card);
+      dropCards(link, (item) => item === card);
+    }
   }
 
   /** 这条消息是对当前卡片的答复时，返回要执行的动作 */
@@ -836,8 +850,10 @@ export function createChatHub(options: ChatHubOptions) {
     card.answers.push(answer);
     card.openedAt = undefined;
     const complete = card.answers.length === card.questions?.length;
-    if (complete) link.cards = link.cards.filter((item) => item !== card);
-    else card.shown = false;
+    if (complete) {
+      link.handled.set(card.id, card);
+      link.cards = link.cards.filter((item) => item !== card);
+    } else card.shown = false;
     return () => {
       if (complete)
         void held?.session.answer(card.id, card.answers).catch((error: unknown) => {
@@ -849,6 +865,7 @@ export function createChatHub(options: ChatHubOptions) {
   }
   /** 已在电脑上答过时，会话会拒绝第二个答复 */
   function decide(link: Link, card: Card, allow: boolean): () => void {
+    link.handled.set(card.id, card);
     link.cards = link.cards.filter((item) => item !== card);
     return () => {
       void held?.session.approve(card.id, allow, card.childSessionId).catch((error: unknown) => {
@@ -867,6 +884,8 @@ export function createChatHub(options: ChatHubOptions) {
     if (code !== "invalid_reply") return;
     options.warn("chat_reply_rejected", "invalid_reply");
     if (link.closing || link.cards.some((item) => item.id === card.id)) return;
+    // 答复已记为处理过，放回去改发一次提示
+    link.handled.delete(card.id);
     link.cards.unshift({
       ...card,
       options: [],
@@ -1041,13 +1060,13 @@ export function createChatHub(options: ChatHubOptions) {
       }
       case "permission.resolved": {
         const { requestId } = event.payload;
-        for (const link of links.values()) dropCards(link, (card) => card.id === requestId);
+        for (const link of links.values()) endCards(link, (card) => card.id === requestId);
         return;
       }
       case "subagent.permissions": {
         const { pending } = event.payload;
         for (const link of links.values())
-          dropCards(
+          endCards(
             link,
             (card) =>
               card.childSessionId !== undefined &&
@@ -1090,13 +1109,13 @@ export function createChatHub(options: ChatHubOptions) {
       case "tool.completed": {
         const { callId } = event.payload;
         for (const link of links.values())
-          dropCards(link, (card) => card.questions !== undefined && card.callId === callId);
+          endCards(link, (card) => card.questions !== undefined && card.callId === callId);
         return;
       }
       case "turn.completed":
         turn = undefined;
         for (const link of links.values())
-          dropCards(link, (card) => !card.childSessionId && card.turnId === event.turnId);
+          endCards(link, (card) => !card.childSessionId && card.turnId === event.turnId);
         collect();
         break;
       case "assistant.notified":
@@ -1217,6 +1236,7 @@ export function createChatHub(options: ChatHubOptions) {
       delivered: new Set(),
       stopping: false,
       cards: [],
+      handled: new Map(),
       typing: undefined,
     };
     links.set(adapter.platform, link);

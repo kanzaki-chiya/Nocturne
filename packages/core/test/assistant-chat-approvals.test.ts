@@ -11,9 +11,11 @@ import {
   deliveries,
   idle,
   openChat,
+  pairing,
   phone,
   readState,
   reopen,
+  required,
   settle,
   stateFile,
   stored,
@@ -22,6 +24,7 @@ import {
   users,
   type Chat,
 } from "./assistant-chat-harness.js";
+import type { SubagentPendingPermission } from "../src/protocol/index.js";
 import type { FakeScript } from "../src/provider/index.js";
 import type { ToolDefinition } from "../src/tools/index.js";
 
@@ -381,6 +384,289 @@ it("引用着别的消息说 1，不当作对卡片的回答", async () => {
   me.say("1", { quote: { id: String(chat.weixin.sent[0]?.body.id) } });
   await finished(chat, 1);
   expect(await settingsOf(chat)).toBe("改了");
+});
+
+describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
+  const NOTICE = "需要确认，请在电脑或手机上处理";
+  /** 只产生 `app` 主体的软件工具，确认里没有「允许一次」 */
+  const launcher = (launched: string[]): ToolDefinition => ({
+    name: "mcp__app__launch",
+    description: "launch app",
+    inputSchema: { type: "object", properties: { name: { type: "string" } } },
+    traits: { mutates: true, concurrencySafe: true, timeoutMs: 10_000 },
+    permissionSubjects: (input) => {
+      const name = String((input as { name?: unknown }).name);
+      return [{ kind: "app", target: name, app: { name } }];
+    },
+    resolveSubject: async (request) => request,
+    async execute(input) {
+      launched.push(String((input as { name?: unknown }).name));
+      return { status: "ok", modelContent: "launched" };
+    },
+  });
+  const notices = (me: ReturnType<typeof phone>) => me.texts().filter((t) => t === NOTICE);
+
+  it("子代理的待确认清单增减时，剩下的项不再提示", { timeout: 30_000 }, async () => {
+    const launched: string[] = [];
+    const chat = await openChat({ connected: [platform], mcpTools: [launcher(launched)] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    // 聊天订阅的是同一个会话；这里截下它的监听，推入 Core 会发的待确认清单
+    const listeners: ((event: Parameters<Parameters<typeof session.subscribe>[0]>[0]) => void)[] =
+      [];
+    const subscribe = session.subscribe.bind(session);
+    session.subscribe = (listener) => {
+      listeners.push(listener);
+      return subscribe(listener);
+    };
+    let pending: SubagentPendingPermission[] = [];
+    let template: Parameters<Parameters<typeof session.subscribe>[0]>[0] | undefined;
+    subscribe((event) => {
+      if (event.type === "subagent.permissions") {
+        pending = event.payload.pending;
+        template = event;
+      }
+    });
+    queue.push(
+      call("task", { task: "打开甲" }),
+      call("mcp__app__launch", { name: "甲" }),
+      call("finish", { result: "ok" }),
+      text("都好了"),
+    );
+    me.say("开软件");
+    await me.asked("启动子代理");
+    me.decide(true);
+    await until(() => {
+      expect(pending).toHaveLength(1);
+    });
+    await me.replied(NOTICE);
+    // 重新订阅，让聊天这一侧拿到可用的监听
+    chat.weixin.qr.push(chat.weixin.confirmed());
+    await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({ state: "connected" });
+    await settle();
+    const [a] = pending;
+    const b: SubagentPendingPermission = {
+      ...required(a),
+      requestId: `${required(a).requestId}-b`,
+      order: required(a).order + 1,
+    };
+    const push = (list: SubagentPendingPermission[]) => {
+      const event = { ...required(template), payload: { pending: list } };
+      for (const listener of listeners) listener(event as never);
+    };
+    // 多一项 B：清单带着全部待确认项，A 不再提示，只提示 B
+    push([required(a), b]);
+    await settle();
+    expect(notices(me)).toHaveLength(2);
+    // B 结束：清单只剩 A，A 不再提示
+    push([required(a)]);
+    await settle();
+    expect(notices(me)).toHaveLength(2);
+    // 在电脑上答 A，流程照常结束
+    await session.respondSubagentPermission(required(a).childSessionId, required(a).requestId, {
+      decision: "allow",
+      remember: "session",
+    });
+    await me.replied("都好了");
+    expect(launched).toEqual(["甲"]);
+    expect(notices(me)).toHaveLength(2);
+  });
+
+  it("子代理的确认：重新订阅补发待确认清单时只提示一次", { timeout: 30_000 }, async () => {
+    const launched: string[] = [];
+    const chat = await openChat({ connected: [platform], mcpTools: [launcher(launched)] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let pending: SubagentPendingPermission[] = [];
+    session.subscribe((event) => {
+      if (event.type === "subagent.permissions") pending = event.payload.pending;
+    });
+    queue.push(
+      call("task", { task: "打开甲" }),
+      call("mcp__app__launch", { name: "甲" }),
+      call("finish", { result: "ok" }),
+      text("都好了"),
+    );
+    me.say("开软件");
+    await me.asked("启动子代理");
+    me.decide(true);
+    await until(() => {
+      expect(pending).toHaveLength(1);
+    });
+    await me.replied(NOTICE);
+    // 另一个平台扫码：重新订阅，Core 补发当前的待确认清单
+    const other = platform === "qq" ? "weixin" : "qq";
+    for (let round = 0; round < 2; round += 1) {
+      chat.weixin.qr.push(chat.weixin.confirmed());
+      await pairing(chat.runtime, other).ends({ state: "connected" });
+      await settle();
+    }
+    expect(notices(me)).toHaveLength(1);
+    const [only] = pending;
+    await session.respondSubagentPermission(
+      required(only).childSessionId,
+      required(only).requestId,
+      { decision: "allow", remember: "session" },
+    );
+    await me.replied("都好了");
+    expect(launched).toEqual(["甲"]);
+    expect(notices(me)).toHaveLength(1);
+  });
+
+  it("另一个平台扫码重新订阅时，还在等的确认不再提示", { timeout: 30_000 }, async () => {
+    const launched: string[] = [];
+    const chat = await openChat({ connected: [platform], mcpTools: [launcher(launched)] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let request = "";
+    session.subscribe((event) => {
+      if (event.type === "permission.requested") request = event.payload.requestId;
+    });
+    queue.push(call("mcp__app__launch", { name: "甲" }), text("打开了"));
+    me.say("打开");
+    await me.replied(NOTICE);
+    const other = platform === "qq" ? "weixin" : "qq";
+    for (let round = 0; round < 2; round += 1) {
+      chat.weixin.qr.push(chat.weixin.confirmed());
+      await pairing(chat.runtime, other).ends({ state: "connected" });
+      await settle();
+    }
+    expect(notices(me)).toHaveLength(1);
+    await session.respondPermission(request, { decision: "allow", remember: "session" });
+    await me.replied("打开了");
+    expect(launched).toEqual(["甲"]);
+    expect(notices(me)).toHaveLength(1);
+  });
+
+  it("断网没发出的提示，恢复后补发一次", async () => {
+    const launched: string[] = [];
+    const chat = await openChat({ connected: [platform], mcpTools: [launcher(launched)] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let request = "";
+    const hold = Promise.withResolvers<FakeScript>();
+    session.subscribe((event) => {
+      if (event.type === "permission.requested") request = event.payload.requestId;
+    });
+    queue.push(() => hold.promise, text("打开了"));
+    me.say("打开");
+    await until(() => {
+      expect(session.isIdle()).toBe(false);
+    });
+    await settle();
+    await me.fake.stop();
+    hold.resolve(call("mcp__app__launch", { name: "甲" }));
+    await until(() => {
+      expect(request).not.toBe("");
+    });
+    await settle(300);
+    expect(notices(me)).toHaveLength(0);
+    await me.fake.start();
+    await until(() => {
+      expect(notices(me)).toHaveLength(1);
+    });
+    await settle(400);
+    expect(notices(me)).toHaveLength(1);
+    await session.respondPermission(request, { decision: "allow", remember: "session" });
+    await me.replied("打开了");
+    expect(notices(me)).toHaveLength(1);
+  });
+
+  it("内容过长的确认、过长的提问，重新订阅时都不再提示", { timeout: 30_000 }, async () => {
+    const chat = await openChat({ connected: [platform] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let request = "";
+    let question = "";
+    session.subscribe((event) => {
+      if (event.type === "permission.requested") request = event.payload.requestId;
+      if (event.type === "question.requested") question = event.payload.requestId;
+    });
+    const long = "长".repeat(6000);
+    queue.push(change(long), call("ask_user", { questions: [{ question: long }] }), text("都好了"));
+    me.say("改");
+    const tooLong = "需要确认，内容太长，请在电脑或手机上处理";
+    await me.replied(tooLong);
+    const resubscribe = async () => {
+      chat.weixin.qr.push(chat.weixin.confirmed());
+      await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({
+        state: "connected",
+      });
+      await settle();
+    };
+    await resubscribe();
+    expect(me.texts().filter((t) => t === tooLong)).toHaveLength(1);
+    await session.respondPermission(request, { decision: "allow" });
+    await until(() => {
+      expect(question).not.toBe("");
+    });
+    await until(() => {
+      expect(me.texts()).toHaveLength(2);
+    });
+    const asked = me.texts().at(-1);
+    await resubscribe();
+    expect(me.texts().filter((t) => t === asked)).toHaveLength(1);
+    await session.respondQuestion(question, { answers: [{ selected: [], text: "好" }] });
+    await me.replied("都好了");
+    expect(me.texts()).toEqual([tooLong, asked, "都好了"]);
+  });
+
+  it("被 Core 拒收后改发的提示，重新订阅时不再提示", { timeout: 30_000 }, async () => {
+    const chat = await openChat({ connected: [platform] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let request = "";
+    session.subscribe((event) => {
+      if (event.type === "permission.requested") request = event.payload.requestId;
+    });
+    const respond = session.respondPermission.bind(session);
+    session.respondPermission = async (id, reply) => {
+      if (
+        reply.remember === undefined &&
+        reply.decision === "allow" &&
+        id === request &&
+        !refused
+      ) {
+        refused = true;
+        throw Object.assign(new Error("权限回复与待确认请求不匹配"), { code: "invalid_reply" });
+      }
+      return respond(id, reply);
+    };
+    let refused = false;
+    queue.push(change("改了"), text("改好了"));
+    me.say("改");
+    await me.asked("改了");
+    me.decide(true);
+    await me.replied(NOTICE);
+    chat.weixin.qr.push(chat.weixin.confirmed());
+    await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({ state: "connected" });
+    await settle();
+    expect(notices(me)).toHaveLength(1);
+    expect(me.texts().filter((t) => t.includes("附加指令"))).toHaveLength(1);
+    await respond(request, { decision: "allow" });
+    await me.replied("改好了");
+    expect(notices(me)).toHaveLength(1);
+  });
+
+  it("重新订阅补发时，能答的卡片和已经答过的都不重发", { timeout: 30_000 }, async () => {
+    const chat = await openChat({ connected: [platform] });
+    const me = phone(chat, platform);
+    chat.queue.push(change("第一次"), change("第二次"), text("改好了"));
+    me.say("改两次");
+    await me.asked("第一次");
+    me.decide(true);
+    await me.asked("第二次");
+    const cards = () => me.texts().filter((t) => t.includes("附加指令"));
+    expect(cards()).toHaveLength(2);
+    const other = platform === "qq" ? "weixin" : "qq";
+    chat.weixin.qr.push(chat.weixin.confirmed());
+    await pairing(chat.runtime, other).ends({ state: "connected" });
+    await settle();
+    expect(cards()).toHaveLength(2);
+    me.decide(true);
+    await me.replied("改好了");
+    expect(await settingsOf(chat)).toBe("第二次");
+  });
 });
 
 describe.each(BOTH)("%s 提问", (platform) => {
