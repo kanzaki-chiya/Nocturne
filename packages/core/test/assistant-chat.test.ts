@@ -368,6 +368,8 @@ it("QQ 的 AppSecret 在本机解密，令牌和账号只发给平台", async ()
   const chat = await openChat({ connected: [] });
   await pairing(chat.runtime, "qq").ends({ state: "connected" });
   expect(await chat.credentials.get("assistant-chat:qq")).toContain(QQ.secret);
+  // 扫码完成后才开始连接
+  await online(chat.runtime, "qq");
   const sent = chat.qq.requests.find((r) => r.path === "/app/getAppAccessToken");
   expect(sent?.body).toEqual({ appId: QQ.app, clientSecret: QQ.secret });
 });
