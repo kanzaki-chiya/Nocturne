@@ -46,6 +46,8 @@ apps/desktop/src-tauri/resources/plugins/
 apps/desktop/src-tauri/resources/open-artifact-runtime/
 # 由 scripts/fetch-node.mjs 下载，不进 git
 apps/desktop/src-tauri/resources/node/
+# scripts/build-browser-host.mjs 构建的浏览器扩展本机程序
+apps/desktop/src-tauri/resources/browser-host/
 # scripts/fetch-computer.mjs 校验后提取的官方电脑操控驱动
 apps/desktop/src-tauri/resources/computer/
 

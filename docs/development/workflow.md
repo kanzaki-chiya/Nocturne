@@ -55,7 +55,7 @@
 
 在仓库根目录运行（以 `package.json` scripts 为准）：
 
-GitHub Actions 的 `ci` 工作流（`.github/workflows/ci.yml`）在推送 main 与 Pull Request 时于 windows-latest 干净检出上依次跑 typecheck、lint、format:check、depcheck、build、test（不含 cargo test 与冒烟），并在 test 后检查工作区是否干净。发布流水线复用该提交的检查结果，见第 8.1 节。
+GitHub Actions 的 `ci` 工作流（`.github/workflows/ci.yml`）在推送 main 与 Pull Request 时于 windows-latest 干净检出上依次跑 typecheck、lint、format:check、depcheck、build、`pnpm test:browser-host`（仅新本机程序 crate 的 cargo test）与 test（桌面外壳 Rust 的 cargo test 与真实服务冒烟仍为手动），并在 test 后检查工作区是否干净。发布流水线复用该提交的检查结果，见第 8.1 节。
 
 并行的 Ubuntu 任务 `relay-docker` 在构建后先运行 `pnpm --dir apps/relay test --maxWorkers=2`，覆盖中继包全部测试，再运行 `pack-relay.mjs` 和 `smoke-relay.mjs`。最后调用 `apps/relay/deploy/ci-smoke.sh` 构建 Docker 镜像，验证静态网页、容器内管理命令、正常重启和强制结束后的数据持久化、同卷重复启动保护及正常停止。此任务不推送镜像。
 
@@ -72,6 +72,11 @@ pnpm -r --workspace-concurrency=1 --no-bail test  # 全部包串行，失败后�
 pnpm exec vitest run --root scripts
 pnpm depcheck       # dependency-cruiser 依赖方向检查（modules.md 依赖图固化为规则）
 pnpm build          # tsdown 构建 packages/core/dist
+pnpm build:browser-host  # 构建 apps/browser-host release 并复制到 src-tauri/resources/browser-host（Windows；macOS 跳过）
+pnpm test:browser-host   # cargo test --locked 跑本机程序 crate（Windows）
+pnpm --dir apps/browser-extension build       # 打 Chrome / Edge 商店扩展到 dist/chrome、dist/edge
+pnpm --dir apps/browser-extension run build:dev  # 打开发版扩展到 dist/dev（固定公钥在 dev-key.json）
+pnpm --dir apps/browser-extension test        # 假 chrome API 的扩展测试
 ```
 
 日常改动在本地以 `pnpm verify` 为准（支持 `--base <ref>` 默认 `main`、`--report <绝对路径>` 写 Markdown 汇总、`--skip-build`、`--no-cache`）：自动去掉 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量，按顺序执行 `typecheck`、`lint`、`format:check`、`depcheck`、相关测试与 `build`，任一步失败后继续执行其余步骤并在最后以非 0 退出。每步通过后按「工作区内容指纹 + 步骤名 + 完整命令参数」即时写入当前工作树 git 目录下的 `verify-cache.json`（仅保留最近一个指纹、仅缓存通过步骤，运行期间文件变动则不写），工作区未变时重跑直接复用已通过步骤并在报告中标记为 `PASS (cached)`。传入 `--no-cache` 时本轮忽略已有缓存重跑全部步骤，通过的步骤仍照常写入缓存。本机一次通常要 10–15 分钟（四项静态检查合计约 5.5 分钟，另加相关测试与构建）；Agent 调用时把 shell `timeoutMs` 设为 1800000，或以后台命令运行，不要设 600000。测试范围规则不变，由脚本自动判定：改动所在包跑整包测试；按 workspace `package.json` 递归依赖这些包的下游包，通过 vitest alias 跑 `vitest related --run --passWithNoTests` 只测关联用例；`scripts/` 有改动时跑 `vitest run --root scripts`；仅改了 `docs/`、`site-docs/` 或根目录 Markdown 时跳过测试；vitest 统一加 `--maxWorkers=2` 且各包串行，不跑全量测试（全量交给推送后的 CI）。需要在本地看所有包结果时使用 `pnpm -r --workspace-concurrency=1 --no-bail test`，随后运行 `pnpm exec vitest run --root scripts`。不要用并行的 `pnpm -r --no-bail test` 作为常规全量命令：CLI 的 `rpc.e2e.test.ts` 会执行根目录 `pnpm build`，清空并重建各包 dist，可能与其他测试读取构建产物冲突。普通单测的兄弟包导入应通过 vitest alias 指向源码；CLI e2e 故意运行构建产物，保持独立验证该路径。
@@ -203,7 +208,7 @@ pnpm shot \
 1. **版本号**：`node scripts/release-version.mjs <version>` 一次改齐所有 `package.json`、桌面与安卓的 `tauri.conf.json`、`Cargo.toml`、`Cargo.lock` 本包版本、npm 模板，以及源码里的版本常量（core `NOCTURNE_VERSION`、mcp `CLIENT_VERSION`、mcp-server `SERVER_VERSION`、cli `VERSION`、tui `APP_VERSION`、relay `RELAY_VERSION`、plugins-src `PLUGIN_SERVER_VERSION`）；ACP 的 `CLIENT_VERSION` 跟随 core `NOCTURNE_VERSION`；重复执行同一版本号不报错；`--check <version>` 只校验不写（流水线用它核对标签）。
 2. **CHANGELOG.md**：为 `<version>` 补一节（`## <version>` 标题格式），[release-notes.mjs](../../scripts/release-notes.mjs) 提取该节作为 Release 说明与 `latest.json` 的 `notes`，同时解析全部版本小节写入 `latest.json` 的 `changelog` 数组（从新到旧，`--notes` 只覆盖 `notes`、不影响 `changelog`）；找不到对应小节会让发布构建失败。
 3. **打标签**：审阅变更后先推送 `main`，等该提交的 `ci.yml` 和 `macos.yml` 都通过，再 `git tag v<version>` 并推送标签。
-4. **流水线**：`.github/workflows/release.yml` 通过 GitHub API 确认标签所指提交的 `ci.yml` 和 `macos.yml` 最新运行均为 `success`。Windows 随后校验版本与标签，运行带签名的 `pnpm release:build`（内含 `pnpm build`）和两种 tgz 安装冒烟，再创建或复用草稿，上传 `setup.exe`、`.sig`、`latest.json`、`nctrn-<version>.tgz`、`nocturne-relay-<version>.tgz`。版本号含 `-` 时创建预发布草稿。ubuntu-latest 与 macos-latest 对两种 tgz 做安装冒烟，并更新草稿说明。Release 仍是草稿时，可以安全重跑失败任务。重跑会覆盖同名资产和结果条目，遇到已发布的 Release 会停止写入。
+4. **流水线**：`.github/workflows/release.yml` 通过 GitHub API 确认标签所指提交的 `ci.yml` 和 `macos.yml` 最新运行均为 `success`。Windows 随后校验版本与标签，运行带签名的 `pnpm release:build`（内含 `pnpm build`；Tauri 的 beforeBuildCommand 会构建并复制 `nocturne-browser-host.exe`，打包进安装目录的 resources/browser-host，卸载钩子清理原生消息登记）和两种 tgz 安装冒烟，再创建或复用草稿，上传 `setup.exe`、`.sig`、`latest.json`、`nctrn-<version>.tgz`、`nocturne-relay-<version>.tgz`。版本号含 `-` 时创建预发布草稿。ubuntu-latest 与 macos-latest 对两种 tgz 做安装冒烟，并更新草稿说明。Release 仍是草稿时，可以安全重跑失败任务。重跑会覆盖同名资产和结果条目，遇到已发布的 Release 会停止写入。
    macOS 桌面任务等 Windows 与 tgz 冒烟结束后构建通用 `.app` 并做双架构启动冒烟。安卓任务再等它结束，以免覆盖同一份草稿说明。仓库变量 `RELEASE_MACOS_DESKTOP` 缺省关闭，仅在实机验收通过后设为 `true`。开启时核对通用 dmg、更新包与签名，并确认 `latest.json` 保留 `windows-x86_64`，且 `darwin-aarch64` 和 `darwin-x86_64` 共用同一个更新包 URL 与签名。关闭时草稿不应含 macOS 资产。
 
 5. **审草稿**：核对产物（含 `android` 任务附上的 `nocturne-<version>.apk`，见 [android.md](../apps/android.md)）、说明与冒烟结果，确认无误后发布 Release（草稿转正式）。主页由 `pages.yml` 在 Release 发布后自动更新，不需要手动处理（[主页维护](site.md)）。

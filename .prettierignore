@@ -10,5 +10,6 @@ packages/core/src/config/models-dev-snapshot.ts
 packages/acp/src/adapter-lock-*.json
 apps/desktop/src/tokens.css
 **/src-tauri/target/
+apps/browser-host/target/
 **/src-tauri/gen/
 .claude/worktrees/

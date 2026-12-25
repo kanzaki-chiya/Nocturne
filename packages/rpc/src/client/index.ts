@@ -52,6 +52,7 @@ export type {
   SessionHistoryBoundary,
   SessionOpened,
   SessionStateSummary,
+  SitesDescription,
   WireAttachment,
 } from "../shared/methods.js";
 // 视图折叠用的 reducer 就是 protocol 里的同一份

@@ -56,6 +56,10 @@ fn main() {
             "agent_browser_set_enabled",
             "agent_browser_status",
             "computer_set_hotkey",
+            "user_browser_status",
+            "user_browser_consent",
+            "user_browser_set_enabled",
+            "user_browser_site_icon",
         ]),
     ))
     .expect("failed to run tauri-build");

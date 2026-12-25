@@ -9,6 +9,7 @@ export {
   type ToolExecutorOptions,
 } from "./executor.js";
 export { createExecutionScope } from "./scope.js";
+export { finishTurnTools } from "./finish-turn.js";
 export {
   EXECUTE_TOOL_NAME,
   codeCatalog,

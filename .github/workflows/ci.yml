@@ -1,6 +1,6 @@
 # 持续集成：推送 main 与 Pull Request 时在 windows-latest 上跑完整检查，
 # 让只在干净检出才暴露的问题尽早出现。
-# cargo test 依赖随附 Node 与打包后台，只在发布流水线里跑。
+# 桌面外壳 cargo test 与打包依赖随附 Node 和后台，只在发布流水线里跑；独立本机程序 crate 的 cargo test 在 test 前跑。
 name: ci
 
 on:
@@ -50,6 +50,9 @@ jobs:
 
       - name: build
         run: pnpm build
+
+      - name: 测试本机程序
+        run: pnpm test:browser-host
 
       - name: test
         run: pnpm test

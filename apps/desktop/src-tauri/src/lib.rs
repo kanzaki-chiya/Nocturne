@@ -25,6 +25,11 @@ mod notify;
 mod plugin_script;
 mod sandbox;
 mod terminal;
+#[cfg(windows)]
+mod user_browser;
+#[cfg(not(windows))]
+#[path = "user_browser_unsupported.rs"]
+mod user_browser;
 mod workspace;
 
 use backend::{close_backend, AppState};
@@ -63,6 +68,10 @@ fn begin_shutdown(app: &AppHandle, restart: bool) {
         let agents = app.state::<Arc<agent_browser::AgentBrowserState>>();
         agents.revoke_all();
         agents.destroy_all();
+        #[cfg(windows)]
+        if let Some(browser) = &app.state::<user_browser::commands::UserBrowserHandle>().0 {
+            browser.shutdown();
+        }
         close_backends(app.state::<Arc<AppState>>().backends_snapshot());
         let _ = closing_terminals.join();
         if restart {
@@ -255,6 +264,10 @@ pub fn run() {
         agent_browser::agent_browser_set_enabled,
         agent_browser::agent_browser_status,
         computer::computer_set_hotkey,
+        user_browser::commands::user_browser_status,
+        user_browser::commands::user_browser_consent,
+        user_browser::commands::user_browser_set_enabled,
+        user_browser::commands::user_browser_site_icon,
     ];
     let builder = tauri::Builder::default()
         .invoke_system(sandbox::main_frame_only_invoke_script())
@@ -320,6 +333,16 @@ pub fn run() {
                 platform.bind(Arc::downgrade(&agents));
                 app.manage(agents);
             }
+            // 用户自己的 Chrome 和 Edge（ADR-0155）：两个都没启用时这里什么都不做
+            #[cfg(windows)]
+            {
+                let resources = app.state::<Arc<AppState>>().resource_dir().to_path_buf();
+                app.manage(user_browser::commands::setup(
+                    app.handle(),
+                    &resources,
+                    webview_data.as_deref(),
+                ));
+            }
             if let Some(config) = &main_window {
                 let download_app = app.handle().clone();
                 let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
@@ -378,6 +401,13 @@ pub fn run() {
                 // agent 标签与绑定随页面代际一起作废：先撤绑定再关 webview
                 if let Some(agents) = webview.try_state::<Arc<agent_browser::AgentBrowserState>>() {
                     agent_browser::page_reloaded(agents.inner());
+                }
+                #[cfg(windows)]
+                if let Some(browser) = webview
+                    .try_state::<user_browser::commands::UserBrowserHandle>()
+                    .and_then(|handle| handle.0.clone())
+                {
+                    browser.backend_gone();
                 }
             }
         })

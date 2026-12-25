@@ -145,6 +145,8 @@ function main() {
   run("node", [join(root, "scripts", "fetch-node.mjs")], { cwd: root });
   if (!mac) run("node", [join(root, "scripts", "fetch-computer.mjs")], { cwd: root });
 
+  if (!mac) run("node", [join(root, "scripts", "build-browser-host.mjs")], { cwd: root });
+
   console.log("== 6/7 cargo test");
   run("cargo", ["test", "--manifest-path", join(tauriDir, "Cargo.toml")], { cwd: root });
 
@@ -183,7 +185,12 @@ function main() {
     return;
   }
 
-  const nsisDir = join(tauriDir, "target", "release", "bundle", "nsis");
+  const nsisDir = join(
+    process.env.CARGO_TARGET_DIR ?? join(tauriDir, "target"),
+    "release",
+    "bundle",
+    "nsis",
+  );
   const setupName = readdirSync(nsisDir).find((name) => name.endsWith(`_${version}_x64-setup.exe`));
   if (setupName === undefined) {
     throw new Error(`在 ${nsisDir} 找不到 *_${version}_x64-setup.exe`);

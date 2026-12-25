@@ -19,6 +19,7 @@ nocturne/
 │   ├── pack-relay.mjs                   组装中继 tgz（relay dist + 手机 dist-web + 指南与许可）
 │   ├── smoke-relay.mjs                  临时安装中继 tgz，验证版本、HTTP、管理与正常关闭
 │   ├── fetch-node.mjs                   下载校验官方 Node（node-version.json 固定版本与 SHA-256），解出 src-tauri/resources/node/
+│   ├── build-browser-host.mjs           构建 apps/browser-host 的 release 程序，复制到 src-tauri/resources/browser-host/（Windows；macOS 跳过）
 │   ├── node-version.json                随附 Node 的版本与官方压缩包 SHA-256
 │   ├── release-version.mjs              统一改齐/校验各 package.json、tauri.conf.json、Cargo.toml/lock、npm 模板的版本号
 │   ├── release-notes.mjs                从 CHANGELOG.md 提取指定版本小节
@@ -71,6 +72,8 @@ nocturne/
 │       ├── src/                 server（方法映射、订阅回放）、client、shared（报文、方法表、传输）
 │       └── test/                内存管道 + FakeProvider 的离线测试
 └── apps/
+    ├── browser-extension/       用户 Chrome / Edge 扩展（ADR-0155；TS、MV3，独立构建 dist/chrome|edge|dev，store-ids.json、dev-key.json）
+    ├── browser-host/            用户浏览器本机程序（独立 Rust crate，nocturne-browser-host.exe；只转发原生消息与控制管道）
     ├── relay/                   邀请制密文中继（ADR-0052）
     │   ├── src/                 HTTP/WS 服务、本地管理通道、配置、存储、推送
     │   ├── public/              手机网页占位页
@@ -90,15 +93,16 @@ nocturne/
         ├── index.html、vite.config.ts、vitest.config.ts
         ├── src/                 host 抽象、TauriLineTransport、BackendPool、会话树、界面
         ├── test/                vitest + jsdom 离线测试（进默认测试集）
-        └── src-tauri/           Rust 外壳：十个命令、行切分、stderr 与外壳日志缓冲、Node 查找、Job Object（cargo test 手动跑）
-            └── resources/       打包产物 nctrn.mjs 与 node/{node.exe,LICENSE}（.gitignore 排除，分别由 scripts/bundle-nctrn.mjs、fetch-node.mjs 生成）
+        └── src-tauri/           Rust 外壳：十个命令、行切分、stderr 与外壳日志缓冲、Node 查找、Job Object（cargo test 手动跑）；`src/agent_browser/` 网页操作平台钩子与 `src/user_browser/`（ADR-0155 用户浏览器外壳，非 Windows 用无操作桩）
+            ├── installer-hooks.nsh  NSIS 卸载时删除用户浏览器原生消息登记和版本副本
+            └── resources/       打包产物 nctrn.mjs、node/{node.exe,LICENSE} 与 browser-host/nocturne-browser-host.exe（.gitignore 排除，分别由 bundle-nctrn.mjs、fetch-node.mjs、build-browser-host.mjs 生成）
 ```
 
 单元测试与源文件放在一起（`*.test.ts`）；跨模块的 Turn 级测试放在 `packages/core/test/`，使用按脚本返回流式事件的假 Provider，使 Agent Loop 的行为可以确定性地测试，不依赖真实模型服务。
 
 ## 2. 包边界
 
-- `packages/core`、`packages/mcp`、`packages/acp`、`packages/mcp-server`、`packages/open-artifact`、`packages/rpc`、`packages/remote`、`apps/cli`、`apps/tui`、`apps/desktop`、`apps/android`、`apps/relay` 是 workspace 包；Core 不依赖客户端、MCP、ACP 或 Open Artifact SDK。remote 不依赖任何项目内包；relay 运行时只依赖 remote 与 ws，Core/RPC 仅开发测试依赖（方向见 [modules.md](../architecture/modules.md)）。当前桌面端边界仍只能引 `@nocturne/rpc/client` 与 `@nocturne/core/protocol`。
+- `packages/core`、`packages/mcp`、`packages/acp`、`packages/mcp-server`、`packages/open-artifact`、`packages/rpc`、`packages/remote`、`apps/cli`、`apps/tui`、`apps/desktop`、`apps/android`、`apps/browser-extension`、`apps/relay` 是 workspace 包；`apps/browser-host` 是独立 Cargo crate；Core 不依赖客户端、MCP、ACP 或 Open Artifact SDK。remote 不依赖任何项目内包；relay 运行时只依赖 remote 与 ws，Core/RPC 仅开发测试依赖（方向见 [modules.md](../architecture/modules.md)）。当前桌面端边界仍只能引 `@nocturne/rpc/client` 与 `@nocturne/core/protocol`。
 - Core 内部的模块边界用目录加静态依赖检查维护，不再拆成十几个包。
 - `protocol` 以子路径导出（`@nocturne/core/protocol`），客户端可以只导入类型，为将来独立成包提前划好界线。
 

@@ -63,6 +63,7 @@
 | [relay.md](protocols/relay.md) | 中继入口、签名认证、严格控制消息、二进制路由、关闭码与无载荷推送 |
 | [tool-api.md](protocols/tool-api.md) | `ToolDefinition`、`ToolContext`、`ToolResult` |
 | [desktop-browser.md](protocols/desktop-browser.md) | 桌面内置浏览器 MCP 接入、会话/actor 绑定、工具、权限、隔离和生命周期（ADR-0060 第 5 轮） |
+| [browser-extension.md](protocols/browser-extension.md) | 用户自己的 Chrome / Edge 扩展：本机程序、管道消息、握手、标签归属、Ctrl/最小化、录制与卸载（ADR-0155） |
 | [provider-api.md](protocols/provider-api.md) | `Provider`、`ModelInfo`、`ModelRequest`、`ModelStreamEvent`、`ProviderError` |
 
 ## Development（开发流程）

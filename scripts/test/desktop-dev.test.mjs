@@ -21,12 +21,14 @@ const generatedResources = new Map([
   ["resources/node/node.exe", "fetch-node.mjs"],
   ["resources/node/LICENSE", "fetch-node.mjs"],
   ["resources/computer/", "fetch-computer.mjs"],
+  ["resources/browser-host/nocturne-browser-host.exe", "build-browser-host.mjs"],
 ]);
 
 it("regenerates bundled resources before preparing Node and starting desktop dev", () => {
   expect(manifest.scripts["desktop:dev"].split(/\s*&&\s*/)).toEqual([
     "node scripts/bundle-nctrn.mjs",
     "node scripts/fetch-node.mjs",
+    "node scripts/build-browser-host.mjs",
     "pnpm --filter @nocturne/desktop dev",
   ]);
 });

@@ -1,0 +1,28 @@
+[package]
+name = "nocturne-browser-host"
+version = "1.0.0"
+description = "Relays messages between the Nocturne browser extension and the Nocturne desktop app"
+license = "GPL-3.0-only"
+publish = false
+edition = "2021"
+
+[dependencies]
+serde_json = "=1.0.151"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

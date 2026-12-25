@@ -401,6 +401,11 @@ export interface ComputerDescription {
   rules: PermissionRule[];
 }
 
+/** 用户层网站规则（ADR-0155 第 5 节）；`*` 表示其他网站，没有这一条时为询问 */
+export interface SitesDescription {
+  rules: PermissionRule[];
+}
+
 /** 本后台已打开会话的活动状态（空闲或非本后台打开时缺省） */
 export type HubSessionStatus = "running" | "pending";
 
@@ -426,6 +431,12 @@ export interface RpcMethods {
       app?: { name?: string | undefined; icon?: string | undefined } | undefined;
     };
     result: ComputerDescription;
+  };
+  "sites.describe": { params: Record<string, never>; result: SitesDescription };
+  /** action 为 null 时移除规则；site 为 `*` 时设置其他网站 */
+  "sites.setPermission": {
+    params: { site: string; action: PermissionAction | null };
+    result: SitesDescription;
   };
   "grants.workspaces": { params: Record<string, never>; result: GrantWorkspace[] };
   "grants.list": { params: { workspace: string }; result: Grant[] };
@@ -1311,6 +1322,7 @@ export interface RpcClientNotifications {
 /** 服务端→客户端的通知 */
 export interface RpcServerNotifications {
   "computer.changed": ComputerDescription;
+  "sites.changed": SitesDescription;
   "remote.statusChanged": { status: RemoteStatus };
   "remote.lanEndpointsChanged": { endpoints: string[] };
   "remote.paired": { device: { id: string; name: string } };
@@ -1389,6 +1401,8 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "computer.runningApps": true,
   "computer.appIcon": true,
   "computer.setPermission": true,
+  "sites.describe": true,
+  "sites.setPermission": true,
   "grants.workspaces": true,
   "grants.list": true,
   "grants.revoke": true,

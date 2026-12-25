@@ -25,6 +25,7 @@ import {
   prepareProvider,
   probeSetupProviderModels,
   ProviderLoginError,
+  normalizeSite,
   READ_FILE_MAX_BYTES,
   SessionError,
   startDraftProviderLogin,
@@ -2941,6 +2942,22 @@ class Connection implements HubPeer {
             : { name: optString(app, "name"), icon: optString(app, "icon") },
         );
         return this.hub.describeComputer();
+      },
+      "sites.describe": () => {
+        this.runtime();
+        return this.hub.describeSites();
+      },
+      "sites.setPermission": async (p) => {
+        this.runtime();
+        const site = normalizeSite(reqString(p, "site"));
+        if (site === undefined) throw new InvalidParamsError("参数 site 必须是主机名或 *");
+        const action = p.action === null ? undefined : reqString(p, "action");
+        if (action !== undefined && action !== "allow" && action !== "ask" && action !== "deny")
+          throw new InvalidParamsError("参数 action 必须是 allow / ask / deny / null");
+        const sites = this.providerConfig().current.sitePermissions;
+        if (sites === undefined) throw new Error("用户规则存储不可用");
+        await sites.set(site, action);
+        return this.hub.describeSites();
       },
       "subagent.cancel": async (p) => {
         await this.runtime().cancelSubagent({

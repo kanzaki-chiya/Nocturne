@@ -320,7 +320,9 @@ const read: ToolDefinition<{ path: string; offset?: number; limit?: number }> = 
 
 决策见 [ADR-0060 修订（六）](../decisions/ADR-0060-desktop-side-panel.md#2026-10-22六agent-操作面板浏览器)，完整来源/传输契约见 [desktop-browser.md](desktop-browser.md)。
 
-`packages/mcp` 的受信运行时来源（不是服务器自报的 annotations）在 tools/call 的 `_meta["nocturne/caller"]` 注入 `ToolContext.sessionId/turnId/callId`；模型 schema 无这些字段，用户参数不能覆盖。这是连接器绑定和审计元数据，用来绑定会话和区分 actor，不改变 permissionSubjects 纯函数约束。子会话复用同连接、用自身 ctx 区分 actor，不发明新的权限类别或人工确认路径。手机发起的 Turn 也可以用这组工具，权限照常处理。
+`packages/mcp` 的受信运行时来源（不是服务器自报的 annotations）在 tools/call 的 `_meta["nocturne/caller"]` 注入 `ToolContext.sessionId/turnId/callId`；模型 schema 无这些字段，用户参数不能覆盖。`RuntimeMcpSource.callerMeta(ctx)` 还可把合并后的 `sites`（当前调用解析出的 `site` 主体目标）与 `title`（根会话标题）写入同一个对象，供外壳核对网站与组织标签组（ADR-0155）。这是连接器绑定和审计元数据，用来绑定会话和区分 actor，不改变 permissionSubjects 纯函数约束。子会话复用同连接、用自身 ctx 区分 actor，不发明新的权限类别或人工确认路径。手机发起的 Turn 也可以用这组工具，权限照常处理。
+
+`ToolDefinition.finishTurn(sessionId, turnId)` 和 `McpSession.finishTurn(sessionId)` 在根 Turn 正常结束、中断或外部会话 `promptTurn` 退出时由 Core 的统一收尾调用；同一函数只调用一次，失败只记诊断。`user_browser` 用它通知外壳断开本轮用过的标签调试（标签保留）。工具的 `permissionSubjects` 与 `resolveSubject` 可返回 `site` 主体；`open` 的目标由 URL 给出，其他带标签的工具在执行前向外壳查询当前标签网址。
 
 图片仍使用第 3 节现有 ToolResult.attachments，不改变结果形状。MCP 连接器对所有 MCP image 做通用、受预算的解码与映射，不按工具名特殊处理；执行器/模型能力/客户端沿现有附件通道，origin=mcp。见 [mcp.md 第 6 节](../architecture/mcp.md#6-调用与结果映射)。
 

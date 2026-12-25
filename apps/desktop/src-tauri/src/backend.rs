@@ -543,6 +543,19 @@ pub fn handle_backend_open(invoke: tauri::ipc::Invoke) {
         .inner()
         .clone()
         .backend_bootstrap();
+    // 用户浏览器（ADR-0155）：每次都给，开没开在运行时判断
+    #[cfg(windows)]
+    let user_browser = invoke
+        .message
+        .webview_ref()
+        .state::<crate::user_browser::commands::UserBrowserHandle>()
+        .0
+        .as_ref()
+        .map(|browser| browser.bootstrap());
+    #[cfg(not(windows))]
+    let user_browser = None;
+    let bootstraps: Vec<(String, String)> =
+        [browser_bootstrap, user_browser].into_iter().flatten().collect();
     let (workspace, channel) = match (workspace, channel) {
         (Ok(workspace), Ok(channel)) => (workspace, channel),
         (Err(error), _) | (_, Err(error)) => {
@@ -553,7 +566,7 @@ pub fn handle_backend_open(invoke: tauri::ipc::Invoke) {
     let resolver = invoke.resolver;
     tauri::async_runtime::spawn_blocking(move || {
         resolver.respond(
-            backend_open(&state, generation, workspace, channel, browser_bootstrap)
+            backend_open(&state, generation, workspace, channel, bootstraps)
                 .map_err(Into::into),
         );
     });
@@ -564,7 +577,7 @@ fn backend_open(
     generation: u64,
     workspace: String,
     channel: tauri::ipc::Channel<BackendMessage>,
-    browser_bootstrap: Option<(String, String)>,
+    bootstraps: Vec<(String, String)>,
 ) -> CmdResult<u32> {
     let workspace_path = Path::new(&workspace);
     if !workspace_path.is_dir() {
@@ -620,6 +633,7 @@ fn backend_open(
     // 每次 spawn 都先清掉再按需写入：后台不会从外壳继承到一个过期的凭证
     command.env_remove("NOCTURNE_DESKTOP_BROWSER_BOOTSTRAP");
     command.env_remove("NOCTURNE_COMPUTER_USE_BOOTSTRAP");
+    command.env_remove("NOCTURNE_USER_BROWSER_BOOTSTRAP");
     #[cfg(target_os = "macos")]
     command.env("PATH", state.wait_login_path());
     #[cfg(windows)]
@@ -634,7 +648,7 @@ fn backend_open(
             "executable": node::strip_verbatim_prefix(computer).to_string_lossy()
         }).to_string());
     }
-    if let Some((key, value)) = &browser_bootstrap {
+    for (key, value) in &bootstraps {
         command.env(key, value);
     }
 

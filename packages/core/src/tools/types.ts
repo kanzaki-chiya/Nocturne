@@ -229,6 +229,8 @@ export type ToolResult<Output = unknown> =
 
 /** 求值权限主体时可用的最少信息（tool-api.md 第 2 节） */
 export interface ToolScope {
+  /** 发起调用的会话（子代理为其自己的会话）；执行管线总是提供。 */
+  sessionId?: string;
   /** ADR-0147：仅助理段，取本轮首条输入的来源。 */
   origin?: AssistantInput["origin"];
   /** 会话工作目录（绝对路径） */
@@ -669,6 +671,8 @@ export interface McpOpenScope {
   cwd: string;
   workspaceRoot: string;
   sessionId: string;
+  /** 会话当前的标题；还没有标题时为 undefined */
+  sessionTitle?: (() => string | undefined) | undefined;
   platform: Platform;
   /** 插件 MCP 工具缓存目录：<NOCTURNE_HOME>/plugins/cache/mcp-tools（ADR-0100） */
   pluginMcpCacheDir?: string | undefined;

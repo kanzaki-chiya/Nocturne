@@ -46,7 +46,7 @@ import {
   type LoopGuardRun,
 } from "../protocol/index.js";
 import { SessionError, settlementOrder } from "../session/index.js";
-import { createExecutionScope, type ExecutionScope } from "../tools/index.js";
+import { createExecutionScope, finishTurnTools, type ExecutionScope } from "../tools/index.js";
 import { steerMessage, type PreparedInput } from "../protocol/input.js";
 import { consumeStream, EmptyResponseError, type StreamAccumulation } from "./stream.js";
 import type { TurnDeps } from "./types.js";
@@ -198,18 +198,7 @@ export async function runTurn(
   async function cleanupTurn() {
     if (cleanedUp) return;
     cleanedUp = true;
-    const cleanups = new Set(
-      deps.tools.list().flatMap((tool) => (tool.finishTurn === undefined ? [] : [tool.finishTurn])),
-    );
-    for (const cleanup of cleanups) {
-      try {
-        await cleanup(session.id, turnId);
-      } catch (error) {
-        deps.execEnv.diagnostics?.record("tool.cleanup_failed", {
-          error: error instanceof Error ? error.name : "unknown",
-        });
-      }
-    }
+    await finishTurnTools(deps.tools, session.id, turnId, deps.execEnv.diagnostics);
   }
 
   /** Turn 唯一出口：结算未完成调用 → turn.completed（持久化失败时直接返回） */

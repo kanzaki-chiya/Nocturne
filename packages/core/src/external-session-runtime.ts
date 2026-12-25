@@ -53,7 +53,7 @@ import {
   type ToolEventSink,
 } from "./permission/index.js";
 import type { Session } from "./session/index.js";
-import { createCallScheduler } from "./tools/index.js";
+import { createCallScheduler, finishTurnTools } from "./tools/index.js";
 import type {
   ExecutionEnvironment,
   ExecutionScope,
@@ -1090,6 +1090,7 @@ export function createExternalAgentSessionController(
         activeTurnSignal = undefined;
         trackedMcpCalls.clear();
         toolImages.clear();
+        await finishTurnTools(options.tools, session.id, turnId, options.diagnostics);
         if (pendingRestartForPreset && !disposed) {
           pendingRestartForPreset = false;
           await closeHandle();

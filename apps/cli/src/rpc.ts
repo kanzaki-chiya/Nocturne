@@ -13,7 +13,9 @@ import { createRuntime, type Platform } from "@nocturne/core";
 import {
   createMcpConnector,
   createComputerSource,
+  createUserBrowserSource,
   takeComputerBootstrap,
+  takeUserBrowserBootstrap,
   type RuntimeMcpSource,
 } from "@nocturne/mcp";
 import { createRpcServer, createStdioTransport } from "@nocturne/rpc/server";
@@ -73,6 +75,7 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
   // 桌面浏览器启动凭证（desktop-browser.md 第 1 节）：进程专属环境字段，读出后立即删除，
   // 不进 shellEnvStrip/子进程/日志；无该字段时（CLI/TUI 自行启动）无内置来源。
   const bootstrap = takeDesktopBrowserBootstrap();
+  const userBrowser = takeUserBrowserBootstrap(process.env);
   let computer: ReturnType<typeof createComputerSource> | undefined;
   try {
     const computerBootstrap = takeComputerBootstrap(process.env);
@@ -97,6 +100,7 @@ export async function runRpcStdio(options: RunRpcOptions): Promise<number> {
       });
     const runtimeServers: RuntimeMcpSource[] = [];
     if (bootstrap !== undefined) runtimeServers.push(createDesktopBrowserSource(bootstrap));
+    if (userBrowser !== undefined) runtimeServers.push(createUserBrowserSource(userBrowser));
     if (computer !== undefined) runtimeServers.push(computer);
 
     const server = createRpcServer({

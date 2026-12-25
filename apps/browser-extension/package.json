@@ -1,0 +1,14 @@
+{
+  "name": "@nocturne/browser-extension",
+  "version": "1.0.0",
+  "description": "让 Nocturne 在你允许的网站里操作网页",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsdown",
+    "build:dev": "tsdown --config tsdown.dev.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  }
+}

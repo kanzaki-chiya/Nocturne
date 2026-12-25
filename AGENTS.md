@@ -20,6 +20,7 @@
 | 用量统计、费用估算 | [architecture/usage.md](docs/architecture/usage.md) |
 | 事件类型或字段 | [protocols/events.md](docs/protocols/events.md) |
 | 会话派生视图、重放、客户端共享状态 | [protocols/view.md](docs/protocols/view.md) |
+| 用户 Chrome / Edge 扩展、本机程序与用户浏览器操作 | [protocols/browser-extension.md](docs/protocols/browser-extension.md)、[decisions/ADR-0155](docs/decisions/ADR-0155-user-browser-extension.md) |
 | 远程通道、配对、加密 | [protocols/remote-channel.md](docs/protocols/remote-channel.md)、[ADR-0052](docs/decisions/ADR-0052-remote-web-client.md) |
 | 中继服务 | [apps/relay.md](docs/apps/relay.md)、[protocols/relay.md](docs/protocols/relay.md) |
 | 上下文构建、压缩、提示词组装 | [architecture/context.md](docs/architecture/context.md) |

@@ -6,6 +6,8 @@
 
 采用外壳提供的回环 Streamable HTTP MCP，服务器原始 id 保留为 `desktop_browser`，模型名为 `mcp__desktop_browser__<tool>`。不新增 Core 浏览器工具、权限类别、Agent Loop 工具名分支、Provider 分支或通用 RPC 中的 CDP 执行接口。
 
+用户自己的 Chrome / Edge 走另一套回环 MCP 来源 `user_browser`（[browser-extension.md](browser-extension.md)、ADR-0155）：两者共用网页操作、13 个工具的实现和结果管线，权限判定、控制消息和进程边界各自独立；本文的边界、开关与启动凭证规则不适用于那套扩展管道。
+
 ```text
 Rust 外壳（浏览器登记、HTTP MCP、UI 线程上的 WebView2 CDP）
   ↑ 127.0.0.1 随机端口；每个根会话一个 bearer capability

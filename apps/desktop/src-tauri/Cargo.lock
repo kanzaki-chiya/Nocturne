@@ -2279,6 +2279,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nocturne-browser-host"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nocturne-desktop"
 version = "0.81.1"
 dependencies = [
@@ -2286,6 +2294,7 @@ dependencies = [
  "block2",
  "chrono",
  "fontdb",
+ "nocturne-browser-host",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

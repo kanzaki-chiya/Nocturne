@@ -4,8 +4,8 @@
   "version": "0.81.1",
   "identifier": "io.github.kanzaki-chiya.nocturne",
   "build": {
-    "beforeDevCommand": "node ../../scripts/fetch-computer.mjs && pnpm vite",
-    "beforeBuildCommand": "node ../../scripts/fetch-computer.mjs && pnpm vite build",
+    "beforeDevCommand": "node ../../scripts/fetch-computer.mjs && node ../../scripts/build-browser-host.mjs && pnpm vite",
+    "beforeBuildCommand": "node ../../scripts/fetch-computer.mjs && node ../../scripts/build-browser-host.mjs && pnpm vite build",
     "devUrl": "http://localhost:31420",
     "frontendDist": "../dist"
   },
@@ -45,12 +45,14 @@
       "resources/node/node.exe": "node/node.exe",
       "resources/node/LICENSE": "node/LICENSE",
       "resources/computer/": "computer/",
+      "resources/browser-host/nocturne-browser-host.exe": "browser-host/nocturne-browser-host.exe",
       "resources/plugins/": "plugins/",
       "resources/open-artifact-runtime/": "open-artifact-runtime/"
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "installer-hooks.nsh"
       }
     },
     "icon": [

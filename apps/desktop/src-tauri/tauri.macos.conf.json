@@ -22,6 +22,7 @@
     "resources": {
       "resources/node/node.exe": null,
       "resources/computer/": null,
+      "resources/browser-host/nocturne-browser-host.exe": null,
       "resources/node/node": "node/node"
     }
   }

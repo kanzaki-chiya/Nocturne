@@ -378,6 +378,11 @@ export function createMcpOnDemandTools(
       },
     },
     permissionSubjects: () => [],
+    // 目标工具不在注册表里，一轮结束时的收尾由这里转交
+    async finishTurn(sessionId, turnId) {
+      const cleanups = new Set([...toolMap.values()].flatMap((tool) => tool.finishTurn ?? []));
+      await Promise.all([...cleanups].map((cleanup) => cleanup(sessionId, turnId)));
+    },
     execute() {
       return Promise.reject(new Error("mcp_call 应由执行器经 traits.dispatch 分派"));
     },

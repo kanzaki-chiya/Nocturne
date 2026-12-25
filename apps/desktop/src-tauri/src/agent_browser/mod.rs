@@ -15,6 +15,7 @@ pub mod ax;
 pub mod http;
 pub mod shell;
 pub mod tools;
+pub mod user;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +39,9 @@ pub const PRESENT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const OFFSCREEN_X: f64 = -20000.0;
 /// 离屏时保留的视口尺寸：不能按 1×1 执行。
 pub const OFFSCREEN_SIZE: (f64, f64) = (900.0, 700.0);
+
+/// 用户浏览器标签的 label 前缀：工具据此换掉提到「面板」的文字。
+pub const USER_TAB_LABEL: &str = "nct-user-";
 
 pub type TabState = u8;
 pub const STATE_AGENT: TabState = 0;
@@ -96,6 +100,15 @@ pub trait AgentPlatform: Send + Sync {
         accept: bool,
         text: Option<String>,
     ) -> Result<(), String>;
+    /// 用户自己的浏览器（ADR-0155）才有的行为；内置浏览器为 None，工具照旧执行。
+    fn user(&self) -> Option<&dyn user::UserHooks> {
+        None
+    }
+    /// close_tab 工具关标签。内置浏览器就是销毁 webview；用户浏览器要真的关掉浏览器标签，
+    /// 而 [`Self::destroy`] 只是不再操作（标签留给用户）。
+    fn close(&self, tab: &Arc<AgentTab>) {
+        self.destroy(tab);
+    }
 }
 
 /// 接管后 agent 的动作被拒绝；取消后不再派发动作。纯判定供调用方在派发前检查。
@@ -118,6 +131,17 @@ pub struct Op {
     pub cancelled: AtomicBool,
     /// 这个操作当前占用的标签，用于接管时批量取消。
     pub tab_id: Mutex<Option<String>>,
+    /// 调用者元数据里除会话外的部分（用户浏览器用）
+    pub meta: Mutex<CallMeta>,
+}
+
+/// 后台随调用交来的受信信息（ADR-0155 第 5 节）：轮次、权限层判定通过的主机名、会话标题。
+#[derive(Debug, Clone, Default)]
+pub struct CallMeta {
+    pub turn: String,
+    /// None = 没有收到；用户浏览器据此拒绝返回网页内容
+    pub sites: Option<Vec<String>>,
+    pub title: Option<String>,
 }
 
 impl Op {
@@ -351,6 +375,8 @@ pub struct AgentBrowserState {
     closed: Mutex<HashMap<String, String>>,
     /// MCP 传输 session id → 绑定 id（不是授权依据）
     mcp_sessions: Mutex<HashMap<String, String>>,
+    /// 被用户关掉或拖出组的标签（tabId → 错误码）；只有用户浏览器会写
+    gone: Mutex<HashMap<String, &'static str>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -422,6 +448,7 @@ impl AgentBrowserState {
             pending_present: Mutex::new(HashMap::new()),
             closed: Mutex::new(HashMap::new()),
             mcp_sessions: Mutex::new(HashMap::new()),
+            gone: Mutex::new(HashMap::new()),
         });
         let stored = state
             .enabled_path
@@ -650,6 +677,7 @@ impl AgentBrowserState {
             caller_key: caller_key.to_string(),
             cancelled: AtomicBool::new(false),
             tab_id: Mutex::new(None),
+            meta: Mutex::new(CallMeta::default()),
         });
         ops.insert(request_key.to_string(), Arc::clone(&op));
         Ok(op)
@@ -722,7 +750,8 @@ impl AgentBrowserState {
     }
 
     pub fn capacity_available(&self) -> bool {
-        self.live_count() < MAX_LIVE_BROWSERS
+        // 五个上限只属于内置浏览器（ADR-0155 第 4 节）
+        self.platform.user().is_some() || self.live_count() < MAX_LIVE_BROWSERS
     }
 
     /// 预留并创建标签。`present` 由调用方在前台会话时决定是否发。
@@ -736,14 +765,42 @@ impl AgentBrowserState {
         if !self.capacity_available() {
             return Err("browser_capacity");
         }
-        let id = random_hex(12).ok_or("random")?;
         let browser_id = self.next_browser_id();
-        let tab = Arc::new(AgentTab {
+        let tab = self
+            .tab_record(binding_id, root, actor, url, format!("nct-agent-{browser_id}"))
+            .ok_or("random")?;
+        lock(&self.tabs).insert(tab.id.clone(), Arc::clone(&tab));
+        if let Err(error) = self.platform.create(&tab) {
+            tab.live.store(false, Ordering::SeqCst);
+            tab.state.store(STATE_ENDED, Ordering::SeqCst);
+            lock(&self.tabs).remove(&tab.id);
+            return Err(if error == "browser_capacity" {
+                "browser_capacity"
+            } else {
+                "browser_failed"
+            });
+        }
+        *lock(&tab.bounds) = Some(Rect::offscreen());
+        self.notify_tabs();
+        Ok(tab)
+    }
+
+    /// 新标签的记录（还没登记、没建 webview）。
+    fn tab_record(
+        &self,
+        binding_id: &str,
+        root: &str,
+        actor: &str,
+        url: &str,
+        label: String,
+    ) -> Option<Arc<AgentTab>> {
+        let id = random_hex(12)?;
+        Some(Arc::new(AgentTab {
             id: format!("t_{id}"),
             root: root.to_string(),
             actor: actor.to_string(),
             binding_id: binding_id.to_string(),
-            label: format!("nct-agent-{browser_id}"),
+            label,
             url: Mutex::new(url.to_string()),
             title: Mutex::new(String::new()),
             loading: AtomicBool::new(true),
@@ -762,21 +819,44 @@ impl AgentBrowserState {
             bounds: Mutex::new(None),
             busy: Mutex::new(()),
             created: Instant::now(),
-        });
+        }))
+    }
+
+    /// 用户浏览器的标签：登记一条记录，浏览器里的标签由调用方去建（或已经由网页打开）。
+    pub fn insert_user_tab(
+        &self,
+        binding_id: &str,
+        root: &str,
+        actor: &str,
+        url: &str,
+    ) -> Option<Arc<AgentTab>> {
+        lock(&self.bindings).get(binding_id)?;
+        let tab = self.tab_record(binding_id, root, actor, url, format!("{USER_TAB_LABEL}{actor}"))?;
         lock(&self.tabs).insert(tab.id.clone(), Arc::clone(&tab));
-        if let Err(error) = self.platform.create(&tab) {
-            tab.live.store(false, Ordering::SeqCst);
+        Some(tab)
+    }
+
+    /// 用户关掉或拖出组的标签：不再操作，之后用这个 id 返回 `code`。
+    pub fn forget_tab(&self, tab_id: &str, code: &'static str) {
+        self.cancel_tab_ops(tab_id);
+        if let Some(tab) = lock(&self.tabs).remove(tab_id) {
             tab.state.store(STATE_ENDED, Ordering::SeqCst);
-            lock(&self.tabs).remove(&tab.id);
-            return Err(if error == "browser_capacity" {
-                "browser_capacity"
-            } else {
-                "browser_failed"
-            });
+            tab.live.store(false, Ordering::SeqCst);
         }
-        *lock(&tab.bounds) = Some(Rect::offscreen());
-        self.notify_tabs();
-        Ok(tab)
+        lock(&self.gone).insert(tab_id.to_string(), code);
+    }
+
+    pub fn gone_code(&self, tab_id: &str) -> Option<&'static str> {
+        lock(&self.gone).get(tab_id).copied()
+    }
+
+    /// 这个绑定下全部存活的标签（用户浏览器在一轮结束时断开调试用）。
+    pub fn tabs_of_binding(&self, binding_id: &str) -> Vec<Arc<AgentTab>> {
+        lock(&self.tabs)
+            .values()
+            .filter(|tab| tab.binding_id == binding_id && tab.live.load(Ordering::SeqCst))
+            .cloned()
+            .collect()
     }
 
     fn next_browser_id(&self) -> u32 {
@@ -791,7 +871,7 @@ impl AgentBrowserState {
         tab.live.store(false, Ordering::SeqCst);
         lock(&self.tabs).remove(&tab.id);
         lock(&self.closed).insert(tab.id.clone(), tab.actor.clone());
-        self.platform.destroy(tab);
+        self.platform.close(tab);
         self.notify_tabs();
     }
 

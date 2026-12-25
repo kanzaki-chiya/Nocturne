@@ -686,6 +686,8 @@ describe("公开 API 与 RPC 方法集合一致", () => {
       "computer.runningApps",
       "computer.appIcon",
       "computer.setPermission",
+      "sites.describe",
+      "sites.setPermission",
       "runtime.initialize",
       "runtime.shutdown",
       "session.open",

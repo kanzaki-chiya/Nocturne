@@ -6,3 +6,4 @@ export { createMcpConnector } from "./connector.js";
 export type { RuntimeMcpSource } from "./connector.js";
 export { createComputerSource, takeComputerBootstrap } from "./computer.js";
 export type { ComputerState } from "./computer.js";
+export { createUserBrowserSource, takeUserBrowserBootstrap } from "./user-browser.js";

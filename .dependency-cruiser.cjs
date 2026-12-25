@@ -459,6 +459,21 @@ module.exports = {
       from: { path: "^packages/rpc/src/(client|shared)/" },
       to: { path: "^packages/rpc/src/server/" },
     },
+    // ── 用户浏览器扩展（ADR-0155）：独立 MV3 扩展，只用自己的源码与浏览器 API
+    {
+      name: "browser-extension-standalone",
+      severity: "error",
+      comment: "浏览器扩展不依赖工作区包或其他 app（ADR-0155）",
+      from: { path: "^apps/browser-extension/src/" },
+      to: { path: "^(packages/|apps/(?!browser-extension/))" },
+    },
+    {
+      name: "browser-extension-no-node",
+      severity: "error",
+      comment: "浏览器扩展不使用 Node 内置模块",
+      from: { path: "^apps/browser-extension/src/" },
+      to: { dependencyTypes: ["core"] },
+    },
     // ── 桌面端前端（ADR-0046 第 7 节：只能引 @nocturne/rpc/client 与
     //    @nocturne/core/protocol，不引 core 运行时、其他 workspace、Node 内置模块）
     {

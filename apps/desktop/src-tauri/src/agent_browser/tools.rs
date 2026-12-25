@@ -5,6 +5,7 @@
 //! 结果回到调用线程。每个动作派发前都复核一次，取消以后不再派发。
 
 use super::ax;
+use super::user::{self, Delivery, UserHooks};
 use super::{check_agent_control, state_name};
 use super::{AgentBrowserState, AgentTab, Op, STATE_AGENT, STATE_BUSY, STATE_TAKEN_OVER};
 use crate::browser_policy;
@@ -57,7 +58,7 @@ pub struct ToolOutcome {
 }
 
 impl ToolOutcome {
-    fn text(text: impl Into<String>, structured: Value) -> Self {
+    pub(super) fn text(text: impl Into<String>, structured: Value) -> Self {
         Self {
             text: text.into(),
             structured,
@@ -93,6 +94,15 @@ impl CallCtx {
     }
 }
 
+/// CDP 失败：用户浏览器带回的错误码照原样交给模型，内置浏览器仍是 browser_failed。
+fn cdp_error(error: String) -> ToolError {
+    user::platform_error(&error).unwrap_or_else(|| ToolError::new("browser_failed", error))
+}
+
+fn hooks(state: &Arc<AgentBrowserState>) -> Option<&dyn UserHooks> {
+    state.platform().user()
+}
+
 fn cancelled_error() -> ToolError {
     ToolError::new("cancelled", "操作已取消，不再派发后续动作")
 }
@@ -101,6 +111,14 @@ fn cancelled_error() -> ToolError {
 fn dialog_error(tab: &Arc<AgentTab>) -> Option<ToolError> {
     let dialog = tab.dialog.lock().unwrap_or_else(|p| p.into_inner());
     let dialog = dialog.as_ref()?;
+    if tab.label.starts_with(super::USER_TAB_LABEL) {
+        // 用户浏览器：对话框里的文字也是网页内容，这里还没核对网站，只给类型
+        return user::platform_error(&format!(
+            "dialog_open|网页弹出了 {} 对话框，正在等用户在浏览器里回答",
+            dialog.kind
+        ))
+        .map(|error| error.data(json!({ "tabId": tab.id, "dialog": { "kind": dialog.kind } })));
+    }
     let mut data = json!({ "kind": dialog.kind, "message": dialog.message, "uri": dialog.uri });
     if dialog.kind == "prompt" {
         data["defaultText"] = json!(dialog.default_text);
@@ -293,6 +311,30 @@ pub fn schemas() -> Vec<Value> {
     tools
 }
 
+/// 用户浏览器的工具清单（ADR-0155 第 4 节）：与内置浏览器同一组，`open` 多一个可选的
+/// `browser`，说明里写明只在需要用户账号时使用。
+pub fn user_schemas() -> Vec<Value> {
+    let mut tools = schemas();
+    for tool in &mut tools {
+        let name = tool["name"].as_str().unwrap_or("").to_string();
+        match name.as_str() {
+            "open" => {
+                tool["description"] = json!("在用户自己的 Chrome 或 Edge 里后台打开网页，返回新的 tabId。需要用户已登录的账号时才用；不需要登录的网页优先用内置浏览器。只接受 http(s)；总是新建标签，放进本会话的标签页组。browser 不填时用正在运行的浏览器。");
+                tool["inputSchema"]["properties"]["browser"] =
+                    json!({ "type": "string", "enum": ["chrome", "edge"] });
+            }
+            "list_tabs" => {
+                tool["description"] = json!("列出当前 actor 在用户浏览器里的标签，只给主机名。");
+            }
+            "close_tab" => {
+                tool["description"] = json!("关闭本 actor 在用户浏览器里打开的一个标签。");
+            }
+            _ => {}
+        }
+    }
+    tools
+}
+
 /// 能力入口：调用工具。未知工具按协议错误返回，不执行任何动作。
 pub fn call(
     state: &Arc<AgentBrowserState>,
@@ -324,11 +366,23 @@ pub fn call(
     }
 }
 
-fn busy<T>(
+fn busy<T: UserResult>(
     state: &Arc<AgentBrowserState>,
     ctx: &CallCtx,
     tab: &Arc<AgentTab>,
     operation: &str,
+    body: impl FnOnce() -> Result<T, ToolError>,
+) -> Result<T, ToolError> {
+    busy_to(state, ctx, tab, operation, None, body)
+}
+
+/// `target`：navigate 的目标网址。用户浏览器按它而不是标签当前的网址核对网站。
+fn busy_to<T: UserResult>(
+    state: &Arc<AgentBrowserState>,
+    ctx: &CallCtx,
+    tab: &Arc<AgentTab>,
+    operation: &str,
+    target: Option<&str>,
     body: impl FnOnce() -> Result<T, ToolError>,
 ) -> Result<T, ToolError> {
     ctx.check(tab)?;
@@ -337,6 +391,9 @@ fn busy<T>(
     }
     let _guard = tab.busy.lock().unwrap_or_else(|p| p.into_inner());
     ctx.check(tab)?;
+    if let Some(hooks) = hooks(state) {
+        return user_busy(ctx, tab, target, hooks, body);
+    }
     if tab.tab_state() == STATE_AGENT {
         tab.state.store(STATE_BUSY, Ordering::SeqCst);
     }
@@ -364,12 +421,68 @@ fn busy<T>(
     result
 }
 
+/// 用户浏览器的一次操作（ADR-0155 第 5、6 节）：先连调试、开录制，按标签此刻的网址核对
+/// 判定过的主机名；动作之后网页跳到别的网站时只交回新主机名。没有面板，不发呈现通知。
+fn user_busy<T: UserResult>(
+    ctx: &CallCtx,
+    tab: &Arc<AgentTab>,
+    target: Option<&str>,
+    hooks: &dyn UserHooks,
+    body: impl FnOnce() -> Result<T, ToolError>,
+) -> Result<T, ToolError> {
+    if let Err(error) = hooks.prepare(tab, &ctx.op) {
+        hooks.finish(tab);
+        return Err(dialog_error(tab)
+            .or_else(|| hooks.fault(tab, &ctx.op))
+            .unwrap_or(error));
+    }
+    let result = (|| {
+        let checked = match target {
+            Some(url) => url.to_string(),
+            None => hooks.current_url(tab),
+        };
+        let site = user::check_site(tab, &ctx.op, &checked)
+            .and_then(|site| ctx.check(tab).map(|()| site))
+            .map_err(|error| hooks.fault(tab, &ctx.op).unwrap_or(error))?;
+        let result = match (body(), dialog_error(tab)) {
+            (_, Some(error)) => Err(error),
+            (Err(error), None) => Err(hooks.fault(tab, &ctx.op).unwrap_or(error)),
+            (result, None) => result,
+        }?;
+        let after = user::site_of(&hooks.current_url(tab));
+        if after.as_deref() != Some(site.as_str()) {
+            if let Some(error) = hooks.fault(tab, &ctx.op) {
+                return Err(error);
+            }
+            return Ok(T::site_moved(tab, after.as_deref()));
+        }
+        Ok(result)
+    })();
+    hooks.finish(tab);
+    result
+}
+
+/// 网页跳到别的网站时用什么代替原本的结果。
+trait UserResult {
+    fn site_moved(tab: &Arc<AgentTab>, site: Option<&str>) -> Self;
+}
+
+impl UserResult for ToolOutcome {
+    fn site_moved(tab: &Arc<AgentTab>, site: Option<&str>) -> Self {
+        user::host_only(tab, site)
+    }
+}
+
 fn owned_tab(
     state: &Arc<AgentBrowserState>,
     ctx: &CallCtx,
     args: &Value,
 ) -> Result<Arc<AgentTab>, ToolError> {
     let id = arg_str(args, "tabId")?;
+    if let Some(code) = state.gone_code(id) {
+        return Err(user::platform_error(&format!("{code}|标签已不能操作"))
+            .unwrap_or_else(|| ToolError::new("tab_not_found", "没有这个标签")));
+    }
     let tab = state
         .tab(id)
         .filter(|tab| tab.live.load(Ordering::SeqCst))
@@ -441,6 +554,9 @@ fn open(
     if ctx.cancelled() {
         return Err(cancelled_error());
     }
+    if let Some(hooks) = hooks(state) {
+        return user_open(state, ctx, args, hooks, url.as_str());
+    }
     let foreground = state.session_foreground(&ctx.root);
     let tab = state
         .create_tab(&ctx.binding_id, &ctx.root, &ctx.actor, url.as_str())
@@ -490,6 +606,67 @@ fn open(
     Ok(outcome)
 }
 
+/// 用户浏览器的 open：按目标网址核对网站，在后台建标签并放进会话的组（ADR-0155 第 4、6 节）。
+fn user_open(
+    state: &Arc<AgentBrowserState>,
+    ctx: &CallCtx,
+    args: &Value,
+    hooks: &dyn UserHooks,
+    url: &str,
+) -> Result<ToolOutcome, ToolError> {
+    let browser = match args.get("browser") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if name == "chrome" || name == "edge" => Some(name.as_str()),
+        Some(_) => return Err(invalid("browser 只能是 chrome 或 edge")),
+    };
+    let tab = state
+        .insert_user_tab(&ctx.binding_id, &ctx.root, &ctx.actor, url)
+        .ok_or_else(|| ToolError::new("browser_failed", "无法生成标签 id"))?;
+    *ctx.op.tab_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(tab.id.clone());
+    let result = (|| {
+        let site = user::check_site(&tab, &ctx.op, url).and_then(|site| {
+            hooks.open_tab(&tab, url, browser, &ctx.op)?;
+            Ok(site)
+        });
+        // 浏览器里没有建出标签：这条记录不留下
+        let site = site.inspect_err(|_| tab.live.store(false, Ordering::SeqCst))?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        wait_loading(&tab, deadline, &ctx.op)?;
+        if let Some(error) = dialog_error(&tab) {
+            return Err(error);
+        }
+        let current = hooks.current_url(&tab);
+        let after = user::site_of(&current);
+        if after.as_deref() != Some(site.as_str()) {
+            return Ok(user::host_only(&tab, after.as_deref()));
+        }
+        let title = tab.title_text();
+        Ok(ToolOutcome::text(
+            format!(
+                "已在 {} 打开 tabId={} url={} title={} loading={}",
+                hooks.browser_of(&tab),
+                tab.id,
+                current,
+                if title.is_empty() { "（无标题）" } else { title.as_str() },
+                tab.loading.load(Ordering::SeqCst)
+            ),
+            json!({
+                "tabId": tab.id,
+                "browser": hooks.browser_of(&tab),
+                "url": current,
+                "title": title,
+                "outcome": "opened",
+                "loading": tab.loading.load(Ordering::SeqCst)
+            }),
+        ))
+    })();
+    hooks.finish(&tab);
+    if result.is_err() && !tab.live.load(Ordering::SeqCst) {
+        state.forget_tab(&tab.id, "tab_closed");
+    }
+    result
+}
+
 fn navigate(
     state: &Arc<AgentBrowserState>,
     ctx: &CallCtx,
@@ -497,12 +674,15 @@ fn navigate(
 ) -> Result<ToolOutcome, ToolError> {
     let tab = owned_tab(state, ctx, args)?;
     let url = agent_url(state, arg_str(args, "url")?)?;
-    busy(state, ctx, &tab, "navigate", || {
+    busy_to(state, ctx, &tab, "navigate", Some(url.as_str()), || {
         ctx.check(&tab)?;
         state
             .platform()
             .navigate(&tab, url.as_str())
-            .map_err(|_| ToolError::new("browser_failed", "导航失败"))?;
+            .map_err(|error| {
+                user::platform_error(&error)
+                    .unwrap_or_else(|| ToolError::new("browser_failed", "导航失败"))
+            })?;
         let deadline = Instant::now() + Duration::from_secs(20);
         wait_loading(&tab, deadline, &ctx.op)?;
         let current = tab.url_text();
@@ -517,7 +697,7 @@ fn layout_metrics(state: &Arc<AgentBrowserState>, tab: &Arc<AgentTab>) -> Result
     state
         .platform()
         .cdp(tab, "Page.getLayoutMetrics", json!({}))
-        .map_err(|error| ToolError::new("browser_failed", error))
+        .map_err(cdp_error)
 }
 
 fn viewport_of(metrics: &Value) -> (u32, u32) {
@@ -584,7 +764,7 @@ fn screenshot(
                 "Page.captureScreenshot",
                 json!({ "format": "png", "captureBeyondViewport": false }),
             )
-            .map_err(|error| ToolError::new("browser_failed", error))?;
+            .map_err(cdp_error)?;
         let data = shot
             .get("data")
             .and_then(Value::as_str)
@@ -643,7 +823,7 @@ fn ax_tree(state: &Arc<AgentBrowserState>, tab: &Arc<AgentTab>) -> Result<Vec<Va
     let value = state
         .platform()
         .cdp(tab, "Accessibility.getFullAXTree", json!({}))
-        .map_err(|error| ToolError::new("browser_failed", error))?;
+        .map_err(cdp_error)?;
     Ok(value
         .get("nodes")
         .and_then(Value::as_array)
@@ -820,27 +1000,187 @@ struct MouseAction<'a> {
     count: u32,
 }
 
+/// 用户浏览器里这次输入要带 Ctrl 时的修饰键（CDP 的 Ctrl = 2）。
+const CTRL: i64 = 2;
+
+/// 用户浏览器的一次点击或回车：判断点中的元素、带不带 Ctrl，窗口最小化时由扩展代开链接
+/// （ADR-0155 第 6 节）。返回松开鼠标或按下回车时用的修饰键，以及收尾要做的事。
+struct UserInput {
+    object: Option<String>,
+    delivery: Delivery,
+    own: Option<(String, String)>,
+}
+
+impl UserInput {
+    fn modifiers(&self) -> i64 {
+        if self.delivery == Delivery::Plain {
+            0
+        } else {
+            CTRL
+        }
+    }
+}
+
+fn user_input_begin(
+    state: &Arc<AgentBrowserState>,
+    tab: &Arc<AgentTab>,
+    hooks: &dyn UserHooks,
+    hit: Option<(f64, f64)>,
+    focused: Option<i64>,
+    mode: &str,
+) -> UserInput {
+    let minimized = hooks.input_begin(tab);
+    let plain = UserInput {
+        object: None,
+        delivery: Delivery::Plain,
+        own: None,
+    };
+    // 落点上的节点：认不出就照常操作
+    let backend = match (hit, focused) {
+        (Some((x, y)), _) => state
+            .platform()
+            .cdp(
+                tab,
+                "DOM.getNodeForLocation",
+                json!({ "x": x.round() as i64, "y": y.round() as i64, "includeUserAgentShadowDOM": false }),
+            )
+            .ok()
+            .and_then(|value| value.get("backendNodeId").and_then(Value::as_i64)),
+        (None, Some(backend)) => Some(backend),
+        (None, None) => None,
+    };
+    let Some(backend) = backend else {
+        return plain;
+    };
+    let Ok(object) = resolve_object(state, tab, backend) else {
+        return plain;
+    };
+    let Ok(value) = state.platform().cdp(
+        tab,
+        "Runtime.callFunctionOn",
+        json!({
+            "objectId": object,
+            "functionDeclaration": user::CLASSIFY,
+            "arguments": [{ "value": mode }, { "value": minimized }],
+            "returnByValue": true,
+            "awaitPromise": false
+        }),
+    ) else {
+        return plain;
+    };
+    let (mut delivery, href, page) = user::delivery_of(&value);
+    let mut own = None;
+    if delivery == Delivery::Own {
+        // 拿不准是不是同一个网站时不代开：照常带 Ctrl 点击，扩展收回窗口
+        let decided = match (&page, &href) {
+            (Some(page), Some(href)) => user::own_open(page, href).map(|_| (page.clone(), href.clone())),
+            _ => None,
+        };
+        if let Some(pair) = decided {
+            let armed = call_function(state, tab, &object, user::ARM_OWN, json!([]))
+                .ok()
+                .and_then(|value| value.pointer("/result/value").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if armed {
+                own = Some(pair);
+            } else {
+                delivery = Delivery::Ctrl;
+            }
+        } else {
+            delivery = Delivery::Ctrl;
+        }
+    }
+    UserInput {
+        object: Some(object),
+        delivery,
+        own,
+    }
+}
+
+/// 输入命令返回后：代开拦下的链接，撤掉遮 Ctrl 的监听（没有触发的也撤掉）。
+fn user_input_end(
+    state: &Arc<AgentBrowserState>,
+    tab: &Arc<AgentTab>,
+    hooks: &dyn UserHooks,
+    input: UserInput,
+) -> Result<(), ToolError> {
+    let Some(object) = input.object else {
+        return Ok(());
+    };
+    let _ = call_function(state, tab, &object, user::CLEANUP, json!([]));
+    let mut result = Ok(());
+    if input.own.is_some() {
+        let picked = state
+            .platform()
+            .cdp(
+                tab,
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object,
+                    "functionDeclaration": user::OWN_RESULT,
+                    "returnByValue": true,
+                    "awaitPromise": true
+                }),
+            )
+            .ok()
+            .and_then(|value| value.pointer("/result/value").cloned())
+            .filter(|value| value.is_object());
+        // 网址在网页自己的点击处理跑完之后才读：网页可能改了它
+        if let Some(picked) = picked {
+            let url = picked.get("url").and_then(Value::as_str).unwrap_or("");
+            let from = picked.get("from").and_then(Value::as_str).unwrap_or("");
+            match user::own_open(from, url) {
+                Some(user::OwnOpen::Direct) => {
+                    result = hooks.open_link(tab, url, None, true);
+                }
+                Some(user::OwnOpen::CrossSite(_)) => {
+                    let referrer = user::cross_site_referrer(
+                        from,
+                        url,
+                        picked.get("noreferrer").and_then(Value::as_bool).unwrap_or(false),
+                        picked.get("policy").and_then(Value::as_str),
+                    );
+                    result = hooks.open_link(tab, url, referrer.as_deref(), false);
+                }
+                // 改成了拿不准的地址：拦下的默认动作不再补，交给扩展不打开
+                None => {}
+            }
+        }
+    }
+    result
+}
+
 /// 已经按下的动作必须送 release，不再检查取消，避免网页停在按住状态。
 fn raw_mouse(
     state: &Arc<AgentBrowserState>,
     tab: &Arc<AgentTab>,
     action: MouseAction<'_>,
 ) -> Result<(), ToolError> {
+    raw_mouse_with(state, tab, action, 0)
+}
+
+/// `modifiers` 只有用户浏览器会给非 0；为 0 时发出的命令与内置浏览器一直以来的相同。
+fn raw_mouse_with(
+    state: &Arc<AgentBrowserState>,
+    tab: &Arc<AgentTab>,
+    action: MouseAction<'_>,
+    modifiers: i64,
+) -> Result<(), ToolError> {
+    let mut params = json!({
+        "type": action.kind,
+        "x": action.x,
+        "y": action.y,
+        "button": action.button,
+        "clickCount": action.count,
+        "buttons": if action.kind == "mousePressed" { 1 } else { 0 }
+    });
+    if modifiers != 0 {
+        params["modifiers"] = json!(modifiers);
+    }
     state
         .platform()
-        .cdp(
-            tab,
-            "Input.dispatchMouseEvent",
-            json!({
-                "type": action.kind,
-                "x": action.x,
-                "y": action.y,
-                "button": action.button,
-                "clickCount": action.count,
-                "buttons": if action.kind == "mousePressed" { 1 } else { 0 }
-            }),
-        )
-        .map_err(|error| ToolError::new("browser_failed", error))?;
+        .cdp(tab, "Input.dispatchMouseEvent", params)
+        .map_err(cdp_error)?;
     Ok(())
 }
 
@@ -859,27 +1199,46 @@ fn click(
         };
         let count = opt_u32(args, "clickCount")?.unwrap_or(1).clamp(1, 2);
         let (x, y) = box_center(state, &tab, resolved.backend)?;
-        for index in 1..=count {
-            let press = MouseAction {
-                kind: "mousePressed",
-                x,
-                y,
-                button,
-                count: index,
-            };
-            dispatch_mouse(state, ctx, &tab, press)?;
-            // 按下后即使取消也要松开，避免网页停在按住状态
-            raw_mouse(
-                state,
-                &tab,
-                MouseAction {
-                    kind: "mouseReleased",
+        // 用户浏览器：左键单击时判断带不带 Ctrl（ADR-0155 第 6 节）
+        let input = match hooks(state) {
+            Some(hooks) if button == "left" && count == 1 => {
+                Some((hooks, user_input_begin(state, &tab, hooks, Some((x, y)), None, "click")))
+            }
+            _ => None,
+        };
+        let modifiers = input.as_ref().map_or(0, |(_, input)| input.modifiers());
+        let dispatched = (|| {
+            for index in 1..=count {
+                let press = MouseAction {
+                    kind: "mousePressed",
                     x,
                     y,
                     button,
                     count: index,
-                },
-            )?;
+                };
+                dispatch_mouse(state, ctx, &tab, press)?;
+                // 按下后即使取消也要松开，避免网页停在按住状态
+                raw_mouse_with(
+                    state,
+                    &tab,
+                    MouseAction {
+                        kind: "mouseReleased",
+                        x,
+                        y,
+                        button,
+                        count: index,
+                    },
+                    modifiers,
+                )?;
+            }
+            Ok(())
+        })();
+        if let Some((hooks, input)) = input {
+            let opened = user_input_end(state, &tab, hooks, input);
+            dispatched?;
+            opened?;
+        } else {
+            dispatched?;
         }
         Ok(ToolOutcome::text(
             format!(
@@ -936,7 +1295,7 @@ fn call_function(
                 "awaitPromise": false
             }),
         )
-        .map_err(|error| ToolError::new("browser_failed", error))
+        .map_err(cdp_error)
 }
 
 const SELECT_ALL: &str = "function(){ const el=this; if (typeof el.select==='function') { el.select(); return true; } if (el.isContentEditable) { const range=document.createRange(); range.selectNodeContents(el); const sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(range); return true; } return false; }";
@@ -964,7 +1323,7 @@ fn type_text(
         state
             .platform()
             .cdp(&tab, "Input.insertText", json!({ "text": text }))
-            .map_err(|error| ToolError::new("browser_failed", error))?;
+            .map_err(cdp_error)?;
         // 只读回长度与是否匹配，不回显正文
         let verified = call_function(state, &tab, &object, READ_VALUE, json!([{ "value": text }]))
             .ok()
@@ -1057,6 +1416,9 @@ fn press(
     })?;
     busy(state, ctx, &tab, "press", || {
         let resolved = resolve_target(state, &tab, args)?;
+        if let Some(hooks) = hooks(state) {
+            return user_press(state, ctx, &tab, hooks, resolved.backend, key_name, &spec);
+        }
         let (x, y) = box_center(state, &tab, resolved.backend)?;
         // 先点一下元素，确保按下的是它（不改变滚动位置）
         dispatch_mouse(
@@ -1106,7 +1468,7 @@ fn press(
                 "modifiers": spec.modifiers
             }),
         );
-        pressed.map_err(|error| ToolError::new("browser_failed", error))?;
+        pressed.map_err(cdp_error)?;
         Ok(ToolOutcome::text(
             format!("已按键 {key_name}"),
             json!({
@@ -1117,6 +1479,63 @@ fn press(
             }),
         ))
     })
+}
+
+/// 用户浏览器的按键：用 DOM.focus 把焦点交给元素，不先点一下（点一下可能打开新标签）；
+/// 回车按 ADR-0155 第 6 节判断带不带 Ctrl。
+fn user_press(
+    state: &Arc<AgentBrowserState>,
+    ctx: &CallCtx,
+    tab: &Arc<AgentTab>,
+    hooks: &dyn UserHooks,
+    backend: i64,
+    key_name: &str,
+    spec: &KeySpec,
+) -> Result<ToolOutcome, ToolError> {
+    state
+        .platform()
+        .cdp(tab, "DOM.focus", json!({ "backendNodeId": backend }))
+        .map_err(|_| ToolError::new("stale_ref", "元素已不能获得焦点").hint("重新 read"))?;
+    ctx.check(tab)?;
+    let input = (spec.key == "Enter")
+        .then(|| user_input_begin(state, tab, hooks, None, Some(backend), "enter"));
+    let modifiers = spec.modifiers | input.as_ref().map_or(0, UserInput::modifiers);
+    let down = json!({
+        "type": if spec.text.is_some() { "keyDown" } else { "rawKeyDown" },
+        "key": spec.key,
+        "code": spec.code,
+        "windowsVirtualKeyCode": spec.vk,
+        "nativeVirtualKeyCode": spec.vk,
+        "modifiers": modifiers,
+        "text": spec.text,
+    });
+    let pressed = state.platform().cdp(tab, "Input.dispatchKeyEvent", down);
+    // 无论按下是否成功、是否已取消，都保证对应 keyUp
+    let _ = state.platform().cdp(
+        tab,
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.vk,
+            "nativeVirtualKeyCode": spec.vk,
+            "modifiers": modifiers
+        }),
+    );
+    if let Some(input) = input {
+        user_input_end(state, tab, hooks, input)?;
+    }
+    pressed.map_err(cdp_error)?;
+    Ok(ToolOutcome::text(
+        format!("已按键 {key_name}"),
+        json!({
+            "tabId": tab.id,
+            "url": tab.url_text(),
+            "key": key_name,
+            "outcome": "dispatched"
+        }),
+    ))
 }
 
 fn scroll(
@@ -1167,7 +1586,7 @@ fn scroll(
                     "modifiers": 0
                 }),
             )
-            .map_err(|error| ToolError::new("browser_failed", error))?;
+            .map_err(cdp_error)?;
         std::thread::sleep(Duration::from_millis(60));
         let after = state
             .platform()
@@ -1286,6 +1705,9 @@ fn history(
     forward: bool,
 ) -> Result<ToolOutcome, ToolError> {
     let tab = owned_tab(state, ctx, args)?;
+    if hooks(state).is_some() {
+        return user_history(state, ctx, &tab, forward);
+    }
     let available = if forward {
         tab.forward.load(Ordering::SeqCst)
     } else {
@@ -1337,9 +1759,48 @@ fn history(
     )
 }
 
+/// 用户浏览器的前进、后退：有没有历史当场向浏览器查，先核对网站再返回任何内容。
+fn user_history(
+    state: &Arc<AgentBrowserState>,
+    ctx: &CallCtx,
+    tab: &Arc<AgentTab>,
+    forward: bool,
+) -> Result<ToolOutcome, ToolError> {
+    let name = if forward { "forward" } else { "back" };
+    busy(state, ctx, tab, name, || {
+        let moved = match state.platform().history(tab, forward) {
+            Ok(()) => true,
+            Err(error) if error == user::NO_HISTORY => false,
+            Err(error) => return Err(cdp_error(error)),
+        };
+        if moved {
+            wait_loading(tab, Instant::now() + Duration::from_secs(20), &ctx.op)?;
+        }
+        let url = tab.url_text();
+        let text = match (moved, forward) {
+            (true, true) => format!("已前进到 {url}"),
+            (true, false) => format!("已后退到 {url}"),
+            (false, true) => "没有可前进的历史（no-op）".to_string(),
+            (false, false) => "没有可后退的历史（no-op）".to_string(),
+        };
+        Ok(ToolOutcome::text(
+            text,
+            json!({
+                "tabId": tab.id,
+                "url": url,
+                "moved": moved,
+                "outcome": if moved { "moved" } else { "noop" }
+            }),
+        ))
+    })
+}
+
 fn list_tabs(state: &Arc<AgentBrowserState>, ctx: &CallCtx) -> Result<ToolOutcome, ToolError> {
     if ctx.cancelled() {
         return Err(cancelled_error());
+    }
+    if let Some(hooks) = hooks(state) {
+        return Ok(user_list_tabs(state, ctx, hooks));
     }
     let tabs = state.tabs_of(&ctx.root, Some(&ctx.actor));
     let mut lines = vec![format!("自己的 agent 标签（{} 个）：", tabs.len())];
@@ -1387,6 +1848,32 @@ fn list_tabs(state: &Arc<AgentBrowserState>, ctx: &CallCtx) -> Result<ToolOutcom
     ))
 }
 
+/// 用户浏览器：列表只给主机名，不给标题和完整网址（ADR-0155 第 5 节）。不询问权限。
+fn user_list_tabs(state: &Arc<AgentBrowserState>, ctx: &CallCtx, hooks: &dyn UserHooks) -> ToolOutcome {
+    let tabs = state.tabs_of_binding(&ctx.binding_id);
+    let tabs: Vec<_> = tabs.into_iter().filter(|tab| tab.bound_to(&ctx.root, &ctx.actor)).collect();
+    let mut lines = vec![format!("自己的标签（{} 个）：", tabs.len())];
+    let mut items = Vec::new();
+    for tab in &tabs {
+        let site = user::site_of(&tab.url_text());
+        let dialog = tab.dialog.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+        lines.push(format!(
+            "- {} {} {}{}",
+            tab.id,
+            hooks.browser_of(tab),
+            site.as_deref().unwrap_or("（非 http(s) 地址）"),
+            if dialog { " dialog=open" } else { "" }
+        ));
+        items.push(json!({
+            "tabId": tab.id,
+            "browser": hooks.browser_of(tab),
+            "site": site,
+            "dialog": dialog
+        }));
+    }
+    ToolOutcome::text(lines.join("\n"), json!({ "tabs": items, "outcome": "listed" }))
+}
+
 fn close_tab(
     state: &Arc<AgentBrowserState>,
     ctx: &CallCtx,
@@ -1404,6 +1891,14 @@ fn close_tab(
     };
     if !tab.bound_to(&ctx.root, &ctx.actor) {
         return Err(ToolError::new("tab_not_owned", "这个标签不属于当前 actor"));
+    }
+    if let Some(hooks) = hooks(state) {
+        if tab.binding_id != ctx.binding_id {
+            return Err(ToolError::new("tab_not_owned", "标签不属于当前绑定"));
+        }
+        if let Some(error) = hooks.fault(&tab, &ctx.op) {
+            return Err(error);
+        }
     }
     ctx.check(&tab)?;
     state.close_tab(&tab);

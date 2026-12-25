@@ -395,6 +395,45 @@ pub fn handle(
             Err(error) => Response::text(403, error),
         };
     }
+    if let Some((binding_id, action, hooks)) = path
+        .strip_prefix("/bindings/")
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(_, action)| matches!(*action, "finish" | "tab-site"))
+        .and_then(|(id, action)| Some((id, action, state.platform().user()?)))
+    {
+        if request.method != "POST" {
+            return Response::text(405, "method not allowed");
+        }
+        let token = request
+            .header("authorization")
+            .and_then(|auth| auth.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !state.bearer_valid(binding_id, token) {
+            return Response::text(403, "bad bearer");
+        }
+        let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+        let actor = body["sessionId"].as_str();
+        if action == "finish" {
+            // 一轮结束（含中断、外部会话）时断开这个会话的调试，标签保留
+            hooks.finish_turn(state, binding_id, actor);
+            return Response::empty(204);
+        }
+        let tab_id = body["tabId"].as_str().unwrap_or("");
+        return Response::json(
+            200,
+            &match super::user::tab_site(state, hooks, binding_id, actor.unwrap_or(""), tab_id) {
+                Ok((site, path)) => json!({ "site": site, "path": path }),
+                Err(error) => json!({ "error": {
+                    "code": error.code,
+                    "message": if error.hint.is_empty() {
+                        error.message
+                    } else {
+                        format!("{}（{}）", error.message, error.hint)
+                    }
+                } }),
+            },
+        );
+    }
     if let Some(binding_id) = path.strip_prefix("/bindings/") {
         if request.method != "DELETE" {
             return Response::text(405, "method not allowed");
@@ -557,13 +596,25 @@ fn handle_message(
                 json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "desktop_browser", "version": "1.0.0" }
+                    "serverInfo": {
+                        "name": if state.platform().user().is_some() { "user_browser" } else { "desktop_browser" },
+                        "version": "1.0.0"
+                    }
                 }),
                 Some(session),
             )
         }
         "ping" => (json!({}), None),
-        "tools/list" => (json!({ "tools": tools::schemas() }), None),
+        "tools/list" => (
+            json!({
+                "tools": if state.platform().user().is_some() {
+                    tools::user_schemas()
+                } else {
+                    tools::schemas()
+                }
+            }),
+            None,
+        ),
         "tools/call" => (call_tool(state, binding_id, &id, &params), None),
         _ => {
             return (
@@ -631,6 +682,22 @@ fn call_tool(
                 &request_key,
             );
         }
+    };
+    // 权限层判定通过的主机名与会话标题（ADR-0155 第 5、6 节）；只有用户浏览器会用到
+    *op.meta.lock().unwrap_or_else(|p| p.into_inner()) = super::CallMeta {
+        turn: turn.to_string(),
+        sites: caller.get("sites").and_then(Value::as_array).map(|sites| {
+            sites
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        }),
+        title: caller
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_string),
     };
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params

@@ -401,6 +401,7 @@ import {
   type PreparedInput,
 } from "./protocol/index.js";
 import { PendingInputs, type PendingInputPatch, type QueuedInput } from "./pending-inputs.js";
+import { sessionTitleUpdate, visibleSessionTitle } from "./protocol/session-title.js";
 import { createSessionDispatchManager, type DispatchSessionHandle } from "./session-dispatch.js";
 import type { SessionModelChange } from "./tools/types.js";
 import { lockLooksHeld } from "./session/lock.js";
@@ -3796,6 +3797,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             cwd: meta.cwd,
             workspaceRoot: meta.workspaceRoot,
             sessionId: session.id,
+            sessionTitle: () => {
+              const titles = session.durableEvents().flatMap((ev) => sessionTitleUpdate(ev) ?? []);
+              const last = (source: "user" | "generated") =>
+                titles.findLast((entry) => entry.source === source)?.title;
+              return visibleSessionTitle(last("user"), last("generated"), undefined);
+            },
             platform,
             pluginMcpCacheDir: paths.join(nocturneHome, "plugins", "cache", "mcp-tools"),
             credentials: config?.credentials,
@@ -3995,6 +4002,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         "ANTHROPIC_API_KEY",
         // 桌面浏览器启动凭证：后台入口读出即删，shell / 外部进程再拿不到
         "NOCTURNE_DESKTOP_BROWSER_BOOTSTRAP",
+        "NOCTURNE_USER_BROWSER_BOOTSTRAP",
         // 单会话外部 agent MCP 一次性令牌：绝不泄露给任何子 shell
         "NOCTURNE_SESSION_MCP_TOKEN",
         ...Object.values(JEV_ENDPOINTS).map((entry) => entry.env),

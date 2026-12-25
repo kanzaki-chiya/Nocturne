@@ -33,10 +33,14 @@ png = "=0.18.1"
 base64 = "=0.22.1"
 
 [target.'cfg(windows)'.dependencies]
+# 用户浏览器（ADR-0155）：与本机程序共用分帧和命名管道
+nocturne-browser-host = { path = "../../browser-host" }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Ole",

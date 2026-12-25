@@ -388,6 +388,18 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `computer.setPermission` | `{ identity: string, action: PermissionAction \| null, app?: { name?, icon? } }` → `ComputerDescription` |
 | `computer.changed`（服务端→客户端） | `ComputerDescription` |
 
+### 3.13.1 `sites.*`（ADR-0155）
+
+用户层网站规则（`RuntimeConfig.sitePermissions`）的只读查询与写入，供设置 › 浏览器使用；只在第 7 节所列本机连接开放，不进远程白名单，不提供存储对象或 Grant 接口。规则格式沿用权限层的 `PermissionRule`；`site` 是规范化主机名（保留非默认端口）或 `*`（其他网站），空字符串等非法主机名报参数错误。
+
+| 方法 / 通知 | 参数 → 结果 |
+|---|---|
+| `sites.describe` | `{}` → `SitesDescription`（`{ rules: PermissionRule[] }`） |
+| `sites.setPermission` | `{ site: string, action: PermissionAction \| null }` → `SitesDescription`；`action` 为 `allow` / `ask` / `deny`，`null` 删除该条；写入成功后才返回最新列表 |
+| `sites.changed`（服务端→客户端通知） | `SitesDescription`；本机 `sitePermissions.subscribe()` 触发，配置重载先替换订阅；只发给本机连接 |
+
+开关、浏览器是否安装/连接过、同意与图标不在这里：由桌面端 Tauri 命令 `user_browser_status`、`user_browser_consent`、`user_browser_set_enabled`、`user_browser_site_icon` 与事件 `user-browser-changed` 提供。
+
 ### 3.14 `plugins.*`（ADR-0096 第二期 / ADR-0100）
 
 发现 Nocturne 自有插件（内置与 `<NOCTURNE_HOME>/plugins/installed/local/`）及已安装 Codex / Claude Code 插件，并进行启停信任管理；均不在远程白名单（第 7 节）。

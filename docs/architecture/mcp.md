@@ -240,13 +240,15 @@ core:      wrapSession 中 options.mcp 存在时（空集合也建会话以支�
 
 - **旧版 SSE**：导入时明确提示暂不支持并跳过。
 
-## 10. 桌面浏览器运行时来源
+## 10. 桌面与用户浏览器运行时来源
 
 桌面外壳提供回环 HTTP MCP，经 CLI 的桌面后台启动凭证装配为临时来源，不写用户 mcp.json；根会话绑定、子 actor、停用、同名冲突和图片附件映射的契约见 [desktop-browser.md](../protocols/desktop-browser.md)。普通配置的传输、重载与权限语义不变。
 
-只有桌面浏览器的 `RuntimeMcpSource.open()` 声明 `externalAgentExposed`。连接器从运行时来源取得这个标记，写入包装工具的 `traits`，忽略配置、宿主、插件和工具元数据中的同名字段。电脑操控、Gmail 和 Google 日历的连接不提供给外部会话。外部会话即使开启按需加载，也在会话 MCP 服务里逐个列出浏览器工具。
+桌面浏览器和用户浏览器（`user_browser`，[browser-extension.md](../protocols/browser-extension.md)）的 `RuntimeMcpSource.open()` 声明 `externalAgentExposed`。连接器从运行时来源取得这个标记，写入包装工具的 `traits`，忽略配置、宿主、插件和工具元数据中的同名字段。电脑操控、Gmail 和 Google 日历的连接不提供给外部会话。外部会话即使开启按需加载，也在会话 MCP 服务里逐个列出浏览器工具。
 
 `McpSession.prepareExternalTurn(signal)` 只等上述来源的初始启动，再按第 4 节尝试恢复这些来源的 HTTP 连接。中断只停止等待。进程启动和复用前应用暂存工具，未就绪时照常发送。短暂断线保留已注册工具，调用按第 6 节报告错误。迟到的工具在[下一次发送前](sessions.md#外部-agent-会话)生效。
+
+**用户浏览器来源**（`packages/mcp/src/user-browser.ts`、ADR-0155）：桌面外壳在 Windows 上每次启动后台都以 `NOCTURNE_USER_BROWSER_BOOTSTRAP` 传 `{ version: 1, pipe, secret }`（与内置浏览器凭证同列在子进程剥离名单）；`apps/cli/src/rpc.ts` 读取并删除它后创建 `createUserBrowserSource`，缺失或畸形时不注册来源。内层复用同一 `createMcpConnector` 的 HTTP 客户端和运行时来源：按需连控制管道取得 `{ version, port, secret }`，在 `POST /bindings` 为根会话拿独立 bearer，命名 `user_browser`、`origin: "app"`、`externalAgentExposed`。两个浏览器开关都关时控制管道不存在，来源没有工具；下一轮 `prepareTurn` / `prepareExternalTurn` 重新读取管道，端口或口令变化时关旧会话、建新绑定，因此开关无需重启后台。`callerMeta(ctx)` 把本次权限主体里的 `site` 主机名和根会话标题写进 `_meta["nocturne/caller"]`，只用于外壳核对与标签组名，不改变权限判定地点。外层包装给 `open` / `navigate` 按 URL、其余带标签工具按 `/tab-site` 解析 `site` 主体，`list_tabs` / `close_tab` 不设主体。工具包装的 `finishTurn` 在同一轮收尾时通知外壳断开本轮用过的 actor 的调试；`main` 与外部会话的收尾共用 `finishTurnTools`，所以外部会话退出也会收尾。外壳状态、同意、开关和图标走 Tauri 命令，不经过 MCP 或 RPC。
 
 ## 11. 插件来源的 MCP 服务器
 

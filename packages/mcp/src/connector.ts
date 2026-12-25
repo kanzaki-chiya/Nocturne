@@ -162,6 +162,7 @@ interface Server {
   fromCache?: boolean | undefined;
   /** 受信运行时来源（桌面浏览器）：tools/call 注入调用者 _meta；普通 MCP 为 false */
   callerMetadata?: boolean | undefined;
+  callerMeta?: ((ctx: ToolContext) => Record<string, unknown>) | undefined;
   externalAgentExposed?: boolean | undefined;
   /** 运行时来源提供的条目：reconcile 时保留，不因用户配置重载被移除 */
   fromRuntime?: boolean | undefined;
@@ -1416,6 +1417,7 @@ function wrapTool(
                     sessionId: ctx.sessionId,
                     turnId: ctx.turnId,
                     callId: ctx.callId,
+                    ...st.callerMeta?.(ctx),
                   },
                 },
               }
@@ -1580,6 +1582,8 @@ export interface RuntimeMcpSource {
     connection?: McpSession | undefined;
     credentials: { get(id: string): Promise<string | undefined> };
     callerMetadata: boolean;
+    /** callerMetadata 为 true 时并进调用者信息的附加字段（用户浏览器的网站与会话标题） */
+    callerMeta?: ((ctx: ToolContext) => Record<string, unknown>) | undefined;
     /** 只由内置来源声明，不读取服务器配置、annotations 或工具 _meta。 */
     externalAgentExposed?: boolean;
     close(): Promise<void>;
@@ -1683,6 +1687,7 @@ export function createMcpConnector(options?: {
       const runtimeServers: {
         cfg: McpServerConfig;
         callerMetadata: boolean;
+        callerMeta: ((ctx: ToolContext) => Record<string, unknown>) | undefined;
         externalAgentExposed: boolean;
       }[] = [];
       let effectiveScope: McpOpenScope = scope;
@@ -1700,6 +1705,7 @@ export function createMcpConnector(options?: {
             runtimeServers.push({
               cfg,
               callerMetadata: res.callerMetadata,
+              callerMeta: res.callerMeta,
               externalAgentExposed: res.externalAgentExposed === true,
             });
           }
@@ -1787,6 +1793,7 @@ export function createMcpConnector(options?: {
             secrets: [],
             run: 0,
             callerMetadata: rt?.callerMetadata,
+            callerMeta: rt?.callerMeta,
             externalAgentExposed: rt?.externalAgentExposed,
             fromRuntime: rt !== undefined,
             fromHost: cfg.origin === "host",
@@ -1923,7 +1930,10 @@ export function createMcpConnector(options?: {
         },
         async prepareExternalTurn(signal) {
           await waitWithAbort(externalStartup, signal);
-          await recoverHttpServers(effectiveScope, externalServers, signal);
+          await Promise.all([
+            ...runtimeConnections.map((connection) => connection.prepareExternalTurn?.(signal)),
+            recoverHttpServers(effectiveScope, externalServers, signal),
+          ]);
         },
         async reconnectOAuth(key: string) {
           for (const st of servers)

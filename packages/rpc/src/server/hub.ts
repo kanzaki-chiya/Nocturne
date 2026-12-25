@@ -18,6 +18,7 @@ import type {
   ComputerDescription,
   ComputerDriverState,
   HubSessionStatus,
+  SitesDescription,
 } from "../shared/methods.js";
 import type { RpcMessage } from "../shared/jsonrpc.js";
 import { RpcProtocolError } from "./errors.js";
@@ -113,6 +114,7 @@ export class Hub {
   private unsubscribeGrants: (() => void) | undefined;
   private unsubscribeComputer: (() => void) | undefined;
   private unsubscribeAppPermissions: (() => void) | undefined;
+  private unsubscribeSitePermissions: (() => void) | undefined;
   private unsubscribeMemory: (() => void) | undefined;
   private unsubscribeOpenArtifact: (() => void) | undefined;
 
@@ -318,6 +320,7 @@ export class Hub {
     this.unsubscribeAppPermissions = handle.providerConfig?.config.appPermissions?.subscribe(() => {
       this.notifyComputerChanged();
     });
+    this.watchSitePermissions(handle.providerConfig?.config);
     this.unsubscribeMemory?.();
     this.unsubscribeMemory = handle.runtime.onMemoryChanged(() => {
       this.notifyProvidersChanged();
@@ -350,6 +353,21 @@ export class Hub {
   }
   computer() {
     return this.handle?.computer;
+  }
+
+  describeSites(): SitesDescription {
+    return { rules: this.providerState?.current.sitePermissions?.list() ?? [] };
+  }
+  private watchSitePermissions(config: RuntimeConfig | undefined): void {
+    this.unsubscribeSitePermissions?.();
+    this.unsubscribeSitePermissions = config?.sitePermissions?.subscribe(() => {
+      if (!this.stopping)
+        this.notifyLocal({
+          jsonrpc: "2.0",
+          method: "sites.changed",
+          params: { ...this.describeSites() },
+        });
+    });
   }
 
   get sessionsDir(): string | undefined {
@@ -411,6 +429,7 @@ export class Hub {
     this.unsubscribeAppPermissions = next.appPermissions?.subscribe(() => {
       this.notifyComputerChanged();
     });
+    this.watchSitePermissions(next);
     if (notify) this.notifyProvidersChanged();
   }
 
@@ -597,6 +616,8 @@ export class Hub {
     this.unsubscribeComputer = undefined;
     this.unsubscribeAppPermissions?.();
     this.unsubscribeAppPermissions = undefined;
+    this.unsubscribeSitePermissions?.();
+    this.unsubscribeSitePermissions = undefined;
     this.unsubscribeMemory?.();
     this.unsubscribeMemory = undefined;
     this.unsubscribeOpenArtifact?.();
