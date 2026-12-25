@@ -292,6 +292,8 @@
         const MAX_CANVAS_DIM = 16384;
         const MAX_CANVAS_AREA = 67108864;
         const SVG_NS = "http://www.w3.org/2000/svg";
+        const ENVIRONMENT_MEDIA_FEATURE =
+          /\([^()]*\b(?:hover|pointer|resolution|device-pixel-ratio|device-width|device-height|device-aspect-ratio|prefers-[a-z-]+|forced-colors|inverted-colors|color-gamut|dynamic-range|display-mode|scripting|update)\b[^()]*\)/gi;
         const REPLACED_TAGS = new Set([
           "IMG",
           "SVG",
@@ -481,13 +483,26 @@
           return false;
         }
 
+        // 底板：与窗口等高、只有背景的元素（整页外层容器、固定定位的装饰层）。
+        // 有横向滚动条时 100vh 等于 innerHeight，inset: 0 等于 clientHeight，两者都算。
+        function isBackdropElement(tag, cs, rect, docEl) {
+          return (
+            !REPLACED_TAGS.has(tag) &&
+            !hasVisibleBorder(cs) &&
+            !hasBoxShadowOrOutline(cs) &&
+            (Math.abs(rect.height - docEl.clientHeight) <= 1 ||
+              Math.abs(rect.height - window.innerHeight) <= 1)
+          );
+        }
+
         function computeCaptureBounds(docEl, body, docWidth, docHeight) {
           const full = { x: 0, y: 0, width: docWidth, height: docHeight };
           const docStyle = getComputedStyle(docEl);
           const bodyStyle = getComputedStyle(body);
-          if (hasBackgroundImage(docStyle) || hasBackgroundImage(bodyStyle)) {
-            return full;
-          }
+          // 有整页背景图或底板时保持整页宽，只裁上下。
+          let fullWidth = hasBackgroundImage(docStyle) || hasBackgroundImage(bodyStyle);
+          let paddingTop = parseFloat(bodyStyle.paddingTop) || 0;
+          let paddingBottom = parseFloat(bodyStyle.paddingBottom) || 0;
 
           const scrollX = window.scrollX || window.pageXOffset || docEl.scrollLeft || 0;
           const scrollY = window.scrollY || window.pageYOffset || docEl.scrollTop || 0;
@@ -523,7 +538,14 @@
             const isHidden = cs.visibility === "hidden" || cs.visibility === "collapse";
 
             if (!isRootContainer && !isHidden && isPaintedElement(tag, cs)) {
-              includeRect(node.getBoundingClientRect());
+              const rect = node.getBoundingClientRect();
+              if (isBackdropElement(tag, cs, rect, docEl)) {
+                fullWidth = true;
+                paddingTop += parseFloat(cs.paddingTop) || 0;
+                paddingBottom += parseFloat(cs.paddingBottom) || 0;
+              } else {
+                includeRect(rect);
+              }
             }
 
             if (!isRootContainer && LEAF_REPLACED_TAGS.has(tag)) {
@@ -550,10 +572,16 @@
             return full;
           }
 
-          const x = Math.max(0, Math.floor(minX - CAPTURE_PADDING));
-          const y = Math.max(0, Math.floor(minY - CAPTURE_PADDING));
-          const right = Math.min(docWidth, Math.ceil(maxX + CAPTURE_PADDING));
-          const bottom = Math.min(docHeight, Math.ceil(maxY + CAPTURE_PADDING));
+          const marginTop = fullWidth ? Math.max(CAPTURE_PADDING, paddingTop) : CAPTURE_PADDING;
+          const marginBottom = fullWidth
+            ? Math.max(CAPTURE_PADDING, paddingBottom)
+            : CAPTURE_PADDING;
+          const x = fullWidth ? 0 : Math.max(0, Math.floor(minX - CAPTURE_PADDING));
+          const y = Math.max(0, Math.floor(minY - marginTop));
+          const right = fullWidth
+            ? docWidth
+            : Math.min(docWidth, Math.ceil(maxX + CAPTURE_PADDING));
+          const bottom = Math.min(docHeight, Math.ceil(maxY + marginBottom));
           if (right <= x || bottom <= y) {
             return full;
           }
@@ -639,6 +667,16 @@
           });
         }
 
+        // SVG 图片不继承窗口的指针、分辨率与系统偏好。按查看窗口的结果换成恒真或恒假的条件；
+        // 直接处理文本，嵌套在普通规则和 @supports 里的 @media 也能覆盖。尺寸条件由 <svg> 宽高保证。
+        function resolveEnvironmentMedia(cssText) {
+          return cssText.replace(/@media\b[^{;]*/gi, (prelude) =>
+            prelude.replace(ENVIRONMENT_MEDIA_FEATURE, (feature) =>
+              window.matchMedia(feature).matches ? "(min-width: 0px)" : "(max-width: 0px)",
+            ),
+          );
+        }
+
         async function collectStylesheets(vw, vh, blobCache) {
           const parts = [];
           const sheets = Array.from(document.styleSheets || []);
@@ -656,9 +694,12 @@
             try {
               const rules = sheet.cssRules;
               if (rules) {
+                const media = sheet.media ? sheet.media.mediaText : "";
+                if (media) parts.push(`@media ${media} {`);
                 for (const rule of Array.from(rules)) {
                   parts.push(rule.cssText);
                 }
+                if (media) parts.push("}");
               }
             } catch {
               if (sheet.ownerNode && typeof sheet.ownerNode.textContent === "string") {
@@ -666,7 +707,7 @@
               }
             }
           }
-          let text = resolveViewportUnits(parts.join("\n"), vw, vh);
+          let text = resolveEnvironmentMedia(resolveViewportUnits(parts.join("\n"), vw, vh));
           text = await replaceBlobUrlsInCss(text, blobCache);
           text +=
             "\n*, *::before, *::after { animation: none !important; transition: none !important; }";
@@ -902,8 +943,11 @@
           }
 
           const serialized = new XMLSerializer().serializeToString(cloneRoot);
+          // SVG 图片里的 @media 按 <svg> 的宽高判断，须与查看窗口一致；放大由 drawImage 完成。
+          const viewportWidth = window.innerWidth || docWidth;
+          const viewportHeight = window.innerHeight || docHeight;
           const svg =
-            `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasWidth}" height="${canvasHeight}" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}">` +
+            `<svg xmlns="http://www.w3.org/2000/svg" width="${viewportWidth}" height="${viewportHeight}" preserveAspectRatio="none" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}">` +
             `<foreignObject x="0" y="0" width="${docWidth}" height="${docHeight}">${serialized}</foreignObject>` +
             `</svg>`;
           const svgBytes = new TextEncoder().encode(svg);
@@ -932,6 +976,9 @@
 
         async function handleCapture(requestId, region) {
           const prevScale = pinchScale;
+          const scroller = document.scrollingElement || document.documentElement;
+          const prevLeft = scroller.scrollLeft;
+          const prevTop = scroller.scrollTop;
           if (prevScale !== 1) applyPinchScale(1);
           try {
             const png = await captureDocument(region);
@@ -951,7 +998,11 @@
               "*",
             );
           } finally {
-            if (prevScale !== 1) applyPinchScale(prevScale);
+            if (prevScale !== 1) {
+              applyPinchScale(prevScale);
+              scroller.scrollLeft = prevLeft;
+              scroller.scrollTop = prevTop;
+            }
           }
         }
 
