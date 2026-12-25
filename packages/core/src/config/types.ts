@@ -1,5 +1,6 @@
 import type { SkillsConfig, GrantWorkspace, ProjectTrustDescription } from "../protocol/index.js";
 import type { AppPermissionStore } from "./app-permissions.js";
+import type { SitePermissionStore } from "./site-permissions.js";
 /**
  * 配置层类型（config.md 第 1、2、6 节）。
  * 本模块只做加载、校验、合并、标注来源；规则的解释在 permission，
@@ -757,6 +758,8 @@ export type SettingsPatch = Partial<{
  */
 export interface RuntimeConfig {
   appPermissions?: AppPermissionStore | undefined;
+  /** 用户层网站规则（ADR-0155 第 5 节） */
+  sitePermissions?: SitePermissionStore | undefined;
   listGrantWorkspaces(
     openWorkspaces: string[],
     warn: (message: string) => void,

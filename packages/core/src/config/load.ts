@@ -70,6 +70,7 @@ import {
 } from "./setup.js";
 import { loadSettingsStore } from "./settings.js";
 import { loadAppPermissions } from "./app-permissions.js";
+import { createSitePermissions } from "./site-permissions.js";
 import {
   decisionModelText,
   resolveEffectiveDecisionModel,
@@ -155,6 +156,7 @@ export async function loadConfig(
   // 用户配置：损坏即快速失败（config.md 第 2 节）
   const userFile: ConfigFile = (await loadConfigFile(fs, userConfigPath)) ?? {};
   const appPermissions = await loadAppPermissions(platform, home);
+  const sitePermissions = createSitePermissions(platform, home, userFile.permissions?.rules ?? []);
   // Magpie 接入层（ADR-0062）：Magpie 维护的只读文件；损坏只告警，按未接入处理
   const magpie = await loadMagpieLayer(platform, magpiePath);
   const magpieLayers = (): MergeLayer[] =>
@@ -887,6 +889,7 @@ export async function loadConfig(
   base();
   return {
     appPermissions,
+    sitePermissions,
     reload: () => loadConfig(platform, { ...options, nocturneHome: home, credentials }),
     async listGrantWorkspaces(openWorkspaces, warn) {
       const trustNow = await readTrustList(platform, trustPath);

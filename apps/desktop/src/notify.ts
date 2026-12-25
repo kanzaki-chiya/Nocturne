@@ -233,6 +233,8 @@ export function operationForSubjectKind(kind: SubjectKind | undefined, fallback 
       return "会话";
     case "app":
       return "操作软件";
+    case "site":
+      return "操作网页";
     default:
       return fallback;
   }

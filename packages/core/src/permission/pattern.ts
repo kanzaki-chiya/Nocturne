@@ -6,7 +6,7 @@
  * - shell / network / mcp：字符串通配符——`*` 任意字符序列（含换行），`?` 单字符；
  *   大小写敏感，不做词法变形（shell 纯函数位于 protocol/shell-pattern.ts）。
  */
-import { matchShellPattern, type PermissionSubject } from "../protocol/index.js";
+import { matchShellPattern, normalizeSite, type PermissionSubject } from "../protocol/index.js";
 
 export {
   findRiskySegment,
@@ -133,6 +133,9 @@ export function matchPattern(
       .filter((v): v is string => v !== undefined && v !== "")
       .map((v) => normalizePathText(v, caseSensitive));
     return candidates.some((c) => re.test(c));
+  }
+  if (subject.kind === "site") {
+    return matchShellPattern(normalizeSite(pattern) ?? pattern.toLowerCase(), subject.target);
   }
   return matchShellPattern(pattern, subject.target);
 }

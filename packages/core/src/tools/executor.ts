@@ -93,7 +93,7 @@ export async function resolveSubjects(
       try {
         subjects.push({ ...req, ...(await resolver(req)) });
       } catch (error) {
-        if (req.kind === "session") throw error;
+        if (req.kind === "session" || req.kind === "site") throw error;
         subjects.push({
           kind: req.kind,
           target: req.target,

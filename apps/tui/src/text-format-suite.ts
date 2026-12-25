@@ -139,6 +139,8 @@ function operationForSubjectKind(kind: SubjectKind | undefined, fallback = "操�
       return "助理设置";
     case "app":
       return "操作软件";
+    case "site":
+      return "操作网页";
     default:
       return fallback;
   }

@@ -37,6 +37,8 @@ import {
 } from "./pattern.js";
 import { authorizationDataPatterns, presetRules, type PresetContext } from "./presets.js";
 import { classifySmartShell } from "./smart-shell.js";
+import { normalizeSite } from "../protocol/index.js";
+import { isIdentityKind } from "./identity.js";
 import { computeWhere } from "./where.js";
 import type { EvaluateOptions, PermissionPolicy, SubjectEvaluation } from "./types.js";
 
@@ -551,9 +553,12 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
         };
       }
     }
-    if (s.kind === "app") {
+    if (s.kind === "site" && (!s.target || s.target === "*")) {
+      return { action: "deny", hit: { origin: "default", description: "没有网站主机名" } };
+    }
+    if (isIdentityKind(s.kind)) {
       const userHit = lastMatch(
-        trusted.filter((entry) => entry.origin === "user" && entry.rule.kind === "app"),
+        trusted.filter((entry) => entry.origin === "user" && entry.rule.kind === s.kind),
         s,
       );
       let action: PermissionAction = userHit?.rule?.action ?? "ask";
@@ -591,7 +596,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
           hit: {
             origin: "grant",
             grant: { scope: "session", createdAt: grant.createdAt },
-            description: `Grant（本会话）：app ${grant.target}`,
+            description: `Grant（本会话）：${s.kind} ${grant.target}`,
           },
         };
       }
@@ -917,6 +922,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
     evaluate(subjects, options?: EvaluateOptions): SubjectEvaluation {
       const evaluated = subjects.map((s) => ({
         ...s,
+        target: s.kind === "site" ? (normalizeSite(s.target) ?? "") : s.target,
         where:
           s.resolved !== undefined ? computeWhere(s.resolved, roots(), caseSensitive) : s.where,
       }));

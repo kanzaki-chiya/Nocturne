@@ -65,6 +65,7 @@ export const subjectKindSchema = z.enum([
   "memory",
   "session",
   "app",
+  "site",
   "page",
 ]);
 

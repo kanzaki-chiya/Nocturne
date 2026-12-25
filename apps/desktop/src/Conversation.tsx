@@ -5466,7 +5466,9 @@ export function PermissionCard({
       const option = item.option;
       const allApp =
         pendingSubjectsRef.current.length > 0 &&
-        pendingSubjectsRef.current.every((subject) => subject.kind === "app");
+        pendingSubjectsRef.current.every(
+          (subject) => subject.kind === "app" || subject.kind === "site",
+        );
       if (!assistantCard && option === "deny" && !allApp) {
         setFeedbackRef.current("");
       } else {
@@ -5515,7 +5517,8 @@ export function PermissionCard({
     const label =
       assistantCard && option === "allow_once"
         ? "允许"
-        : option === "allow_always" && pending.subjects[0]?.kind === "app"
+        : option === "allow_always" &&
+            (pending.subjects[0]?.kind === "app" || pending.subjects[0]?.kind === "site")
           ? `始终允许 ${pending.subjects[0].app?.name ?? pending.subjects[0].target}`
           : option === "allow_session" && networks.length
             ? `本会话允许访问 ${networks.map((subject) => subject.target).join("、")}`
@@ -5539,7 +5542,7 @@ export function PermissionCard({
             option === "deny" &&
             !(
               pending.subjects.length > 0 &&
-              pending.subjects.every((subject) => subject.kind === "app")
+              pending.subjects.every((subject) => subject.kind === "app" || subject.kind === "site")
             )
           )
             setFeedback("");
@@ -5635,7 +5638,9 @@ export function PermissionCard({
               );
             }
             const shown =
-              subject.kind === "network" ? subject.target : displayPath(subject.target, cwd);
+              subject.kind === "network" || subject.kind === "site"
+                ? subject.target
+                : displayPath(subject.target, cwd);
             const full =
               subject.resolved !== undefined && subject.resolved !== subject.target
                 ? `${shown} → ${subject.resolved}`

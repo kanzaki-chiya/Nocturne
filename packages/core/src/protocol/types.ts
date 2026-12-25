@@ -429,6 +429,7 @@ export type SubjectKind =
   | "memory"
   | "session"
   | "app"
+  | "site"
   | "page";
 
 /**

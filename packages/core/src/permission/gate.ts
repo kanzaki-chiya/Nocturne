@@ -17,6 +17,7 @@ import type {
   SubjectRequest,
 } from "../protocol/index.js";
 import { grantFromSubject, grantKey, matchGrant } from "./grants.js";
+import { isIdentityKind } from "./identity.js";
 import {
   findRiskySegment,
   isCompositeShell,
@@ -229,6 +230,12 @@ export function createPolicyGate(
         !confirmationOptions([s]).includes("allow_once"),
     );
   function confirmationOptions(subjects: PermissionSubject[]): PermissionOption[] {
+    if (subjects.some((s) => s.kind === "site")) {
+      if (subjects.every((s) => s.kind === "site"))
+        return ["allow_session", "allow_always", "deny"];
+      const others = confirmationOptions(subjects.filter((s) => s.kind !== "site"));
+      return others.includes("allow_session") ? ["allow_session", "deny"] : ["deny"];
+    }
     // 提权会话操作的一次性约束优先于混合主体（包括 unresolved app）的选项。
     if (
       subjects.some(
@@ -480,7 +487,7 @@ export function createPolicyGate(
             (subject) =>
               subject.builtinAccess !== undefined ||
               subject.kind === "memory" ||
-              subject.kind === "app" ||
+              isIdentityKind(subject.kind) ||
               (subject.kind === "session" && subject.elevated === true),
           ))
       ) {
@@ -790,7 +797,7 @@ export function createPolicyGate(
               "runtime.warning",
               {
                 code: "app_permission_save_failed",
-                message: `软件授权写入失败，已降级为本会话授权：${e instanceof Error ? e.message : String(e)}`,
+                message: `${p.subjects[0]?.kind === "site" ? "网站" : "软件"}授权写入失败，已降级为本会话授权：${e instanceof Error ? e.message : String(e)}`,
               },
               { turnId: p.turn.turnId },
             );

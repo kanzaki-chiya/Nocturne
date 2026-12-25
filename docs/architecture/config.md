@@ -21,7 +21,7 @@
 | 外部 agent 程序维护 | `<NOCTURNE_HOME>/external-agents.json` | 可信 | 低于用户手写配置，逐条校验与原子串行写；仅用户级，详情见第 2 节 |
 | 用户编辑（`userModels`） | 同上 providers.json 条目的 `userModels` 字段 | 可信 | **合成层**：加载时由条目内 `userModels` 包成 `{providers:[{id,models:userModels}]}`，插在向导层与用户配置之间；只作用于 `models` 逐字段合并，不产生权限规则等其他字段（ADR-0024，见第 2 节） |
 | 程序设置 | `<NOCTURNE_HOME>/settings.json` | 可信 | 白名单设置参与合并，界面偏好只保留；低于所有手写配置（[ADR-0034](../decisions/ADR-0034-settings-layer.md)，见第 2 节） |
-| 用户配置 | `<NOCTURNE_HOME>/config.json` | 可信 | 用户手写的偏好；除 [ADR-0082](../decisions/ADR-0082-computer-use.md) 软件权限规则（`RuntimeConfig.appPermissions`，见第 6 节）外，程序不改写它 |
+| 用户配置 | `<NOCTURNE_HOME>/config.json` | 可信 | 用户手写的偏好；除 [ADR-0082](../decisions/ADR-0082-computer-use.md) 软件权限规则和[网站权限规则](permissions.md#网站授权adr-0155)外，程序不改写它 |
 | Magpie 接入 | `<NOCTURNE_HOME>/magpie.json` | 可信（用户级） | 由 Magpie 的 Agent 插件维护，Nocturne **只读**；只贡献默认模型与一条名为 `magpie` 的服务商，位于用户配置之上，使 Magpie 页的模型选择压过旧的默认模型；以 `magpie.baseURL` 存在为「已接入」，断开即视为不存在。契约、鉴权与生命周期见 [magpie.md](magpie.md)、[ADR-0062](../decisions/ADR-0062-magpie-agent-plugin.md) |
 | 项目配置 | `<workspaceRoot>/.nocturne/config.json` | **默认不可信** | 来自被操作的仓库，见第 3 节信任模型 |
 | 环境变量 | `NOCTURNE_*` | 可信 | 见第 5 节；API key 经环境变量或操作系统凭据后端进入。`credentials.json` 默认只存索引或密文；用户显式选择后，账号登录记录可以 `plaintext` 写入该文件（[provider-setup.md](provider-setup.md) 第 3 节） |
@@ -45,7 +45,7 @@
 - 文件不存在即跳过该层；`NOCTURNE_HOME` 改变时全部位置随之移动。
 
 ```ts
-// 配置字段共用一个 schema；项目 config.json 程序从不改写，用户 config.json 仅 ADR-0082 appPermissions 会写回 kind: "app" 规则
+// 配置字段共用一个 schema；项目 config.json 程序从不改写，用户 config.json 仅写回 app 与 site 权限规则
 interface ConfigFile {
   /** 摘要阈值（ADR-0037，缺省 90%，相对可用输入预算或绝对 token）与修剪绝对上限（ADR-0066，缺省 200000，0 不设上限） */
   compaction?: { threshold?: string | number; pruneLimit?: number };

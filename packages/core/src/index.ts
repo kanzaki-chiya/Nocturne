@@ -2921,12 +2921,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ...(resolved?.rules ?? []).filter(
             (entry) =>
               !(
-                config?.appPermissions !== undefined &&
                 entry.origin === "user" &&
-                entry.rule.kind === "app"
+                ((config?.appPermissions !== undefined && entry.rule.kind === "app") ||
+                  (config?.sitePermissions !== undefined && entry.rule.kind === "site"))
               ),
           ),
           ...(config?.appPermissions?.list().map((rule) => ({ origin: "user" as const, rule })) ??
+            []),
+          ...(config?.sitePermissions?.list().map((rule) => ({ origin: "user" as const, rule })) ??
             []),
         ],
         untrustedRules: resolved?.untrustedRules ?? [],
@@ -3156,6 +3158,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         ? { current: currentCwd(), roots: knownWorktreeRoots }
         : undefined;
     const saveAppPermissions = async (subjects: PermissionSubject[]) => {
+      if (subjects.every((subject) => subject.kind === "site")) {
+        const sites = config?.sitePermissions;
+        if (sites === undefined) throw new Error("用户规则存储不可用");
+        for (const subject of subjects) await sites.set(subject.target, "allow");
+        return;
+      }
       const store = config?.appPermissions;
       if (store === undefined || subjects.some((subject) => subject.appUnresolved === true))
         throw new Error("用户规则存储不可用");

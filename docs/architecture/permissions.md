@@ -56,6 +56,7 @@ opencode 和 Oh My Pi 自行切换到已映射的模式时，Nocturne 同步会�
 | `edit`     | 路径                                                                                                                                               | write、edit                                                                                                                  |
 | `shell`    | 完整命令字符串                                                                                                                                     | shell                                                                                                                        |
 | `network`  | 小写 hostname；非协议默认端口带 `:端口`，不含协议与路径                                                                                            | `web_fetch`                                                                                                                  |
+| `site` | HTTP(S) 网页的主机名和非默认端口 | [网站授权](#网站授权adr-0155) |
 | `mcp`      | `<server>/<tool>`（服务器与工具的**原始名**，不做规范化）                                                                                          | MCP 工具（Phase 5，见 [mcp.md](mcp.md)）                                                                                     |
 | `subagent` | 工具集预设名（`general`/`explore`）、`"custom"`（显式白名单）或 `external:<name>`（外部 agent）                                                    | `task` 工具，见 [subagent.md](subagent.md)；`subagent * → deny` 关闭全部委派                                                 |
 | `page`     | `<sessionId>/<page>`                                                                                                                               | `render_html` 页面调用模型。来源为 `PermissionCaller` 的 `{ kind: "page", page }`                                            |
@@ -269,6 +270,10 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 `app` 是按应用身份匹配的类别：普通程序使用小写 exe 文件名，打包应用使用包族名；显示名、图标和窗口标题不参与匹配。所有预设的默认动作均为 `ask`，不接受 `--yes` 或 smart 审查代批。用户层明确的 `app *` 与精确身份规则生效；泛类别 allow 不放宽 app。项目层和其他来源的规则仅能收紧，项目 Grant 不能放行 app，PermissionRequest Hook 的 allow 也不能代批。
 
 全体主体均为已解析的 `app` 时，选项为 `allow_session`、`allow_always`、`deny`，混合主体不提供 `allow_always`。任一主体带 `appUnresolved: true` 时只提供 `allow_session`、`deny`；但与 `elevated: true` 的 `session` 主体混合时，提权的一次性限制优先，整个请求只提供 `allow_once`、`deny`、`deny_stop`，拒绝 `remember: "session"`，允许一次也不写入任何 Grant。伪造 `remember: "always"` 回复按未提供的选项拒绝，不写用户规则。回复 `remember: "always"` 由权限层调用用户配置存储，在 `<NOCTURNE_HOME>/config.json` 的 `permissions.rules` 写入精确 `app <身份> → allow`。写入串行、原子替换，保留无关配置；成功后所有会话下一次求值读取最新规则，新会话也生效。失败降级为会话 Grant，发出 `runtime.warning(code: "app_permission_save_failed")`，结算的 `remember` 为 `session`。持久授权是用户规则，不伪装为项目 Grant。
+
+### 网站授权（ADR-0155）
+
+`site` 以最外层 HTTP(S) 地址的 `URL.host` 为身份。主机名转小写，国际化域名转为 ASCII，保留非默认端口，子域名分别授权。缺失或非法的身份直接拒绝。`*` 仅可用作规则，表示其他网站。判定和持久化沿用[软件授权](#56-软件授权adr-0082)，网站规则由 `RuntimeConfig.sitePermissions` 管理。混合主体只给共同支持的会话允许与拒绝，若其他主体只能当次允许，就只给拒绝。工具的判定对象见 [ADR-0155 第 5 节](../decisions/ADR-0155-user-browser-extension.md)。
 
 ### 5.7 MCP Apps 页面调用（ADR-0101）
 

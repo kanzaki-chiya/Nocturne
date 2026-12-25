@@ -247,6 +247,7 @@ export const SESSION_METHODS: Record<
 /** 没有（或没有一一对应的）RPC 方法的 RuntimeConfig 成员，附原因 */
 export const CONFIG_NOT_MAPPED = {
   appPermissions: "用户层软件规则存储，由权限层持久授权使用，不直接暴露存储对象",
+  sitePermissions: "用户层网站规则存储，由权限层持久授权使用，不直接暴露存储对象",
   memoryConfig:
     "记忆开关由 memory.describeMemory 与 runtime.describeSettings 返回，经 runtime.updateSettings 修改",
   codeModeEnabled:

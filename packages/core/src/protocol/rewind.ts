@@ -41,6 +41,7 @@ const UNTRACKED_KIND_LABELS: Record<UntrackedCallKind, string> = {
   shell: "命令",
   mcp: "MCP 工具",
   app: "电脑操控",
+  site: "网站",
   subagent: "子代理",
   schedule: "定时任务",
   assistant: "助理设置",

@@ -32,6 +32,7 @@ export const grantKind = (kind: Grant["kind"], match?: Grant["match"]): string =
         memory: "记忆",
         session: "会话",
         app: "电脑操控",
+        site: "网站",
         page: "页面",
       }[kind];
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
