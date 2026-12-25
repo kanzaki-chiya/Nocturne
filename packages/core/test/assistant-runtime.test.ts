@@ -1244,3 +1244,60 @@ it("面板里打开始终允许立即生效，关掉后下一次再问", async (
   await start();
   expect(requests).toHaveLength(2);
 });
+
+it("开场进行中用户插话：同一轮继续，工具和来源从下一步按用户算", async () => {
+  const { runtime, queue, provider } = await setup();
+  const held = Promise.withResolvers<FakeScript>();
+  queue.push(() => held.promise, text("好，之后说简短些。"));
+  await runtime.createAssistant({});
+  const session = required(runtime.currentAssistantSession());
+  await vi.waitFor(() => expect(provider.requests).toHaveLength(1));
+  expect(toolNames(provider, 0)).not.toContain("assistant_settings");
+  await session.enqueueInput("queue", { text: "以后简短点" });
+  expect(session.pendingInputs().items.map((item) => item.mode)).toEqual(["steer"]);
+  held.resolve(text("你好，我是新助理。"));
+  await vi.waitFor(() => expect(provider.requests).toHaveLength(2), { timeout: 5_000 });
+  expect(toolNames(provider, 1)).toContain("assistant_settings");
+  await idle(session);
+  expect(provider.requests).toHaveLength(2);
+  expect(inputs(session).filter((e) => e.payload.opening)).toHaveLength(1);
+  expect(inputs(session).at(-1)?.payload).toMatchObject({ origin: "user", steer: true });
+  expect(Object.values(replaySessionView(session.durableEvents()).turnOrigins ?? {})).toEqual([
+    "user",
+  ]);
+});
+
+it("始终允许随插话来回切换：回报后失效，用户再插话重新生效", async () => {
+  const { main, session, result, requests, runtime, other, send, reports } =
+    await dispatchFixture();
+  const r2 = Promise.withResolvers<FakeScript>();
+  const r4 = Promise.withResolvers<FakeScript>();
+  // dispatchFixture 已排了第一条 send，它按始终允许直接执行
+  main.queue.push(
+    () => r2.promise,
+    send(),
+    () => r4.promise,
+    send(),
+    text("结束"),
+  );
+  void other;
+  void runtime;
+  const submitted = session.submit({ text: "开始" });
+  await vi.waitFor(() => expect(main.provider.requests).toHaveLength(2));
+  result.resolve(text("完成"));
+  await vi.waitFor(() =>
+    expect(session.pendingInputs().items.some((item) => item.mode === "session")).toBe(true),
+  );
+  r2.resolve(call("session_list", {}));
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]).toEqual(["allow_once", "deny"]);
+  await vi.waitFor(() => expect(main.provider.requests).toHaveLength(4));
+  await session.enqueueInput("queue", { text: "接着来" });
+  expect(session.pendingInputs().items.map((item) => item.mode)).toEqual(["steer"]);
+  r4.resolve(text("好的"));
+  await vi.waitFor(() => expect(main.provider.requests.length).toBeGreaterThanOrEqual(5));
+  await idle(session);
+  expect(requests).toHaveLength(1);
+  expect(reports().length).toBeGreaterThanOrEqual(1);
+  await submitted;
+});

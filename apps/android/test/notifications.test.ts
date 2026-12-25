@@ -236,7 +236,9 @@ it.each([
 it("发消息的设备不看阈值；别的设备发来的完成只走远程推送", () => {
   const showNotification = vi.fn<typeof shellHost.showNotification>(() => Promise.resolve());
   const local = new LocalNotifications({ ...shellHost, showNotification });
-  const view = () => ({ entries: [{ kind: "assistant", turnId: "a", text: "好了" }] });
+  const view = (() => ({
+    entries: [{ kind: "assistant", turnId: "a", text: "好了" }],
+  })) as unknown as NonNullable<NotifyAssistant["view"]>;
   const event = { ...done(1), sessionId: "a", turnId: "a" } as RuntimeEvent;
   local.event(
     "pc",

@@ -259,3 +259,30 @@ describe("改动六：发消息的设备不看阈值", () => {
     expect(sentByOtherDevice("s1", view, "t1")).toBe(true);
   });
 });
+
+describe("插话规则：简报被打断后的显示", () => {
+  it("简报卡片只放插话之前的那段正文，之后回复另成普通气泡", () => {
+    const head = user(1, {
+      turnId: "t1",
+      schedule: {
+        taskId: "brief-1",
+        kind: "briefing",
+        trigger: "schedule",
+        scheduledAt: new Date(2026, 11, 18, 8, 0).toISOString(),
+      },
+    });
+    const first = assistant(2, "早上好，今天有三件事", "t1");
+    const steer = user(3, { turnId: "t1", steer: true });
+    const second = assistant(4, "明天多云转晴", "t1");
+    const plan = planChat({ entries: [head, first, steer, second], running: false });
+    expect(plan.groups).toHaveLength(2);
+    expect(plan.groups[0]?.briefing).toBeDefined();
+    expect(plan.groups[0]?.reply?.key).toBe(first.key);
+    expect(plan.cards.get(first.key)).toBeDefined();
+    expect(plan.cards.has(second.key)).toBe(false);
+    expect(plan.hidden.has(head.key)).toBe(true);
+    expect(plan.hidden.has(second.key)).toBe(false);
+    expect(plan.groups[1]?.turnIds.has("t1")).toBe(true);
+    expect(plan.groups[1]?.briefing).toBeUndefined();
+  });
+});

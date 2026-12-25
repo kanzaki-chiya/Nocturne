@@ -463,3 +463,71 @@ describe("notify_user 只在定时轮次可见（ADR-0147 修订第 6 节）", (
     await until(() => expect(session.isIdle()).toBe(true));
   });
 });
+
+describe("一律直接插话：定时、编辑与来源", () => {
+  it("编辑待发条目的文字可以改模式，不能把助理的插话改回排队", async () => {
+    const { session, queue, provider } = await openAssistant();
+    const step = pause();
+    queue.push(step.step, text("都处理了"));
+    const running = session.submit({ text: "先做这个" });
+    await until(() => expect(provider.requests).toHaveLength(1));
+    const { id } = await session.enqueueInput("queue", { text: "插一句" });
+    await session.updateInput(id, { mode: "queue", input: { text: "改过的插话" } });
+    expect(modes(session)).toEqual(["steer"]);
+    expect(session.pendingInputs().items[0]?.text).toBe("改过的插话");
+    step.release(text("第一步"));
+    await running;
+    expect(completions(session)).toEqual(["done"]);
+    expect(userTexts(session)).toEqual(["先做这个", "改过的插话"]);
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  it.each(["briefing", "check", "reminder"] as const)(
+    "%s 进行中电脑和微信各发一条：同一轮送达，再次请求时工具已换，只完成一次",
+    { timeout: 20_000 },
+    async (kind) => {
+      const chat = await openChat({ connected: ["weixin"] });
+      const { runtime, session, queue, provider, weixin } = chat;
+      const step = pause();
+      queue.push(step.step, text("任务回复"));
+      const current = required(await runtime.getAssistant());
+      const task = await runtime.saveSchedule({
+        target: { assistantId: current.id },
+        kind,
+        name: "任务",
+        prompt: kind === "reminder" ? "喝水" : "",
+        schedule: { type: "manual" },
+      });
+      await runtime.runSchedule(task);
+      await until(() => expect(provider.requests).toHaveLength(1));
+      await session.enqueueInput("queue", { text: "电脑补充" });
+      weixin.say("微信补充");
+      await until(() => expect(session.pendingInputs().items).toHaveLength(2));
+      expect(session.pendingInputs().items.map((item) => item.mode)).toEqual(["steer", "steer"]);
+      await until(() =>
+        expect(
+          session.pendingInputs().items.some((item) => item.channel?.platform === "weixin"),
+        ).toBe(true),
+      );
+      step.release(text("任务第一段"));
+      await until(() => expect(provider.requests).toHaveLength(2));
+      expect(provider.requests[1]?.tools.some((tool) => tool.name === "assistant_settings")).toBe(
+        true,
+      );
+      expect(provider.requests[1]?.tools.some((tool) => tool.name === "notify_user")).toBe(false);
+      await until(() => expect(session.isIdle()).toBe(true));
+      await phone(chat, "weixin").replied("任务回复");
+      expect(completions(session)).toEqual(["done"]);
+      expect(
+        userInputs(session)
+          .filter((event) => event.payload.steer)
+          .map((event) => event.payload.origin),
+      ).toEqual(["user", "user"]);
+      await until(async () => {
+        const history = await runtime.scheduleHistory(task);
+        expect(history).toHaveLength(1);
+        expect(history[0]?.result).toBe("done");
+      });
+    },
+  );
+});
