@@ -1096,6 +1096,10 @@ export interface ResumeSessionOptions {
   validate?: ((state: SessionState) => void | Promise<void>) | undefined;
 }
 
+export type RuntimeSessionLifecycleEvent =
+  | { kind: "opened"; session: RuntimeSession; created: boolean }
+  | { kind: "closed"; sessionId: string };
+
 export interface Runtime {
   listMarketplaces(): Promise<MarketplaceOverview[]>;
   addMarketplace(
@@ -1365,6 +1369,12 @@ export interface Runtime {
   unarchiveSession(id: string): Promise<void>;
   /** 会话列表可见状态变化（归档、恢复与 submit 自动恢复）；返回取消订阅函数。 */
   onSessionsChanged(listener: () => void): () => void;
+  /**
+   * 进程内顶层会话打开与关闭通知（不进入 RPC 协议）：订阅时对当前已打开的顶层会话同步
+   * 补发一次 `opened`，此后每当顶层会话完成装配或真正关闭（释放锁后）各通知一次，
+   * 供 RPC Hub 统一追踪 Core 自主打开会话的状态与通知（不占用引用）。子会话不触发。
+   */
+  onSessionLifecycle(listener: (event: RuntimeSessionLifecycleEvent) => void): () => void;
   /** 取消本父会话运行中的后台子代理，结果照常交付 cancelled（ADR-0073 §4） */
   cancelSubagent(input: { parentSessionId: string; childSessionId: string }): Promise<void>;
   listSubagentWorktrees(input: { parentSessionId: string }): Promise<WorktreeRecord[]>;
@@ -1965,6 +1975,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     emitOpenArtifactNotice?(summary: string): void;
   }
   const openSessions = new Map<string, OpenSessionHooks>();
+  const openTopLevelSessions = new Map<string, RuntimeSession>();
+  const sessionLifecycleListeners = new Set<(event: RuntimeSessionLifecycleEvent) => void>();
+  const emitSessionLifecycle = (event: RuntimeSessionLifecycleEvent): void => {
+    for (const listener of sessionLifecycleListeners) {
+      try {
+        listener(event);
+      } catch {
+        // 单个监听异常不影响其他监听与会话生命周期
+      }
+    }
+  };
   const dispatchSessions = new Map<string, { runtime: RuntimeSession; usable: () => boolean }>();
   const pendingTrust = new Set<string>();
   const dispatchManager = createSessionDispatchManager({
@@ -5341,6 +5362,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
       | undefined;
     let closing = false;
+    let releaseTopLevelSession: (() => void) | undefined;
     let rewinding = false;
     let rewindSettled: Promise<void> | undefined;
     /** 归档旁路写入/删除进行中；与 submit 的 Turn 启动互相排斥（ADR-0080） */
@@ -9032,49 +9054,53 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async close() {
         if (assistants.session()?.id === session.id || dispatchManager.deferClose(session.id))
           return;
-        for (const input of scheduledInputs.keys()) finishScheduled(input, { result: "aborted" });
-        idleListeners.clear();
-        detach();
-        closing = true;
-        sessionCloseController.abort();
-        unsubscribeTitle();
-        titleController.abort();
-        controller?.abort();
-        compactController?.abort();
-        // 排队中的压缩随会话关闭作废，不挂住调用方（ADR-0123 修订）
-        settleCompactWaiter({
-          ok: false,
-          error: new RuntimeCommandError("compaction_interrupted", "压缩被中断"),
-        });
-        gate.cancelAll?.();
-        forwardedPermissions.cancelWaiting();
-        questions.cancelAll();
-        await backgroundSubagents.discard(session.id);
-        await backgroundShells.discard();
-        await ensembleController?.dispose();
-        await suiteController?.dispose();
-        await Promise.all([
-          turnSettled,
-          compactSettled,
-          titleSettled,
-          rewindSettled,
-          pageModels.stopAll(),
-          pageStorage.drain(),
-        ]);
-        // 父工具可能正在创建 child；等父 Turn 退出后再收束这期间登记的后台任务。
-        await backgroundSubagents.discard(session.id);
-        await backgroundShells.discard();
-        await ensembleController?.dispose();
-        await suiteController?.dispose();
-        await worktreeChain;
-        // SessionEnd Hook（hooks.md）：清理开始前运行；失败已在 runner 内降级
-        if (hookRunner !== undefined) {
-          await hookRunner.run("SessionEnd", { reason: "close" }).catch(() => undefined);
+        try {
+          for (const input of scheduledInputs.keys()) finishScheduled(input, { result: "aborted" });
+          idleListeners.clear();
+          detach();
+          closing = true;
+          sessionCloseController.abort();
+          unsubscribeTitle();
+          titleController.abort();
+          controller?.abort();
+          compactController?.abort();
+          // 排队中的压缩随会话关闭作废，不挂住调用方（ADR-0123 修订）
+          settleCompactWaiter({
+            ok: false,
+            error: new RuntimeCommandError("compaction_interrupted", "压缩被中断"),
+          });
+          gate.cancelAll?.();
+          forwardedPermissions.cancelWaiting();
+          questions.cancelAll();
+          await backgroundSubagents.discard(session.id);
+          await backgroundShells.discard();
+          await ensembleController?.dispose();
+          await suiteController?.dispose();
+          await Promise.all([
+            turnSettled,
+            compactSettled,
+            titleSettled,
+            rewindSettled,
+            pageModels.stopAll(),
+            pageStorage.drain(),
+          ]);
+          // 父工具可能正在创建 child；等父 Turn 退出后再收束这期间登记的后台任务。
+          await backgroundSubagents.discard(session.id);
+          await backgroundShells.discard();
+          await ensembleController?.dispose();
+          await suiteController?.dispose();
+          await worktreeChain;
+          // SessionEnd Hook（hooks.md）：清理开始前运行；失败已在 runner 内降级
+          if (hookRunner !== undefined) {
+            await hookRunner.run("SessionEnd", { reason: "close" }).catch(() => undefined);
+          }
+          // 与打开失败共用的撤销步骤：Runtime 级登记、MCP 连接
+          await externalAgentController?.dispose();
+          await runTeardown();
+          await session.close();
+        } finally {
+          releaseTopLevelSession?.();
         }
-        // 与打开失败共用的撤销步骤：Runtime 级登记、MCP 连接
-        await externalAgentController?.dispose();
-        await runTeardown();
-        await session.close();
       },
     };
     teardown.push(backgroundSubagents.onSettled(session.id, notifyIdle));
@@ -9439,6 +9465,21 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           dispatchManager.event(session.id, event);
         }),
       );
+      openTopLevelSessions.set(session.id, runtimeSession);
+      releaseTopLevelSession = () => {
+        if (openTopLevelSessions.get(session.id) === runtimeSession) {
+          openTopLevelSessions.delete(session.id);
+          emitSessionLifecycle({ kind: "closed", sessionId: session.id });
+        }
+      };
+      teardown.push(() => {
+        if (!closing) releaseTopLevelSession?.();
+      });
+      emitSessionLifecycle({
+        kind: "opened",
+        session: runtimeSession,
+        created: resume === undefined,
+      });
     }
     return runtimeSession;
   }
@@ -11911,6 +11952,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       sessionsChangedListeners.add(listener);
       return () => {
         sessionsChangedListeners.delete(listener);
+      };
+    },
+    onSessionLifecycle(listener) {
+      sessionLifecycleListeners.add(listener);
+      for (const session of openTopLevelSessions.values()) {
+        try {
+          listener({ kind: "opened", session, created: false });
+        } catch {
+          // 单个监听异常不影响其他监听
+        }
+      }
+      return () => {
+        sessionLifecycleListeners.delete(listener);
       };
     },
     listSessions: (filter) => store.list(filter),

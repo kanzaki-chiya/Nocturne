@@ -666,7 +666,12 @@ export class PhoneSessions {
     this.tracked = Promise.all([
       previous,
       this.track(
-        list.filter((item) => !isAssistantSession(item) && (item.openHere ?? item.locked)),
+        list.filter(
+          (item) =>
+            !isAssistantSession(item) &&
+            (item.openHere ?? item.locked) &&
+            (item.client?.kind !== "session" || this.opened.get(item.id)?.observed === true),
+        ),
       ),
     ]).then(() => undefined);
   }

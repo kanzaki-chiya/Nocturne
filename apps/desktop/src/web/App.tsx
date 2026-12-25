@@ -8,7 +8,7 @@ import type { ParsedOffer } from "@nocturne/remote";
 import { createAttachmentImageSource, type AttachmentImageSource } from "../attachment-images";
 import type { ComposerSubmit } from "../Composer";
 import { PaneErrorBoundary } from "../ErrorBoundary";
-import { projectKey } from "../session-tree";
+import { projectKey, resolveSidebarStatuses } from "../session-tree";
 import { reportTarget } from "../notify";
 import { assistantPending } from "../assistant-ui";
 import { sentByOtherDevice, sentByThisDevice } from "../local-sends";
@@ -729,8 +729,9 @@ export function PhoneApp({
   useEffect(() => {
     connection?.visibility(shouldConnect());
   }, [platform.keepConnected, connection]);
-  const statuses = Object.fromEntries(
-    [...sessions.opened].map(([id, opened]) => [id, phoneStatus(opened)]),
+  const statuses = resolveSidebarStatuses(
+    sessions.list,
+    Object.fromEntries([...sessions.opened].map(([id, opened]) => [id, phoneStatus(opened)])),
   );
 
   const createIn = async (path: string, input: ComposerSubmit, options: PhoneCreateOptions) => {

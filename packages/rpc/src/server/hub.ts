@@ -95,6 +95,8 @@ export class Hub {
   private readonly platform: Platform = createPlatform();
   /** 后台里已打开的会话（sessionId → 会话） */
   private readonly sessions = new Map<string, RuntimeSession>();
+  /** Core 自主打开或已装配的顶层会话（仅追踪状态与 openHere，不占用客户端引用） */
+  private readonly coreSessions = new Map<string, RuntimeSession>();
   private readonly peers = new Set<HubPeer>();
   private readonly references = new Map<string, number>();
   private readonly active = new Map<string, number>();
@@ -111,6 +113,7 @@ export class Hub {
   private pinnedAssistant: RuntimeSession | undefined;
   private unsubscribeSchedule: (() => void) | undefined;
   private unsubscribeSessions: (() => void) | undefined;
+  private unsubscribeSessionLifecycle: (() => void) | undefined;
   private unsubscribeGrants: (() => void) | undefined;
   private unsubscribeComputer: (() => void) | undefined;
   private unsubscribeAppPermissions: (() => void) | undefined;
@@ -260,6 +263,24 @@ export class Hub {
     this.unsubscribeSessions = handle.runtime.onSessionsChanged(() => {
       this.notifySessionsChanged();
     });
+    this.unsubscribeSessionLifecycle?.();
+    this.unsubscribeSessionLifecycle = handle.runtime.onSessionLifecycle((event) => {
+      if (this.stopping) return;
+      if (event.kind === "opened") {
+        this.coreSessions.set(event.session.id, event.session);
+        const alreadyWatched = this.watchers.has(event.session.id);
+        this.watch(event.session);
+        if (!alreadyWatched && (event.created || this.sessionStatuses.has(event.session.id))) {
+          this.notifySessionsChanged();
+        }
+      } else {
+        const had = this.coreSessions.delete(event.sessionId);
+        if (!this.sessions.has(event.sessionId)) {
+          this.unwatch(event.sessionId);
+        }
+        if (had) this.notifySessionsChanged();
+      }
+    });
     this.unsubscribeGrants?.();
     this.unsubscribeGrants = handle.runtime.onGrantsChanged((payload) => {
       if (this.stopping) return;
@@ -274,9 +295,9 @@ export class Hub {
       const previous = this.pinnedAssistant;
       if (previous === next) return;
       if (previous) {
-        this.unwatch(previous.id);
         this.sessions.delete(previous.id);
         this.references.delete(previous.id);
+        if (!this.coreSessions.has(previous.id)) this.unwatch(previous.id);
       }
       this.pinnedAssistant = next;
       if (next) {
@@ -444,17 +465,21 @@ export class Hub {
   // ── 会话 ─────────────────────────────────────────────────
 
   isOpenHere(sessionId: string): boolean {
-    return this.sessions.has(sessionId) || this.opening.has(sessionId);
+    return (
+      this.sessions.has(sessionId) ||
+      this.opening.has(sessionId) ||
+      this.coreSessions.has(sessionId)
+    );
   }
 
   sessionStatus(sessionId: string): HubSessionStatus | undefined {
-    if (!this.sessions.has(sessionId)) return undefined;
+    if (!this.sessions.has(sessionId) && !this.coreSessions.has(sessionId)) return undefined;
     return this.sessionStatuses.get(sessionId);
   }
 
   /** 正在进行的一轮的开始时间；会话没在本后台运行时为 undefined */
   sessionRunningSince(sessionId: string): string | undefined {
-    if (!this.sessions.has(sessionId)) return undefined;
+    if (!this.sessions.has(sessionId) && !this.coreSessions.has(sessionId)) return undefined;
     return this.sessionTrackers.get(sessionId)?.runningSince();
   }
 
@@ -504,7 +529,7 @@ export class Hub {
     if (session === this.pinnedAssistant || !session?.isIdle()) return;
     this.sessions.delete(sessionId);
     this.references.delete(sessionId);
-    this.unwatch(sessionId);
+    if (!this.coreSessions.has(sessionId)) this.unwatch(sessionId);
     const closing = session.close();
     this.closing.set(sessionId, closing);
     try {
@@ -580,7 +605,10 @@ export class Hub {
   }
 
   openSessions(): IterableIterator<RuntimeSession> {
-    return this.sessions.values();
+    if (this.coreSessions.size === 0) return this.sessions.values();
+    const all = new Map(this.coreSessions);
+    for (const [id, session] of this.sessions) all.set(id, session);
+    return all.values();
   }
 
   interruptAll(): void {
@@ -597,6 +625,7 @@ export class Hub {
     await this.configQueue.catch(() => undefined);
     const sessions = [...this.sessions.values()];
     this.sessions.clear();
+    this.coreSessions.clear();
     for (const unsubscribe of this.watchers.values()) unsubscribe();
     this.watchers.clear();
     this.sessionStatuses.clear();
@@ -610,6 +639,8 @@ export class Hub {
     this.pinnedAssistant = undefined;
     this.unsubscribeSessions?.();
     this.unsubscribeSessions = undefined;
+    this.unsubscribeSessionLifecycle?.();
+    this.unsubscribeSessionLifecycle = undefined;
     this.unsubscribeGrants?.();
     this.unsubscribeGrants = undefined;
     this.unsubscribeComputer?.();

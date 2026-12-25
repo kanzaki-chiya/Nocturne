@@ -26,6 +26,7 @@ import { pendingDraft, localTurnEntries, mergePending } from "../outgoing";
 import { type AssistantChat, Conversation, PermissionCard, QuestionCard } from "../Conversation";
 import { phoneWarningText } from "../open-warnings";
 import { sessionWorkModes, useDraftControls, useSessionControls } from "../session-controls";
+import { resolveSidebarStatuses } from "../session-tree";
 import { PhoneComposer } from "./PhoneComposer";
 import { PhoneSidePanel, type PhonePanelPage } from "./PhoneSidePanel";
 import { Icon } from "../ui";
@@ -117,8 +118,9 @@ export function AssistantScreen({
       </section>
     );
   const now = Date.now();
-  const statuses = Object.fromEntries(
-    [...sessions.opened].map(([key, value]) => [key, phoneStatus(value)]),
+  const statuses = resolveSidebarStatuses(
+    sessions.list,
+    Object.fromEntries([...sessions.opened].map(([key, value]) => [key, phoneStatus(value)])),
   );
   const source = {
     sessions: sessions.list,

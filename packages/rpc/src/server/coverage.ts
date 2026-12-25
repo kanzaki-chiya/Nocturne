@@ -12,6 +12,7 @@ import type { RpcMethodName } from "../shared/methods.js";
 export const RUNTIME_NOT_MAPPED = {
   onGrantsChanged: "事件订阅：Hub 广播 grants.changed 给全部已握手连接",
   onSessionsChanged: "事件订阅：Hub 广播 runtime.sessionsChanged，含发送时自动恢复归档",
+  onSessionLifecycle: "进程内生命周期：Hub 追踪 Core 自主打开与关闭的顶层会话状态，不占用引用",
   onAssistantChanged: "Hub 广播 assistant.changed",
   onAssistantChatsChanged: "Hub 向本机连接广播 assistant.chatsChanged",
   currentAssistantSession: "Hub 持有常开会话",
