@@ -16,10 +16,9 @@
   flex: 1;
   background: var(--a-border);
 }
-.assistant-record {
+.assistant-notification-bubble {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.65;
 }
 .assistant-record .assistant-event,
 .assistant-part {

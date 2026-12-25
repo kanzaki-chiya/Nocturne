@@ -2572,8 +2572,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let turnOrigin: PreparedInput["origin"];
     let openingTurn = false;
     let directAssistantTurn = false;
-    /** 助理段：当前这一轮由用户开启，回复也不发往聊天软件，用户的消息可以插话（ADR-0147） */
-    let acceptsSteer = false;
+    const userInterruptions = new EventTarget();
+    const watchAssistantInput = (withdraw: () => void) => {
+      userInterruptions.addEventListener("message", withdraw);
+      return () => {
+        userInterruptions.removeEventListener("message", withdraw);
+      };
+    };
     let assistantPermissions: AssistantConfig["alwaysAllow"];
     const spokenInputs = new WeakSet<PreparedInput>();
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
@@ -3196,6 +3201,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               assistantPermissions: () =>
                 directAssistantTurn ? (assistantPermissions ?? {}) : undefined,
               twoChoices: true,
+              watchAssistantInput,
             }
           : {}),
         hooks: hookRunner,
@@ -3257,6 +3263,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const tools: ToolRegistry = createToolRegistry(
       (tool) =>
         !openingTurn &&
+        (tool.traits.scheduledTurnOnly !== true || turnOrigin === "schedule") &&
         (turnOrigin !== "schedule" ||
           (tool.traits.mutatesSchedule !== true && tool.traits.userTurnOnly !== true)),
     );
@@ -5032,6 +5039,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           permissions: {
             interactive: sessionInteractive,
             twoChoices: assistantId !== undefined,
+            watchAssistantInput: assistantId ? watchAssistantInput : undefined,
             saveAppPermissions,
             register: (input) => forwardedPermissions.register(input),
             clearChild: (childSessionId) => {
@@ -5479,8 +5487,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       if (assistantId && (input.workMode !== undefined || input.delegate !== undefined))
         throw new RuntimeCommandError("invalid_command", "助理不支持执行方式");
     };
-    const opensSteerableTurn = (input: PreparedInput) =>
-      spokenInputs.has(input) && input.channel === undefined;
     const assertInputQueueAllowed = () => {
       assertSubmittableSession();
       if (meta.parent !== undefined && !residentChild?.isActive()) {
@@ -6664,13 +6670,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     /**
      * 设置 Turn 控制器并跑一个或连续多个 Turn（ADR-0070 §3：`done` 结束后取队首
      * 一条排队输入作为新 Turn；其他结束原因把剩余条目全部转排队并暂停）。
-     * `queued` 是取自待发列表的首条输入，`spoken` 表示首条是用户直接提交的。助理段的一轮没能开始时把它放回原位，
+     * `queued` 是取自待发列表的首条输入。助理段的一轮没能开始时把它放回原位，
      * 剩下的留着，不自动重试（ADR-0147「发出的消息不暂停」）。
      */
     const startTurns = async (
       ac: AbortController,
       first: () => Promise<PreparedInput>,
-      { queued, spoken = false }: { queued?: QueuedInput; spoken?: boolean } = {},
+      { queued }: { queued?: QueuedInput } = {},
     ): Promise<TurnEndReason> => {
       assertBranchNotSwitching();
       if (
@@ -6688,8 +6694,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       });
       let idleTurnId: string | undefined;
       let taken = queued;
+      const chatSteers: PreparedInput[] = [];
       let startedAt = session.state().lastSeq;
-      acceptsSteer = !!assistantId && (spoken || (!!queued && opensSteerableTurn(queued.input)));
       // 空闲边界：controller 先置位（busy 语义立即生效），再重建
       // updateProviders 标记的会话级注册表（provider-setup.md 第 6 节）
       try {
@@ -6731,7 +6737,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           if (assistantId && !prepared.origin) Object.assign(prepared, inheritedSource(prepared));
           turnOrigin = assistantId ? prepared.origin : undefined;
           directAssistantTurn = spokenInputs.has(prepared);
-          acceptsSteer = !!assistantId && opensSteerableTurn(prepared);
           openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
@@ -6832,17 +6837,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 .snapshot()
                 .items.some((item) => item.mode === "steer" && !item.paused);
               const steers = pendingInputStore.takeSteers();
-              if (
-                steers.some(
-                  (input) => input.sessionReport ?? input.backgroundShell ?? input.subagent,
-                )
-              )
-                directAssistantTurn = false;
-              // 并入了要发回聊天软件的回报：这一轮的回复也会发过去，后面的消息排到下一轮
-              if (steers.some((input) => input.channel !== undefined)) acceptsSteer = false;
+              for (const input of steers) {
+                if (spokenInputs.has(input)) {
+                  turnOrigin = "user";
+                  openingTurn = false;
+                  directAssistantTurn = true;
+                  if (input.channel?.input) chatSteers.push(input);
+                } else if (input.sessionReport || input.backgroundShell || input.subagent) {
+                  directAssistantTurn = false;
+                }
+              }
               return steers;
             },
             afterSteers: async (signal) => {
+              for (const input of chatSteers.splice(0)) finishScheduled(input, { result: "done" });
               const refresh = userSteerBoundary;
               userSteerBoundary = false;
               if (!refresh || meta.parent !== undefined) return;
@@ -6975,7 +6983,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await drainQueue((next) => {
             taken = next;
             startedAt = session.state().lastSeq;
-            acceptsSteer = !!assistantId && opensSteerableTurn(next.input);
             prepare = () => Promise.resolve(next.input);
             return Promise.resolve();
           });
@@ -7001,8 +7008,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       } finally {
         turnOrigin = undefined;
         directAssistantTurn = false;
-        acceptsSteer = false;
         openingTurn = false;
+        for (const input of chatSteers)
+          finishScheduled(input, { result: "error", error: "turn_failed" });
         finishScheduled(consuming, { result: "error", error: "turn_failed" });
         activeTurnTools = undefined;
         settleEnsembleStart();
@@ -7131,10 +7139,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     /**
      * 助理段忙碌、压缩或有留着的消息时：插话还是排到下一轮由这里决定，客户端给的方式不算。
      */
+    const withdrawConfirmations = () => {
+      userInterruptions.dispatchEvent(new Event("message"));
+      for (const { payload } of questions.snapshots()) {
+        if (payload.questions.some((q) => q.externalMarkdown))
+          questions.respond(payload.requestId, {
+            answers: payload.questions.map(() => ({ declined: true })),
+          });
+      }
+    };
     const enqueueAssistantInput = async (input: SubmitInput) => {
       const prepared = await prepareInput(input, new AbortController().signal, "user");
       assertUsable();
-      const id = pendingInputStore.add(busy() && acceptsSteer ? "steer" : "queue", prepared);
+      const id = pendingInputStore.add(controller ? "steer" : "queue", prepared);
+      withdrawConfirmations();
       pendingInputStore.resume();
       return id;
     };
@@ -8167,7 +8185,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // controller 必须同步置位：之后的 interrupt 一定落在这一轮上。
         const ac = new AbortController();
-        return await startTurns(ac, () => prepareInput(input, ac.signal, "user"), { spoken: true });
+        return await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
       },
       async enqueueInput(mode, input) {
         assertUsable();
@@ -8231,7 +8249,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // 空闲：按普通提交立即开始。返回的 id 只是对齐用的标记，不会出现在待发列表里
         const ac = new AbortController();
-        await startTurns(ac, () => prepareInput(input, ac.signal, "user"), { spoken: true });
+        await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
         return { id: pendingInputStore.nextId(), queued: false };
       },
       updateInput: (id, patch) =>
@@ -9136,7 +9154,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               else pendingInputStore.cancel(id);
               finishScheduled(input, { result: "aborted" });
             };
-            const id = pendingInputStore.add("queue", input);
+            const id = pendingInputStore.add(
+              input.channel?.input && controller ? "steer" : "queue",
+              input,
+            );
             scheduledInputs.set(input, {
               id,
               finish(outcome) {
@@ -9146,7 +9167,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               held,
             });
             // 聊天来信也是用户说话，和电脑上发消息一样再试一次
-            if (input.channel?.input) pendingInputStore.resume();
+            if (input.channel?.input) {
+              withdrawConfirmations();
+              pendingInputStore.resume();
+            }
             signal.addEventListener("abort", abort, { once: true });
             void pumpQueue().catch(() => {
               finishScheduled(input, { result: "error", error: "queue_failed" });

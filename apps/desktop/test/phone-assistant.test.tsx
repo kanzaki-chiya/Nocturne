@@ -317,8 +317,9 @@ it("助理聊天隐藏触发、保留通知和跨日分隔，隐藏待发简报�
   const p = await phone(computer(true));
   await p.open("p2");
   expect(p.container.querySelector(".conversation-virtual-list")?.textContent).toMatch(
-    /已通知 · 08:00.*收到/s,
+    /日程\s*周会.*收到/s,
   );
+  expect(p.container.querySelector(".assistant-record")).toBeNull();
   expect(p.container.querySelector(".assistant-chat")).toBeTruthy();
   expect(p.container.querySelector(".assistant-face svg")).toBeTruthy();
   expect(p.container.querySelector(".assistant-name")?.tagName).toBe("SPAN");

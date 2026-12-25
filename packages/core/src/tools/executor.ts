@@ -639,7 +639,7 @@ export function createToolExecutor(
       }
       // 等待 ask 回复期间被中断（resolved 已由 gate 发出）
       if (outcome.cancelled === true) {
-        return finish("cancelled", errorResult("cancelled", "等待权限回复期间被中断"));
+        return finish("cancelled", errorResult("cancelled", outcome.decision.reason));
       }
       const { decision } = outcome;
       scope.diagnostics?.record("tool.permission", {

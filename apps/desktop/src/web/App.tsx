@@ -11,6 +11,7 @@ import { PaneErrorBoundary } from "../ErrorBoundary";
 import { projectKey } from "../session-tree";
 import { reportTarget } from "../notify";
 import { assistantPending } from "../assistant-ui";
+import { sentByOtherDevice, sentByThisDevice } from "../local-sends";
 import { Icon } from "../ui/Icon";
 import "../assistant.css";
 import { UsagePage } from "../UsagePage";
@@ -205,6 +206,12 @@ export function PhoneApp({
                         current.sessionId === id,
                     ),
                   turnOrigin: event.turnId ? entry.view.turnOrigins?.[event.turnId] : undefined,
+                  ...(event.type === "turn.completed" && event.turnId
+                    ? {
+                        sentByThisDevice: sentByThisDevice(sessionId, entry.view, event.turnId),
+                        sentByOtherDevice: sentByOtherDevice(sessionId, entry.view, event.turnId),
+                      }
+                    : {}),
                 },
               }
             : {

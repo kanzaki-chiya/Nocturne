@@ -811,7 +811,15 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       break;
     }
     case "message.user": {
-      if (turnId && !event.payload.steer && event.payload.origin)
+      if (
+        turnId &&
+        event.payload.origin &&
+        (!event.payload.steer ||
+          (event.payload.origin === "user" &&
+            !event.payload.sessionReport &&
+            !event.payload.subagent &&
+            !event.payload.backgroundShell))
+      )
         (view.turnOrigins ??= {})[turnId] = event.payload.origin;
       if (event.payload.steer === true && b.externalAssistant !== undefined) {
         finishExternalReply(b.externalAssistant);

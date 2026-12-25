@@ -742,14 +742,14 @@ describe("decideNotification · 助理段（ADR-0147、ADR-0056 修订）", () =
     const event = completed({ reason: "error", seconds: 3, error: { code: "x", message: "boom" } });
     expect(
       decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "schedule" } })),
-    ).toEqual({ kind: "error", title: "小夜", body: "出错停止，用时 3 秒：boom" });
+    ).toEqual({ kind: "error", title: "小夜", body: "出错了：boom" });
   });
 
   it("用户发起的轮次完成沿用阈值规则；schedule 来源的轮次完成不提醒", () => {
     const event = completed({ reason: "done", seconds: 90 });
     expect(
       decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "user" } })),
-    ).toEqual({ kind: "done", title: "小夜", body: "已完成，用时 1 分钟，54 步" });
+    ).toBeNull();
     expect(
       decideNotification(input({ event: completed({ reason: "done", seconds: 10 }), assistant })),
     ).toBeNull();
@@ -837,6 +837,31 @@ it.each([
   else expect(result).toBeFalsy();
 });
 
+it.each([
+  ["done", "**修复** [分页](https://example.org)", "修复 分页"],
+  ["done", "", null],
+  ["truncated", "", "出错了：回复被截断"],
+  ["refused", "", "出错了：模型拒绝回答"],
+  ["max_steps", "", "出错了：步数用完"],
+  ["max_steps", "做完第一步", "做完第一步"],
+  ["error", "前文", "出错了：这一轮没有完成"],
+] as const)("助理 %s 取最后一段有字的正文 %s", (reason, text, body) => {
+  const assistant = {
+    name: "小夜",
+    turnOrigin: "user",
+    view: () => ({
+      entries: [
+        { kind: "assistant", text, turnId: "a" },
+        { kind: "assistant", text: "", turnId: "a" },
+      ],
+    }),
+  } as unknown as NotifyAssistant;
+  const event = { ...completed({ reason, seconds: 90 }), turnId: "a" } as RuntimeEvent;
+  expect(decideNotification(input({ event, assistant }))).toEqual(
+    body ? { kind: reason === "error" ? "error" : "done", title: "小夜", body } : null,
+  );
+});
+
 describe("助理问完就结束的一轮", () => {
   const turn = (turnOrigin: "user" | "schedule", output: unknown = { asked: true }) =>
     ({
@@ -879,7 +904,7 @@ describe("助理问完就结束的一轮", () => {
 
   it("以前回答过的提问不算", () => {
     const assistant = turn("user", { answers: [{ question: "先做哪个？", selected: ["甲"] }] });
-    expect(decideNotification(input({ event: event(600), assistant }))?.kind).toBe("done");
+    expect(decideNotification(input({ event: event(600), assistant }))).toBeNull();
   });
 });
 
@@ -902,7 +927,21 @@ describe("助理轮次处理的回报都无需提醒时", () => {
       ...overrides
     }: Pick<NotifyInput, "seen"> & { prefs?: NotifyPrefs; watchingTarget?: boolean } = {},
   ) {
-    const view = replaySessionView(events);
+    const view = replaySessionView([
+      ...events,
+      {
+        ...base,
+        seq: 4,
+        type: "message.assistant",
+        payload: {
+          messageId: "a1",
+          content: [{ type: "text", text: "已整理 **周报**" }],
+          toolCalls: [],
+          model: { provider: "fake", model: "fake-1" },
+          finishReason: "stop",
+        },
+      },
+    ]);
     return decideNotification(
       input({
         event: {
@@ -924,7 +963,7 @@ describe("助理轮次处理的回报都无需提醒时", () => {
   const user = message(1, { content: [{ type: "text", text: "整理周报" }] });
   const inserted = message(2, { steer: true, sessionReport: report });
   const seen = new Map([["s1", new Set(["done"])]]);
-  const done = { kind: "done", title: "小夜", body: "已完成，用时 1 分钟，54 步" };
+  const done = { kind: "done", title: "小夜", body: "已整理 周报" };
 
   it("目标已提醒，用户长轮次仍发完成通知", () => {
     expect(decide([user, inserted], { seen })).toEqual(done);

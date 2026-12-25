@@ -441,6 +441,7 @@ export interface SubagentPermissionsDeps {
   interactive(): boolean;
   /** 父会话是助理段：确认只有「允许」「拒绝」（ADR-0147） */
   twoChoices?: boolean | undefined;
+  watchAssistantInput?: ((withdraw: () => void) => () => void) | undefined;
   saveAppPermissions?: ((subjects: PermissionSubject[]) => Promise<void>) | undefined;
   register(input: {
     childSessionId: string;
@@ -974,6 +975,9 @@ export function createSubagentLauncher(deps: SubagentDeps): SubagentLauncher {
           {
             interactive: () => deps.permissions?.interactive() === true,
             twoChoices: deps.permissions?.twoChoices,
+            watchAssistantInput: effectiveBgController
+              ? undefined
+              : deps.permissions?.watchAssistantInput,
             preset: () => deps.permissionPreset(),
             reviewer: () => deps.reviewer?.(),
             cwd: worktree?.cwd ?? ctx.cwd,

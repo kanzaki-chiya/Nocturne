@@ -78,7 +78,7 @@ export class LocalNotifications {
       decideNotification(input) ??
       (session.assistant &&
         decideSubagentPermissionNotification({ ...input, seenRequestIds: this.seenRequests }));
-    if (!decision) return;
+    if (!decision || decision.remoteOnly) return;
     recordNotification(seen, sessionId, decision.kind);
     // 失败（未授权、渠道被关）静默，不把权限弹窗放在事件路径上。
     const { kind, title, body } = decision;

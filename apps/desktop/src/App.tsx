@@ -133,6 +133,7 @@ import {
   type Hit,
 } from "./assistant-history";
 import { assistantPending, isAssistantSession, isOwnMessage } from "./assistant-ui";
+import { sentByOtherDevice, sentByThisDevice } from "./local-sends";
 import type { AssistantOverview } from "@nocturne/core/protocol";
 import { ComputerStatus, ConversationHeader } from "./ConversationHeader";
 import { PaneErrorBoundary } from "./ErrorBoundary";
@@ -738,6 +739,12 @@ export function App({ host }: { host: DesktopHost }) {
         ? {
             name: context.overview?.name ?? "助理",
             view: () => assistantView,
+            ...(event.type === "turn.completed" && event.turnId && assistantView
+              ? {
+                  sentByThisDevice: sentByThisDevice(sessionId, assistantView, event.turnId),
+                  sentByOtherDevice: sentByOtherDevice(sessionId, assistantView, event.turnId),
+                }
+              : {}),
             target: (id: string) =>
               reportTarget(
                 conversations.opened.get(id)?.view,
@@ -898,6 +905,10 @@ export function App({ host }: { host: DesktopHost }) {
         turnStartedAt: state.turnStarts.get(sessionId),
       });
       if (decision === null) return;
+      if (decision.remoteOnly) {
+        void pushRemoteNotification(pool.get(), remoteRef.current, host.note);
+        return;
+      }
       recordNotification(state.seen, sessionId, decision.kind);
       state.ensembleNotifyMember.delete(sessionId);
       void host.notify({

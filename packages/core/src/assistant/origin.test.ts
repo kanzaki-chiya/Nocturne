@@ -6,7 +6,7 @@ describe("按日志恢复助理输入的启动来源", () => {
   const base = { time: "2026-12-18T10:00:00Z", sessionId: "parent", turnId: "first" };
   const empty: PreparedInput = { content: [], appended: [] };
   it.each(["schedule", "user"] as const)(
-    "跨轮次的子代理、命令、派发回报和目标继承 %s，忽略插话",
+    "跨轮次的子代理、命令、派发回报和目标从 %s 起步，只认启动之前的用户插话",
     (origin) => {
       const other = origin === "schedule" ? "user" : "schedule";
       const events: DurableEvent[] = [
@@ -83,7 +83,7 @@ describe("按日志恢复助理输入的启动来源", () => {
         { ...empty, workMode: { name: "goal", body: "continue", source: "runtime" } },
       ];
       for (const input of inputs) {
-        expect(inheritedOrigin(events, input)).toBe(origin);
+        expect(inheritedOrigin(events, input)).toBe(input.workMode ? origin : "user");
         expect(inheritedOrigin(events.slice(1), input)).toBe("schedule");
       }
       expect(

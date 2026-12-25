@@ -6,6 +6,17 @@ export const ASSISTANT_FIGURES = ["moon", "owl", "cat", "cloud", "bat"] as const
 export type AssistantFigure = (typeof ASSISTANT_FIGURES)[number];
 export const ASSISTANT_DEFAULT_FIGURE: AssistantFigure = "cloud";
 
+/** 没有错误说明时的结束原因 */
+const END_REASONS: Record<string, string> = {
+  truncated: "回复被截断",
+  refused: "模型拒绝回答",
+  max_steps: "步数用完",
+  error: "这一轮没有完成",
+};
+export function assistantFailure(reason: string, message?: string): string {
+  return `出错了：${(message ?? END_REASONS[reason] ?? END_REASONS.error ?? "").slice(0, 500)}`;
+}
+
 export const ASSISTANT_LOOK_OPTIONS = {
   color: ["sky", "yellow", "orange", "pink", "purple", "blue", "teal", "green", "brown", "ink"],
   eyes: ["round", "bean", "slit", "watery", "curved", "star"],

@@ -63,10 +63,40 @@ export function triggerText(schedule: {
   return `${KIND_LABELS[schedule.kind]}${clock}${suffix}`;
 }
 
-/** 通知记录行：`已通知 · 08:02`（时刻取事件 time） */
-export function notifiedText(time: string): string {
-  const at = parse(time);
-  return at === undefined ? "已通知" : `已通知 · ${formatLocalClock(at)}`;
+/** 没有回复时的通知气泡：标题、正文各占一行；正文已经包含标题时只显示正文 */
+export function notificationBubbleText(payload: { title: string; body: string }): string {
+  const title = payload.title.trim();
+  const body = payload.body.trim();
+  if (title === "") return body;
+  if (body === "") return title;
+  return body.includes(title) ? body : `${title}\n${body}`;
+}
+
+/**
+ * 通知内容在对话里是否显示：简报只留卡片；同一轮在通知之后还有回复时只显示回复；
+ * 提醒始终显示（ADR-0147 修订第 6 节）。
+ */
+function showsNotification(
+  record: AssistantNotifiedEvent,
+  entries: readonly ViewEntry[],
+  currentTurnId: string | undefined,
+): boolean {
+  const turnId = record.turnId;
+  if (turnId === undefined) return true;
+  const schedule = entries.find(
+    (entry): entry is Extract<ViewEntry, { kind: "user" }> =>
+      entry.kind === "user" && entry.turnId === turnId && entry.schedule !== undefined,
+  )?.schedule;
+  if (schedule?.kind === "briefing") return false;
+  if (schedule?.kind === "reminder") return true;
+  if (currentTurnId === turnId) return false;
+  return !entries.some(
+    (entry) =>
+      entry.kind === "assistant" &&
+      entry.turnId === turnId &&
+      entry.seq > record.seq &&
+      entry.text.trim() !== "",
+  );
 }
 
 function effectiveName(entry: ToolEntry): string | undefined {
@@ -92,6 +122,7 @@ export interface TimelineInput {
   now: Date;
   /** 只有日期变化时才插入分隔。 */
   dayLabel?: ((at: Date, now: Date) => string) | undefined;
+  currentTurnId?: string | undefined;
 }
 
 export interface Timeline {
@@ -133,7 +164,11 @@ export function buildTimeline(input: TimelineInput): Timeline {
     currentDay = localDayKey(at);
   };
   const records = (input.records ?? [])
-    .filter((event): event is AssistantNotifiedEvent => event.type === "assistant.notified")
+    .filter(
+      (event): event is AssistantNotifiedEvent =>
+        event.type === "assistant.notified" &&
+        showsNotification(event, input.entries, input.currentTurnId),
+    )
     .slice()
     .sort((a, b) => a.seq - b.seq);
   let next = 0;

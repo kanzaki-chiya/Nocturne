@@ -7,7 +7,7 @@ export function createNotifyUserTool(
   return {
     name: "notify_user",
     description:
-      "Send a short notification to the user. Scheduled checks are silent by default. Call only for a requested reminder or something worth the user's attention.",
+      "Send a short notification to the user. Only available in scheduled turns: checks call this first and then reply in the conversation; reminders call only this and do not write a reply.",
     inputSchema: {
       type: "object",
       required: ["title", "body"],
@@ -19,6 +19,7 @@ export function createNotifyUserTool(
     },
     traits: {
       topLevelOnly: true,
+      scheduledTurnOnly: true,
       mutates: true,
       fileEffects: "none",
       concurrencySafe: false,

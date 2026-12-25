@@ -249,9 +249,7 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     queue.push(change("长".repeat(6000)), text("改好了"));
     me.say("改");
     await me.replied("需要确认，内容太长，请在电脑或手机上处理");
-    // 没有看到内容，编号不算数
-    me.say("1");
-    await settle();
+    // 没有看到内容，直接在电脑上确认。
     expect(await settingsOf(chat)).toBe("");
     await session.respondPermission(request, { decision: "allow" });
     await me.replied("改好了");
@@ -314,7 +312,7 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     expect(await settingsOf(chat)).toBe("改了");
   });
 
-  it("卡片没有送达时，电脑上的确认照常可用，编号不算数", async () => {
+  it("卡片没有送达时，编号按普通消息收回操作，不能放行", async () => {
     const chat = await openChat({ connected: [platform] });
     const { session, queue } = chat;
     const me = phone(chat, platform);
@@ -332,9 +330,12 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
       expect(me.fake.attempts).toHaveLength(platform === "qq" ? 2 : 1);
     });
     me.say("1");
-    await settle();
+    await finished(chat, 1);
+    expect(results(chat)[0]?.status).toBe("cancelled");
     expect(await settingsOf(chat)).toBe("");
-    await session.respondPermission(request, { decision: "allow" });
+    await expect(session.respondPermission(request, { decision: "allow" })).rejects.toMatchObject({
+      code: "unknown_request",
+    });
     await me.replied("改好了");
   });
 
@@ -378,7 +379,8 @@ it("引用着别的消息说 1，不当作对卡片的回答", async () => {
   expect(await settingsOf(chat)).toBe("");
   me.say("1", { quote: { id: String(chat.weixin.sent[0]?.body.id) } });
   await finished(chat, 1);
-  expect(await settingsOf(chat)).toBe("改了");
+  expect(results(chat)[0]?.status).toBe("cancelled");
+  expect(await settingsOf(chat)).toBe("");
 });
 
 describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
@@ -791,8 +793,8 @@ describe("简报和提醒", () => {
     await chat.runtime.runSchedule(await briefing(chat));
     await phone(chat, "qq").replied("助理有一项待批准");
     chat.qq.say("1");
-    await settle();
-    expect(results(chat)).toHaveLength(0);
+    await finished(chat, 1);
+    expect(results(chat)[0]?.status).toBe("cancelled");
     expect(chat.qq.texts().filter((t) => t === "助理有一项待批准")).toHaveLength(1);
     expect(chat.qq.sent.some(({ body }) => body.keyboard)).toBe(false);
   });

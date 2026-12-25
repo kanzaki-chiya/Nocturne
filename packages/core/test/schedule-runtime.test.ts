@@ -638,12 +638,11 @@ describe("助理", () => {
     expect((await runtime.getAssistant())?.tasks[0]?.enabled).toBe(false);
   });
 
-  it("用户直接写，检查即使 bypass 也等批准，用户的消息排到下一轮，推送可重放", async () => {
+  it("用户直接写，检查即使 bypass 也等批准，用户插话收回卡片，插话后不再提供 notify_user", async () => {
     const { runtime, provider, home } = await setup([
       call("memory_write", memory),
       done,
       call("memory_write", { ...memory, content: "change" }),
-      call("notify_user", { title: "T", body: "B" }),
       done,
       done,
       done,
@@ -681,14 +680,14 @@ describe("助理", () => {
     ).toBe(true);
     await session.enqueueInput("steer", { text: "note" });
     await session.enqueueInput("queue", { text: "next" });
-    expect(session.pendingInputs().items.map((item) => [item.origin, item.mode])).toEqual([
-      ["user", "queue"],
-      ["user", "queue"],
-    ]);
-    await session.respondPermission(request.payload.requestId, { decision: "allow" });
+    await expect(
+      session.respondPermission(request.payload.requestId, { decision: "allow" }),
+    ).rejects.toMatchObject({ code: "unknown_request" });
     await vi.waitFor(() => expect(session.isIdle()).toBe(true));
-    expect(provider.requests[3]?.tools.map((t) => t.name)).not.toContain("schedule");
+    expect(provider.requests[3]?.tools.map((t) => t.name)).toContain("schedule");
+    expect(provider.requests[3]?.tools.map((t) => t.name)).not.toContain("notify_user");
     expect(provider.requests.at(-1)?.tools.map((t) => t.name)).toContain("schedule");
+    expect(provider.requests.at(-1)?.tools.map((t) => t.name)).not.toContain("notify_user");
     const view = replaySessionView(session.durableEvents());
     const trigger = view.entries.find((e) => e.kind === "user" && e.origin === "schedule");
     expect(trigger).toMatchObject({
@@ -699,10 +698,11 @@ describe("助理", () => {
         scheduledAt: expect.any(String),
       },
     });
-    expect(view.turnOrigins?.[required(request.turnId)]).toBe("schedule");
-    expect(view.assistantRecords).toMatchObject([
-      { type: "assistant.notified", time: expect.any(String), payload: { title: "T", body: "B" } },
-    ]);
+    expect(view.turnOrigins?.[required(request.turnId)]).toBe("user");
+    expect(
+      view.entries.filter((e) => e.kind === "user" && e.steer && e.turnId === request.turnId),
+    ).toHaveLength(2);
+    expect(view.assistantRecords ?? []).toEqual([]);
     expect((await runtime.getAssistant())?.memoryCount).toBe(1);
     expect(await runtime.listAssistantParts(id)).toHaveLength(1);
   });
@@ -735,15 +735,16 @@ describe("助理", () => {
     await runtime.runSchedule(task);
     release();
     await vi.waitFor(() => expect(provider.requests).toHaveLength(2));
-    await session.enqueueInput("queue", { text: "last" });
     finishBriefing();
     const row = await waitForHistory(runtime, task.id, "done");
     expect(row.sessionId).toBe(session.id);
+    await running;
+    const next = session.submit({ text: "last" });
     await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
     expect(JSON.stringify(provider.requests[1]?.messages.at(-1))).toContain("briefing");
     expect(provider.requests[1]?.tools.map((t) => t.name)).not.toContain("schedule");
     session.interrupt();
-    expect(await running).toBe("aborted");
+    expect(await next).toBe("aborted");
     expect((await runtime.scheduleHistory(task))[0]?.result).toBe("done");
   });
 

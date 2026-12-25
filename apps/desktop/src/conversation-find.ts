@@ -335,7 +335,6 @@ export function watchAssistantFind(
         ".assistant-chat .assistant-option",
         ".assistant-chat .page-entry-row",
         ".assistant-chat .inline-page",
-        ".assistant-chat .assistant-record",
         ".assistant-chat .assistant-event[data-session-seq]",
         ".assistant-chat .conversation-notice",
         ".assistant-chat .conversation-requests .ask",

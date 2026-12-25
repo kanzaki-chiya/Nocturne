@@ -45,6 +45,7 @@ import { forkDraftText } from "../fork-session";
 import { activityMs, type SessionSummary, type SessionStatus } from "../session-tree";
 import type { ObservedPhoneSession } from "./platform";
 import { isAssistantSession } from "../assistant-ui";
+import { rememberSentKeys } from "../local-sends";
 
 export interface PhoneSession {
   residentModels?: SessionOpened["residentModels"];
@@ -199,6 +200,7 @@ export function trackPhoneOutgoing(
     entry.view.entries,
     entry.pendingInputs,
   );
+  rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
   return local;
 }
 
@@ -219,6 +221,7 @@ export function acceptPhoneOutgoing(entry: PhoneSession, id: string): void {
     entry.view.entries,
     entry.pendingInputs,
   );
+  rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
 }
 
 /** `enqueueInput` 返回了 id：本地行交给快照（或已被取走），不再按正文去找 */
@@ -232,10 +235,12 @@ export function retargetPhoneOutgoing(entry: PhoneSession, id: string): void {
     entry.view.entries,
     entry.pendingInputs,
   );
+  rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
 }
 
 function syncPhoneOutgoing(entry: PhoneSession): void {
   entry.outgoing = reconcileOutgoing(entry.outgoing, entry.view.entries, entry.pendingInputs);
+  rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
 }
 
 /**

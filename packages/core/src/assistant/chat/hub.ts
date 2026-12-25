@@ -34,7 +34,8 @@ import {
   type StoredReply,
   type StoredRef,
 } from "./store.js";
-import { CHAT_TEXTS, END_REASONS } from "./texts.js";
+import { assistantFailure } from "../../protocol/assistant.js";
+import { CHAT_TEXTS } from "./texts.js";
 import {
   ChatError,
   ChatPairError,
@@ -80,7 +81,6 @@ const COMMIT_ATTEMPTS = 5;
 const DOWNLOAD_ATTEMPTS = 3;
 const SEEN_KEPT = 1000;
 const REFS_KEPT = 1000;
-const MAX_REASON = 500;
 
 export interface ChatSubmit {
   text: string;
@@ -173,7 +173,7 @@ interface Link {
 
 interface Turn {
   id: string | undefined;
-  channel: AssistantChannel | undefined;
+  connections: Set<string>;
 }
 
 export interface ChatPairingHandle {
@@ -733,7 +733,7 @@ export function createChatHub(options: ChatHubOptions) {
     if (!session) return;
     const { chat } = link;
     const waiting = chat.inbox.some((batch) => link.delivered.has(batch));
-    if (turn?.channel?.connection === chat.id) {
+    if (turn?.connections.has(chat.id)) {
       // 轮次结束时会回复
       session.interrupt();
     } else if (turn && waiting) {
@@ -831,7 +831,9 @@ export function createChatHub(options: ChatHubOptions) {
   function answerTo(link: Link, message: ChatIncoming): (() => void) | undefined {
     const card = link.cards[0];
     if (card?.openedAt === undefined || message.attachments.length > 0) return undefined;
-    if (!message.text.trim() || (message.sentAt ?? Date.now()) < card.openedAt) return undefined;
+    if (!message.text.trim()) return undefined;
+    if ((message.sentAt ?? Date.now()) < card.openedAt)
+      return parseApproval(message.text) === undefined ? undefined : () => undefined;
     // 引用着别的消息说话，不是在回答这张卡片
     if (message.quote?.id && card.ref && message.quote.id !== card.ref) return undefined;
     const allow = parseApproval(message.text);
@@ -882,12 +884,13 @@ export function createChatHub(options: ChatHubOptions) {
 
   function refreshTyping(link: Link) {
     const { chat } = link;
-    const own = turn?.channel?.connection === chat.id;
+    const own = turn?.connections.has(chat.id);
     // 排在别人后面时还没有开始处理
     const starting = chat.inbox.some(
       (batch) => (!turn && !link.held) || !link.delivered.has(batch),
     );
-    const on = link.online && !link.closing && link.cards.length === 0 && (own || starting);
+    const on =
+      link.online && !link.closing && link.cards.length === 0 && (own === true || starting);
     if (on === (link.typing !== undefined)) return;
     const send = () => {
       link.connection.typing(on).catch(() => undefined);
@@ -936,6 +939,19 @@ export function createChatHub(options: ChatHubOptions) {
   const notificationText = ({ title, body }: { title: string; body: string }) =>
     [title.trim(), body.trim()].filter(Boolean).join("\n");
 
+  function participants(turnId: string | undefined, before = Infinity) {
+    const messages =
+      held?.session
+        .events()
+        .filter((e) => e.type === "message.user" && e.turnId === turnId && e.seq <= before) ?? [];
+    const targets = new Set<Link>();
+    for (const event of messages) {
+      if (event.type !== "message.user") continue;
+      const link = linkOf(event.payload.channel);
+      if (link) targets.add(link);
+    }
+    return targets;
+  }
   function firstMessage(turnId: string | undefined) {
     if (!turnId) return undefined;
     const first = held?.session
@@ -957,11 +973,24 @@ export function createChatHub(options: ChatHubOptions) {
       return chat.briefing
         ? { text: notificationText(event.payload), source: { session, seq: event.seq } }
         : undefined;
-    if (event.type !== "turn.completed") return undefined;
+    if (event.type !== "turn.completed" && !(event.type === "message.user" && event.payload.steer))
+      return undefined;
     const { turnId } = event;
-    const inside = events.filter((item) => item.turnId === turnId);
-    // 会话回报并进别人发起的轮次时，也要发回
-    const own = inside.findLast(
+    const inside = events.filter((item) => item.turnId === turnId && item.seq < event.seq);
+    const last = inside.findLast(
+      (item) => item.type === "message.assistant" || item.type === "message.user",
+    );
+    if (
+      event.type === "message.user" &&
+      (last?.type !== "message.assistant" || last.payload.toolCalls.length > 0)
+    )
+      return undefined;
+    // 只按这之前已经插话的聊天发送；插话前写的段落不补发。
+    const before = inside.filter((item) => last === undefined || item.seq < last.seq);
+    const own = before.findLast(
+      (item) => item.type === "message.user" && item.payload.channel?.connection === chat.id,
+    );
+    const anyOwn = inside.some(
       (item) => item.type === "message.user" && item.payload.channel?.connection === chat.id,
     );
     const briefing =
@@ -969,27 +998,32 @@ export function createChatHub(options: ChatHubOptions) {
       inside.some(
         (item) => item.type === "message.user" && item.payload.schedule?.kind === "briefing",
       );
-    if (!own && !briefing) return undefined;
     const replyTo =
       own &&
       chat.refs.findLast((ref) => ref.replyTarget && ref.session === session && ref.seq === own.seq)
         ?.id;
-    const { reason, error } = event.payload;
-    if (reason === "aborted")
-      return own ? { turnId, replyTo, text: CHAT_TEXTS.stopped } : undefined;
-    const last = inside.findLast((item) => item.type === "message.assistant");
+    const { reason, error } =
+      event.type === "turn.completed"
+        ? event.payload
+        : { reason: "done" as const, error: undefined };
+    if (reason === "aborted") {
+      const latest = inside.findLast(
+        (item) => item.type === "message.user" && item.payload.channel?.connection === chat.id,
+      );
+      if (!latest) return undefined;
+      const stoppedTo = chat.refs.findLast(
+        (ref) => ref.replyTarget && ref.session === session && ref.seq === latest.seq,
+      )?.id;
+      return { turnId, replyTo: stoppedTo, text: CHAT_TEXTS.stopped };
+    }
     const text =
       last?.type === "message.assistant" &&
       (last.payload.toolCalls.length === 0 || questionIn(inside, last))
         ? replyText(inside, last)
         : "";
-    const failure =
-      reason === "done"
-        ? ""
-        : CHAT_TEXTS.failed(
-            (error?.message ?? END_REASONS[reason] ?? END_REASONS.error ?? "").slice(0, MAX_REASON),
-          );
-    if (!text) return failure && own ? { turnId, replyTo, text: failure } : undefined;
+    const failure = reason === "done" ? "" : assistantFailure(reason, error?.message);
+    if (!text) return failure && anyOwn ? { turnId, text: failure } : undefined;
+    if (!own && !briefing) return undefined;
     return {
       turnId,
       replyTo,
@@ -1040,17 +1074,19 @@ export function createChatHub(options: ChatHubOptions) {
     switch (event.type) {
       case "message.user": {
         const { channel, steer } = event.payload;
-        if (!steer) turn = { id: event.turnId, channel };
+        if (!steer) turn = { id: event.turnId, connections: new Set() };
+        if (channel) turn?.connections.add(channel.connection);
         const link = linkOf(channel);
         if (link && channel?.input) executed(link, channel.input, event.seq, session.id);
+        if (steer) collect();
         break;
       }
       case "permission.requested": {
         const { requestId: id, subjects } = event.payload;
         const source = firstMessage(event.turnId);
-        const link = linkOf(source?.channel);
-        if (link) addCard(link, { id, subjects, turnId: event.turnId });
-        else if (source?.schedule) noteScheduled(event.turnId);
+        const targets = participants(event.turnId);
+        for (const link of targets) addCard(link, { id, subjects, turnId: event.turnId });
+        if (!targets.size && source?.schedule) noteScheduled(event.turnId);
         return;
       }
       case "permission.resolved": {
@@ -1074,9 +1110,10 @@ export function createChatHub(options: ChatHubOptions) {
               (item) => item.type === "tool.started" && item.payload.callId === parentCallId,
             );
           const source = firstMessage(launch?.turnId);
-          const link = linkOf(source?.channel);
-          if (link) addCard(link, { id, childSessionId, subjects, turnId: launch?.turnId });
-          else if (source?.schedule) noteScheduled(launch?.turnId);
+          const targets = participants(launch?.turnId, launch?.seq);
+          for (const link of targets)
+            addCard(link, { id, childSessionId, subjects, turnId: launch?.turnId });
+          if (!targets.size && source?.schedule) noteScheduled(launch?.turnId);
         }
         return;
       }

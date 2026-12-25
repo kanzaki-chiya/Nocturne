@@ -25,7 +25,7 @@ import type {
 } from "@nocturne/core/protocol";
 
 import { Lexer, type Token, type Tokens } from "marked";
-import { askedQuestion, userEntryText } from "@nocturne/core/protocol";
+import { assistantFailure, askedQuestion, userEntryText } from "@nocturne/core/protocol";
 import { parseSessionReport } from "./session-report-ui";
 import { isTurnStartEntry } from "./turn-rail";
 import type { SettingItem } from "./rpc-types";
@@ -100,6 +100,10 @@ export interface NotifyAssistant {
   target?: (id: string) => { watching: boolean; pending: boolean | undefined };
   name: string;
   turnOrigin?: "user" | "schedule" | undefined;
+  /** 这一轮里有这台设备发出的消息（ADR-0056 修订 2026-12-25），不看完成阈值 */
+  sentByThisDevice?: boolean | undefined;
+  /** 这一轮里有别处发来的用户消息（电脑代为让手机提醒，不满阈值时电脑不弹） */
+  sentByOtherDevice?: boolean | undefined;
 }
 
 export type NotificationHistory = Map<string, Set<string>>;
@@ -161,6 +165,8 @@ export interface NotifyDecision {
   kind: NotifyKind;
   title: string;
   body: string;
+  /** 只让手机提醒，电脑上不弹（发消息的是别的设备，且未到完成阈值） */
+  remoteOnly?: true | undefined;
 }
 
 /** 单段文字上限：通知正文只有一两行，超出截断（Windows 侧还会再按系统规则截） */
@@ -338,6 +344,12 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
 
   if (payload.reason === "error") {
     if (!prefs.error) return null;
+    if (input.assistant)
+      return {
+        kind: "error",
+        title,
+        body: ellipsize(assistantFailure(payload.reason, payload.error?.message)),
+      };
     const spent = durationMs === undefined ? "" : `，用时 ${formatDuration(durationMs)}`;
     return {
       kind: "error",
@@ -348,10 +360,17 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
 
   const assistant = input.assistant;
   const view = assistant?.view?.();
+  const entries =
+    view?.entries.filter((entry) => "turnId" in entry && entry.turnId === event.turnId) ?? [];
+  const last = entries.filter((e) => e.kind === "assistant").findLast((e) => e.text.trim());
+  const reply = last ? plainText(Lexer.lex(last.text)).replace(/\s+/g, " ").trim() : "";
+  const notified =
+    (view?.assistantRecords?.some(
+      (e) => e.type === "assistant.notified" && e.turnId === event.turnId,
+    ) ??
+      false) ||
+    entries.some((e) => e.kind === "tool" && (e.target?.name ?? e.name) === "notify_user");
   if (payload.reason === "done" && assistant && view && event.turnId) {
-    const entries = view.entries.filter(
-      (entry) => "turnId" in entry && entry.turnId === event.turnId,
-    );
     const asked = entries
       .map((entry) =>
         entry.kind === "tool" ? askedQuestion(entry.input, entry.result?.output) : undefined,
@@ -361,13 +380,7 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
       return prefs.attention ? { kind: "attention", title, body: ellipsize(asked.question) } : null;
     const reports = entries.filter((entry) => entry.kind === "user" && entry.sessionReport);
     if (reports.length) {
-      if (
-        view.assistantRecords?.some(
-          (e) => e.type === "assistant.notified" && e.turnId === event.turnId,
-        ) ||
-        entries.some((e) => e.kind === "tool" && (e.target?.name ?? e.name) === "notify_user")
-      )
-        return null;
+      if (notified) return null;
       for (const entry of reports) {
         if (entry.kind !== "user" || !entry.sessionReport) continue;
         const { kind: reportKind, targetSessionId: id, status, turnOutcome } = entry.sessionReport;
@@ -385,10 +398,6 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
           (kind === "attention" && target?.pending === false)
         )
           continue;
-        const last = entries.findLast((e) => e.kind === "assistant");
-        const reply = last?.text.trim()
-          ? plainText(Lexer.lex(last.text)).replace(/\s+/g, " ").trim()
-          : "";
         const fallback =
           (parseSessionReport(userEntryText(entry))?.title ?? id) +
           " " +
@@ -397,13 +406,43 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
       }
       // 回报也会继承 user 来源。只有用户发起、途中收到回报的轮次才继续按完成阈值判断。
       const start = entries.find(isTurnStartEntry);
-      if (!start || start.dispatch || start.openArtifactWake) return null;
+      if (
+        (!start || start.dispatch || start.openArtifactWake) &&
+        !entries.some(
+          (e) =>
+            e.kind === "user" && e.steer && !e.sessionReport && !e.backgroundShell && !e.subagent,
+        )
+      )
+        return null;
     }
   }
   // 助理的定时轮次（简报、检查、提醒）完成不提醒，需要告诉用户的由 notify_user 发
   if (input.assistant?.turnOrigin === "schedule") return null;
   if (!prefs.done) return null;
-  if (durationMs === undefined || durationMs < prefs.doneAfterSeconds * 1000) return null;
+  const localSent = assistant?.sentByThisDevice === true;
+  const otherSent = assistant?.sentByOtherDevice === true;
+  const reachedThreshold = durationMs !== undefined && durationMs >= prefs.doneAfterSeconds * 1000;
+  if (!localSent && !reachedThreshold) {
+    // 别的设备（手机）发起的轮次：手机断开时由桌面代发远程提醒，电脑上不满阈值不弹
+    if (otherSent && !notified && (reply || payload.reason !== "done")) {
+      return {
+        kind: "done",
+        title,
+        body: ellipsize(reply || assistantFailure(payload.reason, payload.error?.message)),
+        remoteOnly: true,
+      };
+    }
+    return null;
+  }
+  if (assistant) {
+    if (notified || (!reply && payload.reason === "done")) return null;
+    return {
+      kind: "done",
+      title,
+      body: ellipsize(reply || assistantFailure(payload.reason, payload.error?.message)),
+    };
+  }
+  if (durationMs === undefined) return null;
   return {
     kind: "done",
     title,

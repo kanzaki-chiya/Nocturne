@@ -145,6 +145,8 @@ export interface ToolTraits {
   mutatesSchedule?: boolean | undefined;
   /** 只在用户发起的助理轮次可见（ADR-0147）：定时、回报等程序发起的轮次按此特性排除。 */
   userTurnOnly?: boolean | undefined;
+  /** 只在定时轮次可见（ADR-0147）：用户发起的轮次与用户插话后的步骤排除。 */
+  scheduledTurnOnly?: boolean | undefined;
   /**
    * 仅对顶层交互主会话开放（ADR-0088）：子代理与非交互定时任务会话按此特性排除，不按名字判断。
    */

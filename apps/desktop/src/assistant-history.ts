@@ -169,6 +169,7 @@ export function partTimeline(
     entries: view.entries,
     userTimes: times,
     records: view.assistantRecords,
+    currentTurnId: view.currentTurn?.turnId,
     previousSeparator,
     now: new Date(),
   });

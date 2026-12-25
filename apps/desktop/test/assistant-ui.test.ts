@@ -14,7 +14,7 @@ import {
   intervalLabel,
   isAssistantSession,
   isDeliveredNotifyTool,
-  notifiedText,
+  notificationBubbleText,
   reminders,
   triggerText,
   userPendingCount,
@@ -101,8 +101,11 @@ describe("触发行与通知行文字", () => {
       "定期检查 · 08:00 · 手动",
     );
   });
-  it("通知行写「已通知 · 时刻」", () => {
-    expect(notifiedText(local(2026, 12, 18, 8, 2).toISOString())).toBe("已通知 · 08:02");
+  it("通知气泡正文：正文已包含标题只写正文，否则标题正文各占一行", () => {
+    expect(notificationBubbleText({ title: "提醒", body: "交周报" })).toBe("提醒\n交周报");
+    expect(notificationBubbleText({ title: "提醒", body: "提醒：今天交周报" })).toBe(
+      "提醒：今天交周报",
+    );
   });
 });
 

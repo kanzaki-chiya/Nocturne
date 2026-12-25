@@ -24,6 +24,9 @@ export function estimateEntryHeight(entry: ViewEntry): number {
     case "user":
       return 76;
     case "assistant": {
+      // 画不出来为空的回复（普通会话没有思考也没有文字且未中断）不占高度
+      if (entry.text.trim() === "" && entry.reasoning === "" && entry.finishReason !== "aborted")
+        return 0;
       const textLen = entry.text.length;
       const lines = Math.max(1, Math.ceil(textLen / 42));
       return Math.min(360, 52 + lines * 22);
@@ -56,7 +59,8 @@ export function buildVirtualOffsets(
       continue;
     }
     const estimate = entry !== undefined ? estimateEntryHeight(entry) : 48;
-    if (estimate > 0) total += measured !== undefined && measured > 0 ? measured : estimate;
+    // 画得出来的条目以实测为准，实测为 0 也照用；画不出来的估算为 0，挂载前后都不占位。
+    if (estimate > 0) total += measured ?? estimate;
   }
   offsets[count] = total;
   return offsets;

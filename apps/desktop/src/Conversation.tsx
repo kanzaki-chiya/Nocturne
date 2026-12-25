@@ -278,7 +278,7 @@ import { partTimeline, type AssistantHistory } from "./assistant-history";
 import {
   isDeliveredNotifyTool,
   triggerText,
-  notifiedText,
+  notificationBubbleText,
   type TimelineMark,
   assistantKindLabel,
 } from "./assistant-ui";
@@ -6531,16 +6531,10 @@ function renderMark(mark: TimelineMark) {
         {mark.label}
       </div>
     );
-  const { payload, time } = mark.event;
   return (
-    <div key={mark.key} className="assistant-record">
-      <div className="assistant-event">
-        <Icon name="notification" size={ICON_SM} />
-        {notifiedText(time)}
-      </div>
-      <div>{payload.title}</div>
-      <div>{payload.body}</div>
-    </div>
+    <article key={mark.key} className="a assistant-notification-bubble" aria-label="助理消息">
+      {notificationBubbleText(mark.event.payload)}
+    </article>
   );
 }
 /** 同一轮已有简报卡片时，通知记录不再单列 */
@@ -6668,7 +6662,9 @@ function ConversationContent({
       );
       previous = line.lastSeparator;
       const hit = history.hit?.sessionId === source.id ? history.hit.seq : undefined;
-      const plan = chatting ? planChat({ entries: old.entries, running: false }) : undefined;
+      const plan = chatting
+        ? planChat({ entries: old.entries, running: false, hideScheduleTrigger: Boolean(remote) })
+        : undefined;
       const mark = (item: TimelineMark) => (inBriefing(item, plan) ? null : renderMark(item));
       return (
         <div
@@ -6685,9 +6681,7 @@ function ConversationContent({
                   <Fragment key={entry.key}>
                     {line.before.get(index)?.map(mark)}
                     {isDeliveredNotifyTool(entry) ||
-                    plan?.hidden.has(entry.key) ||
-                    (remote && entry.kind === "user" && entry.schedule) ? null : entry.kind ===
-                        "user" && entry.schedule ? (
+                    plan?.hidden.has(entry.key) ? null : entry.kind === "user" && entry.schedule ? (
                       triggerRow(entry, found)
                     ) : (
                       <MemoEntryView
@@ -6916,7 +6910,11 @@ function ConversationContent({
   const itemNodesByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const anchorRef = useRef<{ key: string; topInViewport: number } | null>(null);
   const chatPlan = chatting
-    ? planChat({ entries: view.entries, running: view.currentTurn !== undefined })
+    ? planChat({
+        entries: view.entries,
+        running: view.currentTurn !== undefined,
+        hideScheduleTrigger: Boolean(remote),
+      })
     : undefined;
   const hidden = chatPlan?.hidden;
   const hiddenRef = useRef(hidden);
@@ -8155,8 +8153,7 @@ function ConversationContent({
                 return (
                   <>
                     {(history && isDeliveredNotifyTool(entry)) ||
-                    chatPlan?.hidden.has(entry.key) ||
-                    (remote && history && user?.schedule) ? null : history && user?.schedule ? (
+                    chatPlan?.hidden.has(entry.key) ? null : history && user?.schedule ? (
                       triggerRow(user, matchesSearchSeq(entry, highlightedSeq))
                     ) : (
                       <Row

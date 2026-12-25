@@ -54,7 +54,7 @@ describe("插话还是排到下一轮由 Core 决定", () => {
     },
   );
 
-  it.each(["briefing", "check"] as const)("%s 开启的一轮里排到下一轮", async (kind) => {
+  it.each(["briefing", "check"] as const)("%s 开启的一轮里也在安全点插话", async (kind) => {
     const { runtime, session, queue, provider } = await openAssistant();
     const step = pause();
     queue.push(step.step);
@@ -68,14 +68,14 @@ describe("插话还是排到下一轮由 Core 决定", () => {
     await runtime.runSchedule(task);
     await until(() => expect(provider.requests).toHaveLength(1));
     await session.enqueueInput("steer", { text: "顺便问一下" });
-    expect(modes(session)).toEqual(["queue"]);
+    expect(modes(session)).toEqual(["steer"]);
     step.release(call("todo_write", { items: [] }));
-    await until(() => expect(completions(session)).toEqual(["done", "done"]));
+    await until(() => expect(completions(session)).toEqual(["done"]));
     expect(userInputs(session).at(-1)?.payload).toMatchObject({ origin: "user" });
-    expect(userInputs(session).at(-1)?.payload.steer).toBeUndefined();
+    expect(userInputs(session).at(-1)?.payload.steer).toBe(true);
   });
 
-  it("会话回报开启的一轮里排到下一轮", async () => {
+  it("会话回报开启的一轮里也在安全点插话", { timeout: 20_000 }, async () => {
     const { runtime, session, ws, queue } = await openAssistant();
     const target = await runtime.createSession({ model: "fake/fake-1", cwd: ws });
     const step = pause();
@@ -86,28 +86,28 @@ describe("插话还是排到下一轮由 Core 决定", () => {
     await until(() => expect(userInputs(session).some((e) => e.payload.sessionReport)).toBe(true));
     await until(() => expect(session.isIdle()).toBe(false));
     await session.enqueueInput("steer", { text: "怎么样了" });
-    expect(modes(session)).toEqual(["queue"]);
+    expect(modes(session)).toEqual(["steer"]);
     step.release(text("做完了"));
     await until(() => expect(userTexts(session).at(-1)).toBe("怎么样了"));
-    expect(userInputs(session).at(-1)?.payload.steer).toBeUndefined();
+    expect(userInputs(session).at(-1)?.payload.steer).toBe(true);
     await target.close();
   });
 
-  it("要发往聊天软件的一轮里排到下一轮", { timeout: 20_000 }, async () => {
+  it("要发往聊天软件的一轮里也在安全点插话", { timeout: 20_000 }, async () => {
     const chat = await openChat({ connected: ["weixin"] });
     const held = Promise.withResolvers<FakeScript>();
     chat.queue.push(() => held.promise);
     chat.weixin.say("微信里问的");
     await until(() => expect(chat.provider.requests).toHaveLength(1));
     await chat.session.enqueueInput("steer", { text: "电脑上补一句" });
-    expect(modes(chat.session)).toEqual(["queue"]);
+    expect(modes(chat.session)).toEqual(["steer"]);
     held.resolve(text("答完"));
     await phone(chat, "weixin").replied("答完");
-    await until(() => expect(completions(chat.session)).toEqual(["done", "done"]));
-    expect(userInputs(chat.session).map((e) => e.payload.steer === true)).toEqual([false, false]);
+    await until(() => expect(completions(chat.session)).toEqual(["done"]));
+    expect(userInputs(chat.session).map((e) => e.payload.steer === true)).toEqual([false, true]);
   });
 
-  it("停在确认上时，等卡片处理完再送达", async () => {
+  it("停在确认上时，收回操作后送达", async () => {
     const { session, queue } = await openAssistant({ assistant: { permissionPreset: "default" } });
     queue.push(call("shell", { command: "echo hi" }), text("好"));
     const running = session.submit({ text: "跑一下" });
@@ -115,12 +115,18 @@ describe("插话还是排到下一轮由 Core 决定", () => {
       expect(session.durableEvents().some((e) => e.type === "permission.requested")).toBe(true),
     );
     await session.enqueueInput("queue", { text: "换个办法" });
-    await settle(50);
-    expect(modes(session)).toEqual(["steer"]);
+    await running;
     const request = session.durableEvents().find((e) => e.type === "permission.requested");
     if (request?.type !== "permission.requested") throw new Error("没有确认");
-    await session.respondPermission(request.payload.requestId, { decision: "deny" });
-    await running;
+    await expect(
+      session.respondPermission(request.payload.requestId, { decision: "allow" }),
+    ).rejects.toMatchObject({ code: "unknown_request" });
+    const result = session.durableEvents().find((e) => e.type === "tool.completed");
+    expect(result?.payload).toMatchObject({
+      status: "cancelled",
+      modelContent: expect.stringContaining("用户没有确认"),
+    });
+    expect(session.durableEvents().some((e) => e.type === "tool.started")).toBe(false);
     expect(completions(session)).toEqual(["done"]);
     expect(userInputs(session)[1]?.payload).toMatchObject({ steer: true });
   });
@@ -391,5 +397,69 @@ describe("只有聊天", () => {
     await session.submit({ text: "/goal 写完它" });
     expect(userTexts(session)).toEqual(["/goal 写完它"]);
     expect(session.state().goal).toBeUndefined();
+  });
+
+  it("定时轮次里用户插话后，从下一步起来源按用户算", async () => {
+    const { runtime, session, queue, provider } = await openAssistant();
+    const step = pause();
+    queue.push(step.step, call("assistant_settings", { instructions: "新说明" }), text("完成"));
+    const task = await runtime.saveSchedule({
+      target: { assistantId: assistant.id },
+      kind: "check",
+      name: "check",
+      prompt: "看看日程",
+      schedule: { type: "manual" },
+    });
+    await runtime.runSchedule(task);
+    await until(() => expect(provider.requests).toHaveLength(1));
+    expect(provider.requests[0]?.tools.some((t) => t.name === "assistant_settings")).toBe(false);
+    await until(() => expect(session.isIdle()).toBe(false));
+    await session.enqueueInput("queue", { text: "换个语气" });
+    expect(modes(session)).toEqual(["steer"]);
+    step.release(text("收到"));
+    await until(() => expect(provider.requests).toHaveLength(2));
+    expect(provider.requests[1]?.tools.some((t) => t.name === "assistant_settings")).toBe(true);
+    await until(() =>
+      expect(session.durableEvents().some((e) => e.type === "permission.requested")).toBe(true),
+    );
+    const requestId = (
+      session.durableEvents().find((e) => e.type === "permission.requested")?.payload as {
+        requestId: string;
+      }
+    ).requestId;
+    await session.respondPermission(requestId, { decision: "allow" });
+    await until(() => expect(session.isIdle()).toBe(true));
+    expect(userInputs(session).at(-1)?.payload).toMatchObject({ origin: "user", steer: true });
+  });
+});
+
+describe("notify_user 只在定时轮次可见（ADR-0147 修订第 6 节）", () => {
+  it("用户普通轮次不提供 notify_user", async () => {
+    const { session, queue, provider } = await openAssistant();
+    queue.push(text("你好"));
+    await session.submit({ text: "在吗" });
+    expect(provider.requests[0]?.tools.some((tool) => tool.name === "notify_user")).toBe(false);
+  });
+
+  it("检查轮次提供；用户插话后下一步起隐藏", async () => {
+    const { runtime, session, queue, provider } = await openAssistant();
+    const step = pause();
+    queue.push(step.step, text("检查后的回复"));
+    const task = await runtime.saveSchedule({
+      name: "检查",
+      kind: "check",
+      schedule: { type: "manual" },
+      target: { assistantId: assistant.id },
+      prompt: "",
+    });
+    await runtime.runSchedule(task);
+    await until(() => expect(provider.requests.length).toBeGreaterThan(0));
+    expect(provider.requests[0]?.tools.some((tool) => tool.name === "notify_user")).toBe(true);
+    await until(() => expect(session.isIdle()).toBe(false));
+    await session.enqueueInput("queue", { text: "顺便说一句" });
+    step.release(text("先通知再回复"));
+    await until(() => expect(provider.requests).toHaveLength(2));
+    expect(provider.requests[1]?.tools.some((tool) => tool.name === "notify_user")).toBe(false);
+    await until(() => expect(session.isIdle()).toBe(true));
   });
 });

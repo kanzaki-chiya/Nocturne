@@ -1,3 +1,4 @@
+import { assistantFailure } from "../../protocol/assistant.js";
 import type { SubjectKind } from "../../protocol/index.js";
 
 /** 发到聊天软件里的全部固定文字。只写必要的内容。 */
@@ -9,7 +10,7 @@ export const CHAT_TEXTS = {
   /** 不支持按钮的旧版客户端 */
   buttonUnsupported: "请在电脑上处理",
   stopped: "已停止",
-  failed: (reason: string) => `出错了：${reason}`,
+  failed: (reason: string) => assistantFailure("error", reason),
   notStarted: "没能开始，请在电脑上查看",
   untranscribed: "语音没有转写，请发文字",
   attachmentFailed: "附件没有收到",
@@ -20,14 +21,6 @@ export const CHAT_TEXTS = {
   approvalElsewhere: "需要确认，请在电脑或手机上处理",
   scheduledApproval: "助理有一项待批准",
 } as const;
-
-/** 没有错误说明时的结束原因 */
-export const END_REASONS: Record<string, string> = {
-  truncated: "回复被截断",
-  refused: "模型拒绝回答",
-  max_steps: "步数用完",
-  error: "这一轮没有完成",
-};
 
 export const OPERATIONS: Partial<Record<SubjectKind, string>> = {
   shell: "执行命令",

@@ -91,7 +91,11 @@ function assistant(turnOrigin: "schedule" | "user" = "schedule") {
   const local = new LocalNotifications({ ...shellHost, showNotification });
   const meta = {
     firstText: "Prepare today's briefing from available connections.",
-    assistant: { name: "小夜", turnOrigin },
+    assistant: {
+      name: "小夜",
+      turnOrigin,
+      view: () => ({ entries: [{ kind: "assistant", text: "**周报**已整理", turnId: "t" }] }),
+    } as unknown as NotifyAssistant,
   };
   return {
     local,
@@ -120,12 +124,14 @@ it.each([
   ["提问", question, "attention"],
   ["子代理转发", forwarded, "attention"],
   ["定时出错", failed, "error"],
-  ["用户完成", done(61), "done"],
+  ["用户完成", { ...done(61), turnId: "t" }, "done"],
 ] as const)("助理%s 用名称，系统通知不引用内置指令", (_, event, kind) => {
   const { emit, showNotification } = assistant(kind === "done" ? "user" : "schedule");
   emit(event);
   expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ kind, title: "小夜" }));
   expect(JSON.stringify(showNotification.mock.calls)).not.toContain("Prepare today's briefing");
+  if (kind === "done")
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ body: "周报已整理" }));
   if (event === forwarded) {
     emit(forwarded);
     expect(showNotification).toHaveBeenCalledOnce();
@@ -225,4 +231,32 @@ it.each([
       body: mode === "正文为空" ? "分页 已完成" : "修复 分页",
     });
   else expect(result).toBeFalsy();
+});
+
+it("发消息的设备不看阈值；别的设备发来的完成只走远程推送", () => {
+  const showNotification = vi.fn<typeof shellHost.showNotification>(() => Promise.resolve());
+  const local = new LocalNotifications({ ...shellHost, showNotification });
+  const view = () => ({ entries: [{ kind: "assistant", turnId: "a", text: "好了" }] });
+  const event = { ...done(1), sessionId: "a", turnId: "a" } as RuntimeEvent;
+  local.event(
+    "pc",
+    "a",
+    event,
+    true,
+    { assistant: { name: "小夜", turnOrigin: "user", view, sentByThisDevice: true } },
+    false,
+    start,
+  );
+  expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ body: "好了" }));
+  showNotification.mockClear();
+  local.event(
+    "pc",
+    "a",
+    event,
+    true,
+    { assistant: { name: "小夜", turnOrigin: "user", view, sentByOtherDevice: true } },
+    false,
+    start,
+  );
+  expect(showNotification).not.toHaveBeenCalled();
 });

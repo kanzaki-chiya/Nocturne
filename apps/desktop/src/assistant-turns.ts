@@ -71,16 +71,32 @@ export interface ChatPlan {
   active: ChatGroup | undefined;
 }
 
-export function planChat(input: { entries: readonly ViewEntry[]; running: boolean }): ChatPlan {
+export function planChat(input: {
+  entries: readonly ViewEntry[];
+  running: boolean;
+  /** 手机上不显示定时触发消息（ADR-0147 修订第 6 节） */
+  hideScheduleTrigger?: boolean | undefined;
+}): ChatPlan {
   const { entries } = input;
   const slices: ViewEntry[][] = [];
   for (const entry of entries) {
-    if ((entry.kind === "user" && !entry.steer) || slices.length === 0) slices.push([]);
+    const head = slices.at(-1)?.[0];
+    const leavesBriefing =
+      head?.kind === "user" &&
+      head.schedule?.kind === "briefing" &&
+      entry.kind === "user" &&
+      !entry.sessionReport &&
+      !entry.subagent &&
+      !entry.backgroundShell;
+    if ((entry.kind === "user" && !entry.steer) || leavesBriefing || slices.length === 0)
+      slices.push([]);
     slices.at(-1)?.push(entry);
   }
   const hidden = new Set<string>();
   for (const entry of entries) {
     if (entry.kind === "user" && (entry.backgroundShell || entry.subagent)) hidden.add(entry.key);
+    if (input.hideScheduleTrigger && entry.kind === "user" && entry.schedule) hidden.add(entry.key);
+    if (entry.kind === "assistant" && entry.text.trim() === "") hidden.add(entry.key);
     if (
       entry.kind === "notice" &&
       (entry.subtype === "compacted" ||

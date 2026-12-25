@@ -90,6 +90,7 @@ export interface PolicyGateOptions extends ReviewInputSources {
    * 「允许」管这一次；软件、网络主机和只读 MCP 工具管到这一轮结束。
    */
   twoChoices?: boolean | undefined;
+  watchAssistantInput?: ((withdraw: () => void) => () => void) | undefined;
   saveAppPermissions?: ((subjects: PermissionSubject[]) => Promise<void>) | undefined;
   caseSensitive?: boolean | undefined;
   /** PermissionRequest Hook 执行器（hooks.md）；缺省时与未启用一致 */
@@ -604,6 +605,18 @@ export function createPolicyGate(
         cancelled: true,
       });
     };
+    const unwatch = options.watchAssistantInput?.(() => {
+      if (pending.get(requestId)?.responding) return;
+      settle(requestId, {
+        subjects: evaluation.subjects,
+        decision: {
+          action: "deny",
+          source: "cancelled",
+          reason: "用户没有确认，发来了新消息。操作没有执行，仍然需要时可以重新请求确认。",
+        },
+        cancelled: true,
+      });
+    });
     const resumeTimeouts = options.pauseTimeouts?.();
     let cleaned = false;
     const reqOptions: PermissionOption[] = options.twoChoices
@@ -631,6 +644,7 @@ export function createPolicyGate(
         if (cleaned) return;
         cleaned = true;
         signal.removeEventListener("abort", onAbort);
+        unwatch?.();
         resumeTimeouts?.();
       },
     });

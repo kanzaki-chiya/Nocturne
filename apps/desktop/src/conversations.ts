@@ -47,6 +47,7 @@ import {
   type LocalOutgoing,
   type OutgoingBook,
 } from "./outgoing";
+import { rememberSentKeys } from "./local-sends";
 import { syncShellSnapshot } from "./shell-snapshot";
 import type { SessionStatus } from "./session-tree";
 
@@ -1293,6 +1294,7 @@ export class Conversations {
     }
     // 接受后归还忙状态由 Turn 结束收尾；切换不会等整轮输出。
     entry.outgoing = acceptOutgoing(entry.outgoing, local.id);
+    rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
     this.syncOutgoing(entry);
     this.changed();
     void submission
@@ -1349,6 +1351,7 @@ export class Conversations {
       } else {
         // 用 Core 返回的 id 绑定：快照里有就由快照显示，没有（已被取走或已投递）也不再挂着
         entry.outgoing = bindPending(entry.outgoing, local.id, result.id);
+        rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
         this.changed();
         if (patch !== undefined) {
           await entry.session.updateInput(result.id, {
@@ -1388,11 +1391,13 @@ export class Conversations {
       entry.view.entries,
       entry.pendingInputs,
     );
+    rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
     return local;
   }
 
   private syncOutgoing(entry: OpenConversation): void {
     entry.outgoing = reconcileOutgoing(entry.outgoing, entry.view.entries, entry.pendingInputs);
+    rememberSentKeys(entry.session.id, entry.outgoing.keys.keys());
   }
 
   private rejectDraft(input: ComposerSubmit, workspace: string, error: unknown): void {
