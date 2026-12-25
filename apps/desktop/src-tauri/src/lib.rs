@@ -20,6 +20,7 @@ mod key_diag;
 mod lines;
 #[cfg(any(target_os = "macos", test))]
 mod login_env;
+mod main_window;
 mod node;
 mod notify;
 mod plugin_script;
@@ -371,6 +372,7 @@ pub fn run() {
                 }
                 let window = builder.build()?;
                 browser::configure_main_webview(&window);
+                main_window::configure_resize(&window);
             }
             Ok(())
         })
@@ -419,13 +421,17 @@ pub fn run() {
                         &format!("WindowEvent::Focused {focused}"),
                     );
                 }
-                // 网页全屏：窗口切到全屏后尺寸才变，全屏中的子 webview 跟着铺满
+                // 网页全屏：窗口切到全屏后尺寸才变，全屏中的子 webview 跟着铺满；Windows 最小化时保持原尺寸
                 if let tauri::WindowEvent::Resized(_) = event {
-                    if let Some(browsers) = window.try_state::<Arc<browser::BrowserState>>() {
-                        browsers.window_resized(window.app_handle());
-                    }
-                    if let Some(artifacts) = window.try_state::<Arc<artifact_view::ArtifactViewState>>() {
-                        artifacts.window_resized(window.app_handle());
+                    if main_window::handle_resized(window) {
+                        if let Some(browsers) = window.try_state::<Arc<browser::BrowserState>>() {
+                            browsers.window_resized(window.app_handle());
+                        }
+                        if let Some(artifacts) =
+                            window.try_state::<Arc<artifact_view::ArtifactViewState>>()
+                        {
+                            artifacts.window_resized(window.app_handle());
+                        }
                     }
                 }
             }
