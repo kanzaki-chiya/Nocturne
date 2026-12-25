@@ -724,6 +724,11 @@ export interface McpSession {
    * 未实现时行为与本钩子不存在时一致。
    */
   prepareTurn?(signal?: AbortSignal, options?: McpPrepareOptions): Promise<void>;
+  /**
+   * 一轮进行中收到用户的新输入、但不经过边界准备时调用：只恢复用户取消过的浏览器操作。
+   * 同步完成，不重连、不改工具、不抛错。
+   */
+  renewBrowser?(): void;
   /** 仅按需模式：复用 HTTP 恢复策略，最多等 3 秒；返回恢复工具供私有池更新，不消费边界暂存。 */
   recoverTools?(server?: string, signal?: AbortSignal): Promise<McpToolDiff>;
   finishTurn?(sessionId: string): Promise<void>;

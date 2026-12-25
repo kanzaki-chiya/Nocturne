@@ -4172,6 +4172,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           await mcpSession.prepareExternalTurn?.(signal, { renewBrowser });
           if (!signal.aborted) applyStagedTools(mcpSession);
         },
+        renewBrowser: () => mcpSession?.renewBrowser?.(),
         getAgentConfig: findEnabledExternalSessionAgent,
         async onPresetChanged(permissionPreset) {
           await session.emit("session.config_changed", { permissionPreset });

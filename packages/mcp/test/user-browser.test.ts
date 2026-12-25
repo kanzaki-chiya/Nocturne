@@ -344,6 +344,27 @@ describe.skipIf(process.platform !== "win32")("用户浏览器来源", () => {
     expect(third).not.toBe(second);
   });
 
+  it("外部会话插话只换根轮次，不重新读管道，也不动工具", async () => {
+    const shell = await fakeShell();
+    await shell.on();
+    const session = await openSession(shell);
+    await nextTurn(session);
+    const read = tool(session, "read");
+    const call = async () => {
+      await read.execute({ tabId: "t" }, context("root", ["a.test"]));
+      return shell.calls.at(-1)?.caller.rootTurn;
+    };
+    const first = await call();
+    // 关掉开关：重新准备会收掉工具
+    await shell.off();
+    session.renewBrowser?.();
+    expect(session.applyPendingTools()).toEqual({ add: [], remove: [] });
+    expect(tool(session, "read")).toBe(read);
+    const second = await call();
+    expect(typeof second).toBe("string");
+    expect(second).not.toBe(first);
+  });
+
   it("一轮结束只通知用过这组工具的会话，按需模式也通知", async () => {
     const shell = await fakeShell();
     await shell.on();

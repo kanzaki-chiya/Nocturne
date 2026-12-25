@@ -232,6 +232,9 @@ function browserSource() {
     hold: false,
     owner: "",
     images: [testImage] as Buffer[],
+    /** 每个会话当前的轮次标识；外壳按它封锁和恢复 */
+    turns: new Map<string, string>(),
+    cancelled: "",
   };
   const release = Promise.withResolvers<undefined>();
   const start = vi.fn(async (signal?: AbortSignal) => {
@@ -246,6 +249,10 @@ function browserSource() {
     },
     async open(scope) {
       let applied = false;
+      let count = 0;
+      const renewBrowser = () => {
+        state.turns.set(scope.sessionId, `${scope.sessionId}/${++count}`);
+      };
       const tools: ToolDefinition[] = [...browserNames, "fixture_picture"].map((name) => ({
         name,
         description: name,
@@ -270,6 +277,12 @@ function browserSource() {
                 ctx.signal.addEventListener("abort", () => resolve(), { once: true }),
               ),
             ]);
+          if (state.cancelled && state.cancelled === state.turns.get(scope.sessionId))
+            return {
+              status: "error",
+              error: { code: "user_cancelled", message: "cancelled" },
+              modelContent: "cancelled",
+            };
           if (!state.connected)
             return {
               status: "error",
@@ -294,7 +307,11 @@ function browserSource() {
       }));
       return {
         startup: async () => undefined,
-        prepareExternalTurn: start,
+        prepareExternalTurn: async (signal, options) => {
+          if (options?.renewBrowser ?? true) renewBrowser();
+          await start(signal);
+        },
+        renewBrowser,
         reconcile: async () => undefined,
         status: () => [],
         tools: () => (applied ? tools : []),
@@ -743,7 +760,12 @@ function checkCatalog(provider: FakeProvider, toolName: string, key: string) {
   expect(description).not.toContain("External ACP agents cannot be ensemble members");
 }
 
-async function resident(isolated = false, recipe = "antigravity", flags: string[] = []) {
+async function resident(
+  isolated = false,
+  recipe = "antigravity",
+  flags: string[] = [],
+  options: Parameters<typeof setup>[3] = {},
+) {
   const scripts = [
     calls(
       ["ensemble_init", { title: "Example" }],
@@ -753,7 +775,11 @@ async function resident(isolated = false, recipe = "antigravity", flags: string[
       ],
     ),
   ];
-  const f = await setup(["--resident", "--fork", ...flags], false, true, { scripts, recipe });
+  const f = await setup(["--resident", "--fork", ...flags], false, true, {
+    ...options,
+    scripts,
+    recipe,
+  });
   await f.runtime.listExternalAgentSessionGroups();
   if (isolated) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: f.cwd });
@@ -1825,6 +1851,105 @@ it("首请求发出前已经排入的插话紧接首请求发送", async () => {
   expect(promptTexts).toEqual(
     ["steering-start", "early steer"].map((text) => [{ type: "text", text }]),
   );
+});
+
+it.each(["工具出现", "准备失败", "准备卡住"])(
+  "插话不准备工具，连发两条都在本轮送达（%s）",
+  async (when) => {
+    const source = browserSource();
+    source.state.ready = false;
+    const f = await setup([], false, true, { mcp: source.mcp });
+    const session = await f.create();
+    const view = track(session);
+    const running = session.submit({ text: "steering-start" });
+    try {
+      await vi.waitFor(
+        () =>
+          expect(view.entries).toContainEqual(expect.objectContaining({ text: "before steer" })),
+        { timeout: 6_000 },
+      );
+      if (when === "工具出现") source.state.ready = true;
+      if (when === "准备失败") source.start.mockRejectedValueOnce(new Error("prepare failed"));
+      if (when === "准备卡住") source.state.hold = true;
+      await session.enqueueInput("steer", { text: "first steer" });
+      await session.enqueueInput("steer", { text: "second steer" });
+      await expect(running).resolves.toBe("done");
+    } finally {
+      session.interrupt();
+    }
+    const events = session.durableEvents();
+    expect(events.filter((event) => event.type === "turn.started")).toHaveLength(1);
+    expect(
+      events.flatMap((event) =>
+        event.type === "message.user" && event.payload.steer ? [event.payload.content] : [],
+      ),
+    ).toEqual(["first steer", "second steer"].map((text) => [{ type: "text", text }]));
+    expect(session.pendingInputs().items).toEqual([]);
+    const prompts = (await f.trace()).filter((row) => row.method === "session/prompt");
+    expect(prompts).toHaveLength(3);
+    expect(source.start).toHaveBeenCalledTimes(1);
+
+    if (when !== "工具出现") return;
+    // 工具变动留到下一轮：重启 agent 并接回原会话
+    expect(f.openSession).toHaveBeenCalledTimes(1);
+    await session.submit({ text: "next turn" });
+    expect(source.start).toHaveBeenCalledTimes(2);
+    expect(f.openSession).toHaveBeenCalledTimes(2);
+    expect(f.openSession.mock.calls[1]?.[0].resumeSessionId).toBe("fixture-agy-session");
+  },
+  12_000,
+);
+
+const browserResults = (session: RuntimeSession) =>
+  session
+    .durableEvents()
+    .flatMap((event) =>
+      event.type === "tool.completed" && event.payload.name.startsWith("mcp__desktop_browser__")
+        ? [event.payload.error?.code ?? event.payload.status]
+        : [],
+    );
+
+it("用户在浏览器上取消后插话，本轮就能继续操作，不重新准备工具", async () => {
+  const source = browserSource();
+  const f = await setup(["--resident"], false, true, { mcp: source.mcp, allowBrowser: true });
+  const session = await f.create();
+  const view = track(session);
+  const running = session.submit({ text: "fixture-hold fixture-browser" });
+  const before = source.state.turns;
+  await vi.waitFor(() => expect(before.get(session.id)).toBeDefined());
+  source.state.cancelled = before.get(session.id) ?? "";
+  await vi.waitFor(() => expect(browserResults(session)).toHaveLength(2));
+  expect(browserResults(session)).toEqual(["user_cancelled", "user_cancelled"]);
+  await session.enqueueInput("steer", { text: "fixture-browser" });
+  await expect(running).resolves.toBe("done");
+  expect(browserResults(session).slice(2)).toEqual(["ok", "ok"]);
+  expect(view.entries.filter((entry) => entry.kind === "user").map((e) => e.steer)).toEqual([
+    undefined,
+    true,
+  ]);
+  expect(source.start).toHaveBeenCalledTimes(1);
+});
+
+it("用户在浏览器上取消后，自动送达的插话不恢复操作", async () => {
+  const source = browserSource();
+  const f = await resident(false, "antigravity", [], { mcp: source.mcp, allowBrowser: true });
+  await f.post("fixture-hold");
+  await vi.waitFor(() => expect(f.member()?.toolActivity?.tool).toBe("Fixture read"));
+  // 成员的首条消息来自留言板，不换标识；没有标识时按空标识封锁
+  source.state.turns.set(f.child.id, "blocked");
+  source.state.cancelled = "blocked";
+  const prepared = source.start.mock.calls.length;
+  f.scripts.push(calls(["ensemble_post", { text: "@worker fixture-browser" }]));
+  await f.parent.submit({ text: "continue" });
+  await vi.waitFor(() => expect(browserResults(f.child)).toHaveLength(2));
+  expect(browserResults(f.child)).toEqual(["user_cancelled", "user_cancelled"]);
+  const users = f.child.durableEvents().filter((event) => event.type === "message.user");
+  expect(users.map((event) => [event.payload.ensemble?.from, event.payload.steer])).toEqual([
+    ["user", undefined],
+    ["maestro", true],
+  ]);
+  expect(source.state.turns.get(f.child.id)).toBe("blocked");
+  expect(source.start).toHaveBeenCalledTimes(prepared);
 });
 
 it("等待权限时保留插话，实际回写 ACP 答复后再发送", async () => {

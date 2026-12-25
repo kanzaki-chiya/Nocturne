@@ -247,6 +247,9 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
       let pending: Promise<void> = Promise.resolve();
       /** 根会话这一轮的用户消息标识；用户发下一条消息时换新，子代理共用 */
       let rootTurn = randomUUID();
+      const renewBrowser = () => {
+        rootTurn = randomUUID();
+      };
       const wrappers = new WeakMap<ToolDefinition, ToolDefinition>();
       /** 本轮用过这组工具的会话（含子代理） */
       const used = new Set<string>();
@@ -324,16 +327,17 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
         startup: sync,
         async prepareTurn(signal, options) {
           if (signal?.aborted) return;
-          if (options?.renewBrowser ?? true) rootTurn = randomUUID();
+          if (options?.renewBrowser ?? true) renewBrowser();
           await sync();
           await inner?.connection.prepareTurn?.(signal, options);
         },
         async prepareExternalTurn(signal, options) {
           if (signal.aborted) return;
-          if (options?.renewBrowser ?? true) rootTurn = randomUUID();
+          if (options?.renewBrowser ?? true) renewBrowser();
           await sync();
           await inner?.connection.prepareExternalTurn?.(signal, options);
         },
+        renewBrowser,
         finishTurn,
         tools: () => [...applied.values()],
         status: () => inner?.connection.status() ?? [stopped],

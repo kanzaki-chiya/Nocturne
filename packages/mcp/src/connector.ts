@@ -2090,6 +2090,9 @@ export function createMcpConnector(options?: {
             recoverHttpServers(effectiveScope, servers, signal),
           ]);
         },
+        renewBrowser() {
+          for (const connection of runtimeConnections) connection.renewBrowser?.();
+        },
         async recoverTools(server, signal) {
           const [runtimeDiffs] = await Promise.all([
             Promise.all(

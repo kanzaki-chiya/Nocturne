@@ -83,8 +83,10 @@ export interface ExternalAgentSessionControllerOptions {
   nocturneVersion: string;
   connector: ExternalAgentConnector | undefined;
   sessionMcpCommand: SessionMcpCommandSpec | undefined;
-  /** 每轮和插话边界准备 MCP；renewBrowser 表示这是用户或定时任务的新输入。 */
+  /** 每轮开始前准备 MCP；renewBrowser 表示这是用户或定时任务的新输入。 */
   prepareTools(signal: AbortSignal, renewBrowser: boolean): Promise<void>;
+  /** 用户插话时只恢复用户浏览器的操作；工具变动留到下一轮。 */
+  renewBrowser(): void;
   getAgentConfig: (recipeName: string) => ExternalAgentConfig | undefined;
   onPresetChanged: (preset: PermissionPresetName) => Promise<void>;
   currentCwd: () => string;
@@ -847,7 +849,6 @@ export function createExternalAgentSessionController(
     }
 
     async function stage(item: ReservedSteer): Promise<void> {
-      const stopped = () => turnSignal.aborted;
       const messageId = randomBytes(12).toString("hex");
       const { prepared: input, blocks } = prepareMessage(item.input);
       const message = steerMessage(input, messageId);
@@ -865,11 +866,6 @@ export function createExternalAgentSessionController(
         item.restore();
         return;
       }
-      await options.prepareTools(turnSignal, isFreshTurnInput(input));
-      if (stopped()) {
-        item.restore();
-        return;
-      }
       await session
         .emit("message.user", message, {
           turnId,
@@ -880,6 +876,7 @@ export function createExternalAgentSessionController(
           throw error;
         });
       staged = prompt;
+      if (isFreshTurnInput(input)) options.renewBrowser();
     }
 
     function pump(): void {
