@@ -8,7 +8,7 @@
 
 首次点击时桌面调用 `assistant.create({})`。名称默认为「助理」，模型取新会话默认，权限固定为 `default`，工作目录与附加指令为空。没有默认模型时返回 `no_model`。显式传值优先。创建不会建立任务。配置已有时返回 `assistant_exists`，窗口重读概览。只有新建配置会标记 `openingPending`。取得调度权并打开首段时先认领并清除此标记，再以 [开场输入](../protocols/events.md) 发起一轮，开场轮次不提供工具。失败不重试，旧配置不补发。
 
-可选 `avatar` 保存当前形象、各形象的选项与上传文件标识。缺省用云朵，无效选项逐项回退。桌面居中裁方后输出 512×512 像素，Core 校验文件头、尺寸与 1 MiB 上限。PNG、JPEG、WebP 按内容哈希存于 `assistants/<id>/`。接口见 [RPC](../protocols/rpc.md)。
+可选 `avatar` 保存当前形象、各形象的选项与上传文件标识。缺省用云朵，无效选项逐项回退。桌面端与手机端居中裁方后输出 512×512 像素，Core 校验文件头、尺寸与 1 MiB 上限。PNG、JPEG、WebP 按内容哈希存于 `assistants/<id>/`。接口见 [RPC](../protocols/rpc.md)。
 
 配置包含程序分配的 `id`、`name`、`model`（`provider/model`）、可选的 `reasoningEffort`、`permissionPreset`、`workspaces` 和 `instructions`。工作目录均为绝对路径。列表只界定[权限范围](permissions.md#4-路径主体的解析)。保存后下一次判定立即使用新范围，同一轮也适用。修改任何设置都沿用当前会话。`assistant.update` 省略的字段保持原值，档位传 `null` 清除；清除后当前段改用不带档位新建会话时的档位（用户默认），没有默认时设为 `off`，发送侧与缺省一样省略思考参数。
 
@@ -57,7 +57,7 @@ Core 在首次使用或恢复时创建 `<NOCTURNE_HOME>/assistant-workspace`（P
 
 `assistant_settings` 只在顶层助理的用户轮次可见。可提交 `name`、`addWorkspaces`、`removeWorkspaces` 和 `instructions`，校验沿用存储层，见[确认规则](permissions.md)。系统提示要求把代码修改和长任务派给会话，结束本轮等待回报，不轮询、不绕过确认。
 
-助理专属记忆随助理启用，使用 `memory/assistants/<assistantId>/`，不设独立开关。全局记忆沿用 `memory.global`。助理不加载项目或组曲记忆，其他会话不会挂载助理范围。打开会话和压缩后重建索引。`assistant.get.memoryCount` 只统计专属目录中有效的记忆，客户端用 `memory.describeMemory({ assistantId })` 列出条目。
+助理专属记忆随助理启用，使用 `memory/assistants/<assistantId>/`，不设独立开关。全局记忆沿用 `memory.global`。助理不加载项目或组曲记忆，其他会话不会挂载助理范围。打开会话和压缩后重建索引。`assistant.get.memoryCount` 只统计专属目录中有效的记忆，桌面端用 `memory.describeMemory({ assistantId })` 列出条目，手机端经远程专用的 `assistant.listMemory` / `readMemory` / `deleteMemory` 查看与删除单条记忆。
 
 `notify_user({ title, body })` 只注册在助理段，且只在定时轮次可见（按 `scheduledTurnOnly` 特性；用户发起的轮次、会话回报以及用户插话后的下一步起都隐藏）。检查先通知再写回复；提醒只通知、不另写回复；简报仍生成卡片并通知一句摘要。模型调用和忙时直接提醒均产生 `assistant.notified`，送达状态由客户端掌握。用户轮次完成的系统通知正文取这一轮最后一段有字的回复（去 Markdown 并截断）；出错时是「出错了：」加原因，截断、模型拒绝或步数用完有回复时用回复，没有回复时也写原因，均不带用时和步数。发消息的设备在内存里按 `messageId` 记录自己的消息及所在轮次（中途插入也算，不写日志和协议，重启即忘），这一轮完成时不看完成阈值仍提醒；别的设备发来的用户消息（不是聊天软件）由桌面端在不满阈值时仅推送远程提醒，电脑上不弹。检查轮默认安静，客户端按[事件](../protocols/events.md)和[视图](../protocols/view.md)区分来源，按 [ADR-0056](../decisions/ADR-0056-session-notifications.md) 决定实时通知，回放不重发。对话里通知不再单列铃铛和「已通知」：同一轮通知之后还有回复时只显示回复，没有回复时标题和正文各占一行显示成助理气泡（正文已含标题只显示正文），提醒始终显示，简报只留卡片；隐藏的通知不参与搜索。
 

@@ -72,4 +72,4 @@ cron 自己实现，不引入依赖。支持 `*`、数字、范围、步长、�
 
 「出错」行与「上次运行」摘要把已知错误码显示为中文说明，其他错误字符串按历史原样显示。达到时长上限、停止和上次进程退出回收的记录均沿用「已中断」。
 
-桌面端页面、侧栏分组和手机只读范围见 [desktop.md](../apps/desktop.md) 第 5 节。手机可以 `schedule.list`、`schedule.history`、`schedule.runNow`；`save` 和 `delete` 只在本机。
+桌面端页面、侧栏分组和手机只读范围见 [desktop.md](../apps/desktop.md) 第 5 节。手机可以 `schedule.list`、`schedule.history`、`schedule.runNow`；`save` 和 `delete` 只在本机。助理的每日简报与定期检查可经手机助理设置的专用方法 `assistant.saveTask` 调整时间、间隔和开关（见 [ADR-0147 修订第 7 节](../decisions/ADR-0147-assistant.md)）。

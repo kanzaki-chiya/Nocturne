@@ -137,4 +137,4 @@
 
 ## 修订（2026-12-18）
 
-[ADR-0147](ADR-0147-assistant.md) 规定助理目标复用当前段并支持单次计划，普通定时会话保持原规则。实现见[助理](../architecture/assistant.md)。
+[ADR-0147](ADR-0147-assistant.md) 规定助理目标复用当前段并支持单次计划，普通定时会话保持原规则。实现见[助理](../architecture/assistant.md)。后续 [ADR-0147](ADR-0147-assistant.md) 2026-12-25 修订第 7 节允许手机通过专用窄方法修改助理的每日简报与定期检查的时间、间隔和开关，通用 `schedule.save` 与 `schedule.delete` 仍仅限本机。

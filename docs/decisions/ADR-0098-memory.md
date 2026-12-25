@@ -103,4 +103,4 @@ Nocturne 此前没有跨会话记忆。[context.md](../architecture/context.md) 
 
 ## 修订（2026-12-18）
 
-[ADR-0147](ADR-0147-assistant.md) 规定第 2、4 节增加助理专属记忆，写删权限按轮次来源决定。实现见[助理](../architecture/assistant.md)。
+[ADR-0147](ADR-0147-assistant.md) 规定第 2、4 节增加助理专属记忆，写删权限按轮次来源决定。实现见[助理](../architecture/assistant.md)。后续 [ADR-0147](ADR-0147-assistant.md) 2026-12-25 修订第 7 节允许手机通过专用窄方法列出、阅读和删除单条助理记忆，通用 `memory.*` 方法仍仅限本机。

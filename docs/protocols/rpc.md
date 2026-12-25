@@ -24,9 +24,9 @@ ADR-0060 第 5 轮的[桌面浏览器契约](desktop-browser.md)不在本协议�
 | `capabilities.interactive` | 客户端能否回复权限与提问请求；仅本机连接的声明用于创建 Runtime，远程声明不改变交互模式 |
 | `capabilities.compression` | 可选，字符串数组（目前仅 `"deflate-raw"`）；客户端支持的下行压缩算法，仅远程连接参与协商（[ADR-0103](../decisions/ADR-0103-remote-channel-compression.md)）。手机端仅在能力检测 `new DecompressionStream("deflate-raw")` 不抛错时声明 |
 
-结果：`{ protocolVersion, nocturneVersion, sessionsDir?, compression?, agent?, sessionHistoryBoundary? }`。当远程连接客户端声明了 `"deflate-raw"` 且底层传输支持发送压缩时，结果返回 `compression: "deflate-raw"`；`initialize` 响应本身不压缩，服务端在发出响应后同步开启下行压缩，从下一条消息开始压缩，客户端收到 `compression: "deflate-raw"` 后同步启用接收解压。旧端不声明或结果缺省 `compression` 时双方均不压缩；本机连接与外部 agent 连接忽略该字段且不返回 `compression`。Runtime 只在本机连接握手时创建，`interactive` 取自本机声明；创建失败时握手报错、连接保持，可重试。远程连接永远不创建 Runtime，本机尚未创建时远程握手报 `runtime_unavailable`，连接保持，可稍后重试。握手前发其他请求报 `not_initialized`（远程能力越界优先报第 7 节错误）。
+结果：`{ protocolVersion, nocturneVersion, sessionsDir?, compression?, agent?, sessionHistoryBoundary?, assistantSettings? }`。当远程连接客户端声明了 `"deflate-raw"` 且底层传输支持发送压缩时，结果返回 `compression: "deflate-raw"`；`initialize` 响应本身不压缩，服务端在发出响应后同步开启下行压缩，从下一条消息开始压缩，客户端收到 `compression: "deflate-raw"` 后同步启用接收解压。旧端不声明或结果缺省 `compression` 时双方均不压缩；本机连接与外部 agent 连接忽略该字段且不返回 `compression`。Runtime 只在本机连接握手时创建，`interactive` 取自本机声明；创建失败时握手报错、连接保持，可重试。远程连接永远不创建 Runtime，本机尚未创建时远程握手报 `runtime_unavailable`，连接保持，可稍后重试。握手前发其他请求报 `not_initialized`（远程能力越界优先报第 7 节错误）。
 
-`sessionHistoryBoundary: true` 表示服务端支持在订阅时校验历史边界。旧后台可省略该字段。
+`sessionHistoryBoundary: true` 表示服务端支持在订阅时校验历史边界。`assistantSettings: true` 表示服务端支持远程修改助理设置、形象、简报/检查和查看删除助理记忆（[ADR-0147 修订第 7 节](../decisions/ADR-0147-assistant.md)）。旧后台可省略这两个字段。
 
 ## 3. 方法
 
@@ -306,9 +306,13 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 |---|---|
 | `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`started`（已有用户消息）、`dispatched`（各段派发和盯会话的目标 id 去重）、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
 | `assistant.create` | `{ name?, model?, reasoningEffort?, permissionPreset?, workspaces?, instructions? }` → 带 id 的配置，默认值和开场见[助理](../architecture/assistant.md) |
-| `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 和 [始终允许](../architecture/assistant.md#整理派发与回报)的 `alwaysAllow` 逐项合并 |
-| `assistant.setAvatarImage` | 仅本机，`{ id, data }`（Base64）→ 更新后的配置 |
+| `assistant.update` | 本机和远程，id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 和 [始终允许](../architecture/assistant.md#整理派发与回报)的 `alwaysAllow` 逐项合并。远程连接按第 7 节严格校验字段白名单与工作目录范围 |
+| `assistant.setAvatarImage` | 本机和远程，`{ id, data }`（Base64）→ 更新后的配置 |
 | `assistant.readAvatarImage` | 本机和远程，`{ id }` → `{ mimeType, data }` 或 `null` |
+| `assistant.saveTask` | 本机和远程，`{ id, kind: "briefing" \| "check", schedule, enabled }` → `ScheduleTaskOverview`。仅管理该助理的每日简报或定期检查，只改计划和启停，已有任务的其余字段保持电脑原值，不开放提醒与普通任务 |
+| `assistant.listMemory` | 本机和远程，`{ id }` → `{ entries: MemoryEntryMeta[] }`。只返回该助理专属目录的有效条目，不含本机目录路径、警告与其他范围记忆 |
+| `assistant.readMemory` | 本机和远程，`{ id, name }` → `MemoryEntry`。仅读取该助理专属目录内的单条记忆 |
+| `assistant.deleteMemory` | 本机和远程，`{ id, name }` → `null`。仅删除该助理专属目录内的单条记忆（不提供清空） |
 | `assistant.delete` | `{ id }` → `null` |
 | `assistant.listParts` | `{ id }` → `{ assistantId, part, sessionId, createdAt }[]`，按 part 升序，最大编号为当前段 |
 | `assistant.listChats` | 仅本机，`{}` → `{ platform, name, status, proactive, briefing }[]`，列出全部支持的平台 |
@@ -340,7 +344,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 助理命令拒绝通过 `error.data.code` 区分 `no_model`、`assistant_busy`、`assistant_not_found`、`assistant_exists` 和 `assistant_unavailable`。配置校验失败返回 `invalid_field`，`error.data.field` 给出配置字段名。
 
-`assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`。只有 `assistant.get`、`assistant.listParts` 和 `assistant.readAvatarImage` 加入 `REMOTE_METHODS`。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
+`assistant.changed` 向已握手连接广播空对象，配置、段或等待状态变化时重读 `assistant.get`。任务变化另听 `schedule.changed`，记忆变化听 `runtime.providersChanged`。`assistant.get`、`assistant.listParts`、`assistant.readAvatarImage`、`assistant.update`、`assistant.setAvatarImage`、`assistant.saveTask`、`assistant.listMemory`、`assistant.readMemory` 和 `assistant.deleteMemory` 加入 `REMOTE_METHODS`（远程调用按第 7 节收窄参数）；创建、删除助理与聊天软件配对仍仅限本机。远程连接也不能通过 `session.setModel`、`session.setReasoningEffort` 或 `session.setPermissionPreset` 修改助理段。
 
 ### 3.11 `grants.*` 与会话授权（ADR-0068、ADR-0106）
 
@@ -688,7 +692,7 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 | `session.describeContext`、`session.describeSkills`、`session.describeExternalAgents`、`session.mcpServers`、`session.listShells`、`session.shellInfo`、`session.reasoningEffortInfo`、`session.visionInfo`、`session.fileIndex`、`session.resolveFiles` | 允许（只读） |
 | `session.readAttachment` | 允许；附件原始字节超过远程上限报 `attachment_too_large` |
 | `session.readInputHistory`、`session.recordInputHistory` | 允许 |
-| `assistant.get`、`assistant.listParts`、`assistant.readAvatarImage` | 允许，其他 `assistant.*` 仅本机 |
+| `assistant.get`、`assistant.listParts`、`assistant.readAvatarImage`、`assistant.update`、`assistant.setAvatarImage`、`assistant.saveTask`、`assistant.listMemory`、`assistant.readMemory`、`assistant.deleteMemory` | 允许（[ADR-0147 修订第 7 节](../decisions/ADR-0147-assistant.md)）。远程调用严格按字段白名单校验：`assistant.update` 只接受 `id`、`name`、`model`、`reasoningEffort`、`permissionPreset`、`alwaysAllow`（仅 `start`/`send`）、`addWorkspaces`、`removeWorkspaces`、`instructions`、`avatar`（仅 `figure`/`looks`，拒绝 `image`），拒绝整表 `workspaces` 及任何白名单外字段；`addWorkspaces` 逐项校验必须为已存在的真实路径目录且与已有非助理顶层会话（含已归档）的 `cwd`/`workspaceRoot` 真实路径匹配，不改动项目信任，`removeWorkspaces` 允许移除已不存在的目录；`assistant.saveTask` 仅限该助理的 `briefing`/`check`，只改时间/间隔与开关并保留任务其余字段；`assistant.listMemory`/`readMemory`/`deleteMemory` 仅限该助理专属记忆，拒绝 `..`/路径分隔符，不返回本机路径或其他范围记忆。其余 `assistant.*`（创建、删除、聊天软件）仅本机 |
 | `schedule.list`、`schedule.history`、`schedule.runNow` | `runNow` 仅限普通任务。允许（ADR-0064）。前两者只读；`runNow` 不改任务、不留下撤销手机后仍生效的东西，等同会话内操作（它跑的是电脑上已有的、用户在本机写好的指令，权限仍按任务的预设，无人值守时越权操作被直接拒绝） |
 | `grants.workspaces`、`grants.list`、`grants.revoke`、`grants.revokeAll`、`session.listGrants`、`session.revokeGrant`、`session.revokeAllGrants` | 允许：查看和收紧授权，不允许新增项目授权 |
 | `grants.setTrusted`、`grants.describeProject` | 拒绝且不调用 Core；信任会放宽，项目命令无需发送手机 |
