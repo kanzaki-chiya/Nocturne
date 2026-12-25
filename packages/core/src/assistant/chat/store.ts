@@ -14,6 +14,8 @@ export interface StoredBatch {
   /** 写进 `channel.input`，用来判断日志里有没有执行过 */
   id: string;
   messages: ChatIncoming[];
+  /** 首条附件或最后一条文字的合并截止时间，重启时只等剩余时间。 */
+  dueAt?: number | undefined;
   /** 附件已保存、可以直接入队 */
   prepared?: PreparedInput | undefined;
 }
@@ -26,6 +28,8 @@ export interface StoredReply {
   markdown?: true | undefined;
   /** 这条回复在助理对话里的位置 */
   source?: { session: string; seq: number } | undefined;
+  /** 这一批最后一条来信的回复编号，补发时仍使用它。 */
+  replyTo?: string | undefined;
   /** 下一段要发的序号，前面的都已送达 */
   next: number;
   /** 请求已经开始，结果还没落盘 */
@@ -39,6 +43,10 @@ export interface StoredRef {
   id: string;
   session: string;
   seq: number;
+  /** 合并来信在用户正文中的起止位置。 */
+  range?: [number, number] | undefined;
+  /** 这个编号可用于回复该批的最后一条来信。 */
+  replyTarget?: true | undefined;
   /** 长回复拆开后的第几段 */
   part?: number | undefined;
 }

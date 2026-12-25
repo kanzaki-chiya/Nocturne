@@ -32,6 +32,7 @@ import {
   type StoredChat,
   type StoredChats,
   type StoredReply,
+  type StoredRef,
 } from "./store.js";
 import { CHAT_TEXTS, END_REASONS } from "./texts.js";
 import {
@@ -295,6 +296,7 @@ export function createChatHub(options: ChatHubOptions) {
       : { text: adapter.literal?.(reply.text) ?? reply.text, markdown: undefined };
     return splitText(text, adapter.maxText, markdown).map((part) => ({
       text: part,
+      replyTo: reply.replyTo,
       ...(markdown ? { markdown } : {}),
     }));
   }
@@ -411,28 +413,40 @@ export function createChatHub(options: ChatHubOptions) {
 
   // ── 引用 ──
 
-  function remember(
-    chat: StoredChat,
-    id: string,
-    position: { session: string; seq: number; part?: number },
-  ) {
+  function remember(chat: StoredChat, id: string, position: Omit<StoredRef, "id">) {
     chat.refs = [...chat.refs.filter((ref) => ref.id !== id), { id, ...position }].slice(
       -REFS_KEPT,
     );
   }
 
   /** 平台没带原文时，按编号从助理对话里取 */
-  function quoteOf(link: Link, session: ChatSession, message: ChatIncoming) {
+  function quoteOf(link: Link, session: ChatSession, message: ChatIncoming, batch: StoredBatch) {
     const { quote } = message;
     if (!quote) return undefined;
     const ref = quote.id ? link.chat.refs.find((item) => item.id === quote.id) : undefined;
     const known = ref?.session === session.id ? ref : undefined;
     const event = known && session.events().find((item) => item.seq === known.seq);
     let text = quote.text?.trim();
+    if (!text && quote.id && !known) {
+      // 同一批或前一批尚在排队，还没有 message.user 可以查。
+      for (const pending of link.chat.inbox) {
+        for (const item of pending.messages) {
+          if (item === message) break;
+          if (item.refs.includes(quote.id))
+            return item.text.trim() ? { text: item.text.trim() } : null;
+        }
+        if (pending === batch) break;
+      }
+    }
     if (!text && event?.type === "message.user") {
       const { attachments = [], files = [] } = event.payload;
+      const original = userEntryText(event.payload);
+      if (known?.range) {
+        const fragment = original.slice(...known.range);
+        return fragment ? { text: fragment, seq: event.seq } : null;
+      }
       text = [
-        userEntryText(event.payload),
+        original,
         ...attachments.map(({ label }) => mediaLabel("image", label)),
         ...files.map(({ label }) => mediaLabel("file", label)),
       ]
@@ -460,7 +474,7 @@ export function createChatHub(options: ChatHubOptions) {
     const { chat } = link;
     Object.assign(chat.adapter, state);
     const actions: (() => void)[] = [];
-    const ready = new Set<StoredBatch>();
+    const changed = new Set<StoredBatch>();
     for (const message of messages) {
       if (chat.seen.includes(message.id)) continue;
       chat.seen = [...chat.seen, message.id].slice(-SEEN_KEPT);
@@ -478,57 +492,60 @@ export function createChatHub(options: ChatHubOptions) {
       }
       if (message.untranscribed) push(link, { text: CHAT_TEXTS.untranscribed });
       if (!message.text.trim() && message.attachments.length === 0) continue;
-      const { batch, waited } = place(link, message);
-      // 附件等到了文字，不再等
-      if (waited && message.text.trim()) ready.add(batch);
+      place(link, message, changed);
     }
     await persist(link.life.signal);
     for (const action of actions) action();
     if (chat.outbox.length > 0) flush(link);
-    for (const batch of chat.inbox)
-      if (!link.sealed.has(batch)) {
-        if (ready.has(batch)) begin(link, batch);
-        else if (messages.some((message) => batch.messages.includes(message))) wait(link, batch);
-      }
+    for (const batch of changed)
+      if (chat.inbox.includes(batch) && !link.sealed.has(batch)) wait(link, batch);
     refreshTyping(link);
   }
 
-  /** 放进正在等待的一批，合不进去就另起一批 */
-  function place(link: Link, message: ChatIncoming): { batch: StoredBatch; waited: boolean } {
+  /** 先更新截止时间，等消息和游标写盘后再启动计时或投递。 */
+  function place(link: Link, message: ChatIncoming, changed: Set<StoredBatch>) {
     const { inbox } = link.chat;
     const last = inbox.at(-1);
-    const previous = last?.messages.at(-1);
-    if (
-      last &&
-      !link.sealed.has(last) &&
-      attachmentCount(last) + message.attachments.length <= ATTACHMENT_MAX_COUNT &&
-      (message.sentAt === undefined ||
-        previous?.sentAt === undefined ||
-        message.sentAt - previous.sentAt <= MERGE_GAP_MS)
-    ) {
-      const waited = !hasText(last);
-      last.messages.push(message);
-      return { batch: last, waited };
+    const now = Date.now();
+    if (last && !link.sealed.has(last)) {
+      clearTimeout(link.timers.get(last));
+      changed.add(last);
+      const previous = last.messages.at(-1);
+      if (
+        (last.dueAt === undefined || last.dueAt > now) &&
+        attachmentCount(last) + message.attachments.length <= ATTACHMENT_MAX_COUNT &&
+        (message.sentAt === undefined ||
+          previous?.sentAt === undefined ||
+          message.sentAt - previous.sentAt <= MERGE_GAP_MS)
+      ) {
+        if (hasText(last)) last.dueAt = now + timing.textMs;
+        else if (message.text.trim()) last.dueAt = now;
+        last.messages.push(message);
+        return;
+      }
+      last.dueAt = now;
     }
-    if (last && !link.sealed.has(last)) begin(link, last);
-    const batch: StoredBatch = { id: randomUUID(), messages: [message] };
+    const batch = {
+      id: randomUUID(),
+      messages: [message],
+      dueAt: now + (message.text.trim() ? timing.textMs : timing.mediaMs),
+    };
     inbox.push(batch);
-    return { batch, waited: false };
+    changed.add(batch);
   }
 
   function wait(link: Link, batch: StoredBatch) {
-    const text = hasText(batch);
-    // 只有附件时从第一条算起，后来的附件不延长
-    if (!text && link.timers.has(batch)) return;
-    clearTimeout(link.timers.get(batch));
+    const limit = hasText(batch) ? timing.textMs : timing.mediaMs;
+    const remaining = batch.dueAt === undefined ? limit : Math.min(limit, batch.dueAt - Date.now());
+    if (remaining <= 0) {
+      begin(link, batch);
+      return;
+    }
     link.timers.set(
       batch,
-      setTimeout(
-        () => {
-          begin(link, batch);
-        },
-        text ? timing.textMs : timing.mediaMs,
-      ),
+      setTimeout(() => {
+        begin(link, batch);
+      }, remaining),
     );
   }
 
@@ -570,7 +587,7 @@ export function createChatHub(options: ChatHubOptions) {
       if (!text && files.length === 0) {
         discard(link, batch);
       } else {
-        const quotes = batch.messages.map((message) => quoteOf(link, session, message));
+        const quotes = batch.messages.map((message) => quoteOf(link, session, message, batch));
         const sentAt = batch.messages.find((message) => message.sentAt !== undefined)?.sentAt;
         try {
           const prepared = await session.prepare(
@@ -628,8 +645,21 @@ export function createChatHub(options: ChatHubOptions) {
   function executed(link: Link, input: string, seq: number, session: string) {
     const batch = link.chat.inbox.find((item) => item.id === input);
     if (!batch) return;
-    for (const message of batch.messages)
-      for (const id of message.refs) remember(link.chat, id, { session, seq });
+    let offset = 0;
+    for (const message of batch.messages) {
+      const length = message.text.trim().length;
+      const end = offset + length;
+      for (const id of message.refs)
+        remember(link.chat, id, {
+          session,
+          seq,
+          ...(batch.messages.length > 1 ? { range: [offset, end] as [number, number] } : {}),
+          ...(message === batch.messages.at(-1) && id === message.replyTo
+            ? { replyTarget: true as const }
+            : {}),
+        });
+      if (length) offset = end + 1;
+    }
     discard(link, batch);
     background(link, persist(link.life.signal));
   }
@@ -869,7 +899,7 @@ export function createChatHub(options: ChatHubOptions) {
     const { turnId } = event;
     const inside = events.filter((item) => item.turnId === turnId);
     // 会话回报并进别人发起的轮次时，也要发回
-    const own = inside.some(
+    const own = inside.findLast(
       (item) => item.type === "message.user" && item.payload.channel?.connection === chat.id,
     );
     const briefing =
@@ -878,8 +908,13 @@ export function createChatHub(options: ChatHubOptions) {
         (item) => item.type === "message.user" && item.payload.schedule?.kind === "briefing",
       );
     if (!own && !briefing) return undefined;
+    const replyTo =
+      own &&
+      chat.refs.findLast((ref) => ref.replyTarget && ref.session === session && ref.seq === own.seq)
+        ?.id;
     const { reason, error } = event.payload;
-    if (reason === "aborted") return own ? { turnId, text: CHAT_TEXTS.stopped } : undefined;
+    if (reason === "aborted")
+      return own ? { turnId, replyTo, text: CHAT_TEXTS.stopped } : undefined;
     const last = inside.findLast((item) => item.type === "message.assistant");
     const text =
       last?.type === "message.assistant" && last.payload.toolCalls.length === 0
@@ -891,9 +926,10 @@ export function createChatHub(options: ChatHubOptions) {
         : CHAT_TEXTS.failed(
             (error?.message ?? END_REASONS[reason] ?? END_REASONS.error ?? "").slice(0, MAX_REASON),
           );
-    if (!text) return failure && own ? { turnId, text: failure } : undefined;
+    if (!text) return failure && own ? { turnId, replyTo, text: failure } : undefined;
     return {
       turnId,
+      replyTo,
       text: [text, failure].filter(Boolean).join("\n\n"),
       markdown: true,
       ...(last ? { source: { session, seq: last.seq } } : {}),

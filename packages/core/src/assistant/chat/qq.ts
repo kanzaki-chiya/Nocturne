@@ -30,9 +30,9 @@ const TOKEN_MARGIN_MS = 45_000;
 const HANDSHAKE_MS = 15_000;
 const RATE_LIMIT_MS = 60_000;
 
-/** 用户的每条消息可以回复 4 次，60 分钟内有效；留一分钟余量 */
+/** 用户的每条消息可以回复 4 次，60 分钟内有效 */
 const REPLY_LIMIT = 4;
-const REPLY_WINDOW_MS = 59 * 60_000;
+const REPLY_WINDOW_MS = 60 * 60_000;
 const REPLIES_KEPT = 20;
 
 const REPLY_EXPIRED = new Set([304103, 40034005, 40034024, 40034025, 40034026, 40034027, 40034128]);
@@ -131,6 +131,7 @@ export function createQqAdapter(
       // 官方文档要求结合 msg_idx 去重
       id: index ? `${id} ${index}` : id,
       refs: index ? [index, id] : [id],
+      replyTo: id,
       text: lines.filter(Boolean).join("\n"),
       quote: quoted(message, scene("ref_msg_idx")),
       sentAt: Number.isNaN(sentAt) ? undefined : sentAt,
@@ -257,8 +258,13 @@ export function createQqAdapter(
 
       const replies = (): Reply[] =>
         Array.isArray(state.replies) ? (state.replies as Reply[]) : [];
-      const available = () =>
-        replies().findLast((r) => r.used < REPLY_LIMIT && Date.now() - r.at < REPLY_WINDOW_MS);
+      const available = (target?: string) =>
+        replies().findLast(
+          (r) =>
+            (!target || r.id === target) &&
+            r.used < REPLY_LIMIT &&
+            Date.now() - r.at < REPLY_WINDOW_MS,
+        );
       const messages = `/v2/users/${encodeURIComponent(user)}/messages`;
 
       async function post(message: ChatOutgoing, reply: Reply | undefined) {
@@ -304,7 +310,7 @@ export function createQqAdapter(
       }
 
       async function send(message: ChatOutgoing): Promise<ChatSent> {
-        const reply = available();
+        const reply = available(message.replyTo);
         if (!reply && state.blocked) return { status: "failed" };
         let response: ChatResponse;
         try {
@@ -343,7 +349,7 @@ export function createQqAdapter(
         }
         if (message.buttons) return { status: "failed", buttons: true };
         if (message.markdown && MARKDOWN_REJECTED.has(failed))
-          return send({ text: plainText(message.text) });
+          return send({ text: plainText(message.text), replyTo: message.replyTo });
         return { status: "failed" };
       }
 

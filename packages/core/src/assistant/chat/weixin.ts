@@ -293,7 +293,8 @@ export function createWeixinAdapter(options: {
           }
         },
         async send({ text: body }) {
-          const post = () =>
+          const token = state.contextToken;
+          const post = (contextToken?: unknown) =>
             call(
               credential,
               "sendmessage",
@@ -304,7 +305,7 @@ export function createWeixinAdapter(options: {
                   client_id: `nocturne:${randomUUID()}`,
                   message_type: 2,
                   message_state: 2,
-                  context_token: state.contextToken,
+                  context_token: contextToken,
                   item_list: [{ type: 1, text_item: { text: body } }],
                 },
               },
@@ -314,11 +315,13 @@ export function createWeixinAdapter(options: {
             STALE_CONTEXT.has(result.ret) || STALE_CONTEXT.has(result.errcode);
           let response: ChatResponse;
           try {
-            response = await post();
-            if (state.contextToken && stale(response)) {
-              // 平台明确拒绝，再发一次不会重复
-              delete state.contextToken;
-              await save();
+            response = await post(token);
+            if (token && stale(response)) {
+              // 等待响应期间可能已经收到下一条来信，只清除这次被拒的令牌。
+              if (state.contextToken === token) {
+                delete state.contextToken;
+                await save();
+              }
               response = await post();
             }
           } catch (error) {

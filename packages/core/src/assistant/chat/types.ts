@@ -52,6 +52,8 @@ export interface ChatIncoming {
   id: string;
   /** 用户引用这条消息时平台给出的编号 */
   refs: string[];
+  /** 平台用于回复这条消息的编号，只在本机收发状态中使用。 */
+  replyTo?: string | undefined;
   text: string;
   /** 用户引用了一条消息。`text` 是平台带来的原文，没有时按编号在助理对话里找。 */
   quote?: { id?: string | undefined; text?: string | undefined } | undefined;
@@ -68,6 +70,7 @@ export interface ChatButton {
 }
 
 export interface ChatOutgoing {
+  replyTo?: string | undefined;
   text: string;
   /** `text` 是 Markdown；否则按原样显示 */
   markdown?: boolean | undefined;

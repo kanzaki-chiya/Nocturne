@@ -101,6 +101,19 @@ describe.each(BOTH)("%s 连发合并", (platform) => {
     expect(next.provider.requests).toHaveLength(1);
   });
 
+  it("附件等待已到期，重启不再从头等待", async () => {
+    const chat = await openChat({ connected: [platform], timing: { mediaMs: 300 } });
+    phone(chat, platform).say("", { image: PNG });
+    await until(() => expect(stored(chat, platform)?.inbox).toHaveLength(1));
+    const crashed = readState(chat);
+    const next = await reopen(chat, { timing: { mediaMs: 15_000 } }, async () => {
+      await settle(350);
+      writeFileSync(stateFile(chat), crashed);
+    });
+    await received(next, 1);
+    expect(imagesOf(next)).toHaveLength(1);
+  });
+
   it("收到后、写状态前崩溃，平台重新推送，只执行一次", async () => {
     const chat = await openChat({ connected: [platform], timing: { textMs: 60_000 } });
     const before = readState(chat);
@@ -153,6 +166,33 @@ describe.each(BOTH)("%s 连发合并", (platform) => {
 });
 
 describe.each(BOTH)("%s 引用消息", (platform) => {
+  it("按编号引用合并前的一条，不夹带相邻消息", async () => {
+    const chat = await openChat({ connected: [platform], timing: { textMs: 200 } });
+    const me = phone(chat, platform);
+    me.say("先列出备选日期");
+    const id = me.say("周二下午\n三点");
+    me.say("还有周四");
+    await me.replied("ok");
+    expect(users(chat.session)).toHaveLength(1);
+    me.say("就选这条", { quote: { id } });
+    await received(chat, 2);
+    expect(users(chat.session)[1]?.payload.quotes).toEqual([
+      { text: "周二下午\n三点", seq: users(chat.session)[0]?.seq },
+    ]);
+    await idle(chat.session);
+    expect(seenByModel(chat.provider, 1)).toContain("> 周二下午\\n> 三点\\n\\n");
+  });
+
+  it("同批引用前一条时原文逐行标记，和用户指令分开", async () => {
+    const chat = await openChat({ connected: [platform], timing: { textMs: 200 } });
+    const me = phone(chat, platform);
+    const id = me.say("第一行\n第二行");
+    me.say("翻译这条", { quote: { id } });
+    await me.replied("ok");
+    expect(users(chat.session)[0]?.payload.quotes).toEqual([{ text: "第一行\n第二行" }]);
+    expect(seenByModel(chat.provider, 0)).toContain("> 第一行\\n> 第二行\\n\\n");
+  });
+
   it("引用自己的消息和助理的消息，没带原文时从对话里取", async () => {
     const chat = await openChat({ connected: [platform] });
     const { session, provider, queue } = chat;
@@ -330,6 +370,28 @@ describe.each(BOTH)("%s 发送结果", (platform) => {
 });
 
 describe("微信发送被拒", () => {
+  it("旧请求被拒时不丢弃新来信的令牌，重试本身不带令牌", async () => {
+    const chat = await openChat({ connected: ["weixin"] });
+    const reject = Promise.withResolvers<() => void>();
+    chat.weixin.sendFaults.push((response) => {
+      reject.resolve(() => {
+        response.end(JSON.stringify({ errcode: -14 }));
+      });
+    });
+    chat.queue.push(text("第一条回复"), text("第二条回复"));
+    chat.weixin.say("第一条");
+    const reply = await reject.promise;
+    chat.weixin.say("第二条");
+    await until(() => expect(stored(chat, "weixin")?.adapter.contextToken).toBe(WX.context + "-2"));
+    reply();
+    await phone(chat, "weixin").replied("第二条回复");
+    expect(chat.weixin.attempts.map((msg) => msg.context_token)).toEqual([
+      WX.context + "-1",
+      undefined,
+      WX.context + "-2",
+    ]);
+  });
+
   it.each([-2, -14])("返回 %i 时去掉回复令牌再发一次", async (code) => {
     const chat = await openChat({ connected: ["weixin"] });
     chat.weixin.sendFaults.push({ ret: code });
@@ -366,6 +428,27 @@ it("微信消息编号超过安全整数时不丢精度", async () => {
 });
 
 describe("QQ 的回复额度", () => {
+  it("排队的新消息不会抢走上一批的回复编号", async () => {
+    const chat = await openChat({ connected: ["qq"], timing: { textMs: 200 } });
+    const hold = Promise.withResolvers<FakeScript>();
+    chat.queue.push(() => hold.promise, text("第二批回复"));
+    chat.qq.say("第一句");
+    const first = chat.qq.say("第一批末句");
+    await until(() => expect(chat.provider.requests).toHaveLength(1));
+    const second = chat.qq.say("第二批");
+    await until(() => expect(chat.session.pendingInputs().items).toHaveLength(1));
+    hold.resolve(text("第一批回复"));
+    await phone(chat, "qq").replied("第二批回复");
+    expect(chat.qq.sent.map(({ body }) => "idx-" + String(body.msg_id))).toEqual([first, second]);
+  });
+
+  it("合并后最后一条的 60 分钟额度还没过期时仍可回复", async () => {
+    const chat = await openChat({ connected: ["qq"] });
+    const last = chat.qq.say("延迟到达", { sentAt: Date.now() - 59.5 * 60_000 });
+    await phone(chat, "qq").replied("ok");
+    expect("idx-" + String(chat.qq.sent[0]?.body.msg_id)).toBe(last);
+  });
+
   it("同一条消息回复满 4 次后改主动发送", async () => {
     const chat = await openChat({ connected: ["qq"] });
     chat.queue.push(text(Array.from({ length: 60 }, () => "长".repeat(400)).join("\n\n")));

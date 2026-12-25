@@ -11,7 +11,8 @@ import { listenFetchSafe } from "../../../scripts/test/ports.mjs";
 type Json = Record<string, unknown>;
 
 /** `drop`：收到请求后断开，不给结果；`hang`：一直不回答 */
-export type Fault = Json | "drop" | "hang" | { status: number; body: Json };
+export type Fault =
+  ((response: ServerResponse) => void) | Json | "drop" | "hang" | { status: number; body: Json };
 
 export interface Say {
   from?: string;
@@ -79,7 +80,8 @@ abstract class FakePlatform {
   protected fault(response: ServerResponse): boolean {
     const fault = this.sendFaults.shift();
     if (fault === undefined) return false;
-    if (fault === "drop") response.socket?.destroy();
+    if (typeof fault === "function") fault(response);
+    else if (fault === "drop") response.socket?.destroy();
     else if (fault !== "hang") {
       if (typeof fault.status === "number") this.reply(response, fault.body as Json, fault.status);
       else this.reply(response, fault);
