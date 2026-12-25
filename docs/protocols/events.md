@@ -79,7 +79,7 @@ type RuntimeEvent = DurableEvent | EphemeralEvent
 
 ## 3. 事件类型
 
-[助理](../architecture/assistant.md)沿用当前 formatVersion。仅助理段在 `session.created` 加 `assistant?: { assistantId, part }`，在 `message.user`、PreparedInput 和待发快照的输入项加 `origin?: "user" | "schedule"`（旧日志缺省 user，新输入按[来源规则](../architecture/assistant.md#3-轮次记忆与工具)判定）。新建助理的开场在 `message.user` 标记 `opening: true`，来源为 `schedule`，不附任务信息，见[视图](view.md)。仅计划触发的输入还带 `schedule: { taskId, kind, scheduledAt, trigger }`，其中 kind 见[任务类别](../architecture/schedule.md)，scheduledAt 是 ISO 8601 计划时刻，trigger 为 schedule、catchup 或 manual。插话保持 steer 标记。助理 `message.user.localTimeContext?` 保存本地日期、星期、时间和时区，补跑另含原计划本地时刻。`session.dispatched` 在助理段带启动轮 `turnId`，用于回报追溯。
+[助理](../architecture/assistant.md)沿用当前 formatVersion。仅助理段在 `session.created` 加 `assistant?: { assistantId, part }`，在 `message.user`、PreparedInput 和待发快照的输入项加 `origin?: "user" | "schedule"`（旧日志缺省 user，新输入按[来源规则](../architecture/assistant.md#3-轮次记忆与工具)判定）。新建助理的开场在 `message.user` 标记 `opening: true`，来源为 `schedule`，不附任务信息，见[视图](view.md)。仅计划触发的输入还带 `schedule: { taskId, kind, scheduledAt, trigger }`，其中 kind 见[任务类别](../architecture/schedule.md)，scheduledAt 是 ISO 8601 计划时刻，trigger 为 schedule、catchup 或 manual。来自或追溯到[聊天软件](../architecture/assistant.md#5-聊天软件)的输入带 `channel?: { platform, connection, input?, sentAt?, quoteMissing? }`：平台标识、本机连接标识、本机来信标识、平台给出的发送时间、引用了消息但取不到原文。继承得来的只有前两项。不含平台账号，不参与权限判定。插话保持 steer 标记。助理 `message.user.localTimeContext?` 保存本地日期、星期、时间和时区，补跑另含原计划本地时刻。`session.dispatched` 在助理段带启动轮 `turnId`，用于回报追溯。
 
 ### 3.1 持久化事件
 
@@ -107,6 +107,7 @@ Code Mode（[ADR-0137](../decisions/ADR-0137-code-mode.md)）：`execute` 代码
 |---|---|---|
 | `assistant.approval_snapshot` | — | `pending` 为 `{ requestId, callId, targets }` 数组，仅供启动时恢复，空数组表示已清空 |
 | `assistant.notified` | 可选 | `{ title, body }`，请求通知的时间用事件 `time` |
+| `assistant.chat_delivery` | — | `{ turnId, platform, connection, status }`，这一轮的回复发到聊天软件的结果。`status` 为 `sent`、`failed`、`unknown`（不确定，不重发）或 `waiting`（断网未发出，恢复后补发）。同一轮、同一连接以最后一条为准 |
 | `assistant.approval_expired` | — | `{ requestId, callId, targets: string[] }`，记录未获批准的操作，不发起请求 |
 | `session.created` | — | `formatVersion`、`nocturneVersion`、`cwd`、`workspaceRoot`、`model: ModelRef`、`permissionPreset`、`reasoningEffort?`（思考档位，ADR-0018；缺省按 `off` 处理）、`parent?`（`{ sessionId, callId }`，仅子会话存在；Phase 6，[subagent.md](../architecture/subagent.md) 第 5 节）、`schedule?`（`{ taskId, scheduledAt, trigger }`，仅定时任务发起的会话存在；可选字段，旧版本忽略，ADR-0064，见 [schedule.md](../architecture/schedule.md)）、`client?`（`{ kind: "agent", name, deviceId, id? } \| { kind: "session", sessionId }`：agent 来源由 RPC 服务端在 `origin: "agent"` 连接创建会话时填入，session 来源由 Runtime 在顶层会话派发创建时填入，不取自工具入参；旧 agent 形状保持不变，降级恢复限制见本节上文；见 [ADR-0074](../decisions/ADR-0074-mcp-server-for-outside-agents.md) §5）、`suite?`（`{ id, role: "coordinator" | "thread", threadId? }`，仅组曲指挥与组曲线程存在；可选字段，旧版本忽略，不提升 `formatVersion`，见 [ADR-0097](../decisions/ADR-0097-suites.md)） |
 | `session.dispatched` | — | `dispatchId`、`targetSessionId`、`action: "start" \| "send"`（ADR-0136：顶层会话派发关联） |

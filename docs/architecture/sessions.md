@@ -70,7 +70,7 @@ MVP 不做快照；若将来出现加载瓶颈，再追加 `session.snapshot` �
 | `create` | 按目标工作区配置检查模型 → 按需准备分支和工作树 → 生成时间有序的会话 ID → 取得排他锁并生成 `runId` → 排他创建日志并写入 `session.created`（`seq = 1`）→ 装配成功后开放。创建失败不留下新会话 |
 | `resume` | 按第 4 节打开 |
 | `submit` | 仅在 `idle` 时接受，启动一个 Turn；运行中的追加消息走 `enqueueInput`（[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md)） |
-| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停，[助理计划触发](assistant.md#4-定时投递)除外 |
+| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停，[助理计划触发](assistant.md#4-定时投递)和[聊天软件来信](assistant.md#5-聊天软件)除外 |
 | `close` | 先拒绝新操作；取消后台标题请求；若 Turn 已被接受（包括尚在提交准备阶段）或正在压缩，先发出中断并等待全部请求收束，再清理资源、释放锁。Turn 按中断语义写入 `turn.completed(reason="aborted")`（`failed` 状态下不再写入）。日志保留，可随时恢复。**待发输入不阻止关闭**：它是内存状态，关闭即丢弃，提醒由客户端负责（桌面在关窗口前确认） |
 
 新建原生会话时，Runtime 用目标工作区的服务商清单解析模型，装配会话时复用同一份清单和解析结果。清单包含可信项目配置，助理段只使用用户配置。服务商未配置、服务商或模型已停用、协议不可识别时，`createSession` 在准备分支、工作树和日志之前返回 `invalid_model`。已配置的服务商仍可按原有规则解析清单外的模型。外部 agent 会话按配方校验。

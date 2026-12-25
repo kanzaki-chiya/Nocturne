@@ -33,7 +33,7 @@ export type AssistantTaskKind = "briefing" | "check" | "reminder";
 export interface AssistantChannel {
   /** 平台标识，如 `weixin`、`qq`。客户端遇到不认识的值按普通消息显示。 */
   platform: string;
-  /** 本机分配的连接标识，重新扫码后更换 */
+  /** 本机分配的连接标识。断开后重连或换账号时更换，登录失效后同一个人重新扫码不变 */
   connection: string;
   /** 本机分配的来信标识。由会话回报等追溯得来的输入没有这个字段。 */
   input?: string | undefined;

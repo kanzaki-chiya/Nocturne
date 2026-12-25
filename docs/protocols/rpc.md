@@ -272,6 +272,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | 服务端→客户端 | `runtime.sessionsChanged` | `{}` | 会话列表变了，请重拉 `runtime.listSessions`。**不带任何会话内容**（标题、路径都不带）。本后台的 `runtime.createSession`、`runtime.forkSession`、`runtime.renameSession` 成功后发；本后台已打开会话的首条用户消息落盘（列表标题 `firstText` 从无到有）、`session.titled`（生成的标题优先于首句）以及活动状态变化（轮次开始、轮次结束、出现或撤销待确认、出现或撤销提问）也发，其余事件不发。发送前合并：第一次变化起 300 ms 内的所有变化只发一条，窗口内不顺延。别的进程（如另开的 CLI）改的列表不经过本后台，没有通知，客户端回前台时自行重拉。旧客户端没有监听器，忽略即可 |
 | 服务端→客户端 | `grants.changed` | `{ workspace?, sessionId? }` | 新增、撤销授权或改信任后重拉；会话 ID 为树根。易失、不写日志，广播给所有已握手连接（含远程） |
 | 服务端→客户端 | `schedule.changed` | `{ taskId? }` | 定时任务列表、启停或运行状态变了，请重拉 `schedule.list`（ADR-0064）。易失，不写日志，不带任务内容；保存、删除、一次运行开始/结束/被跳过之后发。`taskId` 缺省表示整体变化。广播给所有已握手连接（含远程）。每次发出时同时触发一次 `runtime.sessionsChanged`（运行会建出新会话，照常 300 ms 合并） |
+| 服务端→客户端 | `assistant.chatsChanged`、`assistant.chatPairing` | 见[助理](#助理adr-0147) | 聊天软件的连接状态和扫码进度。前者只发本机连接，后者只发给发起扫码的连接 |
 | 服务端→客户端 | `login.completed` | `LoginCompleted` | 登录会话完成或失败（含取消）；绝不先于对应 `login.start`/`startDraft` 的响应到达（3.4） |
 | 服务端→客户端 | `runtime.sessionSearchProgress` | `{ searchId: string, results: SessionSearchResult[], updates?: SessionSearchResult[], firstBatchComplete?: true }` | 只发送给发起搜索的本机连接。先追加标题及对话正文命中，再追加仅工具输出命中，每批各自按更新时间倒序。可选 `updates` 按 `sessionId` 原位替换已发出的仅标题命中，补上 `snippet`、`ranges`、`seq`。`firstBatchComplete` 随第一批最后的通知发送，`results` 可为空。首次待发增量起 100 ms 固定窗口合并，同一窗口内两批各发一条，结束时冲刷尾批再返回完整结果。取消、取代或断线后停止发送。客户端丢弃过期标识及关闭后的通知，以最终响应校准，旧客户端可忽略可选字段 |
 
@@ -310,9 +311,30 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `assistant.readAvatarImage` | 本机和远程，`{ id }` → `{ mimeType, data }` 或 `null` |
 | `assistant.delete` | `{ id }` → `null` |
 | `assistant.listParts` | `{ id }` → `{ assistantId, part, sessionId, createdAt }[]`，按 part 升序，最大编号为当前段 |
+| `assistant.listChats` | 仅本机，`{}` → `{ platform, name, status, proactive, briefing }[]`，列出全部支持的平台 |
+| `assistant.startChatPairing` | 仅本机，`{ platform, pairingId }` → `null`。`pairingId` 由客户端生成，进度经 `assistant.chatPairing` 通知。同一平台再次开始时，上一次作废 |
+| `assistant.submitChatPairingCode` | 仅本机，`{ pairingId, code }` → 布尔值。提交手机上显示的数字，没有在等数字或格式不对时返回 `false` |
+| `assistant.cancelChatPairing` | 仅本机，`{ pairingId }` → `null`。可重复调用，取消后不再有通知 |
+| `assistant.disconnectChat` | 仅本机，`{ platform }` → `null`。可重复调用 |
+| `assistant.setChatBriefing` | 仅本机，`{ platform, enabled }` → `null`。没有连接或平台的 `proactive` 为否时返回 `assistant_unavailable` |
 | `runtime.setPlainWorkspace` | 仅本机，`{ directory }` → `null`。传普通对话绝对路径，更新本进程的助理派发提示 |
 
 `assistant.update` 保留当前段。列会话、恢复和只读观察返回[固定目录](../architecture/assistant.md#固定目录)，旧日志也一样。
+
+[聊天软件](../architecture/assistant.md#5-聊天软件)的 `status` 为 `disconnected`、`connecting`、`connected`、`expired`（需要重新扫码）或 `failed`（已连上，但最近一次发送没有送达，下次成功后消失）。`proactive` 为否时不显示「简报和提醒」开关。`assistant.chatsChanged` 在状态变化时向本机连接广播 `{ platforms }`，内容与 `assistant.listChats` 相同。
+
+`assistant.chatPairing` 只发给发起扫码的连接，连接断开即取消扫码。参数为 `{ pairingId, state, … }`：
+
+| `state` | 含义 |
+|---|---|
+| `waiting` | 带 `qr`，是二维码的内容，由客户端画成二维码。换新码时再发一次 |
+| `scanned` | 已扫码，等待在手机上确认 |
+| `code` | 需要输入手机上显示的数字 |
+| `code_wrong` | 数字不对，重新输入 |
+| `connected` | 完成 |
+| `failed` | 带 `reason`，结束 |
+
+`reason` 为 `no_credential_backend`（没有可用的凭据后端）、`offline`（网络不通）、`rejected`（平台拒绝）、`no_user`（没有返回扫码人标识）、`code_blocked`（数字输错太多）、`expired`（二维码连续过期）、`already_bound`（已绑定但无法恢复）、`unavailable`（助理不在这个后台运行）或 `superseded`（又开始了一次扫码，或连接被断开）。返回和通知都不含凭据和平台账号，二维码内容只出现在 `waiting` 里。
 
 `runtime.listSessions` 在运行时可以带 `runningSince`（ISO 时间），供[桌面会话行](../apps/desktop.md#助理)显示时长。
 
@@ -607,7 +629,7 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
 
 - **本机输入结束**（stdin EOF）：不再接收请求，输出仍可用。主动关闭全部远程传输，中断所有运行中的 Turn，等待已接收的本机请求（包括等待握手或打开会话的请求）返回；EOF 后才开始的本机 submit 同样中断并返回 `aborted`。所有回复写完并刷出后，关闭全部会话（刷盘、释放会话锁）、释放 Runtime 资源，再结束 `serve`。之后新 Runtime 可直接恢复会话，没有残留锁。
 - **完整断开**（输出 EPIPE、客户端崩溃）：执行同样的中断与清理，但输出不可用时丢弃回复。`LineTransport.onClose` 表示输入结束或完整断开；异步缓冲输出的传输实现可选的 `flush()`，保证清理前已发送的报文刷出。
-- **登录与草稿清理**（两种断开与 `shutdown` 相同）：进行中的登录会话全部 `cancel`（关闭回环端口，其 `login.completed` 照常推送）；本连接未提交的 `prepareProvider` 草稿丢弃（只释放内存，不写盘、不消费登录）；已完成未提交的草稿登录经 `discardDraftLogin` 丢弃暂存凭据。草稿与草稿登录因此不跨连接存活。
+- **登录与草稿清理**（两种断开与 `shutdown` 相同）：进行中的登录会话全部 `cancel`（关闭回环端口，其 `login.completed` 照常推送）；本连接未提交的 `prepareProvider` 草稿丢弃（只释放内存，不写盘、不消费登录）；已完成未提交的草稿登录经 `discardDraftLogin` 丢弃暂存凭据；本连接发起的聊天软件扫码取消。草稿与草稿登录因此不跨连接存活。
 - **远程或外部 agent 断开**：只清理本连接的订阅、会话引用与在途请求，不中断 Turn，不等待挂起 submit；Turn 结束后的回复直接丢弃。客户端离开不算父会话关闭。引用归零后保留执行中的 Turn、后台子代理与后台命令，等后台工作收束、结果交付及交付引起的接续 Turn 全部结束后复查引用，为零才真正关闭；其间打开同一会话直接复用原实例。不设保留时长上限或兜底计时器。暂停中的结果只进入待发列表，沿用既有规则，不自动开轮。
 - **`shutdown` 请求**：仅本机可调用，同样的后台清理完成后回复，再关闭传输；远程报 `remote_not_allowed`，不影响后台。
 - 握手前断开：不创建 Runtime，正常结束。
@@ -675,7 +697,7 @@ Core 的 signal 可在建立和实时阶段取消观察，unsubscribe 同样幂�
   - **本机管理方法（`agent.*`）**：`agent.describe`（别名 `agent.list`，含 `pipe` 管道状态）、`agent.respondPairing`、`agent.setScope`（别名 `agent.update`）、`agent.revoke` 仅开放给本机连接（`origin === "local"`），通知 `agent.pairingRequested` 与 `agent.statusChanged` 仅发给本机连接。本机管道是附加能力，初始化时若因管道已被另一后台占用（`address_in_use`）、Windows SID 不可用（`sid_unavailable`）、ACL 收紧失败（`acl_failed`）或其他原因（`other`）未能启动，服务端关闭半成品句柄并记 stderr 日志，`initialize` 照常成功，失败状态与原因经 `agent.describe` 的 `pipe` 及 `remote.describe` 的 `agentPipe` 返回。
 
 - **报文上限**：加密通道单条消息超过 `MAX_MESSAGE`（16 MiB）会整条关闭。远程连接的成功结果编码后超过 `REMOTE_MESSAGE_LIMIT`（`MAX_MESSAGE` 减 64 KiB 余量）时改报 `-32004 / response_too_large`；`readAttachment` 先按原始字节预检（base64 后不超上限，`remoteAttachmentLimit`），超限报 `attachment_too_large`，文案「附件过大，请在电脑上查看」。请求方向由手机网页发送前估算，服务端不再放宽。
-- 远程连接对服务端→客户端通知没有白名单，通知由发送方决定发给谁：`event` 只发给订阅了该会话的连接，`remote.lanEndpointsChanged` 只发给已握手的远程连接（经加密通道传递直连地址变更），其余 `remote.*` 只发本机连接，`login.completed` 只发发起登录的连接，`runtime.sessionSearchProgress` 只发发起搜索的连接（`runtime.searchSessions` 仍不在 `REMOTE_METHODS`，远程收不到搜索内容），`runtime.providersChanged`、`runtime.sessionsChanged`、`schedule.changed` 与 `grants.changed` 广播给所有已握手连接（含远程）。`runtime.sessionsChanged` 不带内容，手机收到后调用的 `runtime.listSessions` 本来就在上面的白名单里，远程能力边界不变。
+- 远程连接对服务端→客户端通知没有白名单，通知由发送方决定发给谁：`event` 只发给订阅了该会话的连接，`remote.lanEndpointsChanged` 只发给已握手的远程连接（经加密通道传递直连地址变更），其余 `remote.*` 只发本机连接，`login.completed` 只发发起登录的连接，`assistant.chatsChanged` 只发本机连接，`assistant.chatPairing` 只发发起扫码的连接，`runtime.sessionSearchProgress` 只发发起搜索的连接（`runtime.searchSessions` 仍不在 `REMOTE_METHODS`，远程收不到搜索内容），`runtime.providersChanged`、`runtime.sessionsChanged`、`schedule.changed` 与 `grants.changed` 广播给所有已握手连接（含远程）。`runtime.sessionsChanged` 不带内容，手机收到后调用的 `runtime.listSessions` 本来就在上面的白名单里，远程能力边界不变。
 - `runtime.providersChanged` 广播给所有已握手连接；`login.completed` 只发给发起登录的连接。Runtime 句柄、实际会话、配置对象与变更队列在 Hub 共享；订阅、请求、握手、草稿和登录属于单连接。
 - 会话已被其他连接打开时，`resumeSession` 的 `model` / `force` 被忽略，返回当前状态。
 - 权限判定只在 Runtime 的权限层。RPC 层只转发 `permission.requested` / `subagent.permissions` 事件与 `respondPermission` / `respondSubagentPermission` 回复，不判断"要不要确认"。

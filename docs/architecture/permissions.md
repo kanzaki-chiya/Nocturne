@@ -150,7 +150,7 @@ PermissionPolicy.evaluate()             → 计算 where，匹配规则   纯函
 
 内置硬拒绝先于下面的算法（v0.2，[provider-setup.md](provider-setup.md) 第 4 节；[ADR-0042](../decisions/ADR-0042-provider-oauth.md) 第 9 节）：
 
-- 主体命中 `<NOCTURNE_HOME>/credentials.json`（含用户显式选择的明文账号记录）或任一生效 `external-file` 鉴权路径的词法路径或真实路径时，`read`/`edit` 直接 `deny`（`source: "rule"`）。任何规则、Grant、`--yes`、预设与 Hook 都不能放开它。
+- 主体命中 `<NOCTURNE_HOME>/credentials.json`（含用户显式选择的明文账号记录）、[聊天软件状态文件](assistant.md#5-聊天软件) `<NOCTURNE_HOME>/assistant-chat.json` 或任一生效 `external-file` 鉴权路径的词法路径或真实路径时，`read`/`edit` 直接 `deny`（`source: "rule"`）。任何规则、Grant、`--yes`、预设与 Hook 都不能放开它。
 - 命中凭据后端命令，或凭据文件名所在路径片段指向真实凭据或位置无法静态确定的 shell 命令至少 `ask`，且不交给模型审查器自动批准（细则见[第 6 节第 5 条](#6-预设)）。
 - `oauth-host.json` 与 `locks/oauth-*.lock` 不是机密，不纳入硬拒绝。
 
@@ -284,7 +284,7 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 ### 助理的始终允许
 
-权限层只对用户直接提交或排队开启的助理轮次读取两个[配置开关](assistant.md#整理派发与回报)。开场、简报、检查、提醒、目标续跑、派发回报、后台命令和子代理结果都不算。安全点接收回报或后台结果时，本轮剩余时间停用开关，记忆和工具可见性仍取原来源。
+权限层只对用户直接提交或排队开启的助理轮次读取两个[配置开关](assistant.md#整理派发与回报)。从[聊天软件](assistant.md#5-聊天软件)发来的消息与直接提交相同，`channel` 不参与任何权限判定，聊天里只提供本次允许和拒绝。开场、简报、检查、提醒、目标续跑、派发回报、后台命令和子代理结果都不算。安全点接收回报或后台结果时，本轮剩余时间停用开关，记忆和工具可见性仍取原来源。
 
 代答限制、只读预设、拒绝规则及提权检查优先。普通 `start:*` 和 `send:*` 在精确 Grant 检查处可按类别放行，跳过 smart 审查。PreToolUse 强制询问时跳过两种授权。仅符合条件的纯新建或发送请求可选 `allow_always`，按涉及的类别保存，不产生项目或会话 Grant。写入失败只放行本次并发出 `grant_persist_failed`。仅本机可修改，工具和远程确认都不能写入。
 
@@ -333,7 +333,7 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 4. **Nocturne 授权数据**：对 `<NOCTURNE_HOME>/config.json`、`settings.json`（ADR-0034）、`trust.json`、`assistants.json`、`grants/**`、`providers.json`（v0.2）、`mcp.json`（ADR-0047）、`external-agents.json`（ADR-0049 第 2 步）、`acp-adapters/**`（ADR-0130，受管适配器是会以宿主权限执行的可执行代码）的 `edit` 保证"至少 ask"（同上，`read-only` 保持 `deny`），`label` 为"修改 Nocturne 授权配置"，命中时出现在确认提示与 `permission.resolved.rule` 中。`<NOCTURNE_HOME>/schedules.json` 与 `schedules/**` 的 `edit` 同样至少 ask（`label` 为"修改定时任务"，`userOnly`）：直接改文件会绕过 `schedule` 主体的确认。命令中指向助理配置或无法判定位置的同名路径按凭据路径片段规则至少询问。**如实说明**：这是提示而非安全边界——`--yes` 会把这类 `ask` 提升为 `allow`，`guarded` 预设下的 `shell` 也可以绕过（权限不是沙箱，见第 1 节）；
 5. **可能读取凭据的命令**（v0.2，全部预设含 `bypass`）：满足以下任一条件的 `shell` 至少 `ask`（`userOnly`，不交审查器），`label` 为"可能读取 Nocturne 凭据"（5.3、[provider-setup.md](provider-setup.md) 第 4 节）：
    - **后端命令**：命中系统凭据后端调用（macOS `security …-generic-password` 族、Linux `secret-tool`、Windows `ProtectedData`）；
-   - **真实凭据路径**：在命令文本中找到每一处凭据文件名（`credentials.json` 或生效 `external-file` 文件名，大小写按平台 `caseSensitive`），向两侧扩到最近的分隔符（空白、引号、反引号、逗号、括号及 `;|&<>=`，保留 `${…}`、`$(…)`），得到绝对路径片段且规范化（支持 `\` 与 `/`；Windows 下 `/c/…`、`/mnt/c/…`、`/cygdrive/c/…` 按盘符路径比对）后等于 `protectedPaths` 或 `externalCredentialPaths` 中的任一项；
+   - **真实凭据路径**：在命令文本中找到每一处凭据文件名（`credentials.json`、`assistant-chat.json` 或生效 `external-file` 文件名，大小写按平台 `caseSensitive`），向两侧扩到最近的分隔符（空白、引号、反引号、逗号、括号及 `;|&<>=`，保留 `${…}`、`$(…)`），得到绝对路径片段且规范化（支持 `\` 与 `/`；Windows 下 `/c/…`、`/mnt/c/…`、`/cygdrive/c/…` 按盘符路径比对）后等于 `protectedPaths` 或 `externalCredentialPaths` 中的任一项；
    - **位置无法静态确定的片段**：片段本身带变量引用（`$HOME`、`$env:…`、`${…}`、`%…%`、`$name` 等）、以 `~` 开头、是含 Windows 8.3 短名（如 `ADMINI~1`）的绝对路径，或是相对路径 / 裸文件名且满足下列任一条——命令任意位置含变量引用、含切换目录写法（`cd`、`chdir`、`Set-Location`、`sl`、`pushd`、`Push-Location`）、整段匹配真实凭据所在目录名（如 `.nocturne`，不按子串匹配）、按 `shellCwd` 拼接后命中真实凭据路径，或 `shellCwd` 为 `undefined`。
      **如实说明**：这是基于模式的提示，不是可靠检测——不在真实凭据集合里的非 8.3 绝对路径（如 `<测试目录>/home/credentials.json`）及工作区文本搜索不再提示，即测试目录里的凭据副本不再提示；符号链接、目录联接等指向真实凭据的间接路径识别不了，靠 `read`/`edit` 的硬拒绝兜底；
 6. **高风险命令**（`guarded`、`smart`）：一组已知高风险命令模式保持 `ask`。按种类表集中在 `platform/shells.ts` 的 `ShellDescriptor.risk`（ADR-0022 第 1 节），经主体 `shellRisk` 字段透传到权限层；主体未携带元数据时按 POSIX 基础表保守处理。基础表各 shell 共用——`rm -rf *`、`rm -fr *`、`sudo *`、`git push --force*`、`git push -f *`、`git reset --hard*`；`cmd` 追加 `rd /s`、`rmdir /s`、`del /s`、`erase /s`、`format`；PowerShell 系追加 `Remove-Item` 及其别名（`rm`/`ri`/`del`/`erase`/`rd`/`rmdir`）同时带递归与强制参数（`-Recurse`+`-Force`，允许 PowerShell 参数前缀缩写与任意顺序）、`Format-Volume`、`Clear-Disk`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression`/`iex`。PowerShell 与 cmd 的内建匹配不区分大小写；用户规则仍按命令原文匹配、大小写敏感（5.1）。嵌套 shell 调用（`pwsh -c "…"`、`powershell -Command …`、`cmd /c "…"`、`bash -c`/`-lc`、`sh -c` 等）的命令体按内层 shell 的方言与表再查一遍（最多三层）：段首词是 shell 时高风险表只看得到 `pwsh`/`cmd`/`bash`，认不出引号里交出去的命令；各方言的表经主体 `shellRiskByDialect` 字段透传，命令体取到整条文本末尾并去掉一层外引号，多取只会多查。元数据只描述"命令词 + 通配符/开关/参数组合"这类纯数据（通配符表达不了"两个标志共存/参数前缀缩写"的匹配语义在权限层执行），只把**预设级宽规则的 allow** 降级为 `ask`——用户/项目/命令行的显式规则照旧覆盖。另外：命令文本中出现 `pwsh`/`powershell` 搭配 `-EncodedCommand`（含 `-ec` 等前缀缩写、含嵌套调用）时，编码负载无法做内容审查，除 `bypass` 外任何 `allow` 都降级为 `ask`（Grant 与 `--yes` 仍可在 `ask` 层批准）。这是基于模式的提示，不是可靠的危险检测。`smart` 下该表不再降级宽规则（宽规则已是 `ask`），而是让这些命令在送审时带上「预设 smart 高风险命令」的命中描述。
