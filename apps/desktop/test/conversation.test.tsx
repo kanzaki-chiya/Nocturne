@@ -734,7 +734,7 @@ describe("桌面助理正在回复", () => {
       return getComputedStyle(node);
     };
 
-    it.each([true, false])("提问的复制按钮不占位置，手机=%s", (phone) => {
+    it.each([true, false])("提问的复制按钮在气泡右侧、不占下方高度且悬停显示，手机=%s", (phone) => {
       const view = createSessionView();
       const q = tool({
         name: "ask_user",
@@ -748,9 +748,32 @@ describe("桌面助理正在回复", () => {
       const actions = container.querySelector(".assistant-answer .assistant-actions");
       if (phone) expect(css(actions).display).toBe("none");
       else {
-        expect(css(actions).position).toBe("absolute");
-        // 盖在第一个选项上方，藏着时不能挡住点击
+        // 电脑：按钮排在气泡右侧一列、不占气泡下方高度；藏着时不挡点击
+        expect(css(bubble).display).toBe("flex");
+        expect(css(bubble).flexDirection).not.toBe("column");
+        expect(css(bubble).alignItems).toBe("flex-end");
+        expect(bubble?.contains(actions)).toBe(true);
+        expect(actions?.previousElementSibling?.classList.contains("conversation-markdown")).toBe(
+          true,
+        );
+        expect(css(actions).position).toBe("static");
+        expect(css(actions).top).not.toBe("100%");
+        expect(css(actions).opacity).toBe("0");
         expect(css(actions).pointerEvents).toBe("none");
+        // 指到包含气泡和按钮的 .a 时才显示并可点击（jsdom 不计算 :hover，直接查注入的样式规则）
+        const hoverRule = [...document.styleSheets]
+          .flatMap((sheet) => [...sheet.cssRules])
+          .find(
+            (rule): rule is CSSStyleRule =>
+              "selectorText" in rule &&
+              typeof rule.selectorText === "string" &&
+              rule.selectorText.includes(".assistant-answer .a") &&
+              rule.selectorText.includes(":hover") &&
+              rule.selectorText.includes(".assistant-actions"),
+          );
+        expect(hoverRule).toBeDefined();
+        expect(hoverRule?.style.opacity).toBe("1");
+        expect(hoverRule?.style.pointerEvents).toBe("auto");
       }
       expect(css(container.querySelector(".assistant-answer")).gap).toBe("var(--space-2)");
       // 手机点一下气泡靠焦点显示按钮（jsdom 不算 :focus-within，这里只看能不能聚焦）
