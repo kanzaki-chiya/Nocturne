@@ -116,7 +116,7 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 | `tabRemoved` | `tab` | 标签被关闭；外壳记标签已失效 |
 | `tabUngrouped` | `tab` | 标签被拖出所属组；外壳立即停止后续操作 |
 | `tabAdopted` | `tab,source,url,title,loading` | 模型标签里的网页打开的新标签（或代开链接），已归组；`source` 为来源标签键，外壳建立新的操作标签记录 |
-| `detached` | `tab,reason` | 调试断开；`reason:"canceled_by_user"` 表示用户点提示条“取消”，立即取消进行中的调用。从这个根会话这一轮的用户消息起，根会话及其所有子代理在本轮都不能再操作这个浏览器（不管取消时是谁在用、根会话这一轮是否用过工具，也不管根会话的轮次是否已经结束）；只有用户新发来的输入（包括用户插话）和定时任务的输入会让根会话和子代理一起恢复；后台命令结果、子代理结果、会话汇报等自动唤起的轮次沿用同一标识，不解除封锁。每轮边界的输入性质由 Core 按输入字段判定，`packages/mcp` 据此决定是否换新的 `rootTurn`（内置会话和外部会话都一样） |
+| `detached` | `tab,reason` | 调试断开；`reason:"canceled_by_user"` 表示用户点提示条“取消”，立即取消进行中的调用。从这个根会话这一轮的用户消息起，根会话及其所有子代理在本轮都不能再操作这个浏览器（不管取消时是谁在用、根会话这一轮是否用过工具，也不管根会话的轮次是否已经结束）；只有用户新发来的输入（包括用户插话，以及点「批准」计划、「继续」目标）和定时任务的输入会让根会话和子代理一起恢复；后台命令结果、子代理结果、会话汇报、目标自动续跑等自动唤起的轮次沿用同一标识，不解除封锁。每轮边界的输入性质由 Core 按输入字段判定，`packages/mcp` 据此决定是否换新的 `rootTurn`（内置会话和外部会话都一样） |
 | `cdp` | `tab,method,params` | 只转发 `Page.frameNavigated`（顶层）、`Page.javascriptDialogOpening`、`Page.javascriptDialogClosed`；对话框打开期间 CDP 等待返回 `dialog_open`，不由模型/扩展代答。跨轮探测确认对话框已关闭时也补发一次 `Page.javascriptDialogClosed`；断开调试后外壳不再把旧对话框当成事实（`list_tabs` 不标 `dialog=open`），只有本次连接里收到打开事件才报告 |
 | `focus` | `at` | 该用户配置窗口最后获得焦点的时间 |
 

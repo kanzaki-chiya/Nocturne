@@ -22,7 +22,7 @@ import type { MessageQuote } from "./quotes.js";
 import type { SessionDispatchSource, SessionReportDelivery } from "./session-dispatch.js";
 
 /**
- * 是否是用户新发来的输入（含插话）或定时任务输入，而不是后台命令结果、子代理结果、
+ * 是否是用户新发来的输入（含插话、批准计划、继续目标）或定时任务输入，而不是后台命令结果、子代理结果、
  * 会话汇报等自动唤起的轮次。用于只在真正的新输入边界恢复一次性权限。
  */
 export function isFreshTurnInput(input: PreparedInput): boolean {
@@ -36,7 +36,7 @@ export function isFreshTurnInput(input: PreparedInput): boolean {
     input.ensembleQuietReminder === true ||
     input.suiteReport !== undefined ||
     input.openArtifactWake !== undefined ||
-    input.workMode?.source === "runtime"
+    (input.workMode?.source === "runtime" && input.userAction !== true)
   )
     return false;
   return true;
@@ -70,6 +70,8 @@ export interface PreparedInput extends AssistantInput {
   delegate?: AgentDelegation | undefined;
   /** 执行方式快照（ADR-0076）；说明块在 appended 里 */
   workMode?: WorkModeSnapshot | undefined;
+  /** 用户点「批准」「继续」触发、由 Runtime 代写的输入；只供 isFreshTurnInput 判断，不写入持久化事件 */
+  userAction?: true | undefined;
   /** 面板页面评论快照。写入用户消息时分配 ID 并生成英文块。 */
   pageComments?: PageCommentsSnapshot | undefined;
   pageCommentScreenshotIndices?: ReadonlySet<number> | undefined;

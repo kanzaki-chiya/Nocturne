@@ -8351,9 +8351,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         if (goal.status === "active") return;
         await writeGoal("active");
         // 进行中的 Turn 在安全点 2 接手；空闲时用一条说明开新 Turn
-        if (busy() || compactController !== undefined) return;
+        if (busy() || compactController !== undefined) {
+          mcpSession?.renewBrowser?.();
+          return;
+        }
         const ac = new AbortController();
-        await startTurns(ac, () => Promise.resolve(goalInput(goalResumeBody(goal.objective))));
+        await startTurns(ac, () =>
+          Promise.resolve({ ...goalInput(goalResumeBody(goal.objective)), userAction: true }),
+        );
       },
       async cancelGoal() {
         assertUsable();
@@ -8383,6 +8388,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             content: [{ type: "text", text: "批准" }],
             appended: [{ type: "text", text: workModeBlock("plan", body) }],
             workMode: { name: "plan", body, source: "runtime" },
+            userAction: true,
           }),
         );
       },

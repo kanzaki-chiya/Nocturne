@@ -23,6 +23,16 @@ describe("isFreshTurnInput", () => {
     ).toBe(true);
   });
 
+  it("Runtime 代写但由用户点出来的输入算新输入", () => {
+    expect(
+      isFreshTurnInput({
+        ...base,
+        workMode: { name: "plan", body: "", source: "runtime" },
+        userAction: true,
+      }),
+    ).toBe(true);
+  });
+
   it("后台命令、子代理结果、会话汇报和其他自动唤起不算", () => {
     for (const input of [
       { ...base, backgroundShell: { callId: "c", taskId: "t", status: "exited" } },
