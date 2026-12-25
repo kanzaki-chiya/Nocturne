@@ -757,6 +757,54 @@ describe("decideNotification · 助理段（ADR-0147、ADR-0056 修订）", () =
       decideNotification(input({ event, assistant: { ...assistant, turnOrigin: "schedule" } })),
     ).toBeNull();
   });
+
+  it("最后一条助理消息只有工具调用时，取前面有字的回复", () => {
+    const withToolOnlyTail = {
+      ...assistant,
+      view: () => ({
+        entries: [
+          { kind: "assistant", turnId: "a", text: "**先说明**步骤", toolCalls: [] },
+          { kind: "assistant", turnId: "a", text: "  ", toolCalls: [{ callId: "call-1" }] },
+        ],
+        assistantRecords: [],
+      }),
+    } as unknown as NotifyAssistant;
+    expect(
+      decideNotification(
+        input({
+          event: { ...completed({ reason: "done", seconds: 90 }), turnId: "a" },
+          assistant: withToolOnlyTail,
+        }),
+      ),
+    ).toEqual({ kind: "done", title: "小夜", body: "先说明步骤" });
+  });
+
+  it("本轮调用过 notify_user 时，有回复也不发完成通知", () => {
+    const notifiedTurn = {
+      ...assistant,
+      view: () => ({
+        entries: [
+          {
+            kind: "tool",
+            turnId: "a",
+            name: "notify_user",
+            status: "ok",
+            input: { title: "提醒", body: "该喝水了" },
+          },
+          { kind: "assistant", turnId: "a", text: "已经提醒你了", toolCalls: [] },
+        ],
+        assistantRecords: [],
+      }),
+    } as unknown as NotifyAssistant;
+    expect(
+      decideNotification(
+        input({
+          event: { ...completed({ reason: "done", seconds: 90 }), turnId: "a" },
+          assistant: notifiedTurn,
+        }),
+      ),
+    ).toBeNull();
+  });
 });
 it.each([
   "短轮次",
