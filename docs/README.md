@@ -163,6 +163,8 @@ Gmail 与 Google 日历内置插件见 [ADR-0149](decisions/ADR-0149-google-conn
 
 用浏览器扩展操作用户自己的 Chrome 和 Edge 见 [ADR-0155](decisions/ADR-0155-user-browser-extension.md)。
 
+助理的长期记忆（自动整理、折叠旧轮次、聊天用摘要、派活带原话）见 [ADR-0156](decisions/ADR-0156-assistant-memory.md)。
+
 ## Roadmap
 子代理档位（按任务选择执行者）见 [ADR-0058](decisions/ADR-0058-subagent-profiles.md)，插件定义子代理见 [ADR-0105](decisions/ADR-0105-plugin-subagents.md)，项目级子代理定义（`.nocturne/agents`、`.claude/agents`）见 [ADR-0108](decisions/ADR-0108-project-subagents.md)，主文档是 [subagent.md](architecture/subagent.md)。
 
