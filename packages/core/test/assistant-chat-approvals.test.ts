@@ -23,6 +23,7 @@ import {
   type Chat,
 } from "./assistant-chat-harness.js";
 import type { FakeScript } from "../src/provider/index.js";
+import type { ToolDefinition } from "../src/tools/index.js";
 
 afterEach(cleanupChat);
 
@@ -234,6 +235,85 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     expect(await settingsOf(chat)).toBe("");
     await session.respondPermission(request, { decision: "allow" });
     await me.replied("改好了");
+  });
+
+  it("没有「允许一次」的确认只提示到电脑或手机上处理，不挡后面的卡片", async () => {
+    const launched: string[] = [];
+    const appTool: ToolDefinition = {
+      name: "mcp__app__launch",
+      description: "launch app",
+      inputSchema: { type: "object", properties: {} },
+      traits: { mutates: true, concurrencySafe: false, timeoutMs: 10_000 },
+      permissionSubjects: () => [
+        { kind: "app", target: "ChatTestApp", app: { name: "ChatTestApp" } },
+      ],
+      resolveSubject: async (request) => request,
+      async execute() {
+        launched.push("ChatTestApp");
+        return { status: "ok", modelContent: "launched" };
+      },
+    };
+    const chat = await openChat({ connected: [platform], mcpTools: [appTool] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    const requests: { id: string; options: string[] }[] = [];
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        requests.push({ id: event.payload.requestId, options: event.payload.options });
+    });
+    queue.push(call("mcp__app__launch", {}), change("下一张"), text("都好了"));
+    me.say("打开软件");
+    await me.replied("需要确认，请在电脑或手机上处理");
+    expect(requests[0]?.options).not.toContain("allow_once");
+    const notice = me.fake.sent.at(-1);
+    expect(notice?.text).toBe("需要确认，请在电脑或手机上处理");
+    expect(notice?.body.keyboard).toBeUndefined();
+    expect(me.texts().join("\n")).not.toMatch(/1 允许一次|2 拒绝/);
+    // 编号和按钮都不算数，会话仍在等
+    me.say("1");
+    await settle();
+    expect(launched).toHaveLength(0);
+    expect(session.isIdle()).toBe(false);
+    expect(session.durableEvents().filter((e) => e.type === "permission.resolved")).toHaveLength(0);
+    await session.respondPermission(requests[0]?.id ?? "", {
+      decision: "allow",
+      remember: "session",
+    });
+    await me.asked("下一张");
+    expect(launched).toEqual(["ChatTestApp"]);
+    me.decide(true);
+    await me.replied("都好了");
+    expect(await settingsOf(chat)).toBe("下一张");
+  });
+
+  it("Core 不接受聊天里的答复时，卡片不算答完，改提示到电脑或手机上处理", async () => {
+    const chat = await openChat({ connected: [platform] });
+    const { session, queue } = chat;
+    const me = phone(chat, platform);
+    let request = "";
+    session.subscribe((event) => {
+      if (event.type === "permission.requested") request = event.payload.requestId;
+    });
+    const respond = session.respondPermission.bind(session);
+    let refused = 0;
+    session.respondPermission = async (id, reply) => {
+      if (reply.remember === undefined && refused === 0) {
+        refused += 1;
+        throw Object.assign(new Error("权限回复与待确认请求不匹配"), { code: "invalid_reply" });
+      }
+      return respond(id, reply);
+    };
+    queue.push(change("改了"), text("改好了"));
+    me.say("改");
+    await me.asked("改了");
+    me.decide(true);
+    await me.replied("需要确认，请在电脑或手机上处理");
+    expect(refused).toBe(1);
+    expect(await settingsOf(chat)).toBe("");
+    expect(session.isIdle()).toBe(false);
+    await respond(request, { decision: "allow" });
+    await me.replied("改好了");
+    expect(await settingsOf(chat)).toBe("改了");
   });
 
   it("卡片没有送达时，电脑上的确认照常可用，编号不算数", async () => {

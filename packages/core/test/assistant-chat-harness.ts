@@ -16,6 +16,7 @@ import {
 } from "../src/index.js";
 import { createPlatform } from "../src/platform/index.js";
 import { FakeProvider, type FakeScript, type ModelInfo } from "../src/provider/index.js";
+import type { ToolDefinition } from "../src/tools/index.js";
 import { FakeQq, FakeWeixin, QQ, WX, type Say } from "./chat-platforms.js";
 
 export const ASSISTANT = "assistant-1";
@@ -116,6 +117,8 @@ export interface ChatOptions {
   qq?: FakeQq;
   home?: string;
   ws?: string;
+  /** 经本机假 MCP 服务加入的工具 */
+  mcpTools?: ToolDefinition[];
 }
 
 export async function memoryCredentials(home: string, backend: "memory" | "none" = "memory") {
@@ -186,6 +189,22 @@ export async function openChat(options: ChatOptions = {}) {
     ...(options.background ? { shell: { background: true } } : {}),
     ...(options.debug ? { debug: { enabled: true } } : {}),
     turn: { retryBaseDelayMs: 1 },
+    ...(options.mcpTools
+      ? {
+          mcpServers: [{ name: "app", command: "fake", origin: "user" as const }],
+          mcp: {
+            probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+            open: async () => ({
+              startup: async () => undefined,
+              reconcile: async () => undefined,
+              tools: () => options.mcpTools ?? [],
+              status: () => [],
+              applyPendingTools: () => ({ add: [], remove: [] }),
+              close: async () => undefined,
+            }),
+          },
+        }
+      : {}),
     assistantChat: {
       weixin: { api: weixin.url, cdn: `${weixin.url}/c2c` },
       qq: { portal: qq.url, api: qq.url },

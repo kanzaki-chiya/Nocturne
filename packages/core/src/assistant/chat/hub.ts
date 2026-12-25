@@ -13,6 +13,7 @@ import {
   type AttachmentInput,
   type DurableEvent,
   type MessageQuote,
+  type PermissionOption,
   type PermissionSubject,
   type PreparedInput,
   type QuestionAnswer,
@@ -121,6 +122,8 @@ interface Card {
   turnId: string | undefined;
   childSessionId?: string | undefined;
   subjects?: PermissionSubject[] | undefined;
+  /** 确认可选的答复。没有 `allow_once` 时聊天里不能答。 */
+  options?: readonly PermissionOption[] | undefined;
   questions?: QuestionItem[] | undefined;
   answers: QuestionAnswer[];
   /** 已经开始发送 */
@@ -760,8 +763,13 @@ export function createChatHub(options: ChatHubOptions) {
     const question = card.questions?.[card.answers.length];
     let sent: ChatSent | undefined;
     let text: string;
+    // 聊天里只能「允许一次」或「拒绝」，这张卡片给不了，只提示到别处处理
+    const elsewhere =
+      !question && card.options !== undefined && !card.options.includes("allow_once");
     if (question) {
       text = literal(questionText(question));
+    } else if (elsewhere) {
+      text = CHAT_TEXTS.approvalElsewhere;
     } else {
       const approval = approvalText(card.subjects ?? [], await options.titles(), adapter.literal);
       text = approval.numbered;
@@ -783,22 +791,29 @@ export function createChatHub(options: ChatHubOptions) {
     }
     const buttons = sent !== undefined;
     const tooLong = text.length > adapter.maxText;
+    const notice = elsewhere || tooLong;
     if (!sent) {
       if (!current()) return;
       sent = await transmit(link, {
-        text: !tooLong ? text : question ? CHAT_TEXTS.questionTooLong : CHAT_TEXTS.approvalTooLong,
+        text: elsewhere
+          ? text
+          : !tooLong
+            ? text
+            : question
+              ? CHAT_TEXTS.questionTooLong
+              : CHAT_TEXTS.approvalTooLong,
       });
     }
     if (sent.status === "offline") {
       card.shown = false;
       retryLater(link);
-    } else if (sent.status === "sent" && !buttons && !tooLong) {
+    } else if (sent.status === "sent" && !buttons && !notice) {
       card.openedAt = sent.at;
       card.ref = sent.ref;
     }
     background(link, save());
     // 只能在电脑上处理的，不挡住后面的卡片
-    if (tooLong && !buttons && sent.status !== "offline") dropCards(link, (item) => item === card);
+    if (notice && !buttons && sent.status !== "offline") dropCards(link, (item) => item === card);
   }
 
   /** 这条消息是对当前卡片的答复时，返回要执行的动作 */
@@ -824,7 +839,10 @@ export function createChatHub(options: ChatHubOptions) {
     if (complete) link.cards = link.cards.filter((item) => item !== card);
     else card.shown = false;
     return () => {
-      if (complete) void held?.session.answer(card.id, card.answers).catch(() => undefined);
+      if (complete)
+        void held?.session.answer(card.id, card.answers).catch((error: unknown) => {
+          rejected(link, card, error);
+        });
       showCard(link);
       refreshTyping(link);
     };
@@ -833,10 +851,33 @@ export function createChatHub(options: ChatHubOptions) {
   function decide(link: Link, card: Card, allow: boolean): () => void {
     link.cards = link.cards.filter((item) => item !== card);
     return () => {
-      void held?.session.approve(card.id, allow, card.childSessionId).catch(() => undefined);
+      void held?.session.approve(card.id, allow, card.childSessionId).catch((error: unknown) => {
+        rejected(link, card, error);
+      });
       showCard(link);
       refreshTyping(link);
     };
+  }
+  /**
+   * Core 不接受这个答复时请求仍在等待：卡片放回队首，改为提示到别处处理。
+   * 已在别处答过（unknown_request）时请求已经结束，不做任何事。
+   */
+  function rejected(link: Link, card: Card, error: unknown) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code !== "invalid_reply") return;
+    options.warn("chat_reply_rejected", "invalid_reply");
+    if (link.closing || link.cards.some((item) => item.id === card.id)) return;
+    link.cards.unshift({
+      ...card,
+      options: [],
+      answers: [],
+      shown: false,
+      openedAt: undefined,
+      nonce: undefined,
+      ref: undefined,
+    });
+    showCard(link);
+    refreshTyping(link);
   }
   function clicked(link: Link, data: string) {
     const card = link.cards[0];
@@ -983,10 +1024,18 @@ export function createChatHub(options: ChatHubOptions) {
         break;
       }
       case "permission.requested": {
-        const { requestId: id, callId, subjects } = event.payload;
+        const { requestId: id, callId, subjects, options: choices } = event.payload;
         const source = firstMessage(event.turnId);
         const link = linkOf(source?.channel);
-        if (link) addCard(link, { id, callId, subjects, turnId: event.turnId, answers: [] });
+        if (link)
+          addCard(link, {
+            id,
+            callId,
+            subjects,
+            options: choices,
+            turnId: event.turnId,
+            answers: [],
+          });
         else if (source?.schedule) noteScheduled(event.turnId);
         return;
       }
@@ -1004,7 +1053,13 @@ export function createChatHub(options: ChatHubOptions) {
               card.childSessionId !== undefined &&
               !pending.some((item) => item.requestId === card.id),
           );
-        for (const { requestId: id, childSessionId, parentCallId, subjects } of pending) {
+        for (const {
+          requestId: id,
+          childSessionId,
+          parentCallId,
+          subjects,
+          options: choices,
+        } of pending) {
           const launch = session
             .events()
             .findLast(
@@ -1018,6 +1073,7 @@ export function createChatHub(options: ChatHubOptions) {
               callId: parentCallId,
               childSessionId,
               subjects,
+              options: choices,
               turnId: launch?.turnId,
               answers: [],
             });

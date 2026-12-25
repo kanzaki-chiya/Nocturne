@@ -16,6 +16,8 @@ export const CHAT_TEXTS = {
   attachmentTooLarge: "附件超过大小限制",
   tooManyAttachments: "每条消息最多 10 个附件",
   approvalTooLong: "需要确认，内容太长，请在电脑或手机上处理",
+  /** 确认的选项里没有「允许一次」 */
+  approvalElsewhere: "需要确认，请在电脑或手机上处理",
   questionTooLong: "有一个问题要回答，内容太长，请在电脑或手机上处理",
   multiple: "可多选，编号用空格隔开",
   invalidOption: "没有这个编号",
