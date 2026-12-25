@@ -17,7 +17,7 @@ describe("用户浏览器轮次恢复", () => {
     const sessionsDir = path.join(root, "sessions");
     mkdirSync(sessionsDir, { recursive: true });
     const script = `setTimeout(() => {}, 800)`;
-    const command = `& "${process.execPath}" -e "${script}"`;
+    const command = `${process.platform === "win32" ? "& " : ""}"${process.execPath}" -e "${script}"`;
     let calls = 0;
     const provider = new FakeProvider({
       handler: async () => {

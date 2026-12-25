@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -14,18 +14,21 @@ const mac = JSON.parse(
 );
 
 it("resolves the host artifact under a custom Cargo target directory and the packaged resource", () => {
-  expect(hostArtifact("C:/repo", {})).toBe(
-    join("C:/repo", "apps", "browser-host", "target", "release", "nocturne-browser-host.exe"),
+  // 用本机的绝对路径：C:/ 只在 Windows 上算绝对路径
+  const repo = resolve("repo");
+  const target = resolve("build-target");
+  expect(hostArtifact(repo, {})).toBe(
+    join(repo, "apps", "browser-host", "target", "release", "nocturne-browser-host.exe"),
   );
-  expect(hostArtifact("C:/repo", { CARGO_TARGET_DIR: "D:\\build-target" })).toBe(
-    join("D:\\build-target", "release", "nocturne-browser-host.exe"),
+  expect(hostArtifact(repo, { CARGO_TARGET_DIR: target })).toBe(
+    join(target, "release", "nocturne-browser-host.exe"),
   );
-  expect(hostArtifact("C:/repo", { CARGO_TARGET_DIR: "relative-target" })).toBe(
-    join("C:/repo", "relative-target", "release", "nocturne-browser-host.exe"),
+  expect(hostArtifact(repo, { CARGO_TARGET_DIR: "relative-target" })).toBe(
+    join(repo, "relative-target", "release", "nocturne-browser-host.exe"),
   );
-  expect(hostResource("C:/repo")).toBe(
+  expect(hostResource(repo)).toBe(
     join(
-      "C:/repo",
+      repo,
       "apps",
       "desktop",
       "src-tauri",
