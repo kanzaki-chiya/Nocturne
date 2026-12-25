@@ -2220,7 +2220,7 @@
 }
 .phone .pas-back {
   position: absolute;
-  top: var(--space-2);
+  top: var(--space-1);
   left: var(--space-2);
   z-index: 3;
 }
@@ -2231,12 +2231,20 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.pas-scroll-masked {
+  mask-image: linear-gradient(
+    transparent 0,
+    transparent var(--space-12),
+    currentColor calc(var(--space-12) + var(--space-4))
+  );
+}
 .pas-id {
+  --pas-id-top: calc(var(--space-12) + var(--space-4));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: var(--space-2-5);
-  padding: var(--space-7) var(--space-4) var(--space-4);
+  padding: var(--pas-id-top) var(--space-4) var(--space-4);
 }
 .pas-id-gallery {
   gap: var(--space-4);
@@ -2257,8 +2265,6 @@
 .phone .pas-edit,
 .phone .pas-tile-edit {
   position: absolute;
-  bottom: calc(-1 * var(--space-2));
-  right: calc(-1 * var(--space-2));
   width: var(--composer-min-h);
   height: var(--composer-min-h);
   min-width: var(--composer-min-h);
@@ -2269,6 +2275,14 @@
   background: transparent;
   display: grid;
   place-items: center;
+}
+.phone .pas-edit {
+  bottom: calc(-1 * var(--space-2));
+  right: calc(-1 * var(--space-2));
+}
+.phone .pas-tile-edit {
+  right: 0;
+  bottom: 0;
 }
 .phone .pas-edit:hover:not(:disabled),
 .phone .pas-tile-edit:hover:not(:disabled) {
@@ -2381,15 +2395,25 @@
   min-width: 0;
 }
 .phone .phone-assistant-settings input.pas-time {
-  font-size: var(--fs-3);
-  font-variant-numeric: tabular-nums;
-  color: var(--a-muted);
-  background: transparent;
+  width: auto;
+  margin: 0;
+  height: var(--composer-min-h);
+  min-height: var(--composer-min-h);
+  padding: 0 var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-2);
-  padding: 0 var(--space-1);
-  min-height: var(--composer-min-h);
+  background: transparent;
+  color: var(--a-muted);
+  font-family: var(--sans);
+  font-size: var(--fs-4);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
   text-align: right;
+  cursor: pointer;
+  appearance: none;
+}
+.phone .phone-assistant-settings input.pas-time::-webkit-calendar-picker-indicator {
+  display: none;
 }
 .phone .phone-assistant-settings input.pas-time:focus {
   border-color: var(--a-accent);
@@ -2453,12 +2477,14 @@
   display: grid;
   place-items: center;
 }
-.phone .pas-instructions {
+.phone .phone-assistant-settings textarea.pas-instructions {
   display: block;
   width: 100%;
+  margin: 0;
   min-height: calc(var(--space-12) + var(--space-6));
   padding: var(--space-3) var(--space-4);
   border: 0;
+  border-radius: 0;
   background: transparent;
   color: var(--a-text);
   font-family: var(--sans);
@@ -2466,7 +2492,7 @@
   line-height: var(--lh-base);
   resize: none;
 }
-.phone .pas-instructions:focus {
+.phone .phone-assistant-settings textarea.pas-instructions:focus {
   outline: none;
 }
 .pas-error {
@@ -2475,9 +2501,11 @@
   font-size: var(--fs-2);
   overflow-wrap: anywhere;
 }
-.phone .pas-name-input {
+.phone .phone-assistant-settings input.pas-name-input {
   width: min(100%, var(--w-field-md));
+  height: var(--composer-min-h);
   min-height: var(--composer-min-h);
+  margin: 0;
   padding: 0 var(--space-3);
   border: 1px solid var(--a-border);
   border-radius: var(--radius-card);
@@ -2488,7 +2516,7 @@
   font-weight: var(--fw-medium);
   text-align: center;
 }
-.phone .pas-name-input:focus {
+.phone .phone-assistant-settings input.pas-name-input:focus {
   border-color: var(--a-accent);
   outline: none;
 }
@@ -2620,7 +2648,12 @@
 }
 @media (max-height: 480px) {
   .pas-id {
-    padding: var(--space-4) var(--space-4) var(--space-2);
+    padding: var(--pas-id-top) var(--space-4) var(--space-2);
+  }
+  .pas-id .assistant-figure,
+  .pas-id .assistant-photo {
+    width: calc(var(--space-12) + var(--space-4));
+    height: calc(var(--space-12) + var(--space-4));
   }
   .pas-id-editor {
     padding: var(--space-3) var(--space-4) var(--space-2);

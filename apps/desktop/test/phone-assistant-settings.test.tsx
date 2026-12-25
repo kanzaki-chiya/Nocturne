@@ -186,6 +186,26 @@ async function mountPhone(opts: HarnessOptions = {}) {
     }
     return task;
   });
+  let avatarImageData: {
+    mimeType: "image/png" | "image/jpeg" | "image/webp";
+    data: string;
+  } | null = null;
+  const setAssistantImage = vi
+    .spyOn(api, "setAssistantImage")
+    .mockImplementation(async ({ data }) => {
+      avatarImageData = { mimeType: "image/webp", data };
+      if (!currentOverview) throw new Error("not found");
+      currentOverview = {
+        ...currentOverview,
+        avatar: {
+          ...currentOverview.avatar,
+          figure: "image",
+          image: "uploaded-hash.webp",
+        },
+      };
+      return currentOverview;
+    });
+  vi.spyOn(api, "readAssistantImage").mockImplementation(async () => avatarImageData);
   const listAssistantMemory = vi.spyOn(api, "listAssistantMemory").mockImplementation(async () => ({
     entries: currentMemories,
   }));
@@ -360,6 +380,7 @@ async function mountPhone(opts: HarnessOptions = {}) {
     ...rendered,
     api,
     updateAssistant,
+    setAssistantImage,
     saveAssistantTask,
     listAssistantMemory,
     readAssistantMemory,
@@ -683,5 +704,205 @@ describe("手机助理设置页（ADR-0147 修订第 7 节）", () => {
     p.pushRemoteOverview(null);
     await waitFor(() => expect(screen.queryByText("始终允许")).toBeNull());
     await waitFor(() => expect(screen.getByText("项目")).toBeTruthy());
+  });
+
+  for (const mode of ["返回按钮", "安卓返回键", "浏览器后退"] as const) {
+    it(`断线且有未保存附加指令时，通过${mode}可直接退出，重连后再进仍保留文字并可提交`, async () => {
+      const p = await mountPhone();
+      await p.openAssistant();
+      fireEvent.click(screen.getByRole("button", { name: "助理" }));
+      const notes = (await screen.findByRole("textbox", {
+        name: "附加指令",
+      })) as HTMLTextAreaElement;
+
+      fireEvent.change(notes, { target: { value: "断线前没来得及存的字" } });
+      p.disconnect();
+      await waitFor(() => expect(notes.disabled).toBe(true));
+
+      if (mode === "返回按钮") {
+        fireEvent.click(screen.getByRole("button", { name: "返回" }));
+      } else if (mode === "安卓返回键") {
+        p.pressAndroidBack();
+      } else {
+        await act(async () => {
+          history.back();
+        });
+      }
+
+      // 应已离开设置页回到助理对话页，且断线期间未发写请求
+      await waitFor(() => expect(screen.queryByText("始终允许")).toBeNull());
+      expect(p.updateAssistant).not.toHaveBeenCalled();
+
+      // 重连后再次进入设置页，未保存的字仍在，失焦后照常提交
+      await p.reconnect();
+      fireEvent.click(screen.getByRole("button", { name: "助理" }));
+      const reopened = (await screen.findByRole("textbox", {
+        name: "附加指令",
+      })) as HTMLTextAreaElement;
+      expect(reopened.value).toBe("断线前没来得及存的字");
+      fireEvent.blur(reopened);
+      await waitFor(() =>
+        expect(p.updateAssistant).toHaveBeenCalledWith({
+          id: "a1",
+          instructions: "断线前没来得及存的字",
+        }),
+      );
+    });
+  }
+
+  it("改名称后同步到设置页与助理对话页", async () => {
+    const p = await mountPhone();
+    await p.openAssistant();
+    fireEvent.click(screen.getByRole("button", { name: "助理" }));
+    await screen.findByText("始终允许");
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑形象" }));
+    const nameInput = (await screen.findByRole("textbox", { name: "名称" })) as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "夜猫助手" } });
+    fireEvent.blur(nameInput);
+
+    await waitFor(() =>
+      expect(p.updateAssistant).toHaveBeenCalledWith({ id: "a1", name: "夜猫助手" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "夜猫助手" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "夜猫助手" })).toBeTruthy());
+  });
+
+  it("每个形象保留各自的搭配，切换后再切回不丢失", async () => {
+    const p = await mountPhone();
+    await p.openAssistant();
+    fireEvent.click(screen.getByRole("button", { name: "助理" }));
+    await screen.findByText("始终允许");
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑形象" }));
+    await screen.findByRole("textbox", { name: "名称" });
+
+    // 1. 编辑黑猫的配饰和颜色
+    fireEvent.click(screen.getByRole("button", { name: "编辑黑猫" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "配饰" }));
+    fireEvent.click(screen.getByRole("button", { name: "皇冠" }));
+    fireEvent.click(screen.getByRole("button", { name: "紫色" }));
+    await waitFor(() =>
+      expect(p.updateAssistant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "a1",
+          avatar: expect.objectContaining({
+            figure: "cat",
+            looks: expect.objectContaining({
+              cat: expect.objectContaining({ acc: "crown", color: "purple" }),
+            }),
+          }),
+        }),
+      ),
+    );
+
+    // 2. 返回并切换到猫头鹰，为猫头鹰设置不同配饰和颜色
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    fireEvent.click(await screen.findByRole("button", { name: "猫头鹰" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑猫头鹰" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "配饰" }));
+    fireEvent.click(screen.getByRole("button", { name: "蝴蝶结" }));
+    fireEvent.click(screen.getByRole("button", { name: "绿色" }));
+    await waitFor(() =>
+      expect(p.updateAssistant).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "a1",
+          avatar: expect.objectContaining({
+            figure: "owl",
+            looks: expect.objectContaining({
+              cat: expect.objectContaining({ acc: "crown", color: "purple" }),
+              owl: expect.objectContaining({ acc: "bow", color: "green" }),
+            }),
+          }),
+        }),
+      ),
+    );
+
+    // 3. 切回黑猫，确认黑猫之前的搭配仍在
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    fireEvent.click(await screen.findByRole("button", { name: "黑猫" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑黑猫" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "配饰" }));
+    expect(screen.getByRole("button", { name: "皇冠" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "紫色" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("上传图片调用 setAssistantImage 并换成新图，上传失败显示原因", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 200, height: 100, close: vi.fn() })),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb, type) => {
+      const bytes = new Uint8Array([1, 2, 3, 4]);
+      const blob = new Blob([bytes], { type: type ?? "image/webp" });
+      Object.defineProperty(blob, "arrayBuffer", {
+        value: async () => bytes.buffer,
+      });
+      cb(blob);
+    });
+
+    const p = await mountPhone();
+    await p.openAssistant();
+    fireEvent.click(screen.getByRole("button", { name: "助理" }));
+    await screen.findByText("始终允许");
+    fireEvent.click(screen.getByRole("button", { name: "编辑形象" }));
+    await screen.findByRole("textbox", { name: "名称" });
+
+    const fileInput = p.container.querySelector(
+      '.phone-assistant-settings input[type="file"]',
+    ) as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+
+    // 上传合法图片：调用 setAssistantImage，页面换成新图片
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], "cat.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+    await waitFor(() =>
+      expect(p.setAssistantImage).toHaveBeenCalledWith({
+        id: "a1",
+        data: btoa(String.fromCharCode(1, 2, 3, 4)),
+      }),
+    );
+    await waitFor(() => {
+      const imgs = p.container.querySelectorAll("img.assistant-photo");
+      expect(imgs.length).toBeGreaterThan(0);
+      expect(imgs[0]?.getAttribute("src")).toBe(
+        "data:image/webp;base64," + btoa(String.fromCharCode(1, 2, 3, 4)),
+      );
+    });
+
+    // 上传不支持格式：在页面显示原因，不再调用 setAssistantImage
+    p.setAssistantImage.mockClear();
+    const badFile = new File(["<svg/>"], "bad.svg", { type: "image/svg+xml" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("只支持 PNG、JPEG、WebP 图片"),
+    );
+    expect(p.setAssistantImage).not.toHaveBeenCalled();
+
+    // 服务端拒绝上传：页面显示服务端原因
+    p.setAssistantImage.mockRejectedValueOnce(new Error("图片不能超过 1 MB"));
+    fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("图片不能超过 1 MB"),
+    );
+  });
+
+  it("点击每日简报时间输入框调用原生时间选择器", async () => {
+    const p = await mountPhone();
+    await p.openAssistant();
+    fireEvent.click(screen.getByRole("button", { name: "助理" }));
+    const timeInput = (await screen.findByLabelText("时间")) as HTMLInputElement;
+    const showPicker = vi.fn();
+    Object.defineProperty(timeInput, "showPicker", { value: showPicker, configurable: true });
+    fireEvent.click(timeInput);
+    expect(showPicker).toHaveBeenCalledTimes(1);
   });
 });

@@ -225,8 +225,12 @@ export function useAssistantSettings({
   }, [api, workspace, disabled]);
 
   const hasDirty = () => dirty.current.size > 0;
-  const commitAll = async (): Promise<boolean> =>
-    (await Promise.all([...dirty.current.values()].map((commit) => commit()))).every(Boolean);
+  const commitAll = async (): Promise<boolean> => {
+    if (disabledRef.current || !api) return true;
+    return (await Promise.all([...dirty.current.values()].map((commit) => commit()))).every(
+      Boolean,
+    );
+  };
   const leaving = useRef(false);
   /** 先提交正在编辑的输入框；有一个失败就留在原地显示错误，文字保留 */
   const leave = async (then: () => void): Promise<boolean> => {

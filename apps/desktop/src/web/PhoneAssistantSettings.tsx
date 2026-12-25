@@ -529,8 +529,8 @@ function PhoneAssistantSettingsBody({
     const nameField = registerField("name", overview.name, (name) => patch("name", { name }, true));
     return (
       <div ref={rootRef} className="phone-assistant-settings pas-look-page" style={glowStyle}>
-        <div className="pas-scroll">
-          {backButton}
+        {backButton}
+        <div className="pas-scroll pas-scroll-masked">
           <div className="pas-id pas-id-gallery">
             <span className="assistant-pic">
               <AssistantFigure avatar={displayAvatar} image={image} mood="idle" size={120} />
@@ -684,6 +684,14 @@ function PhoneAssistantSettingsBody({
                 disabled={offline}
                 value={briefingField.shown}
                 onFocus={scrollInputIntoView}
+                onClick={(e) => {
+                  if (offline) return;
+                  try {
+                    e.currentTarget.showPicker();
+                  } catch {
+                    // 非 Chromium / 非支持环境由浏览器原生点击打开时间选择
+                  }
+                }}
                 onChange={(e) => {
                   briefingField.onChangeValue(e.target.value);
                 }}
@@ -732,8 +740,8 @@ function PhoneAssistantSettingsBody({
 
   return (
     <div ref={rootRef} className="phone-assistant-settings" style={glowStyle}>
-      <div className="pas-scroll">
-        {backButton}
+      {backButton}
+      <div className="pas-scroll pas-scroll-masked">
         <div className="pas-id">
           <span className="assistant-pic-wrap">
             <span className="assistant-pic">
