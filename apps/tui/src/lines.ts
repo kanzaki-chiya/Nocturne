@@ -21,7 +21,7 @@ import {
   workModeDisplayText,
 } from "@nocturne/core/protocol";
 
-import { questionToolLines } from "./question-format.js";
+import { askedText, questionToolLines } from "./question-format.js";
 import {
   goalCheckFailedItems,
   goalCheckFromEntry,
@@ -475,6 +475,8 @@ function layoutEntryBody(
       const review = entry.review
         ? rows(`${entry.key}:review`, permissionReviewLine(entry.review), width, { dim: true })
         : [];
+      const asked = askedText(entry);
+      if (asked !== undefined) return [...review, ...rows(entry.key, asked, width, {})];
       if (entry.name === "ask_user" && !diffExpanded)
         return [
           ...review,

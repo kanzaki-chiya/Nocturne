@@ -18,12 +18,39 @@ import {
   type SessionDispatch,
   type SessionDispatchSource,
   type SessionReportDelivery,
+  type SessionWatch,
+  type SubagentPendingPermission,
+  type TurnEndReason,
   type PreparedInput,
   type ModelRef,
   type ReasoningEffort,
   type PermissionPresetName,
 } from "./protocol/index.js";
-import type { SessionToolsAccess } from "./tools/types.js";
+import type { SessionModelChange, SessionToolsAccess } from "./tools/types.js";
+
+/** 会话现在有没有停下来（ADR-0147 修订 2026-12-25「盯会话」） */
+export interface SessionActivity {
+  /** 有轮次在进行，或有会自动接着发出的内容；用户暂停着的消息不算 */
+  active: boolean;
+  /** 还在跑的后台命令与子代理，一项一行 */
+  background: string[];
+}
+
+/** 换模型停下当前一轮时，由派发管理器接手本来源的派发 */
+export interface ModelSwitchHooks {
+  /** 即将停下当前一轮 */
+  stopping(): void;
+  /** 已经换好，返回接着做的那条消息所属的派发 */
+  resume(): Promise<SessionDispatchSource>;
+}
+
+export interface ModelSwitchResult {
+  changed: boolean;
+  from: SessionModelChange;
+  to: SessionModelChange;
+  /** 停下了进行中的一轮，并在原会话接着做 */
+  resumed: boolean;
+}
 
 /** Handles are supplied by index; this module never loads a Session or decides permissions. */
 export interface DispatchSessionHandle {
@@ -44,12 +71,22 @@ export interface DispatchSessionHandle {
   close(): Promise<void>;
   isIdle(): boolean;
   onIdle(listener: () => void): () => void;
+  watch(type: "session.watched" | "session.unwatched", watch: SessionWatch): Promise<void>;
+  activity(): SessionActivity;
+  /** 只在内存里的等待：转发来的子代理确认与提问 */
+  waiting(): {
+    permissions: readonly SubagentPendingPermission[];
+    questions: readonly { requestId: string; questions: readonly { question: string }[] }[];
+  };
+  switchModel(input: SessionModelChange, hooks: ModelSwitchHooks): Promise<ModelSwitchResult>;
 }
 
 interface DispatchEnvironment {
   read(id: string): Promise<readonly DurableEvent[]>;
   list(cwd?: string, archived?: boolean): Promise<{ id: string; mtimeMs: number }[]>;
   open(id: string): Promise<void>;
+  /** 会话正由另一个进程打开 */
+  locked(id: string): Promise<boolean>;
   create(input: {
     cwd: string;
     prompt: string;
@@ -196,12 +233,59 @@ export function formatSessionFinal(events: readonly DurableEvent[], turnId: stri
     : final;
 }
 
+type EndedTurn = DurableEvent<"turn.completed" | "external.turn_completed">;
+
+function endOutcome(end: EndedTurn): TurnEndReason {
+  if (end.type === "turn.completed") return end.payload.reason;
+  if (end.payload.stopReason === "cancelled") return "aborted";
+  return end.payload.error ? "error" : "done";
+}
+const endStatus = (outcome: TurnEndReason): SessionReportDelivery["status"] =>
+  outcome === "error" ? "error" : outcome === "done" ? "idle" : "paused";
+
+/** 最近一个已经结束的轮次 */
+const lastEnded = (events: readonly DurableEvent[]): EndedTurn | undefined =>
+  events.findLast(
+    (e): e is EndedTurn => e.type === "turn.completed" || e.type === "external.turn_completed",
+  );
+/** 这一轮是不是由这个来源派发的 */
+const dispatchedFrom = (
+  events: readonly DurableEvent[],
+  turnId: string | undefined,
+  from: string,
+) =>
+  events.some(
+    (e) =>
+      e.type === "message.user" &&
+      e.turnId === turnId &&
+      e.payload.dispatch?.fromSessionId === from,
+  );
+const withBackground = (body: string, background: readonly string[]) =>
+  background.length > 0
+    ? `${body}\n\n仍在运行的后台任务：\n${background.map((item) => `- ${oneLine(item)}`).join("\n")}`
+    : body;
+
+interface Watch {
+  source: SessionDispatchSource;
+  /** 登记时有轮次或待发消息，停下来就回报；否则等下一轮结束或后台任务全部结束 */
+  active: boolean;
+  /** 登记时最近一个已经结束的轮次 */
+  before: string | undefined;
+}
+
 export function createSessionDispatchManager(env: DispatchEnvironment) {
   const handles = new Map<string, DispatchSessionHandle>();
   const owned = new Set<string>();
   const deferredClose = new Set<string>();
   const refs = new Map<string, Set<string>>();
   const active = new Map<string, Map<string, SessionDispatchSource[]>>();
+  /** 目标会话 → 正盯着它的登记 */
+  const watches = new Map<string, Map<string, Watch>>();
+  /** 正在换模型的目标：发起方对被停下那一轮的派发先留着，转给接着做的一轮 */
+  const switching = new Map<
+    string,
+    { fromSessionId: string; held: { source: SessionDispatchSource; report: () => void }[] }
+  >();
   const chains = new Map<string, Promise<void>>();
   const delivered = new Set<string>();
   const opening = new Map<string, Promise<void>>();
@@ -328,6 +412,74 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
     }
     if (kind === "final") release(id, source);
   }
+  function permissionBody(
+    h: DispatchSessionHandle,
+    permission: { requestId: string; subjects: readonly PermissionSubject[] },
+  ): string {
+    const toolName =
+      "toolName" in permission ? permission.toolName : view(h).pendingPermission?.toolName;
+    return formatPermissionReportBody({
+      requestId: permission.requestId,
+      childSessionId:
+        "childSessionId" in permission && typeof permission.childSessionId === "string"
+          ? permission.childSessionId
+          : undefined,
+      toolName: typeof toolName === "string" ? toolName : undefined,
+      subjects: permission.subjects,
+    });
+  }
+  function watching(id: string, from: string): Watch | undefined {
+    return [...(watches.get(id)?.values() ?? [])].find(
+      (item) => item.source.fromSessionId === from,
+    );
+  }
+  function startWatch(id: string, item: Watch): void {
+    const items = watches.get(id) ?? new Map<string, Watch>();
+    items.set(refKey(item.source), item);
+    watches.set(id, items);
+  }
+  /** 结果已经由派发回报过：只结清登记，不再报一次 */
+  async function settleWatch(id: string, source: SessionDispatchSource): Promise<void> {
+    try {
+      await handles
+        .get(source.fromSessionId)
+        ?.watch("session.unwatched", { dispatchId: source.dispatchId, targetSessionId: id });
+    } finally {
+      release(id, source);
+    }
+  }
+  /** 目标可能刚刚停下来。同步取状态，回报排在同一轮的派发回报之后。 */
+  function check(id: string): void {
+    const h = handles.get(id);
+    const items = watches.get(id);
+    if (!h || !items?.size) return;
+    const { active: busy, background } = h.activity();
+    if (busy) return;
+    const events = effectiveEvents(h.events());
+    const end = lastEnded(events);
+    for (const [key, item] of items) {
+      const fresh = end?.turnId !== item.before;
+      if (background.length > 0 && !item.active && !fresh) continue;
+      items.delete(key);
+      const { source } = item;
+      if (fresh && dispatchedFrom(events, end?.turnId, source.fromSessionId)) {
+        enqueue(id, () => settleWatch(id, source));
+        continue;
+      }
+      const outcome = end && endOutcome(end);
+      enqueue(id, () => {
+        deliver(
+          id,
+          events,
+          source,
+          "final",
+          outcome ? endStatus(outcome) : "idle",
+          withBackground(formatSessionFinal(events, end?.turnId ?? ""), background),
+          outcome,
+        );
+      });
+    }
+  }
   function event(id: string, ev: RuntimeEvent): void {
     const h = handles.get(id);
     if (!h) return;
@@ -400,29 +552,37 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
     }
     if ((ev.type === "turn.completed" || ev.type === "external.turn_completed") && ev.turnId) {
       const turnId = ev.turnId;
-      const reason =
-        ev.type === "turn.completed"
-          ? ev.payload.reason
-          : ev.payload.stopReason === "cancelled"
-            ? "aborted"
-            : ev.payload.error
-              ? "error"
-              : "done";
+      const reason = endOutcome(ev);
       const sources = active.get(id)?.get(turnId) ?? [];
       active.get(id)?.delete(turnId);
       const events = [...h.events()];
-      enqueue(id, () => {
-        for (const source of sources)
+      const { background } = h.activity();
+      const report = (source: SessionDispatchSource) => {
+        // 同时盯着它的来源只收这一份结果，后台任务一并写上
+        const watched = watching(id, source.fromSessionId) !== undefined;
+        const body = formatSessionFinal(events, turnId);
+        enqueue(id, () => {
           deliver(
             id,
             events,
             source,
             "final",
-            reason === "error" ? "error" : reason === "done" ? "idle" : "paused",
-            formatSessionFinal(events, turnId),
+            endStatus(reason),
+            watched ? withBackground(body, background) : body,
             reason,
           );
-      });
+        });
+      };
+      const transfer = reason === "aborted" ? switching.get(id) : undefined;
+      for (const source of sources)
+        if (transfer?.fromSessionId === source.fromSessionId)
+          transfer.held.push({
+            source,
+            report: () => {
+              report(source);
+            },
+          });
+        else report(source);
     }
     if (
       ev.type === "permission.requested" ||
@@ -430,6 +590,9 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
       ev.type === "subagent.permissions"
     ) {
       const sources = [...(active.get(id)?.values() ?? [])].flat();
+      for (const { source } of watches.get(id)?.values() ?? [])
+        if (!sources.some((item) => item.fromSessionId === source.fromSessionId))
+          sources.push(source);
       const events = [...h.events()];
       const requests =
         ev.type === "subagent.permissions"
@@ -439,17 +602,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
             : [];
       for (const permission of requests)
         enqueue(id, () => {
-          const toolName =
-            "toolName" in permission ? permission.toolName : view(h).pendingPermission?.toolName;
-          const body = formatPermissionReportBody({
-            requestId: permission.requestId,
-            childSessionId:
-              "childSessionId" in permission && typeof permission.childSessionId === "string"
-                ? permission.childSessionId
-                : undefined,
-            toolName: typeof toolName === "string" ? toolName : undefined,
-            subjects: permission.subjects,
-          });
+          const body = permissionBody(h, permission);
           for (const source of sources)
             deliver(
               id,
@@ -517,7 +670,12 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
       const live = handles.get(dispatch.targetSessionId);
       if (live) events = live.events();
       events = effectiveEvents(events);
-      const input = events.find(
+      if (dispatch.action === "watch") {
+        recoverWatch(h, source, dispatch.targetSessionId, events, live);
+        continue;
+      }
+      // 换模型后接着做的消息沿用原来的派发，以最后一条为准
+      const input = events.findLast(
         (e) =>
           e.type === "message.user" &&
           e.payload.dispatch?.dispatchId === dispatch.dispatchId &&
@@ -535,19 +693,13 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         const outcome =
           end.payload.recovered && end.payload.error?.code === "process_exited"
             ? "aborted"
-            : end.type === "turn.completed"
-              ? end.payload.reason
-              : end.payload.stopReason === "cancelled"
-                ? "aborted"
-                : end.payload.error
-                  ? "error"
-                  : "done";
+            : endOutcome(end);
         deliver(
           dispatch.targetSessionId,
           events,
           source,
           "final",
-          outcome === "error" ? "error" : outcome === "done" ? "idle" : "paused",
+          endStatus(outcome),
           formatSessionFinal(events, end.turnId ?? ""),
           outcome,
           true,
@@ -589,6 +741,57 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         }
       }
     }
+  }
+  function recoverWatch(
+    h: DispatchSessionHandle,
+    source: SessionDispatchSource,
+    id: string,
+    events: readonly DurableEvent[],
+    live: DispatchSessionHandle | undefined,
+  ): void {
+    if (watches.get(id)?.has(refKey(source))) return;
+    const since = h
+      .events()
+      .find((e) => e.type === "session.watched" && e.payload.dispatchId === source.dispatchId);
+    const end = lastEnded(events);
+    const fresh = end !== undefined && since !== undefined && end.time >= since.time;
+    if (live) {
+      retain(id, source);
+      startWatch(id, {
+        source,
+        active: live.activity().active,
+        before: fresh ? undefined : end?.turnId,
+      });
+      check(id);
+      return;
+    }
+    // 没有打开：程序退出时它也停了。最后一轮在登记之后正常结束的照实回报，其余按中断
+    const open = events.findLast((e) => e.type === "message.user" && e.seq > (end?.seq ?? 0));
+    const outcome =
+      open || !fresh || (end.payload.recovered && end.payload.error?.code === "process_exited")
+        ? "aborted"
+        : endOutcome(end);
+    if (dispatchedFrom(events, open ? open.turnId : fresh ? end.turnId : undefined, h.id)) {
+      enqueue(id, () => settleWatch(id, source));
+      return;
+    }
+    deliver(
+      id,
+      events,
+      source,
+      "final",
+      endStatus(outcome),
+      formatSessionFinal(events, (open ?? end)?.turnId ?? ""),
+      outcome,
+      true,
+    );
+  }
+  async function checkManageTarget(id: string, from: string) {
+    const events = await read(id, from);
+    const first = events[0];
+    if (first?.type === "session.created" && first.payload.assistant)
+      throw new DispatchError("invalid_input", "不能整理助理会话");
+    return events;
   }
   function access(h: DispatchSessionHandle): SessionToolsAccess {
     return {
@@ -632,8 +835,11 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
             ownDispatch: false,
           };
         }
-        const events = await read(input.target, h.id);
+        const events = await (["watch", "unwatch", "model"].includes(input.action)
+          ? checkManageTarget(input.target, h.id)
+          : read(input.target, h.id));
         const v = replaySessionView(events);
+        const { model, reasoningEffort } = v.config;
         const preset = presetName(v.config.permissionPreset);
         const client = sessionClient(events);
         return {
@@ -644,6 +850,9 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
           elevated: presetRank(preset) > presetRank(presetName(h.preset())),
           ownDispatch: client?.kind === "session" && client.sessionId === h.id,
           client,
+          model: model && `${model.provider}/${model.model}`,
+          reasoningEffort,
+          running: handles.get(input.target) !== undefined && v.currentTurn !== undefined,
         };
       },
       async start(input) {
@@ -692,6 +901,122 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
           maybeClose(t.id);
         }
       },
+      async watch({ sessionId: id, dispatchId }) {
+        const log = await checkManageTarget(id, h.id);
+        await opening.get(id)?.catch(() => undefined);
+        const source = { fromSessionId: h.id, dispatchId };
+        if (
+          view(h).dispatches.some(
+            (d) =>
+              d.targetSessionId === id &&
+              !delivered.has(`${refKey({ fromSessionId: h.id, dispatchId: d.dispatchId })}:final:`),
+          )
+        )
+          return { sessionId: id, watching: true, note: "已经在盯这个会话，停下来时会回报。" };
+        const t = handles.get(id);
+        if (!t && (await env.locked(id)))
+          throw new DispatchError(
+            "session_locked",
+            "目标会话被另一个进程持有，请先在那个进程关闭它",
+          );
+        const state = t?.activity();
+        const end = lastEnded(effectiveEvents(t?.events() ?? log));
+        if (!t || !state || (!state.active && state.background.length === 0)) {
+          const v = replaySessionView(t?.events() ?? log);
+          // 日志里没有结束、又没有打开的一轮，是上次退出时中断的
+          const interrupted = !t && v.currentTurn !== undefined;
+          return {
+            sessionId: id,
+            watching: false,
+            status: interrupted ? "paused" : deriveMcpSessionStatus(v),
+            ...(interrupted || end
+              ? { lastTurn: interrupted ? "aborted" : end && endOutcome(end) }
+              : {}),
+            note: "这个会话已经停下来了，没有登记，不会有回报。",
+          };
+        }
+        // 先留住目标，写日志期间它不会被关闭
+        retain(id, source);
+        try {
+          await h.watch("session.watched", { dispatchId, targetSessionId: id });
+        } catch (error) {
+          release(id, source);
+          throw error;
+        }
+        startWatch(id, { source, active: state.active, before: end?.turnId });
+        // 已经在等的请求写进工具结果，不再另发回报
+        const permission = view(t).pendingPermission;
+        const { permissions, questions } = t.waiting();
+        const requests = [
+          ...[...(permission ? [permission] : []), ...permissions].map((item) => ({
+            kind: "permission",
+            requestId: item.requestId,
+            body: permissionBody(t, item),
+          })),
+          ...questions.map((item) => ({
+            kind: "question",
+            requestId: item.requestId,
+            body: formatQuestionReportBody(item),
+          })),
+        ];
+        for (const item of requests)
+          delivered.add(`${refKey(source)}:${item.kind}:${item.requestId}`);
+        check(id);
+        return {
+          sessionId: id,
+          watching: true,
+          status: requests[0]
+            ? requests[0].kind === "permission"
+              ? "waiting_for_permission"
+              : "waiting_for_answer"
+            : state.active
+              ? "running"
+              : "idle",
+          ...(state.background.length > 0 ? { background: state.background } : {}),
+          ...(requests.length > 0 ? { waiting: requests.map((item) => item.body) } : {}),
+        };
+      },
+      async unwatch({ sessionId: id }) {
+        await checkManageTarget(id, h.id);
+        const found = view(h).dispatches.filter(
+          (d) => d.action === "watch" && d.targetSessionId === id,
+        );
+        for (const { dispatchId } of found) {
+          const source = { fromSessionId: h.id, dispatchId };
+          watches.get(id)?.delete(refKey(source));
+          await settleWatch(id, source);
+        }
+        if (found.length > 0) h.dropReports(new Set(view(h).dispatches.map((d) => d.dispatchId)));
+        return { sessionId: id, watching: false };
+      },
+      async setModel({ sessionId: id, dispatchId, ...change }) {
+        await checkManageTarget(id, h.id);
+        const t = await target(id, h.id);
+        if (switching.has(id)) throw new DispatchError("session_busy", "会话正在换模型");
+        const transfer = {
+          fromSessionId: h.id,
+          held: [] as { source: SessionDispatchSource; report: () => void }[],
+        };
+        try {
+          const result = await t.switchModel(change, {
+            stopping: () => switching.set(id, transfer),
+            async resume() {
+              const kept = transfer.held.at(-1)?.source;
+              if (!kept) await h.record({ dispatchId, targetSessionId: id, action: "send" });
+              const source = kept ?? { fromSessionId: h.id, dispatchId };
+              retain(id, source);
+              transfer.held = [];
+              return source;
+            },
+          });
+          return { sessionId: id, ...result };
+        } finally {
+          switching.delete(id);
+          // 没能接着做：被停下的那一轮照常按中断回报
+          for (const { report } of transfer.held) report();
+          maybeClose(id);
+        }
+      },
     };
     async function dispatch(
       id: string,
@@ -722,10 +1047,9 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
   return {
     access,
     async checkManageTarget(id: string, from: string) {
-      const first = (await read(id, from))[0];
-      if (first?.type === "session.created" && first.payload.assistant)
-        throw new DispatchError("invalid_input", "不能整理助理会话");
+      await checkManageTarget(id, from);
     },
+    check,
     recoverAssistant(id: string) {
       const h = handles.get(id);
       if (h) enqueue(id, () => recoverBatch(h));

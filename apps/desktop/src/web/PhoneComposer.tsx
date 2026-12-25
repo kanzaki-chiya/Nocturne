@@ -123,7 +123,9 @@ export interface PhoneComposerProps {
   /** null：本目录没有项目文件索引（普通对话、草稿），@ 引用不可用 */
   fileRefs?: FileRefSource | null;
   /** 从会话菜单「输入历史」选中的一条：seq 变化时填回输入框 */
-  fill?: { text: string; seq: number } | undefined;
+  fill?:
+    | { append?: boolean; attachments?: ComposerSubmit["attachments"]; text: string; seq: number }
+    | undefined;
   inputHistory?: (() => string[]) | undefined;
   /** 首张图片加入时读一次，模型不支持图片时给出提示（与桌面相同） */
   getVisionHint?: (() => Promise<string | undefined>) | undefined;
@@ -202,9 +204,7 @@ export function PhoneComposer({
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [showTypedWorkMode, setShowTypedWorkMode] = useState(false);
   const draftRef = useRef(initialDraft ?? "");
-  const [workMode, setWorkMode] = useState<WorkModeName | undefined>(
-    assistantDraft?.current.workMode,
-  );
+  const [workMode, setWorkMode] = useState<WorkModeName | undefined>(undefined);
   const workModeRef = useRef<WorkModeName | undefined>(workMode);
   const [skillQuery, setSkillQuery] = useState("");
   const [composing, setComposing] = useState(false);
@@ -360,6 +360,7 @@ export function PhoneComposer({
 
   const slashGroups = useMemo(() => {
     if (dismissed || composing) return [];
+    if (assistantDraft) return completeExternalSlash(draft, [], skills);
     if (externalCommands !== undefined)
       return completeExternalSlash(draft, externalCommands, skills);
     const groups = completeSlash(draft, skills, externalAgents);
@@ -369,8 +370,18 @@ export function PhoneComposer({
       const items = group.items.filter((item) => !WORK_MODE_NAMES.has(item.label));
       return items.length > 0 ? [{ ...group, items }] : [];
     });
-  }, [draft, dismissed, composing, skills, externalAgents, allowWorkMode, externalCommands]);
+  }, [
+    draft,
+    assistantDraft,
+    dismissed,
+    composing,
+    skills,
+    externalAgents,
+    allowWorkMode,
+    externalCommands,
+  ]);
   const parsed = useMemo(() => {
+    if (assistantDraft) return parseExternalSlash(draft, skills, []);
     const result = external
       ? parseExternalSlash(
           draft,
@@ -386,6 +397,7 @@ export function PhoneComposer({
     return result;
   }, [
     draft,
+    assistantDraft,
     variant,
     skills,
     externalAgents,
@@ -440,8 +452,11 @@ export function PhoneComposer({
   useEffect(() => {
     if (fill === undefined) return;
     setShowTypedWorkMode(false);
-    update(fill.text);
-    placeCaret(fill.text.length);
+    const text = fill.append ? [draftRef.current, fill.text].filter(Boolean).join("\n") : fill.text;
+    const restored = fill.attachments?.map(phoneAttachment) ?? [];
+    if (restored.length > 0) setAttachments((current) => [...current, ...restored]);
+    update(text);
+    placeCaret(text.length);
   }, [fillSeq]);
   const insertRef = () => {
     setOpen(null);
@@ -519,9 +534,11 @@ export function PhoneComposer({
     if (selectedMode && text.trim() === "") return;
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
     if (tooLarge) return;
-    const rawSlash = external
-      ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
-      : parseSlash(text, variant, skills, externalAgents);
+    const rawSlash = assistantDraft
+      ? parseExternalSlash(text, skills, [])
+      : external
+        ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
+        : parseSlash(text, variant, skills, externalAgents);
     const slash =
       !allowWorkMode &&
       (rawSlash?.kind === "work" ||
@@ -764,7 +781,7 @@ export function PhoneComposer({
   );
   return (
     <div className="phone-composer">
-      {pendingInputs !== undefined && pendingInputs.items.length > 0 && (
+      {!assistantDraft && pendingInputs !== undefined && pendingInputs.items.length > 0 && (
         <PendingInputs
           snapshot={pendingInputs}
           running={running}
@@ -998,7 +1015,7 @@ export function PhoneComposer({
             }}
           />
         </div>
-        {running ? (
+        {running && (!assistantDraft || !canSend) ? (
           <>
             <button
               type="button"

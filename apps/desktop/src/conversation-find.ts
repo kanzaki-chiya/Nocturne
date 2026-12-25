@@ -332,7 +332,7 @@ export function watchAssistantFind(
         ".assistant-chat .u-text",
         ".assistant-chat article.a",
         ".assistant-chat .assistant-session",
-        ".assistant-chat .assistant-answer",
+        ".assistant-chat .assistant-option",
         ".assistant-chat .page-entry-row",
         ".assistant-chat .inline-page",
         ".assistant-chat .assistant-record",

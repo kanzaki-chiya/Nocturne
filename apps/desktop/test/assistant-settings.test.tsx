@@ -35,7 +35,6 @@ const base: AssistantOverview = {
   workspaces: [],
   current,
   awaitingApproval: false,
-  awaitingAnswer: false,
   dispatched: [],
   started: true,
   memoryCount: 0,

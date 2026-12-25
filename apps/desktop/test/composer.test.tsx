@@ -1291,6 +1291,38 @@ describe("Composer ＋ 菜单、子菜单与执行方式标签", () => {
   });
 });
 
+it("助理只有技能补全，忙时发送普通斜杠消息，不显示排队和任务面板", async () => {
+  const onSubmit = vi.fn(async () => true);
+  const { container } = render(
+    <Composer
+      {...props({ skills: [testSkill()], onSubmit })}
+      variant="session"
+      plain
+      running
+      pendingInputs={{
+        paused: false,
+        items: [
+          { text: "hello", id: "p", mode: "queue", paused: false, createdAt: "", attachments: 0 },
+        ],
+      }}
+      todos={[{ text: "不要显示", status: "pending" }]}
+    />,
+  );
+  expect(container.querySelector(".pi-row")).toBeNull();
+  expect(container.textContent).not.toContain("不要显示");
+  expect(screen.getByLabelText("中断")).toBeTruthy();
+  const field = input("/");
+  const list = await screen.findByRole("listbox", { name: "斜杠命令补全" });
+  expect(list.textContent).toContain("alpha");
+  expect(list.textContent).not.toMatch(/goal|plan|review|ensemble/);
+  fireEvent.change(field, { target: { value: "/goal 做事" } });
+  expect(screen.queryByLabelText("中断")).toBeNull();
+  fireEvent.click(screen.getByLabelText("发送"));
+  await waitFor(() =>
+    expect(onSubmit).toHaveBeenCalledWith({ text: "/goal 做事", attachments: [] }, "queue"),
+  );
+});
+
 it("技能补全以行内标签呈现并保持原始技能发送载荷", async () => {
   const onSubmit = vi.fn(async () => true);
   const { container } = render(<Composer {...props({ skills: [testSkill()], onSubmit })} />);

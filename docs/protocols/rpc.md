@@ -304,7 +304,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 
 | 方法 | 参数 → 结果 |
 |---|---|
-| `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`awaitingAnswer`、`started`（已有用户消息）、`dispatched`（各段派发目标 id 去重）、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
+| `assistant.get` | `{ id? }` → 无配置返回 `null`，否则为配置加 `current?`、`awaitingApproval`、`started`（已有用户消息）、`dispatched`（各段派发和盯会话的目标 id 去重）、`memoryCount`、`tasks: ScheduleTaskOverview[]`。任务包含计划、启停、`lastRun` 与 `nextRunAt?` |
 | `assistant.create` | `{ name?, model?, reasoningEffort?, permissionPreset?, workspaces?, instructions? }` → 带 id 的配置，默认值和开场见[助理](../architecture/assistant.md) |
 | `assistant.update` | id 与要修改的字段 → 更新后的配置。省略的字段保持原值，`reasoningEffort: null` 清除档位。支持 `addWorkspaces`、`removeWorkspaces` 增删目录，`avatar.looks` 和 [始终允许](../architecture/assistant.md#整理派发与回报)的 `alwaysAllow` 逐项合并 |
 | `assistant.setAvatarImage` | 仅本机，`{ id, data }`（Base64）→ 更新后的配置 |

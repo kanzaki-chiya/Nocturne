@@ -107,7 +107,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   let current: AssistantPartSummary | undefined;
   let unsubscribe: (() => void) | undefined;
   const waiting = new Set<string>();
-  let asking: string | undefined;
   let forwarded = false;
   const listeners = new Set<() => void>();
   function changed() {
@@ -133,7 +132,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
     unsubscribe?.();
     unsubscribe = undefined;
     waiting.clear();
-    asking = undefined;
     forwarded = false;
     held = session;
     current = summary;
@@ -142,15 +140,10 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         if (event.type === "permission.requested") waiting.add(event.payload.requestId);
         else if (event.type === "permission.resolved" && event.payload.requestId)
           waiting.delete(event.payload.requestId);
-        else if (event.type === "question.requested") asking = event.payload.callId;
-        else if (event.type === "tool.completed" && event.payload.callId === asking)
-          asking = undefined;
-        else if (event.type === "turn.completed") {
-          waiting.clear();
-          asking = undefined;
-        } else if (event.type === "subagent.permissions")
+        else if (event.type === "turn.completed") waiting.clear();
+        else if (event.type === "subagent.permissions")
           forwarded = event.payload.pending.length > 0;
-        else if (event.type !== "session.dispatched") return;
+        else if (event.type !== "session.dispatched" && event.type !== "session.watched") return;
         changed();
       });
     }
@@ -219,7 +212,6 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
       ...publicConfig(config),
       current: current ?? parts.at(-1),
       awaitingApproval: awaitingApproval(config.id),
-      awaitingAnswer: current?.assistantId === config.id && asking !== undefined,
       ...(await deps.activity(parts, held)),
       memoryCount,
       tasks,

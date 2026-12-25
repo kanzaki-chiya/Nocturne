@@ -54,7 +54,13 @@ import { appIconResolver } from "./app-icon";
 import { ArchivePage } from "./ArchivePage";
 import { ImportPage } from "./ImportPage";
 import { createAttachmentImageSource, type AttachmentImageSource } from "./attachment-images";
-import { localTurnEntries, mergePending, outgoingTitle, type OutgoingBook } from "./outgoing";
+import {
+  pendingDraft,
+  localTurnEntries,
+  mergePending,
+  outgoingTitle,
+  type OutgoingBook,
+} from "./outgoing";
 import { replyLinkOpener } from "./external-url";
 import {
   BackendLogsPage,
@@ -642,10 +648,7 @@ export function App({ host }: { host: DesktopHost }) {
   const current = overview?.current;
   const assistantEntry = current ? conversations.opened.get(current.sessionId) : undefined;
   const assistantStatus = assistantEntry ? conversationStatus(assistantEntry) : undefined;
-  const waiting = assistantPending(
-    overview?.awaitingApproval === true || overview?.awaitingAnswer === true,
-    assistantStatus,
-  );
+  const waiting = assistantPending(overview?.awaitingApproval === true, assistantStatus);
   const assistantBusy = waiting || assistantStatus === "running";
   const assistantVisible =
     assistantOpen && !schedulesOpen && !suitesOpen && !pagesOpen && page === null;
@@ -4096,7 +4099,15 @@ interface SessionPaneProps {
   onInitialDraftUsed: () => void;
   composerRevision: number;
   onUnmountDraft: (draft: ComposerDraft) => void;
-  prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
+  prefillDraft?:
+    | {
+        attachments?: ComposerSubmit["attachments"];
+        text: string;
+        seq: number;
+        append?: boolean | undefined;
+      }
+    | null
+    | undefined;
   onPrefillDraftUsed?: (() => void) | undefined;
   outgoing: OutgoingBook;
   onApprovePlan: () => void;
@@ -4308,7 +4319,15 @@ function SessionPane({
     !view.entries.some((entry) => entry.kind === "user" && isOwnMessage(entry));
   const large = unstarted && !view.entries.some((entry) => entry.kind === "user");
   const { onSubmit } = composer;
+  const [withdrawn, setWithdrawn] = useState<SessionPaneProps["prefillDraft"]>();
   const chat: AssistantChat | undefined = assistant && {
+    pending: composer.pendingInputs.items,
+    withdraw: async (item) => {
+      const draft = pendingDraft(outgoing, item);
+      await composer.onCancelPending(item.id);
+      setWithdrawn({ ...draft, append: true, seq: Date.now() });
+    },
+    choose: (text) => onSubmit({ text, attachments: [] }, running ? "queue" : undefined),
     sessionRow: assistant.sessionRow,
     onOpenSession: (sessionId) => onOpenSession?.(sessionId),
     hero: large ? assistant.face?.(true) : undefined,
@@ -4427,6 +4446,14 @@ function SessionPane({
         presentation={presentation}
         key={composerRevision}
         {...composer}
+        prefillDraft={withdrawn ?? composer.prefillDraft}
+        onPrefillDraftUsed={
+          withdrawn
+            ? () => {
+                setWithdrawn(undefined);
+              }
+            : composer.onPrefillDraftUsed
+        }
         live={live}
         view={view}
         workspace={workspace}

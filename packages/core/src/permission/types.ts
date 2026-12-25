@@ -7,6 +7,7 @@
 
 import type {
   AssistantConfig,
+  Grant,
   DurablePayload,
   HookContextEntry,
   HookPoint,
@@ -54,6 +55,8 @@ export interface SubjectEvaluation {
 /** evaluate 的可选行为开关 */
 export interface EvaluateOptions {
   assistantPermissions?: AssistantConfig["alwaysAllow"];
+  /** 助理在当前这一轮里允许过的主体（ADR-0147）；与会话 Grant 同样精确匹配，只在内存里 */
+  turnGrants?: readonly Grant[] | undefined;
   /**
    * Hook 强制 ask 时置真（hooks.md / permissions.md 5.5）：跳过 Grant 与
    * autoApproveAsk——Hook 要求的确认不能被既有授权或 --yes 自动放行；

@@ -122,7 +122,7 @@ export async function runTurn(
   openArtifactWake?: OpenArtifactWakeSnapshot,
   dispatch?: SessionDispatchSource,
   sessionReport?: SessionReportDelivery,
-  source?: Pick<PreparedInput, "origin" | "channel" | "schedule" | "opening">,
+  source?: Pick<PreparedInput, "origin" | "channel" | "schedule" | "opening" | "pendingMessageId">,
 ): Promise<TurnEndReason | "failed"> {
   const { session, signal, config } = deps;
   const counters = { message: 0, call: 0 };
@@ -179,7 +179,7 @@ export async function runTurn(
   }
 
   async function writeSteer(item: PreparedInput): Promise<void> {
-    await session.emit("message.user", steerMessage(item, id("message")), {
+    await session.emit("message.user", steerMessage(item, item.pendingMessageId ?? id("message")), {
       turnId,
       pageCommentScreenshotIndices: item.pageCommentScreenshotIndices,
     });
@@ -387,7 +387,7 @@ export async function runTurn(
     const userEvent = await session.emit(
       "message.user",
       {
-        messageId: id("message"),
+        messageId: source?.pendingMessageId ?? id("message"),
         content,
         ...(dispatch !== undefined ? { dispatch } : {}),
         ...(source?.origin ? { origin: source.origin } : {}),

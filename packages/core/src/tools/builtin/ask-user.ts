@@ -140,6 +140,69 @@ function normalizeQuestions(raw: unknown): NormalizedInput | { error: string } {
   return { questions };
 }
 
+/** 助理问完就结束这一轮，用户的回答是下一条普通消息（ADR-0147 修订 2026-12-25） */
+export function createAssistantAskTool(
+  asked: (turnId: string) => void,
+): ToolDefinition<{ questions: unknown }, { asked: true }> {
+  return {
+    name: "ask_user",
+    description:
+      "Ask the user one question with 2 to 6 short options. The question and options appear in the chat and your turn ends immediately, so call this last. Use it only when the user has to decide and there are a few clear options. For anything a single sentence can ask, ask in your reply instead. Do not use it to ask for permission to run tools.",
+    inputSchema: {
+      type: "object",
+      required: ["questions"],
+      properties: {
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 1,
+          items: {
+            type: "object",
+            required: ["question", "options"],
+            properties: {
+              question: { type: "string" },
+              options: {
+                type: "array",
+                minItems: MIN_OPTIONS,
+                maxItems: MAX_OPTIONS,
+                items: {
+                  type: "object",
+                  required: ["label"],
+                  properties: { label: { type: "string" } },
+                  additionalProperties: false,
+                },
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    traits: {
+      mutates: false,
+      concurrencySafe: false,
+      topLevelOnly: true,
+      codeCallable: false,
+      timeoutMs: 10_000,
+    },
+    validateInput(input) {
+      const r = normalizeQuestions(input.questions);
+      return "error" in r ? r.error : undefined;
+    },
+    permissionSubjects: () => [],
+    execute(_input, ctx) {
+      asked(ctx.turnId);
+      return Promise.resolve({
+        status: "ok",
+        modelContent:
+          "The question is shown to the user and this turn ends here. The user's next message may answer it or be about something else. If they do not answer, do not ask about the same thing again.",
+        output: { asked: true },
+      });
+    },
+  };
+}
+
 export const askUserTool: ToolDefinition<{ questions: unknown }, AskUserOutput> = {
   name: "ask_user",
   description:

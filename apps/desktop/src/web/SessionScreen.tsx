@@ -22,7 +22,7 @@ import type { AttachmentImageSource } from "../attachment-images";
 import { isCompactionInterrupted } from "../compaction-feedback";
 import type { ComposerSubmit } from "../Composer";
 import { validateDraftAttachments } from "../draft-attachments";
-import { localTurnEntries, mergePending } from "../outgoing";
+import { pendingDraft, localTurnEntries, mergePending } from "../outgoing";
 import { type AssistantChat, Conversation, PermissionCard, QuestionCard } from "../Conversation";
 import { phoneWarningText } from "../open-warnings";
 import { sessionWorkModes, useDraftControls, useSessionControls } from "../session-controls";
@@ -130,7 +130,6 @@ export function AssistantScreen({
     now,
     waiting:
       overview.awaitingApproval ||
-      overview.awaitingAnswer ||
       phoneStatus(entry) === "pending" ||
       (Array.isArray(overview.dispatched) &&
         overview.dispatched.some((key) => sessionRow(key)?.tone === "warn")),
@@ -284,7 +283,10 @@ export function SessionScreen({
   const [busy, setBusy] = useState(false);
   const [dismissed, setDismissed] = useState("");
   // 分叉后的原消息只填一次：取用后清掉，切走再回来或重新打开都不再填
-  const [fill, setFill] = useState<{ text: string; seq: number } | undefined>(() => {
+  const [fill, setFill] = useState<
+    | { text: string; seq: number; append?: boolean; attachments?: ComposerSubmit["attachments"] }
+    | undefined
+  >(() => {
     const text = sessions.forkDrafts.get(session.id);
     return text === undefined ? undefined : { text, seq: 1 };
   });
@@ -345,7 +347,10 @@ export function SessionScreen({
       onChanged();
       return true;
     }
-    if (allPendingPermissions(view).length > 0 || view.pendingQuestion !== undefined) {
+    if (
+      !assistantChat &&
+      (allPendingPermissions(view).length > 0 || view.pendingQuestion !== undefined)
+    ) {
       throw new Error("请先处理待确认的请求");
     }
     const queued =
@@ -552,7 +557,7 @@ export function SessionScreen({
         images={images}
         busy={false}
         hidePersistentPermissions
-        hideRequests
+        hideRequests={!assistantChat}
         virtualize
         subscribeEvents={subscribeEvents}
         ensembleRecipientLabel={`@${ensembleMember.name}`}
@@ -626,7 +631,25 @@ export function SessionScreen({
       <Conversation
         session={session}
         assistantHistory={assistantHistory}
-        assistantChat={assistantChat}
+        assistantChat={
+          assistantChat && {
+            ...assistantChat,
+            pending: mergePending(entry.pendingInputs, entry.outgoing).items,
+            choose: (text) => submit({ text, attachments: [] }),
+            withdraw: async (item) => {
+              const draft = pendingDraft(entry.outgoing, item);
+              try {
+                await session.cancelInput(item.id);
+                setFill((current) => ({ ...draft, append: true, seq: (current?.seq ?? 0) + 1 }));
+              } finally {
+                entry.pendingInputs = await session
+                  .pendingInputs()
+                  .catch(() => entry.pendingInputs);
+                onChanged();
+              }
+            },
+          }
+        }
         onOpenSession={assistantChat?.onOpenSession}
         view={assistantHistory ? displayPart(view) : view}
         skills={skills}
@@ -643,7 +666,7 @@ export function SessionScreen({
         entryKey={(key) => entry.outgoing.keys.get(key) ?? key}
         remote
         hidePersistentPermissions
-        hideRequests
+        hideRequests={!assistantChat}
         virtualize
         subscribeEvents={subscribeEvents}
         ensembleRecipientLabel={ensembleMember ? `@${ensembleMember.name}` : undefined}
@@ -736,25 +759,27 @@ export function SessionScreen({
           shellKind={controls.shell?.effective?.kind}
         />
       )}
-      <TodoPanel
-        items={view.todos}
-        goal={view.goal}
-        goalActions={{
-          onStopGoal: () => session.stopGoal(),
-          onResumeGoal: () => session.resumeGoal(),
-          onCancelGoal: () => session.cancelGoal(),
-        }}
-        onGoalError={(error) => {
-          onError(errorText(error));
-        }}
-        mobile={{
-          collapsed: todosCollapsed,
-          onChange: (next) => {
-            setTodosCollapsed(next);
-            saveTodosCollapsed(next);
-          },
-        }}
-      />
+      {!assistantChat && (
+        <TodoPanel
+          items={view.todos}
+          goal={view.goal}
+          goalActions={{
+            onStopGoal: () => session.stopGoal(),
+            onResumeGoal: () => session.resumeGoal(),
+            onCancelGoal: () => session.cancelGoal(),
+          }}
+          onGoalError={(error) => {
+            onError(errorText(error));
+          }}
+          mobile={{
+            collapsed: todosCollapsed,
+            onChange: (next) => {
+              setTodosCollapsed(next);
+              saveTodosCollapsed(next);
+            },
+          }}
+        />
+      )}
       <PhoneComposer
         key={session.id}
         assistantDraft={assistantDraft}
@@ -808,9 +833,12 @@ export function SessionScreen({
         inputHistory={() => sessionInputHistory(view.entries)}
         getVisionHint={controls.visionHint}
         allowAttachments={suiteThread === undefined}
-        allowWorkMode={suiteThread === undefined && !(ensembleMember && externalRecipe)}
+        allowWorkMode={
+          !assistantChat && suiteThread === undefined && !(ensembleMember && externalRecipe)
+        }
       />
-      {pendingKey !== undefined &&
+      {!assistantChat &&
+        pendingKey !== undefined &&
         pendingKey !== dismissed &&
         connected &&
         (firstPermission !== undefined || view.pendingQuestion !== undefined) && (

@@ -284,9 +284,9 @@ Grant 缺省按精确匹配：`kind` 相同、`match` 缺省且 `target` 与主�
 
 ### 助理的始终允许
 
-权限层只对用户直接提交或排队开启的助理轮次读取两个[配置开关](assistant.md#整理派发与回报)。从[聊天软件](assistant.md#5-聊天软件)发来的消息与直接提交相同，`channel` 不参与任何权限判定，聊天里只提供本次允许和拒绝。开场、简报、检查、提醒、目标续跑、派发回报、后台命令和子代理结果都不算。安全点接收回报或后台结果时，本轮剩余时间停用开关，记忆和工具可见性仍取原来源。
+权限层只对用户直接提交或排队开启的助理轮次读取两个[配置开关](assistant.md#整理派发与回报)。从[聊天软件](assistant.md#5-聊天软件)发来的消息与直接提交相同，`channel` 不参与任何权限判定，聊天里只提供允许和拒绝。开场、简报、检查、提醒、目标续跑、派发回报、后台命令和子代理结果都不算。安全点接收回报或后台结果时，本轮剩余时间停用开关，记忆和工具可见性仍取原来源。
 
-代答限制、只读预设、拒绝规则及提权检查优先。普通 `start:*` 和 `send:*` 在精确 Grant 检查处可按类别放行，跳过 smart 审查。PreToolUse 强制询问时跳过两种授权。仅符合条件的纯新建或发送请求可选 `allow_always`，按涉及的类别保存，不产生项目或会话 Grant。写入失败只放行本次并发出 `grant_persist_failed`。仅本机可修改，工具和远程确认都不能写入。
+代答限制、只读预设、拒绝规则及提权检查优先。普通 `start:*` 和 `send:*` 在精确 Grant 检查处可按类别放行，跳过 smart 审查。PreToolUse 强制询问时跳过两种授权。开关仅经本机助理设置更新，卡片不写配置。`model` 不属于发送授权。
 
 ### 5.9 跨会话代答（ADR-0136）
 
@@ -362,7 +362,9 @@ PermissionGate.check(subjects, signal)
 | 拒绝               | `deny`             | 工具结果为拒绝，可附带反馈给模型，Turn 继续                                                                        |
 | 拒绝并停止         | `deny_stop`        | 工具结果为拒绝，并中止当前 Turn                                                                                    |
 
-[助理的始终允许](#助理的始终允许)由权限层追加。选项集由权限层计算：任一主体声明内置写入、为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
+助理段及其子代理的选项固定为 `allow_once`、`deny`。每个主体都满足以下任一条件时，允许在本轮按主体精确复用。条件为原选项无 `allow_once`、网络访问或只读 MCP。无法识别的软件不复用。混入其他主体只允许一次。按轮允许不进授权列表，不跨轮，不绕过 deny 和 Hook 强制询问。
+
+其他会话的选项集由权限层计算：任一主体声明内置写入、为 `elevated` 的 `session`、命中高风险命令表、`-EncodedCommand` 或工作区外 edit 时，只给 `allow_once`、`deny`、`deny_stop`；任一主体为 `schedule` 或普通 `session` 时不提供 `allow_project`（前者的 Grant 只按 `动作:任务名` 精确匹配、不看指令；后者仅按 `动作:目标会话` 原值匹配，项目授权会扩大至工作区内其他会话），其余为 `allow_once`、`allow_session`、`deny`、`deny_stop`；其他请求给出上表五项。客户端照 `permission.requested.options` 渲染，权限层也拒绝回复里不在选项集中的长期授权；`PermissionReply.remember` 与所选 Grant 的持久化由权限层完成，客户端只表达意图。
 
 **把命令改成规则（`ruleSuggestion` 与 `remember: "pattern"`，[ADR-0106](../decisions/ADR-0106-command-rule-from-confirm.md)）**：不新增 `PermissionOption` 枚举值，改为在 `permission.requested` 附可选 `ruleSuggestion?: { pattern: string }`，旧客户端忽略该字段。仅当以下六个条件**全部满足**时附带 `ruleSuggestion`（预填模式由 `@nocturne/core/protocol` 的 `suggestShellRulePattern(command, dialect)` 生成）：
 

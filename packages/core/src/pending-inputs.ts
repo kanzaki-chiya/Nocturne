@@ -37,7 +37,9 @@ export interface PendingInputPatch {
 export type PendingInputOutcome = "ok" | "consumed" | "readonly" | "work_mode" | "empty_task";
 
 /** 取出的队首条目：普通输入（开新 Turn）或压缩条目（执行压缩，ADR-0123 修订） */
-export type PendingQueueHead = { input: PreparedInput } | { compact: true };
+export type PendingQueueHead = { input: PreparedInput; restore(): void } | { compact: true };
+
+export type QueuedInput = Extract<PendingQueueHead, { input: PreparedInput }>;
 
 const STEER_MODES: readonly PendingInputMode[] = [
   "steer",
@@ -56,6 +58,26 @@ export interface ReservedSteer {
 export class PendingInputs {
   private readonly entries: Entry[] = [];
   private paused = false;
+  /** 助理段：队首启动不了时已放回原位，等用户的新消息或设置变化再发（ADR-0147） */
+  private held = false;
+  // 送达前保持气泡。已取走的条目不能再撤回，也不参与调度。
+  private readonly delivering = new Map<string, Entry>();
+
+  delivered(id: string): void {
+    if (this.delivering.delete(id)) this.publish();
+  }
+
+  private deliveringEntry(entry: Entry): void {
+    if (
+      this.assistantSource &&
+      entry.input &&
+      (entry.mode === "steer" || entry.mode === "queue") &&
+      !entry.input.schedule
+    ) {
+      entry.input.pendingMessageId = entry.id;
+      this.delivering.set(entry.id, entry);
+    }
+  }
 
   constructor(
     private readonly emit: (snapshot: PendingInputsSnapshot) => void,
@@ -67,6 +89,11 @@ export class PendingInputs {
 
   get size(): number {
     return this.entries.length;
+  }
+
+  /** 列表不会自己往下发：整体暂停，或助理段的队首启动不了 */
+  stalled(): boolean {
+    return this.held || this.snapshot().paused;
   }
 
   /** Runtime 派发管理器读取来源元数据；不向客户端暴露内部输入。 */
@@ -81,64 +108,66 @@ export class PendingInputs {
   }
 
   snapshot(): PendingInputsSnapshot {
-    const items: PendingInputItem[] = this.entries.map((entry) => {
-      // 压缩条目没有输入内容：展示文本固定为 /compact（ADR-0123 修订）
-      if (entry.input === undefined) {
+    const items: PendingInputItem[] = [...this.delivering.values(), ...this.entries].map(
+      (entry) => {
+        // 压缩条目没有输入内容：展示文本固定为 /compact（ADR-0123 修订）
+        if (entry.input === undefined) {
+          return {
+            id: entry.id,
+            mode: entry.mode,
+            text: "/compact",
+            attachments: 0,
+            createdAt: entry.createdAt,
+            paused: entry.paused,
+          };
+        }
         return {
           id: entry.id,
           mode: entry.mode,
-          text: "/compact",
-          attachments: 0,
+          ...(entry.input.origin ? { origin: entry.input.origin } : {}),
+          ...(entry.input.channel ? { channel: entry.input.channel } : {}),
+          ...(entry.input.schedule ? { schedule: entry.input.schedule } : {}),
+          ...(entry.input.backgroundShell?.name !== undefined
+            ? { shellName: entry.input.backgroundShell.name }
+            : {}),
+          text: entry.input.content
+            .filter(
+              (block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text",
+            )
+            .map((block) => block.text)
+            .join("\n"),
+          attachments: (entry.input.attachments?.length ?? 0) + (entry.input.files?.length ?? 0),
+          ...(entry.input.files?.length
+            ? { files: entry.input.files.map(({ label, bytes }) => ({ label, bytes })) }
+            : {}),
           createdAt: entry.createdAt,
           paused: entry.paused,
+          ...(entry.input.workMode !== undefined ? { workMode: entry.input.workMode.name } : {}),
+          ...(entry.input.pageComments !== undefined
+            ? {
+                pageComments: {
+                  page: entry.input.pageComments.page,
+                  version: entry.input.pageComments.version,
+                  title: entry.input.pageComments.title,
+                  count: entry.input.pageComments.comments.length,
+                  items: entry.input.pageComments.comments,
+                },
+              }
+            : {}),
+          ...(entry.input.openArtifactWake !== undefined
+            ? { openArtifactWake: entry.input.openArtifactWake }
+            : {}),
+          ...(entry.input.quotes?.length ? { quotes: entry.input.quotes } : {}),
         };
-      }
-      return {
-        id: entry.id,
-        mode: entry.mode,
-        ...(entry.input.origin ? { origin: entry.input.origin } : {}),
-        ...(entry.input.channel ? { channel: entry.input.channel } : {}),
-        ...(entry.input.schedule ? { schedule: entry.input.schedule } : {}),
-        ...(entry.input.backgroundShell?.name !== undefined
-          ? { shellName: entry.input.backgroundShell.name }
-          : {}),
-        text: entry.input.content
-          .filter(
-            (block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text",
-          )
-          .map((block) => block.text)
-          .join("\n"),
-        attachments: (entry.input.attachments?.length ?? 0) + (entry.input.files?.length ?? 0),
-        ...(entry.input.files?.length
-          ? { files: entry.input.files.map(({ label, bytes }) => ({ label, bytes })) }
-          : {}),
-        createdAt: entry.createdAt,
-        paused: entry.paused,
-        ...(entry.input.workMode !== undefined ? { workMode: entry.input.workMode.name } : {}),
-        ...(entry.input.pageComments !== undefined
-          ? {
-              pageComments: {
-                page: entry.input.pageComments.page,
-                version: entry.input.pageComments.version,
-                title: entry.input.pageComments.title,
-                count: entry.input.pageComments.comments.length,
-                items: entry.input.pageComments.comments,
-              },
-            }
-          : {}),
-        ...(entry.input.openArtifactWake !== undefined
-          ? { openArtifactWake: entry.input.openArtifactWake }
-          : {}),
-        ...(entry.input.quotes?.length ? { quotes: entry.input.quotes } : {}),
-      };
-    });
+      },
+    );
     return { items, paused: items.length > 0 && items.every((item) => item.paused) };
   }
 
   /** 追加一条到队尾；调用方决定空闲时是否改走普通提交 */
   add(mode: PendingInputMode, input: PreparedInput, forcePaused = false): string {
     if (this.assistantSource && !input.origin) Object.assign(input, this.assistantSource(input));
-    const automatic = this.automatic(mode, input);
+    const automatic = this.automatic(input);
     const entry: Entry = {
       id: this.newId(),
       mode,
@@ -158,6 +187,18 @@ export class PendingInputs {
     this.entries.push(entry);
     this.publish();
     return entry.id;
+  }
+
+  /** 放到最前面，不改动其余条目的顺序与暂停状态（换模型后接着做，ADR-0147） */
+  addFirst(input: PreparedInput): void {
+    this.entries.unshift({
+      id: this.newId(),
+      mode: "queue",
+      input,
+      paused: false,
+      createdAt: new Date().toISOString(),
+    });
+    this.publish();
   }
 
   /**
@@ -201,7 +242,10 @@ export class PendingInputs {
     if (reserve) return this.reserveSteer(this.entries.findIndex(eligible));
     const taken = this.entries.filter(eligible);
     if (taken.length === 0) return [];
-    for (const entry of taken) this.remove(entry);
+    for (const entry of taken) {
+      this.deliveringEntry(entry);
+      this.remove(entry);
+    }
     this.publish();
     return taken.flatMap((entry) => (entry.input === undefined ? [] : [entry.input]));
   }
@@ -210,13 +254,15 @@ export class PendingInputs {
     const entry = this.entries[index];
     if (entry?.input === undefined) return undefined;
     const predecessors = new Set(this.entries.slice(0, index));
+    this.deliveringEntry(entry);
     this.entries.splice(index, 1);
     this.publish();
     return {
       input: entry.input,
       restore: () => {
+        this.delivering.delete(entry.id);
         if (this.entries.includes(entry)) return;
-        if (this.paused && !this.automatic(entry.mode, entry.input)) {
+        if (this.paused && !this.automatic(entry.input)) {
           entry.paused = true;
           if (entry.mode === "steer") entry.mode = "queue";
         }
@@ -232,6 +278,7 @@ export class PendingInputs {
    * 普通输入作为新 Turn 发出；压缩条目（ADR-0123 修订）交给调用方执行压缩。
    */
   takeQueueHead(): PendingQueueHead | undefined {
+    if (this.held) return undefined;
     const head = this.entries.find((entry) => !entry.paused);
     if (head === undefined) return undefined;
     // 已错过当前 Turn 的插话全部转排队，避免被接续 Turn 的安全点抢先消费。
@@ -248,10 +295,23 @@ export class PendingInputs {
       )
         entry.mode = "queue";
     }
+    this.deliveringEntry(head);
     this.remove(head);
     this.publish();
     if (head.input === undefined) return { compact: true };
-    return { input: head.input };
+    return {
+      input: head.input,
+      restore: () => {
+        this.delivering.delete(head.id);
+        this.entries.unshift(head);
+        this.publish();
+      },
+    };
+  }
+
+  /** 这一轮启动不了：剩下的留在原位，直到 `resume()`。列表空了就不再保留 */
+  hold(): void {
+    this.held = this.entries.length > 0;
   }
 
   update(id: string, patch: PendingInputPatch): PendingInputOutcome {
@@ -299,19 +359,18 @@ export class PendingInputs {
     return this.entries.find((candidate) => candidate.id === id)?.mode;
   }
 
-  /** 不受暂停影响：助理的计划触发、会话回报，以及用户在聊天软件里发来的消息 */
-  private automatic(mode: PendingInputMode, input: PreparedInput | undefined): boolean {
-    return (
-      !!input?.schedule || !!input?.channel?.input || (!!this.assistantSource && mode === "session")
-    );
+  /** 不受暂停影响：助理段的全部条目（ADR-0147「发出的消息不暂停」），以及计划触发与聊天来信 */
+  private automatic(input: PreparedInput | undefined): boolean {
+    return !!this.assistantSource || !!input?.schedule || !!input?.channel?.input;
   }
 
-  /** 非 done 结束时暂停剩余条目。自动继续的条目不暂停，压缩保留原模式。 */
+  /** 非 done 结束时暂停剩余条目。助理段从不暂停；自动继续的条目不暂停，压缩保留原模式。 */
   pauseAll(): void {
+    if (this.assistantSource) return;
     this.paused = true;
     if (this.entries.length === 0) return;
     for (const entry of this.entries) {
-      if (this.automatic(entry.mode, entry.input)) continue;
+      if (this.automatic(entry.input)) continue;
       if (
         entry.mode !== "subagent" &&
         entry.mode !== "shell" &&
@@ -372,11 +431,12 @@ export class PendingInputs {
 
   /** Turn 以 done 结束：之后收束的子代理结果不再按暂停追加（ADR-0073 §3） */
   turnDone(): void {
-    this.paused = this.assistantSource !== undefined && this.entries.some((entry) => entry.paused);
+    this.paused = false;
   }
 
-  /** 解除暂停（ADR-0070 §4） */
+  /** 解除暂停（ADR-0070 §4）与启动失败后的保留 */
   resume(): void {
+    this.held = false;
     this.paused = false;
     if (!this.entries.some((entry) => entry.paused)) return;
     for (const entry of this.entries) entry.paused = false;
@@ -386,6 +446,7 @@ export class PendingInputs {
   private remove(entry: Entry): void {
     const index = this.entries.indexOf(entry);
     if (index >= 0) this.entries.splice(index, 1);
+    if (this.entries.length === 0) this.held = false;
   }
 
   private publish(): void {

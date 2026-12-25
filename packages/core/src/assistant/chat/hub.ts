@@ -3,6 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { CredentialStore } from "../../config/types.js";
 import {
+  askedQuestion,
+  askedQuestionText,
   userEntryText,
   type AssistantChannel,
   type AssistantChatDelivery,
@@ -13,17 +15,14 @@ import {
   type AttachmentInput,
   type DurableEvent,
   type MessageQuote,
-  type PermissionOption,
   type PermissionSubject,
   type PreparedInput,
-  type QuestionAnswer,
-  type QuestionItem,
   type RuntimeEvent,
 } from "../../protocol/index.js";
 import { CHAT_PLATFORMS } from "../../protocol/chat-channel.js";
 import { ATTACHMENT_MAX_COUNT, FILE_MAX_BYTES } from "../../tools/file-attachments.js";
 import { IMAGE_MAX_BYTES } from "../../tools/image.js";
-import { approvalText, parseAnswer, parseApproval, questionText } from "./cards.js";
+import { approvalText, parseApproval } from "./cards.js";
 import { mediaLabel, splitText } from "./format.js";
 import {
   credentialKey,
@@ -93,15 +92,18 @@ export interface ChatSubmit {
 export interface ChatSession {
   readonly id: string;
   events(): readonly DurableEvent[];
-  /** 订阅时补发待确认和待回答的临时事件 */
+  /** 订阅时补发待确认的临时事件 */
   subscribe(listener: (event: RuntimeEvent) => void): () => void;
   prepare(input: ChatSubmit, signal: AbortSignal): Promise<PreparedInput>;
-  /** 排队执行，轮次结束、被撤回或没能开始时返回 */
-  deliver(input: PreparedInput): Promise<{ result: "done" | "error" | "aborted" }>;
+  /** 排队执行，轮次结束或被撤回时返回。暂时开始不了时调用 `held`，消息仍在排队。 */
+  deliver(
+    input: PreparedInput,
+    signal: AbortSignal,
+    held: () => void,
+  ): Promise<{ result: "done" | "error" | "aborted" }>;
   record(delivery: AssistantChatDelivery): Promise<void>;
   interrupt(): void;
   approve(requestId: string, allow: boolean, childSessionId?: string): Promise<void>;
-  answer(requestId: string, answers: QuestionAnswer[]): Promise<void>;
 }
 
 export interface ChatHubOptions {
@@ -118,14 +120,11 @@ export interface ChatHubOptions {
 interface Card {
   /** 请求 id */
   id: string;
-  callId: string;
   turnId: string | undefined;
   childSessionId?: string | undefined;
-  subjects?: PermissionSubject[] | undefined;
-  /** 确认可选的答复。没有 `allow_once` 时聊天里不能答。 */
-  options?: readonly PermissionOption[] | undefined;
-  questions?: QuestionItem[] | undefined;
-  answers: QuestionAnswer[];
+  subjects: PermissionSubject[];
+  /** 聊天里的答复没有被接受，改为提示到别处处理 */
+  elsewhere?: true | undefined;
   /** 已经开始发送 */
   shown?: boolean | undefined;
   /** 按编号回答时的发出时间（平台时钟）。没有值时不收编号。 */
@@ -157,7 +156,10 @@ interface Link {
   preparing: Promise<void>;
   timers: Map<StoredBatch, NodeJS.Timeout>;
   sealed: Set<StoredBatch>;
-  delivered: Set<StoredBatch>;
+  /** 已经交给会话排队的来信，可以撤回 */
+  delivered: Map<StoredBatch, AbortController>;
+  /** 会话暂时开始不了，来信留在队列里 */
+  held: boolean;
   stopping: boolean;
   cards: Card[];
   /**
@@ -462,7 +464,7 @@ export function createChatHub(options: ChatHubOptions) {
         .filter(Boolean)
         .join("\n");
     } else if (!text && event?.type === "message.assistant") {
-      text = assistantText(event);
+      text = replyText(session.events(), event);
       if (known?.part !== undefined) {
         const parts = outgoing(link, { text, markdown: true, next: 0 });
         text = parts[known.part]?.text ?? text;
@@ -626,8 +628,15 @@ export function createChatHub(options: ChatHubOptions) {
     }
     const { prepared } = batch;
     if (!prepared || !chat.inbox.includes(batch)) return;
-    link.delivered.add(batch);
-    void session.deliver(prepared).then(
+    const withdraw = new AbortController();
+    link.delivered.set(batch, withdraw);
+    link.held = false;
+    const waiting = () => {
+      link.held = true;
+      say(link, CHAT_TEXTS.notStarted);
+      refreshTyping(link);
+    };
+    void session.deliver(prepared, withdraw.signal, waiting).then(
       ({ result }) => {
         settle(link, batch, result);
       },
@@ -654,6 +663,7 @@ export function createChatHub(options: ChatHubOptions) {
   function executed(link: Link, input: string, seq: number, session: string) {
     const batch = link.chat.inbox.find((item) => item.id === input);
     if (!batch) return;
+    link.held = false;
     let offset = 0;
     for (const message of batch.messages) {
       const length = message.text.trim().length;
@@ -729,6 +739,10 @@ export function createChatHub(options: ChatHubOptions) {
     } else if (turn && waiting) {
       session.interrupt();
       say(link, CHAT_TEXTS.stopped);
+    } else if (waiting && link.held) {
+      link.stopping = true;
+      link.held = false;
+      for (const withdraw of [...link.delivered.values()]) withdraw.abort();
     } else if (waiting) {
       link.stopping = true;
       session.interrupt();
@@ -738,7 +752,7 @@ export function createChatHub(options: ChatHubOptions) {
     }
   }
 
-  // ── 确认与提问 ──
+  // ── 确认 ──
 
   function addCard(link: Link, card: Card) {
     if (link.handled.has(card.id) || link.cards.some((item) => item.id === card.id)) return;
@@ -768,21 +782,12 @@ export function createChatHub(options: ChatHubOptions) {
   }
   async function present(link: Link, card: Card) {
     const { adapter } = link;
-    const literal = (text: string) => adapter.literal?.(text) ?? text;
     const current = () => link.cards[0] === card && !link.closing;
     if (!current()) return;
-    const question = card.questions?.[card.answers.length];
     let sent: ChatSent | undefined;
-    let text: string;
-    // 聊天里只能「允许一次」或「拒绝」，这张卡片给不了，只提示到别处处理
-    const elsewhere =
-      !question && card.options !== undefined && !card.options.includes("allow_once");
-    if (question) {
-      text = literal(questionText(question));
-    } else if (elsewhere) {
-      text = CHAT_TEXTS.approvalElsewhere;
-    } else {
-      const approval = approvalText(card.subjects ?? [], await options.titles(), adapter.literal);
+    let text: string = CHAT_TEXTS.approvalElsewhere;
+    if (!card.elsewhere) {
+      const approval = approvalText(card.subjects, await options.titles(), adapter.literal);
       text = approval.numbered;
       if (adapter.buttons && approval.markdown && approval.markdown.length <= adapter.maxText) {
         card.nonce = randomUUID();
@@ -802,18 +807,10 @@ export function createChatHub(options: ChatHubOptions) {
     }
     const buttons = sent !== undefined;
     const tooLong = text.length > adapter.maxText;
-    const notice = elsewhere || tooLong;
+    const notice = card.elsewhere === true || tooLong;
     if (!sent) {
       if (!current()) return;
-      sent = await transmit(link, {
-        text: elsewhere
-          ? text
-          : !tooLong
-            ? text
-            : question
-              ? CHAT_TEXTS.questionTooLong
-              : CHAT_TEXTS.approvalTooLong,
-      });
+      sent = await transmit(link, { text: tooLong ? CHAT_TEXTS.approvalTooLong : text });
     }
     if (sent.status === "offline") {
       card.shown = false;
@@ -837,31 +834,8 @@ export function createChatHub(options: ChatHubOptions) {
     if (!message.text.trim() || (message.sentAt ?? Date.now()) < card.openedAt) return undefined;
     // 引用着别的消息说话，不是在回答这张卡片
     if (message.quote?.id && card.ref && message.quote.id !== card.ref) return undefined;
-    const question = card.questions?.[card.answers.length];
-    if (!question) {
-      const allow = parseApproval(message.text);
-      return allow === undefined ? undefined : decide(link, card, allow);
-    }
-    const answer = parseAnswer(question, message.text);
-    if ("error" in answer)
-      return () => {
-        say(link, answer.error);
-      };
-    card.answers.push(answer);
-    card.openedAt = undefined;
-    const complete = card.answers.length === card.questions?.length;
-    if (complete) {
-      link.handled.set(card.id, card);
-      link.cards = link.cards.filter((item) => item !== card);
-    } else card.shown = false;
-    return () => {
-      if (complete)
-        void held?.session.answer(card.id, card.answers).catch((error: unknown) => {
-          rejected(link, card, error);
-        });
-      showCard(link);
-      refreshTyping(link);
-    };
+    const allow = parseApproval(message.text);
+    return allow === undefined ? undefined : decide(link, card, allow);
   }
   /** 已在电脑上答过时，会话会拒绝第二个答复 */
   function decide(link: Link, card: Card, allow: boolean): () => void {
@@ -888,8 +862,7 @@ export function createChatHub(options: ChatHubOptions) {
     link.handled.delete(card.id);
     link.cards.unshift({
       ...card,
-      options: [],
-      answers: [],
+      elsewhere: true,
       shown: false,
       openedAt: undefined,
       nonce: undefined,
@@ -911,7 +884,9 @@ export function createChatHub(options: ChatHubOptions) {
     const { chat } = link;
     const own = turn?.channel?.connection === chat.id;
     // 排在别人后面时还没有开始处理
-    const starting = chat.inbox.some((batch) => !turn || !link.delivered.has(batch));
+    const starting = chat.inbox.some(
+      (batch) => (!turn && !link.held) || !link.delivered.has(batch),
+    );
     const on = link.online && !link.closing && link.cards.length === 0 && (own || starting);
     if (on === (link.typing !== undefined)) return;
     const send = () => {
@@ -930,6 +905,33 @@ export function createChatHub(options: ChatHubOptions) {
       .map((block) => (block.type === "text" ? block.text : ""))
       .join("")
       .trim();
+  }
+  /** 回复的文字；问了用户时后面接着题目和带编号的选项 */
+  function replyText(
+    events: readonly DurableEvent[],
+    event: DurableEvent & { type: "message.assistant" },
+  ): string {
+    const question = questionIn(events, event);
+    return [assistantText(event), question && askedQuestionText(question)]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  function questionIn(
+    events: readonly DurableEvent[],
+    { payload }: DurableEvent & { type: "message.assistant" },
+  ) {
+    for (const { callId } of payload.toolCalls) {
+      const started = events.findLast(
+        (item) => item.type === "tool.started" && item.payload.callId === callId,
+      );
+      const completed = events.findLast(
+        (item) => item.type === "tool.completed" && item.payload.callId === callId,
+      );
+      if (started?.type !== "tool.started" || completed?.type !== "tool.completed") continue;
+      const question = askedQuestion(started.payload.input, completed.payload.output);
+      if (question) return question;
+    }
+    return undefined;
   }
   const notificationText = ({ title, body }: { title: string; body: string }) =>
     [title.trim(), body.trim()].filter(Boolean).join("\n");
@@ -977,8 +979,9 @@ export function createChatHub(options: ChatHubOptions) {
       return own ? { turnId, replyTo, text: CHAT_TEXTS.stopped } : undefined;
     const last = inside.findLast((item) => item.type === "message.assistant");
     const text =
-      last?.type === "message.assistant" && last.payload.toolCalls.length === 0
-        ? assistantText(last)
+      last?.type === "message.assistant" &&
+      (last.payload.toolCalls.length === 0 || questionIn(inside, last))
+        ? replyText(inside, last)
         : "";
     const failure =
       reason === "done"
@@ -1043,18 +1046,10 @@ export function createChatHub(options: ChatHubOptions) {
         break;
       }
       case "permission.requested": {
-        const { requestId: id, callId, subjects, options: choices } = event.payload;
+        const { requestId: id, subjects } = event.payload;
         const source = firstMessage(event.turnId);
         const link = linkOf(source?.channel);
-        if (link)
-          addCard(link, {
-            id,
-            callId,
-            subjects,
-            options: choices,
-            turnId: event.turnId,
-            answers: [],
-          });
+        if (link) addCard(link, { id, subjects, turnId: event.turnId });
         else if (source?.schedule) noteScheduled(event.turnId);
         return;
       }
@@ -1072,13 +1067,7 @@ export function createChatHub(options: ChatHubOptions) {
               card.childSessionId !== undefined &&
               !pending.some((item) => item.requestId === card.id),
           );
-        for (const {
-          requestId: id,
-          childSessionId,
-          parentCallId,
-          subjects,
-          options: choices,
-        } of pending) {
+        for (const { requestId: id, childSessionId, parentCallId, subjects } of pending) {
           const launch = session
             .events()
             .findLast(
@@ -1086,30 +1075,9 @@ export function createChatHub(options: ChatHubOptions) {
             );
           const source = firstMessage(launch?.turnId);
           const link = linkOf(source?.channel);
-          if (link)
-            addCard(link, {
-              id,
-              callId: parentCallId,
-              childSessionId,
-              subjects,
-              options: choices,
-              turnId: launch?.turnId,
-              answers: [],
-            });
+          if (link) addCard(link, { id, childSessionId, subjects, turnId: launch?.turnId });
           else if (source?.schedule) noteScheduled(launch?.turnId);
         }
-        return;
-      }
-      case "question.requested": {
-        const { requestId: id, callId, questions } = event.payload;
-        const link = linkOf(firstMessage(event.turnId)?.channel);
-        if (link) addCard(link, { id, callId, questions, turnId: event.turnId, answers: [] });
-        return;
-      }
-      case "tool.completed": {
-        const { callId } = event.payload;
-        for (const link of links.values())
-          endCards(link, (card) => card.questions !== undefined && card.callId === callId);
         return;
       }
       case "turn.completed":
@@ -1233,7 +1201,8 @@ export function createChatHub(options: ChatHubOptions) {
       preparing: Promise.resolve(),
       timers: new Map(),
       sealed: new Set(),
-      delivered: new Set(),
+      delivered: new Map(),
+      held: false,
       stopping: false,
       cards: [],
       handled: new Map(),

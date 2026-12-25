@@ -245,7 +245,15 @@ export interface ComposerProps {
   draftRecovery?: DraftRecovery | undefined;
   onUnmountDraft?: ((draft: ComposerDraft) => void) | undefined;
   /** 外部预填草稿（如插件「立即试用」）：无错误提示，填入后光标置于末尾并聚焦 */
-  prefillDraft?: { text: string; seq: number; append?: boolean | undefined } | null | undefined;
+  prefillDraft?:
+    | {
+        attachments?: ComposerSubmit["attachments"];
+        text: string;
+        seq: number;
+        append?: boolean | undefined;
+      }
+    | null
+    | undefined;
   onPrefillDraftUsed?: (() => void) | undefined;
   readInputHistory?: () => Promise<string[]>;
   /** 父层从当前会话引用记录，因而首次输入创建会话后也能写入历史。 */
@@ -447,7 +455,7 @@ export function Composer({
   const external = externalCommands !== undefined;
   const draftPresentation = external
     ? draftLabel(draft, skills, showTypedWorkMode, externalModes)
-    : draftLabel(draft, skills, showTypedWorkMode);
+    : draftLabel(draft, skills, !plain && showTypedWorkMode);
   const lastPresentation = useRef(draftPresentation);
   if (!composing) lastPresentation.current = draftPresentation;
   const {
@@ -699,6 +707,14 @@ export function Composer({
   useEffect(() => {
     if (prefillDraft == null || appliedPrefillSeq.current === prefillDraft.seq) return;
     appliedPrefillSeq.current = prefillDraft.seq;
+    if (prefillDraft.attachments?.length) {
+      const next = [
+        ...attachmentsRef.current,
+        ...prefillDraft.attachments.map(materializeAttachment),
+      ];
+      attachmentsRef.current = next;
+      setAttachments(next);
+    }
     setShowTypedWorkMode(false);
     const prev = draftRef.current;
     const text =
@@ -810,10 +826,12 @@ export function Composer({
       token !== undefined
     )
       return [];
+    if (plain) return completeExternalSlash(draft, [], skills);
     if (externalCommands === undefined) return completeSlash(draft, skills, externalAgents);
     return completeExternalSlash(draft, externalCommands, skills);
   }, [
     sessionOpening,
+    plain,
     focused,
     composing,
     dismissed,
@@ -988,8 +1006,9 @@ export function Composer({
     const text = draftRef.current;
     // Turn 运行中也允许发送（ADR-0070）：mode 由 Enter / Alt+Enter 决定
     if (disabled || composingRef.current) return;
-    const selectedMode =
-      external && workModeRef.current !== null && !externalModes.includes(workModeRef.current)
+    const selectedMode = plain
+      ? null
+      : external && workModeRef.current !== null && !externalModes.includes(workModeRef.current)
         ? null
         : workModeRef.current;
     if (text.trim() === "") {
@@ -1005,9 +1024,11 @@ export function Composer({
       )
         return;
     }
-    const parsed = external
-      ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
-      : parseSlash(text, variant, skills, externalAgents);
+    const parsed = plain
+      ? parseExternalSlash(text, skills, [])
+      : external
+        ? parseExternalSlash(text, skills, externalModes, externalEnsembleActive)
+        : parseSlash(text, variant, skills, externalAgents);
     if (sessionOpening && text.trimStart().startsWith("/")) return;
     if (parsed?.kind === "unknown" || parsed?.kind === "redirect") {
       setEnterHint(parsed.hint);
@@ -1226,8 +1247,8 @@ export function Composer({
       }
       return;
     }
-    const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-    if ((event.key === "Backspace" || event.key === "Delete") && plain) {
+    const unmodified = !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if ((event.key === "Backspace" || event.key === "Delete") && unmodified) {
       // U-05：光标紧挨完整 @引用 时整删；有选区走默认。输入法组合在函数开头已拦截
       const field = event.currentTarget;
       if (field.selectionStart === field.selectionEnd) {
@@ -1249,7 +1270,7 @@ export function Composer({
         }
       }
     }
-    if (popup !== null && plain) {
+    if (popup !== null && unmodified) {
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         if (flatRows.length > 0 || popup === "history") {
           event.preventDefault();
@@ -1285,9 +1306,11 @@ export function Composer({
     ) {
       setHistoryOpen(false);
       const line = draftRef.current;
-      const parsed = external
-        ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
-        : parseSlash(line, variant, skills, externalAgents);
+      const parsed = plain
+        ? parseExternalSlash(line, skills, [])
+        : external
+          ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
+          : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         event.preventDefault();
         void runSlash(line, parsed.name);
@@ -1297,7 +1320,7 @@ export function Composer({
       submit(running ? "steer" : undefined);
       return;
     }
-    if (event.key === "Enter" && plain) {
+    if (event.key === "Enter" && unmodified) {
       event.preventDefault();
       if (popup === "history") {
         const row = flatRows[activeIndex];
@@ -1305,9 +1328,11 @@ export function Composer({
         return;
       }
       const line = draftRef.current;
-      const parsed = external
-        ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
-        : parseSlash(line, variant, skills, externalAgents);
+      const parsed = plain
+        ? parseExternalSlash(line, skills, [])
+        : external
+          ? parseExternalSlash(line, skills, externalModes, externalEnsembleActive)
+          : parseSlash(line, variant, skills, externalAgents);
       if (parsed?.kind === "command") {
         void runSlash(line, parsed.name);
         return;
@@ -1447,11 +1472,14 @@ export function Composer({
     () =>
       composing
         ? null
-        : external
-          ? parseExternalSlash(draft, skills, externalModes, externalEnsembleActive)
-          : parseSlash(draft, variant, skills, externalAgents),
+        : plain
+          ? parseExternalSlash(draft, skills, [])
+          : external
+            ? parseExternalSlash(draft, skills, externalModes, externalEnsembleActive)
+            : parseSlash(draft, variant, skills, externalAgents),
     [
       composing,
+      plain,
       external,
       draft,
       variant,
@@ -1470,7 +1498,9 @@ export function Composer({
         (pageComments?.length ?? 0) > 0 ||
         (quotes?.length ?? 0) > 0;
   const shownError = error ?? controls?.error ?? null;
-  const selectedWorkMode = WORK_MODE_ITEMS.find((item) => item.name === (typedMode ?? workMode));
+  const selectedWorkMode = plain
+    ? undefined
+    : WORK_MODE_ITEMS.find((item) => item.name === (typedMode ?? workMode));
   const mcpEntries = Object.entries(mcpServers ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const hasUnavailableMcp = mcpEntries.some(
     ([, server]) => server.state === "failed" || server.state === "crashed",
@@ -1565,7 +1595,7 @@ export function Composer({
   // 运行中保留中断键 ■，输入非空时旁边再出现发送键：Enter 排队，Alt+Enter 插话
   const sendButton = (
     <>
-      {running && (
+      {running && (!plain || !canSend) && (
         <button
           type="button"
           className="send stop"
@@ -1579,7 +1609,7 @@ export function Composer({
           <Icon name="stop" size={ICON_MD} />
         </button>
       )}
-      {(!running || (!plain && canSend)) && (
+      {(!running || canSend) && (
         <button
           type="button"
           className={`send${canSend ? "" : " off"}`}
@@ -1659,7 +1689,7 @@ export function Composer({
           const next = prefix + event.target.value;
           const pos = event.target.selectionStart + offset;
           setCaret(pos);
-          if (draftLabel(next, skills, true).prefix !== prefix) pendingCaret.current = pos;
+          if (draftLabel(next, skills, !plain).prefix !== prefix) pendingCaret.current = pos;
           updateDraft(next);
         }}
         onKeyDown={onKeyDown}
@@ -1813,7 +1843,7 @@ export function Composer({
             )}
           </div>
         )}
-        {isSession && (
+        {isSession && !plain && (
           <TodoPanel
             items={todos}
             prefs={prefs}
@@ -1822,7 +1852,7 @@ export function Composer({
             onGoalError={onGoalError}
           />
         )}
-        {isSession && pendingInputs !== undefined && pendingInputs.items.length > 0 && (
+        {isSession && !plain && pendingInputs !== undefined && pendingInputs.items.length > 0 && (
           <PendingInputs
             snapshot={pendingInputs}
             running={running}
@@ -2001,25 +2031,26 @@ export function Composer({
           label="添加"
           onClose={closeMenu}
         >
-          {WORK_MODE_ITEMS.filter((item) => !external || externalModes.includes(item.name)).map(
-            (item) => {
-              const disabledReason = workModeDisabled?.[item.name];
-              return (
-                <MenuItem
-                  key={item.name}
-                  icon={<Icon name={item.icon} size={ICON_SM} />}
-                  label={item.label}
-                  {...(disabledReason !== undefined ? { disabled: disabledReason } : {})}
-                  onSelect={() => {
-                    closeMenu();
-                    if (typedMode) updateDraft(visibleDraft);
-                    updateWorkMode(item.name);
-                    textarea.current?.focus();
-                  }}
-                />
-              );
-            },
-          )}
+          {!plain &&
+            WORK_MODE_ITEMS.filter((item) => !external || externalModes.includes(item.name)).map(
+              (item) => {
+                const disabledReason = workModeDisabled?.[item.name];
+                return (
+                  <MenuItem
+                    key={item.name}
+                    icon={<Icon name={item.icon} size={ICON_SM} />}
+                    label={item.label}
+                    {...(disabledReason !== undefined ? { disabled: disabledReason } : {})}
+                    onSelect={() => {
+                      closeMenu();
+                      if (typedMode) updateDraft(visibleDraft);
+                      updateWorkMode(item.name);
+                      textarea.current?.focus();
+                    }}
+                  />
+                );
+              },
+            )}
           <MenuSeparator />
           <MenuSubmenu
             icon={<Icon name={SKILL_ICON} size={ICON_SM} />}

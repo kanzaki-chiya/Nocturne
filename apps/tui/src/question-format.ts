@@ -1,5 +1,11 @@
 /** ask_user 的持久条目显示；不读取 modelContent 或客户端临时摘要。 */
-import type { ToolEntry } from "@nocturne/core/protocol";
+import { askedQuestion, askedQuestionText, type ToolEntry } from "@nocturne/core/protocol";
+
+/** 助理不等回答的提问：题目和带编号的选项，按普通文字显示 */
+export function askedText(entry: ToolEntry): string | undefined {
+  const asked = askedQuestion(entry.input, entry.result?.output);
+  return asked && askedQuestionText(asked);
+}
 
 export function questionToolLines(entry: ToolEntry): string[] {
   const input = entry.input as { questions?: unknown[] } | undefined;

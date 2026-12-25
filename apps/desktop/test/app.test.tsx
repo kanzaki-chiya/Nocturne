@@ -4605,7 +4605,6 @@ describe("助理段的恢复与打不开（r1218b 返工一）", () => {
       current: part,
       awaitingApproval: false,
       dispatched: options.related ? ["target"] : [],
-      awaitingAnswer: false,
       started: !options.first,
       memoryCount: 0,
       tasks: [],

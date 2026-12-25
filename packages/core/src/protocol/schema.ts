@@ -233,6 +233,8 @@ const messageQuoteSchema = z.object({
   seq: z.number().int().positive().optional(),
 });
 
+const sessionWatchSchema = z.object({ dispatchId: z.string(), targetSessionId: z.string() });
+
 // ── payload schema ─────────────────────────────────────────
 
 const payloadSchemas = {
@@ -241,6 +243,8 @@ const payloadSchemas = {
     targetSessionId: z.string(),
     action: z.enum(["start", "send"]),
   }),
+  "session.watched": sessionWatchSchema,
+  "session.unwatched": sessionWatchSchema,
   "session.rewound": z.object({
     targetSeq: z.number().int().positive(),
     mode: z.enum(["both", "conversation", "files"]),
@@ -903,6 +907,8 @@ function envelope<T extends DurableType>(type: T, payload: (typeof payloadSchema
 
 export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("session.dispatched", payloadSchemas["session.dispatched"]),
+  envelope("session.watched", payloadSchemas["session.watched"]),
+  envelope("session.unwatched", payloadSchemas["session.unwatched"]),
   envelope("shell.task_stopped", payloadSchemas["shell.task_stopped"]),
   envelope("shell.result_discarded", payloadSchemas["shell.result_discarded"]),
   envelope("session.rewound", payloadSchemas["session.rewound"]),

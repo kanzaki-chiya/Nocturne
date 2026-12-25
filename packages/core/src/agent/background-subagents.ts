@@ -44,6 +44,8 @@ interface Job {
   startedAt: number;
   settled: Promise<void>;
   discard: boolean;
+  /** 已经结束、结果正要交给父会话 */
+  delivering?: true;
 }
 
 export function backgroundResultInput(meta: SubagentResult, text: string): PreparedInput {
@@ -96,6 +98,19 @@ export class BackgroundSubagents {
     return n;
   }
 
+  /** 还在跑的后台子代理的启动调用与档位 */
+  running(parentSessionId: string): { callId: string; profile: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.parentSessionId === parentSessionId && !job.delivering)
+      .map(({ callId, profile }) => ({ callId, profile }));
+  }
+
+  delivering(parentSessionId: string): boolean {
+    return [...this.jobs.values()].some(
+      (job) => job.parentSessionId === parentSessionId && job.delivering === true && !job.discard,
+    );
+  }
+
   track(
     input: Pick<Job, "parentSessionId" | "childSessionId" | "callId" | "profile" | "controller">,
     run: () => Promise<SubagentOutcome>,
@@ -119,6 +134,7 @@ export class BackgroundSubagents {
         },
       }))
       .then(async (outcome) => {
+        job.delivering = true;
         const changes = await settle?.();
         if (job.discard) return;
         const code = outcome.status === "error" ? outcome.error.code : undefined;

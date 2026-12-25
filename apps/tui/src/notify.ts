@@ -1,7 +1,7 @@
 /**
  * 通知响铃（ADR-0056 §3，TUI 自有一份判定）：终端没在看时，三类事件各响
  * 一次终端响铃（BEL）——
- *   需要确认：`permission.requested`、`question.requested`；
+ *   需要确认：`permission.requested`、`question.requested`，以及问完问题就结束的助理轮次；
  *   出错停止：`turn.completed` 且 `reason === "error"`，不看用时；
  *   完成：其余非中断结束，用时 ≥ `notifications.doneAfterSeconds`（等于阈值也
  *     提醒）；用户中断（`reason === "aborted"`）与恢复补写（`recovered`）永不提醒。
@@ -15,6 +15,7 @@
 import { useEffect, useRef } from "react";
 
 import type { Runtime, RuntimeEvent, RuntimeSession } from "@nocturne/core";
+import { isAskedOutput } from "@nocturne/core/protocol";
 
 import type { FocusSource } from "./mouse.js";
 
@@ -70,7 +71,7 @@ export type NotifyCategory = "attention" | "error" | "done";
  */
 export function shouldRing(
   event: RuntimeEvent,
-  context: { focused: boolean; turnStartedAt?: number | undefined },
+  context: { focused: boolean; turnStartedAt?: number | undefined; asked?: boolean | undefined },
   settings: NotifySettings,
 ): NotifyCategory | undefined {
   if (!settings.enabled || context.focused) return undefined;
@@ -83,6 +84,7 @@ export function shouldRing(
       if (event.payload.recovered === true) return undefined;
       if (event.payload.reason === "error") return settings.error ? "error" : undefined;
       if (event.payload.reason === "aborted") return undefined;
+      if (context.asked) return settings.attention ? "attention" : undefined;
       if (!settings.done || context.turnStartedAt === undefined) return undefined;
       const durationMs = Date.parse(event.time) - context.turnStartedAt;
       return durationMs >= settings.doneAfterSeconds * 1000 ? "done" : undefined;
@@ -157,6 +159,7 @@ export function useNotifyBell({
   useEffect(() => {
     const open = openTurnStarts(session.durableEvents());
     const seenSubagent = new Set<string>();
+    let askedTurn: string | undefined;
     return session.subscribe((event) => {
       if (event.type === "turn.started") {
         if (event.turnId !== undefined) open.set(event.turnId, Date.parse(event.time));
@@ -175,6 +178,10 @@ export function useNotifyBell({
         }
         return;
       }
+      if (event.type === "tool.completed") {
+        if (isAskedOutput(event.payload.output)) askedTurn = event.turnId;
+        return;
+      }
       if (
         event.type !== "permission.requested" &&
         event.type !== "question.requested" &&
@@ -185,7 +192,11 @@ export function useNotifyBell({
       const turnStartedAt = event.turnId !== undefined ? open.get(event.turnId) : undefined;
       const category = shouldRing(
         event,
-        { focused: focus?.focused() === true, turnStartedAt },
+        {
+          focused: focus?.focused() === true,
+          turnStartedAt,
+          asked: askedTurn !== undefined && askedTurn === event.turnId,
+        },
         readNotifySettings(runtime),
       );
       if (event.type === "turn.completed" && event.turnId !== undefined) open.delete(event.turnId);

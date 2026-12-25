@@ -400,8 +400,10 @@ import {
   REASONING_EFFORT_ORDER,
   type PreparedInput,
 } from "./protocol/index.js";
-import { PendingInputs, type PendingInputPatch } from "./pending-inputs.js";
+import { PendingInputs, type PendingInputPatch, type QueuedInput } from "./pending-inputs.js";
 import { createSessionDispatchManager, type DispatchSessionHandle } from "./session-dispatch.js";
+import type { SessionModelChange } from "./tools/types.js";
+import { lockLooksHeld } from "./session/lock.js";
 import { validateSettingsPatch } from "./config/settings.js";
 import {
   discoverProjectSubagents,
@@ -520,6 +522,7 @@ import {
   createTaskTool,
   createSwitchWorktreeTool,
   createSkillTool,
+  createAssistantAskTool,
   createNotifyUserTool,
   assistantScheduleTool,
   createMemoryTools,
@@ -1978,6 +1981,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     open: async (id) => {
       await runtime.resumeSession(id);
     },
+    locked: (id) => lockLooksHeld(fs, platform, paths.join(sessionsDir, `${id}.lock`)),
     create: async (input) => {
       const ref = typeof input.model === "string" ? parseModelRef(input.model) : input.model;
       const matchedRecipe = externalAgentSessionRecipe(ref.provider);
@@ -2568,6 +2572,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     let turnOrigin: PreparedInput["origin"];
     let openingTurn = false;
     let directAssistantTurn = false;
+    /** 助理段：当前这一轮由用户开启，回复也不发往聊天软件，用户的消息可以插话（ADR-0147） */
+    let acceptsSteer = false;
     let assistantPermissions: AssistantConfig["alwaysAllow"];
     const spokenInputs = new WeakSet<PreparedInput>();
     const assistantOrigin: ExecutionEnvironment["assistantOrigin"] = assistantId
@@ -3189,11 +3195,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ? {
               assistantPermissions: () =>
                 directAssistantTurn ? (assistantPermissions ?? {}) : undefined,
-              saveAssistantPermissions: async (
-                alwaysAllow: NonNullable<AssistantConfig["alwaysAllow"]>,
-              ) => {
-                await assistants.save({ id: assistantId, alwaysAllow });
-              },
+              twoChoices: true,
             }
           : {}),
         hooks: hookRunner,
@@ -3247,6 +3249,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 会话级工具注册表：内置工具 ∪ MCP 工具（mcp.md 第 4、5 节）。
     // MCP 服务器在会话打开时并行启动；list_changed / 重连带来的工具集变化
     // 先暂存，在主 Turn 开始或用户插话写入后经 applyPendingTools() 应用（ADR-0086）。
+    /** 助理在这一轮里问过用户：问完就结束 */
+    let askedTurn: string | undefined;
+    const assistantAskTool = createAssistantAskTool((turnId) => {
+      askedTurn = turnId;
+    });
     const tools: ToolRegistry = createToolRegistry(
       (tool) =>
         !openingTurn &&
@@ -3284,7 +3291,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         tool.traits.mainSessionOnly === true
       )
         continue;
-      tools.register(assistantId && tool.traits.mutatesSchedule ? assistantScheduleTool : tool);
+      tools.register(
+        !assistantId
+          ? tool
+          : tool.traits.mutatesSchedule
+            ? assistantScheduleTool
+            : tool.traits.needsUser
+              ? assistantAskTool
+              : tool,
+      );
     }
     if (openArtifactConnector !== undefined && meta.schedule === undefined && !isSuiteCoordinator) {
       const mainSession = meta.parent === undefined;
@@ -5016,6 +5031,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           registry: subagentRegistry,
           permissions: {
             interactive: sessionInteractive,
+            twoChoices: assistantId !== undefined,
             saveAppPermissions,
             register: (input) => forwardedPermissions.register(input),
             clearChild: (childSessionId) => {
@@ -5344,7 +5360,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       await prunePageData(platform, sessionsDir, session.id, kept);
       pageCleanupNeeded = false;
     };
-    const busy = () => controller !== undefined || rewinding || archiving;
+    /** 助理正在给这个会话换模型：停下、换好、接着做之间不开始别的内容（ADR-0147 修订 2026-12-25） */
+    let modelSwitching = false;
+    const busy = () => controller !== undefined || rewinding || archiving || modelSwitching;
     const compacting = () => compactController !== undefined;
     const idleListeners = new Set<() => void>();
     const isIdle = () =>
@@ -5354,7 +5372,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       !(ensembleController?.hasRunningWork() ?? false) &&
       !(suiteController?.hasRunningWork() ?? false);
     const notifyIdle = () => {
-      if (closing || !isIdle()) return;
+      if (closing) return;
+      dispatchManager.check(session.id);
+      if (!isIdle()) return;
       for (const listener of idleListeners) {
         try {
           listener();
@@ -5397,7 +5417,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // 临时事件 input.pending；新附加的客户端经 pendingInputs() 取当前快照。
     const scheduledInputs = new Map<
       PreparedInput,
-      { id: string; finish: (outcome: RunOutcome) => void }
+      { id: string; finish: (outcome: RunOutcome) => void; held?: (() => void) | undefined }
     >();
     /** 由程序投递、要等结果的输入：到点的任务和聊天软件的来信 */
     const awaited = (input: PreparedInput) => !!input.schedule || !!input.channel?.input;
@@ -5408,6 +5428,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       scheduledInputs.delete(input);
       if (consuming === input) consuming = undefined;
     }
+    /** 聊天来信留在列表里等着：每个聊天、每条来信只提示一次 */
+    const notifyHeldChats = () => {
+      const told = new Set<string>();
+      for (const [{ channel }, run] of scheduledInputs) {
+        if (!channel || !run.held) continue;
+        if (!told.has(channel.connection)) run.held();
+        told.add(channel.connection);
+        run.held = undefined;
+      }
+    };
     /** 程序写入的输入（回报、后台结果）从启动它的那一轮继承来源和聊天 */
     const inheritedSource = (input: PreparedInput) => {
       const events = session.durableEvents();
@@ -5444,6 +5474,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         );
       }
     };
+    /** 助理只有聊天，不接受执行方式与外部委派（ADR-0147「对话页只留聊天」） */
+    const assertAssistantInput = (input: SubmitInput) => {
+      if (assistantId && (input.workMode !== undefined || input.delegate !== undefined))
+        throw new RuntimeCommandError("invalid_command", "助理不支持执行方式");
+    };
+    const opensSteerableTurn = (input: PreparedInput) =>
+      spokenInputs.has(input) && input.channel === undefined;
     const assertInputQueueAllowed = () => {
       assertSubmittableSession();
       if (meta.parent !== undefined && !residentChild?.isActive()) {
@@ -6627,10 +6664,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     /**
      * 设置 Turn 控制器并跑一个或连续多个 Turn（ADR-0070 §3：`done` 结束后取队首
      * 一条排队输入作为新 Turn；其他结束原因把剩余条目全部转排队并暂停）。
+     * `queued` 是取自待发列表的首条输入，`spoken` 表示首条是用户直接提交的。助理段的一轮没能开始时把它放回原位，
+     * 剩下的留着，不自动重试（ADR-0147「发出的消息不暂停」）。
      */
     const startTurns = async (
       ac: AbortController,
       first: () => Promise<PreparedInput>,
+      { queued, spoken = false }: { queued?: QueuedInput; spoken?: boolean } = {},
     ): Promise<TurnEndReason> => {
       assertBranchNotSwitching();
       if (
@@ -6647,6 +6687,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         settleTurn = resolve;
       });
       let idleTurnId: string | undefined;
+      let taken = queued;
+      let startedAt = session.state().lastSeq;
+      acceptsSteer = !!assistantId && (spoken || (!!queued && opensSteerableTurn(queued.input)));
       // 空闲边界：controller 先置位（busy 语义立即生效），再重建
       // updateProviders 标记的会话级注册表（provider-setup.md 第 6 节）
       try {
@@ -6688,6 +6731,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           if (assistantId && !prepared.origin) Object.assign(prepared, inheritedSource(prepared));
           turnOrigin = assistantId ? prepared.origin : undefined;
           directAssistantTurn = spokenInputs.has(prepared);
+          acceptsSteer = !!assistantId && opensSteerableTurn(prepared);
           openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
           await recordBranch().catch(() => undefined);
@@ -6720,7 +6764,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
               ?.setSessionStatus(session.id, currentCwd(), "idle")
               .catch(() => undefined);
             settleEnsembleStart();
-            if (reason !== "done") pendingInputStore.pauseAll();
+            if (reason !== "done" && !(reason === "aborted" && modelSwitching))
+              pendingInputStore.pauseAll();
             if (residentChild) {
               const completed = session
                 .durableEvents()
@@ -6729,8 +6774,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             }
             if (reason !== "done") break;
             pendingInputStore.turnDone();
-            await drainQueue((input) => {
-              prepare = () => Promise.resolve(input);
+            await drainQueue((next) => {
+              prepare = () => Promise.resolve(next.input);
               return Promise.resolve();
             });
             continue;
@@ -6793,6 +6838,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 )
               )
                 directAssistantTurn = false;
+              // 并入了要发回聊天软件的回报：这一轮的回复也会发过去，后面的消息排到下一轮
+              if (steers.some((input) => input.channel !== undefined)) acceptsSteer = false;
               return steers;
             },
             afterSteers: async (signal) => {
@@ -6806,8 +6853,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             // 有序收尾——交还控制、不再发起下一次推理或执行依赖答复的批内后续调用。
             // broker 在 suspend 结算时登记 turnId；这里按结果语义（非工具名）判定，
             // 与 loop guard / shouldFinish 注入点同一手法，不写工具名分支。
+            // 助理的提问（ADR-0147 修订 2026-12-25）问完也在这里结束。
             shouldFinish: (_state, turnId) =>
-              turnId !== undefined && questions.isTurnSuspended(turnId),
+              turnId !== undefined && (turnId === askedTurn || questions.isTurnSuspended(turnId)),
             // ADR-0076 §4.3：目标模式在 Turn 想结束时决定是否续跑
             ...(meta.parent === undefined ? { continueTurn: continueGoal } : {}),
             ...assistantPromptOptions,
@@ -6879,6 +6927,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                   channel: prepared.channel,
                   schedule: prepared.schedule,
                   opening: prepared.opening,
+                  pendingMessageId: prepared.pendingMessageId,
                 }
               : undefined,
           );
@@ -6896,11 +6945,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             ?.setSessionStatus(session.id, currentCwd(), "idle")
             .catch(() => undefined);
           settleEnsembleStart();
+          // 为了换模型停下的一轮不是用户中断：目标继续，排队的消息也不暂停
+          const switched = reason === "aborted" && modelSwitching;
           // ADR-0076 §4.5：用户中断即停止目标，之后的普通对话不被核对说明接管
-          if (reason === "aborted" && session.state().goal?.status === "active")
+          if (reason === "aborted" && !switched && session.state().goal?.status === "active")
             await writeGoal("stopped", "interrupted");
           // ADR-0070 §4：非 done 结束把剩余条目全部转排队并暂停，不自动发送
-          if (reason !== "done") pendingInputStore.pauseAll();
+          if (reason !== "done" && !switched) pendingInputStore.pauseAll();
           if (reason === "failed") {
             throw new RuntimeCommandError("session_failed", "会话持久化失败");
           }
@@ -6921,15 +6972,36 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           // 执行压缩（成功且后面还有未暂停条目时不留 idle 间隙），队首输入条目
           // 作为新 Turn 接续。压缩失败或被停止时 drainQueue 按 §4 暂停列表，
           // 这里自然断链，后面的条目留在列表里不丢。
-          await drainQueue((input) => {
-            prepare = () => Promise.resolve(input);
+          await drainQueue((next) => {
+            taken = next;
+            startedAt = session.state().lastSeq;
+            acceptsSteer = !!assistantId && opensSteerableTurn(next.input);
+            prepare = () => Promise.resolve(next.input);
             return Promise.resolve();
           });
         }
         return reason;
+      } catch (cause) {
+        const written = session
+          .durableEvents()
+          .some((e) => e.seq > startedAt && e.type === "message.user");
+        if (!assistantId || written || closing || session.health !== "ok") throw cause;
+        if (taken !== undefined && !taken.input.schedule) {
+          if (consuming === taken.input) consuming = undefined;
+          taken.restore();
+        }
+        pendingInputStore.hold();
+        notifyHeldChats();
+        if (taken === undefined) throw cause;
+        session.emitEphemeral("runtime.warning", {
+          code: "input_queue_failed",
+          message: `消息没能发出：${cause instanceof Error ? cause.message : String(cause)}`,
+        });
+        return "error";
       } finally {
         turnOrigin = undefined;
         directAssistantTurn = false;
+        acceptsSteer = false;
         openingTurn = false;
         finishScheduled(consuming, { result: "error", error: "turn_failed" });
         activeTurnTools = undefined;
@@ -6985,15 +7057,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      * 停在 compacting。
      */
     const drainQueue = async (
-      startTurn: (input: PreparedInput) => Promise<void>,
+      startTurn: (next: QueuedInput) => Promise<void>,
     ): Promise<{ turnStarted: boolean; compacted: boolean }> => {
       let compacted = false;
       for (;;) {
+        if (modelSwitching) return { turnStarted: false, compacted };
         const head = pendingInputStore.takeQueueHead();
         if (head === undefined) return { turnStarted: false, compacted };
         if ("input" in head) {
           if (awaited(head.input)) consuming = head.input;
-          await startTurn(head.input);
+          await startTurn(head);
           return { turnStarted: true, compacted };
         }
         try {
@@ -7003,8 +7076,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           compacted = true;
         } catch (cause) {
           settleCompactWaiter({ ok: false, error: cause });
-          pendingInputStore.pauseAll();
-          return { turnStarted: false, compacted: true };
+          compacted = true;
+          // 助理段不暂停，接着处理后面的条目
+          if (!assistantId) {
+            pendingInputStore.pauseAll();
+            return { turnStarted: false, compacted };
+          }
         }
         if (
           closing ||
@@ -7025,9 +7102,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         switching(branchWatchPath())
       )
         return false;
-      const outcome = await drainQueue(async (input) => {
+      const outcome = await drainQueue(async (next) => {
         const ac = new AbortController();
-        await startTurns(ac, () => Promise.resolve(input));
+        await startTurns(ac, () => Promise.resolve(next.input), { queued: next });
       });
       // 压缩结束而没有接续开新 Turn：suppressed 的 idle 在这里补发，收尾行为
       // 与 Turn 链结束后的普通空闲一致（ADR-0123 修订 fix1）
@@ -7043,6 +7120,23 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         notifyIdle();
       }
       return outcome.turnStarted;
+    };
+
+    /** 助理段：用户又说话或改了设置，把启动失败后留着的消息按原来的顺序发出 */
+    const retryHeldInputs = () => {
+      if (!assistantId || !pendingInputStore.stalled()) return;
+      pendingInputStore.resume();
+      void pumpQueue().catch(() => undefined);
+    };
+    /**
+     * 助理段忙碌、压缩或有留着的消息时：插话还是排到下一轮由这里决定，客户端给的方式不算。
+     */
+    const enqueueAssistantInput = async (input: SubmitInput) => {
+      const prepared = await prepareInput(input, new AbortController().signal, "user");
+      assertUsable();
+      const id = pendingInputStore.add(busy() && acceptsSteer ? "steer" : "queue", prepared);
+      pendingInputStore.resume();
+      return id;
     };
 
     if (suiteController !== undefined) {
@@ -7123,6 +7217,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const titleController = new AbortController();
     let titleSettled: Promise<void> | undefined;
     const unsubscribeTitle = session.subscribe((event) => {
+      if (assistantId && event.type === "message.user")
+        pendingInputStore.delivered(event.payload.messageId);
       if (
         event.type === "tool.completed" &&
         event.payload.status === "ok" &&
@@ -7305,6 +7401,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       markProvidersDirty: () => {
         providersDirty = true;
+        retryHeldInputs();
       },
       currentModel: () => model.model.ref,
       reconcileMcp: refreshMcp,
@@ -7376,7 +7473,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           appended: visibleText !== text ? [{ type: "text", text }] : [],
           openArtifactWake: snapshot,
         };
-        if (busy() || compacting() || pendingInputStore.snapshot().paused) {
+        if (busy() || compacting() || pendingInputStore.stalled()) {
           pendingInputStore.add("queue", prepared);
           return { status: "queued" };
         }
@@ -7427,11 +7524,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
       }
     };
-    const setExternalModel = async (
-      agent: ExternalAgentSessionController,
-      ref: ModelRef,
-      effort?: ReasoningEffort,
-    ) => {
+    const checkExternalModel = async (agent: ExternalAgentSessionController, ref: ModelRef) => {
       const recipeName = agent.recipe.name;
       if (ref.provider !== recipeName) {
         throw new RuntimeCommandError(
@@ -7447,6 +7540,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           `${agent.recipe.displayName} 未声明模型 ${ref.model}`,
         );
       }
+    };
+    const setExternalModel = async (
+      agent: ExternalAgentSessionController,
+      ref: ModelRef,
+      effort?: ReasoningEffort,
+    ) => {
+      const recipeName = agent.recipe.name;
+      await checkExternalModel(agent, ref);
       if (isResidentChild) assertModelSwitchAllowed();
       try {
         await agent.applyModel(ref.model);
@@ -7477,6 +7578,163 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       const nextEfforts = await refreshExternalEfforts(recipeName, ref.model);
       model = makeExternalResolvedModel(ref, nextEfforts);
       recordRecent(ref);
+    };
+    const externalModelRef = (agent: ExternalAgentSessionController, input: string | ModelRef) =>
+      typeof input === "string" && !input.includes("/")
+        ? { provider: agent.recipe.name, model: input }
+        : parseModelRef(input);
+    /** 校验本地智能体会话的档位；`available` 是目标模型的可用档位 */
+    const checkExternalEffort = (
+      agent: ExternalAgentSessionController,
+      level: string,
+      available: readonly ReasoningEffort[],
+      ref: ModelRef,
+    ): ReasoningEffort => {
+      const normalized = level.trim().toLowerCase();
+      const useConfigOptions = agent.recipe.session.reasoningEffortSource !== undefined;
+      if (
+        !isExternalAgentReasoningEffort(normalized) ||
+        (isResidentChild && !available.includes(normalized)) ||
+        (useConfigOptions
+          ? !available.includes(normalized)
+          : normalized === "off" ||
+            !isReasoningEffort(normalized) ||
+            (available.length > 0 && !available.includes(normalized)))
+      ) {
+        throw new RuntimeCommandError(
+          isResidentChild ? "invalid_input" : "invalid_command",
+          `模型 ${ref.provider}/${ref.model} 不支持档位 ${normalized}` +
+            `（可用：${available.length > 0 ? available.join(" | ") : "无"}）`,
+        );
+      }
+      return normalized;
+    };
+    const applyExternalEffort = async (
+      agent: ExternalAgentSessionController,
+      effort: ReasoningEffort,
+    ) => {
+      await agent.applyEffort(effort);
+      await session.emit("session.config_changed", { reasoningEffort: effort });
+    };
+    /** 校验要换成的模型，不改动会话 */
+    const checkModel = (input: string | ModelRef): { ref: ModelRef; resolved: ResolvedModel } => {
+      const ref = parseModelRef(input);
+      if (
+        (isResidentChild || isSuiteCoordinator || isEnsembleMaestroActive()) &&
+        externalAgentSessionRecipe(ref.provider) &&
+        !sessionRegistry
+          .providers()
+          .some((p) =>
+            p.models().some((m) => m.ref.provider === ref.provider && m.ref.model === ref.model),
+          )
+      )
+        throw new RuntimeCommandError("invalid_input", `${ref.provider}/${ref.model}`);
+      let resolved: ResolvedModel;
+      try {
+        resolved = resolveSessionModel(ref);
+      } catch (e) {
+        if (e instanceof UnknownModelError) {
+          throw new RuntimeCommandError("invalid_model", e.message);
+        }
+        throw e;
+      }
+      // Provider 声明了模型清单且启用严格校验时，模型名必须在清单内
+      // （events.md：未知 model → invalid_model）
+      const declared = resolved.provider.models();
+      if (
+        resolved.provider.strictModels !== false &&
+        declared.length > 0 &&
+        !declared.some((m) => m.ref.model === ref.model)
+      ) {
+        throw new RuntimeCommandError(
+          "invalid_model",
+          `Provider ${ref.provider} 未声明模型 ${ref.model}`,
+        );
+      }
+      // ADR-0026 §5：不可用模型选中即拒绝（模型页照常列出但不可请求）
+      if (resolved.model.unavailable !== undefined) {
+        throw invalidModelError(resolved.model.unavailable.reason, resolved.model);
+      }
+      return { ref, resolved };
+    };
+    /** 校验档位，不改动会话 */
+    const checkEffort = (level: string, target: ModelInfo): ReasoningEffort => {
+      const normalized = level.trim().toLowerCase();
+      if (!isReasoningEffort(normalized)) {
+        throw new RuntimeCommandError(
+          "invalid_command",
+          `未知思考档位：${level}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
+        );
+      }
+      const available = target.capabilities.reasoningEffort ?? [];
+      if (normalized !== "off" && !available.includes(normalized)) {
+        throw new RuntimeCommandError(
+          "invalid_command",
+          `模型 ${target.ref.provider}/${target.ref.model} 未声明档位 ${normalized}` +
+            `（可用：${available.length > 0 ? available.join(" | ") : "无"}；off 恒可用）`,
+        );
+      }
+      return normalized;
+    };
+    const useModel = async (
+      { ref, resolved }: { ref: ModelRef; resolved: ResolvedModel },
+      effort?: ReasoningEffort,
+    ) => {
+      await session.emit("session.config_changed", {
+        model: ref,
+        ...(effort !== undefined ? { reasoningEffort: effort } : {}),
+      });
+      model = resolved;
+      installSkills();
+      // default 档位跟随当前模型时，选择表里的价格要换成新模型的
+      installTask();
+      syncEnsembleTools();
+      syncSuiteTools();
+      warnIfCapabilitiesDefaulted(resolved.model);
+      warnIfEffortClamped(resolved.model);
+      // recent-models.json（provider-setup.md 第 6 节）：写入失败不阻塞切换
+      recordRecent(ref);
+    };
+    /** 先校验，返回可以稍后执行的切换；与 setModel、setReasoningEffort 同一份校验 */
+    const planModelSwitch = async (
+      input: SessionModelChange,
+    ): Promise<{ to: SessionModelChange; apply: () => Promise<void> }> => {
+      const { model: name, reasoningEffort: level } = input;
+      const agent = externalAgentController;
+      if (agent !== undefined) {
+        const current = session.state().config.model;
+        const ref = name === undefined ? undefined : externalModelRef(agent, name);
+        if (ref) await checkExternalModel(agent, ref);
+        let effort: ReasoningEffort | undefined;
+        if (level !== undefined) {
+          // 运行中的进程只知道当前模型的档位；换模型时以声明的为准
+          const declared = ref
+            ? (
+                await externalSessionModels.getGroup(agent.recipe.name).catch(() => undefined)
+              )?.models.find((m) => m.id === ref.model)?.reasoningEffort
+            : await refreshExternalEfforts(agent.recipe.name, current.model);
+          effort = checkExternalEffort(agent, level, declared ?? [], ref ?? current);
+        }
+        return {
+          to: { model: ref && `${ref.provider}/${ref.model}`, reasoningEffort: effort },
+          apply: async () => {
+            if (ref) await setExternalModel(agent, ref, effort);
+            else if (effort) await applyExternalEffort(agent, effort);
+          },
+        };
+      }
+      await rebuildProviders();
+      const next = name === undefined ? undefined : checkModel(name);
+      const effort =
+        level === undefined ? undefined : checkEffort(level, (next?.resolved ?? model).model);
+      return {
+        to: { model: next && `${next.ref.provider}/${next.ref.model}`, reasoningEffort: effort },
+        apply: async () => {
+          if (next) await useModel(next, effort);
+          else if (effort)
+            await session.emit("session.config_changed", { reasoningEffort: effort });
+        },
+      };
     };
     const runtimeSession: RuntimeSession = {
       shellTasks() {
@@ -7888,8 +8146,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async submit(input) {
         assertUsable();
         assertSubmittableSession();
+        assertAssistantInput(input);
         if (busy() || compactController !== undefined) {
           throw new RuntimeCommandError("session_busy", "会话正忙（Turn 或压缩进行中）");
+        }
+        if (assistantId && pendingInputStore.stalled()) {
+          await enqueueAssistantInput(input);
+          await pumpQueue();
+          return pendingInputStore.stalled() ? "error" : "done";
         }
         // ADR-0089 §5、§10：用户直接向暂停中的常驻子会话发消息时恢复运行
         if (residentChild !== undefined && pendingInputStore.snapshot().paused) {
@@ -7903,13 +8167,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // controller 必须同步置位：之后的 interrupt 一定落在这一轮上。
         const ac = new AbortController();
-        return await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
+        return await startTurns(ac, () => prepareInput(input, ac.signal, "user"), { spoken: true });
       },
       async enqueueInput(mode, input) {
         assertUsable();
         assertInputQueueAllowed();
         if (!isPendingInputMode(mode))
           throw new RuntimeCommandError("invalid_command", "mode 只能是 steer 或 queue");
+        assertAssistantInput(input);
+        if (assistantId && (busy() || compacting() || pendingInputStore.stalled())) {
+          const id = await enqueueAssistantInput(input);
+          void pumpQueue().catch(() => undefined);
+          return { id, queued: true };
+        }
         // ADR-0076 §1：插话并入当前 Turn，不能中途换执行方式
         if (mode === "steer" && input.workMode !== undefined)
           throw new RuntimeCommandError("invalid_command", "执行方式不能作为插话发送");
@@ -7961,7 +8231,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // 空闲：按普通提交立即开始。返回的 id 只是对齐用的标记，不会出现在待发列表里
         const ac = new AbortController();
-        await startTurns(ac, () => prepareInput(input, ac.signal, "user"));
+        await startTurns(ac, () => prepareInput(input, ac.signal, "user"), { spoken: true });
         return { id: pendingInputStore.nextId(), queued: false };
       },
       updateInput: (id, patch) =>
@@ -7970,7 +8240,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           assertInputQueueAllowed();
           if (patch.mode !== undefined && !isPendingInputMode(patch.mode))
             throw new RuntimeCommandError("invalid_command", "mode 只能是 steer 或 queue");
-          const outcome = pendingInputStore.update(id, patch);
+          // 助理段插话还是排队由 Core 决定，只接受改文字
+          const outcome = pendingInputStore.update(
+            id,
+            assistantId ? { input: patch.input } : patch,
+          );
           if (outcome === "readonly")
             throw new RuntimeCommandError("invalid_command", "子代理结果不能编辑");
           if (outcome === "work_mode")
@@ -8114,62 +8388,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       async setModel(input) {
         assertModelSwitchAllowed();
         if (externalAgentController !== undefined) {
-          const recipeName = externalAgentController.recipe.name;
-          const ref: ModelRef =
-            typeof input === "string" && !input.includes("/")
-              ? { provider: recipeName, model: input }
-              : parseModelRef(input);
-          return setExternalModel(externalAgentController, ref);
-        }
-        await rebuildProviders();
-        const ref = parseModelRef(input);
-        if (
-          (isResidentChild || isSuiteCoordinator || isEnsembleMaestroActive()) &&
-          externalAgentSessionRecipe(ref.provider) &&
-          !sessionRegistry
-            .providers()
-            .some((p) =>
-              p.models().some((m) => m.ref.provider === ref.provider && m.ref.model === ref.model),
-            )
-        )
-          throw new RuntimeCommandError("invalid_input", `${ref.provider}/${ref.model}`);
-        let resolved: ResolvedModel;
-        try {
-          resolved = resolveSessionModel(ref);
-        } catch (e) {
-          if (e instanceof UnknownModelError) {
-            throw new RuntimeCommandError("invalid_model", e.message);
-          }
-          throw e;
-        }
-        // Provider 声明了模型清单且启用严格校验时，模型名必须在清单内
-        // （events.md：未知 model → invalid_model）
-        const declared = resolved.provider.models();
-        if (
-          resolved.provider.strictModels !== false &&
-          declared.length > 0 &&
-          !declared.some((m) => m.ref.model === ref.model)
-        ) {
-          throw new RuntimeCommandError(
-            "invalid_model",
-            `Provider ${ref.provider} 未声明模型 ${ref.model}`,
+          return setExternalModel(
+            externalAgentController,
+            externalModelRef(externalAgentController, input),
           );
         }
-        // ADR-0026 §5：不可用模型选中即拒绝（模型页照常列出但不可请求）
-        if (resolved.model.unavailable !== undefined) {
-          throw invalidModelError(resolved.model.unavailable.reason, resolved.model);
-        }
-        await session.emit("session.config_changed", { model: ref });
-        model = resolved;
-        installSkills();
-        // default 档位跟随当前模型时，选择表里的价格要换成新模型的
-        installTask();
-        syncEnsembleTools();
-        syncSuiteTools();
-        warnIfCapabilitiesDefaulted(resolved.model);
-        warnIfEffortClamped(resolved.model);
-        // recent-models.json（provider-setup.md 第 6 节）：写入失败不阻塞切换
-        recordRecent(ref);
+        await rebuildProviders();
+        await useModel(checkModel(input));
       },
       async setAgent(input) {
         assertUsable();
@@ -8369,9 +8594,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         assertLeaderWritable();
         assertUsable();
         if (externalAgentController !== undefined) {
-          const normalized = level.trim().toLowerCase();
-          const useConfigOptions =
-            externalAgentController.recipe.session.reasoningEffortSource !== undefined;
           const available =
             (await refreshExternalEfforts(
               externalAgentController.recipe.name,
@@ -8379,36 +8601,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             )) ??
             model.model.capabilities.reasoningEffort ??
             [];
-          if (
-            !isExternalAgentReasoningEffort(normalized) ||
-            (isResidentChild && !available.includes(normalized)) ||
-            (useConfigOptions
-              ? !available.includes(normalized)
-              : normalized === "off" ||
-                !isReasoningEffort(normalized) ||
-                (available.length > 0 && !available.includes(normalized)))
-          ) {
-            throw new RuntimeCommandError(
-              isResidentChild ? "invalid_input" : "invalid_command",
-              `模型 ${model.model.ref.provider}/${model.model.ref.model} 不支持档位 ${normalized}` +
-                `（可用：${available.length > 0 ? available.join(" | ") : "无"}）`,
-            );
-          }
-          await externalAgentController.applyEffort(normalized);
-          await session.emit("session.config_changed", { reasoningEffort: normalized });
+          await applyExternalEffort(
+            externalAgentController,
+            checkExternalEffort(externalAgentController, level, available, model.model.ref),
+          );
           return;
         }
         // ADR-0018：允许 Turn 进行中调用，只改持久化意图、下一个 Turn
         // 生效（本 Turn 请求沿用 submit 时的快照）；
         // 空闲边界顺手应用 updateProviders 的注册表重建（档位集合随之刷新）
         await rebuildProviders();
-        const normalized = level.trim().toLowerCase();
-        if (!isReasoningEffort(normalized)) {
-          throw new RuntimeCommandError(
-            "invalid_command",
-            `未知思考档位：${level}（可选：${REASONING_EFFORT_ORDER.join(" | ")}）`,
-          );
-        }
         if (providersDirty) {
           // rebuild 后模型条目可能变化：原模型原位重解析（失败则沿用旧解析，
           // 错误仍由下一次 submit/setModel 的解析路径报告）
@@ -8418,15 +8620,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             // 保留旧解析
           }
         }
-        const available = model.model.capabilities.reasoningEffort ?? [];
-        if (normalized !== "off" && !available.includes(normalized)) {
-          throw new RuntimeCommandError(
-            "invalid_command",
-            `模型 ${model.model.ref.provider}/${model.model.ref.model} 未声明档位 ${normalized}` +
-              `（可用：${available.length > 0 ? available.join(" | ") : "无"}；off 恒可用）`,
-          );
-        }
-        await session.emit("session.config_changed", { reasoningEffort: normalized });
+        await session.emit("session.config_changed", {
+          reasoningEffort: checkEffort(level, model.model),
+        });
       },
       reasoningEffortInfo() {
         if (externalAgentController !== undefined) {
@@ -8480,7 +8676,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         // 空闲：立即压缩（与 ADR-0123 原行为相同）
         if (!busy() && !pendingInputStore.snapshot().paused) {
-          await runExclusiveCompaction();
+          try {
+            await runExclusiveCompaction();
+          } finally {
+            // 压缩期间到的消息、来信和回报接着处理，压缩失败也一样
+            if (assistantId) void pumpQueue().catch(() => undefined);
+          }
           return;
         }
         // Turn 进行中或暂停中：进入待发列表排队（ADR-0070），本轮 done 后按
@@ -8897,7 +9098,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       assistantControls.set(runtimeSession, {
         prepareShutdown,
         usable: () => !closing && session.health === "ok",
-        busy: () => busy() || compacting(),
+        // 有启动不了的消息留着时，提醒不排在它们后面等，直接发通知
+        busy: () => busy() || compacting() || pendingInputStore.stalled(),
+        retry: retryHeldInputs,
         async notify(title, body) {
           await session.emit("assistant.notified", { title, body });
         },
@@ -8922,7 +9125,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             });
           });
         },
-        deliver(input, signal) {
+        deliver(input, signal, held) {
           assertUsable();
           if (signal.aborted) return Promise.resolve({ result: "aborted" });
           // 重启后重放的来信是重新读出来的对象
@@ -8940,7 +9143,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 signal.removeEventListener("abort", abort);
                 resolve(outcome);
               },
+              held,
             });
+            // 聊天来信也是用户说话，和电脑上发消息一样再试一次
+            if (input.channel?.input) pendingInputStore.resume();
             signal.addEventListener("abort", abort, { once: true });
             void pumpQueue().catch(() => {
               finishScheduled(input, { result: "error", error: "queue_failed" });
@@ -9042,6 +9248,119 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         close: () => runtimeSession.close(),
         isIdle: () => runtimeSession.isIdle(),
         onIdle: (listener) => runtimeSession.onIdle(listener),
+        watch: async (type, watch) => {
+          await session.emit(type, watch, { turnId: session.state().openTurn?.turnId });
+        },
+        activity: () => ({
+          active:
+            controller !== undefined ||
+            modelSwitching ||
+            backgroundShells.delivering() ||
+            backgroundSubagents.delivering(session.id) ||
+            pendingInputStore.snapshot().items.some((item) => !item.paused),
+          background: [
+            ...backgroundShells.running().map((name) => `命令 ${name}`),
+            ...backgroundSubagents.running(session.id).map(({ callId, profile }) => {
+              const started = session
+                .durableEvents()
+                .findLast((e) => e.type === "tool.started" && e.payload.callId === callId);
+              const input =
+                started?.type === "tool.started"
+                  ? (started.payload.input as { task?: unknown } | undefined)
+                  : undefined;
+              const task = typeof input?.task === "string" ? input.task.split("\n")[0] : undefined;
+              return `子代理 ${profile}${task ? `：${task.slice(0, 80)}` : ""}`;
+            }),
+            ...((ensembleController?.hasRunningWork() ?? false) ? ["合奏成员"] : []),
+            ...((suiteController?.hasRunningWork() ?? false) ? ["组曲线程"] : []),
+          ],
+        }),
+        waiting: () => ({
+          permissions: forwardedPermissions.snapshots(),
+          questions: questions.snapshots().map(({ payload }) => payload),
+        }),
+        async switchModel(input, hooks) {
+          assertLeaderWritable();
+          assertUsable();
+          if (rewinding || archiving || modelSwitching)
+            throw new RuntimeCommandError("session_busy", "会话正忙，不能切换模型");
+          const plan = await planModelSwitch(input);
+          assertUsable();
+          const describe = (): SessionModelChange => {
+            const { model: ref, reasoningEffort } = session.state().config;
+            return { model: `${ref.provider}/${ref.model}`, reasoningEffort };
+          };
+          const from = describe();
+          if (
+            (plan.to.model ?? from.model) === from.model &&
+            (plan.to.reasoningEffort ?? from.reasoningEffort) === from.reasoningEffort
+          )
+            return { changed: false, from, to: from, resumed: false };
+          // 从这里到放开之前，排队的消息和别的客户端的提交都不会开始
+          modelSwitching = true;
+          const before = session.state().lastSeq;
+          let stopped = false;
+          let applied = false;
+          try {
+            if (controller !== undefined) {
+              hooks.stopping();
+              controller.abort();
+            }
+            await turnSettled;
+            // 正在压缩时等它结束
+            await compactSettled;
+            const end = session
+              .durableEvents()
+              .findLast((e) => e.type === "turn.completed" || e.type === "external.turn_completed");
+            stopped =
+              end !== undefined &&
+              end.seq > before &&
+              (end.type === "turn.completed"
+                ? end.payload.reason === "aborted"
+                : end.payload.stopReason === "cancelled");
+            assertUsable();
+            await plan.apply();
+            applied = true;
+            if (stopped) {
+              const prepared = await prepareInput(
+                {
+                  text:
+                    plan.to.model !== undefined
+                      ? `模型已换成 ${plan.to.model}，接着做刚才的任务。`
+                      : `思考档位已换成 ${plan.to.reasoningEffort ?? "off"}，接着做刚才的任务。`,
+                },
+                new AbortController().signal,
+                "schedule",
+              );
+              prepared.dispatch = await hooks.resume();
+              pendingInputStore.addFirst(prepared);
+            }
+            return { changed: true, from, to: describe(), resumed: stopped };
+          } catch (error) {
+            if (!stopped) throw error;
+            // 停下之后没能接着做：和中断一样，排队的消息等用户决定
+            pendingInputStore.pauseAll();
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new RuntimeCommandError(
+              error instanceof RuntimeCommandError ? error.code : "invalid_command",
+              applied
+                ? `当前这一轮已经停下，模型已经换好，但没能接着做：${reason}`
+                : `当前这一轮已经停下，模型没有换：${reason}`,
+            );
+          } finally {
+            modelSwitching = false;
+            void pumpQueue()
+              .then((started) => {
+                if (started || busy() || compacting() || closing || session.health !== "ok") return;
+                if (session.state().lastSeq > before)
+                  session.emitEphemeral("runtime.status", { status: "idle" });
+                notifyIdle();
+              })
+              .catch(() => {
+                pendingInputStore.pauseAll();
+              });
+          }
+        },
       };
       execEnv.sessions = dispatchManager.access(dispatchHandle);
       const dispatchSession = {
@@ -9296,11 +9615,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       prepareShutdown(): void;
       usable(): boolean;
       busy(): boolean;
+      retry(): void;
       notify(title: string, body: string): Promise<void>;
       instructions(config: AssistantConfig): Promise<void>;
       refreshPrompt(): void;
       greet(): void;
-      deliver(input: PreparedInput, signal: AbortSignal): Promise<RunOutcome>;
+      deliver(input: PreparedInput, signal: AbortSignal, held?: () => void): Promise<RunOutcome>;
       prepare(input: SubmitInput, signal: AbortSignal): Promise<PreparedInput>;
       chatDelivery(payload: AssistantChatDelivery): Promise<void>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
@@ -9339,7 +9659,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       events: () => session.durableEvents(),
       subscribe: (listener) => session.subscribe(listener),
       prepare: (input, signal) => controls.prepare(input, signal),
-      deliver: (input) => controls.deliver(input, new AbortController().signal),
+      deliver: (input, signal, held) => controls.deliver(input, signal, held),
       record: (payload) => controls.chatDelivery(payload),
       interrupt: () => {
         session.interrupt();
@@ -9350,7 +9670,6 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           ? session.respondPermission(requestId, reply)
           : session.respondSubagentPermission(childSessionId, requestId, reply);
       },
-      answer: (requestId, answers) => session.respondQuestion(requestId, { answers }),
     };
   }
   /** 聊天连接只能由持有助理当前段的后台操作 */
@@ -9428,7 +9747,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const effective = effectiveEvents(events);
           found = {
             targets: effective.flatMap((e) =>
-              e.type === "session.dispatched" ? [e.payload.targetSessionId] : [],
+              e.type === "session.dispatched" || e.type === "session.watched"
+                ? [e.payload.targetSessionId]
+                : [],
             ),
             started: effective.some(
               (e) =>
@@ -9447,8 +9768,10 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       return { dispatched: [...ids], started };
     },
     async apply(session, assistant, promptOnly) {
+      const controls = controlsFor(session);
       if (promptOnly) {
-        await controlsFor(session).instructions(assistant);
+        await controls.instructions(assistant);
+        controls.retry();
         return;
       }
       const ref = session.state().config.model;
@@ -9472,7 +9795,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           : currentEffort !== undefined && currentEffort !== "off"
       )
         await session.setReasoningEffort(effort ?? "off");
-      await controlsFor(session).instructions(assistant);
+      await controls.instructions(assistant);
+      controls.retry();
     },
     expired: (session, payload) => controlsFor(session).expired(payload),
     async memoryCount(id) {

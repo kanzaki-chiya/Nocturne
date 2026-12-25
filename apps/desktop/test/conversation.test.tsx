@@ -609,6 +609,132 @@ describe("桌面助理正在回复", () => {
     view.status = "thinking";
     return view;
   };
+  it.each([true, false])(
+    "助理气泡排在回复指示后，跨设备能撤回，送达后仅留复制，手机=%s",
+    (phone) => {
+      const view = active();
+      const props = conversationProps({ ...sessionFixture(), openUrl: vi.fn() });
+      const item = {
+        id: "other",
+        mode: "steer" as const,
+        text: "再加一份",
+        attachments: 0,
+        createdAt: "2026-12-25T00:00:00Z",
+        paused: false,
+      };
+      const withdraw = vi.fn(async () => undefined);
+      const page = () => (
+        <Conversation
+          {...props}
+          view={view}
+          virtualize={phone}
+          assistantChat={{
+            ...chat,
+            phone,
+            withdraw,
+            pending: [item, { ...item, id: "h", mode: "shell", text: "隐藏结果" }],
+          }}
+        />
+      );
+      const { container, rerender } = render(page());
+      expect(container.textContent).toMatch(/正在回复…再加一份/);
+      expect(container.textContent).not.toContain("隐藏结果");
+      const before = container.querySelector(".u-bubble");
+      fireEvent.click(screen.getByRole("button", { name: "撤回" }));
+      expect(withdraw).toHaveBeenCalledWith(item);
+      view.entries = [
+        {
+          kind: "user",
+          key: "u:other",
+          seq: 3,
+          turnId: "turn-1",
+          steer: true,
+          content: [{ type: "text", text: item.text }],
+        },
+      ];
+      rerender(page());
+      expect(container.querySelectorAll(".u-bubble")).toHaveLength(1);
+      if (!phone) expect(container.querySelector(".u-bubble")).toBe(before);
+      expect(container.textContent).toMatch(/再加一份正在回复/);
+      expect(screen.queryByRole("button", { name: "撤回" })).toBeNull();
+      expect(container.querySelectorAll(".u-actions button")).toHaveLength(1);
+    },
+  );
+  it.each([true, false])(
+    "助理题目六个选项只发一次，自动轮次保留，用户下一句取消，手机=%s",
+    (phone) => {
+      const view = createSessionView();
+      const labels = ["今天", "下周", "一条很长的选项".repeat(7), "四", "五", "六"];
+      const q = tool({
+        name: "ask_user",
+        input: {
+          questions: [{ question: "哪天出发？", options: labels.map((label) => ({ label })) }],
+        },
+      });
+      if (!q.result) throw Error("fixture");
+      q.result.output = { asked: true };
+      view.entries = [
+        q,
+        { kind: "user", key: "brief", seq: 5, turnId: "t2", origin: "schedule", content: [] },
+      ];
+      const choose = vi.fn(async () => true);
+      const props = conversationProps({ ...sessionFixture(), openUrl: vi.fn() });
+      const page = () => (
+        <Conversation
+          {...props}
+          view={view}
+          virtualize={phone}
+          assistantChat={{ ...chat, phone, choose }}
+        />
+      );
+      const { container, rerender } = render(page());
+      const buttons = container.querySelectorAll(".assistant-option");
+      expect(Array.from(buttons, (node) => node.textContent)).toEqual(labels);
+      const third = buttons[2] as HTMLElement;
+      fireEvent.click(third);
+      fireEvent.click(third);
+      expect(choose).toHaveBeenCalledExactlyOnceWith(labels[2]);
+      view.entries.push({
+        kind: "user",
+        key: "other",
+        turnId: "t3",
+        seq: 7,
+        content: [{ type: "text", text: "换个话题" }],
+      });
+      rerender(page());
+      expect(container.querySelector(".assistant-option")).toBeNull();
+      expect(container.textContent).toContain("哪天出发？");
+    },
+  );
+  it.each(["Escape", "2", "click", "1"])("助理长命令在对话里直接答复 %s", (key) => {
+    const view = active();
+    const { session, methods } = sessionFixture();
+    const command = "echo " + "很长的命令".repeat(200);
+    view.pendingPermission = permission({
+      options: ["allow_once", "deny"],
+      subjects: [{ kind: "shell", target: command }],
+    });
+    const { container } = render(
+      <Conversation
+        {...conversationProps({ session, openUrl: vi.fn() })}
+        view={view}
+        assistantChat={chat}
+      />,
+    );
+    const card = container.querySelector(".conversation-scroll .ask");
+    expect(card?.textContent).toContain(command);
+    expect(card?.textContent).not.toContain("按权限规则");
+    expect(Array.from(card?.querySelectorAll("button") ?? [], (b) => b.textContent)).toEqual([
+      "允许",
+      "拒绝",
+    ]);
+    if (key === "click") fireEvent.click(screen.getByText("拒绝"));
+    else fireEvent.keyDown(window, { key });
+    expect(methods.respondPermission).toHaveBeenCalledWith("permission-1", {
+      decision: key === "1" ? "allow" : "deny",
+    });
+    expect(card?.querySelector("textarea")).toBeNull();
+  });
   function display(view: SessionView) {
     const props = conversationProps({ ...sessionFixture(), openUrl: vi.fn() });
     const page = () => <Conversation {...props} assistantChat={chat} view={view} />;
@@ -772,7 +898,7 @@ describe("桌面助理正在回复", () => {
     });
     view.entries = [answer, art, page];
     const { container } = mount(view, { assistantChat: { ...chat, phone }, virtualize: phone });
-    expect(container.textContent).toContain("答：周五");
+    expect(container.querySelector('[aria-label="用户回答"]')?.textContent).toBe("周五");
     expect(container.textContent).toContain("行程作品");
     expect(container.textContent).toContain("行程页面");
     expect(container.querySelector(".tool,.chat-tail")).toBeNull();
@@ -831,10 +957,21 @@ describe("桌面助理正在回复", () => {
       });
       const answers = container.querySelectorAll(".assistant-answer");
       expect(answers).toHaveLength(2);
-      for (const node of answers)
-        expect(node.textContent).toBe(
-          "问：地点？\n答：山顶、湖边；补充：带上支架\n问：几点？\n答：用户拒绝回答\n问：参考资料？\n答：资料.pdf、照片.png、img-2.png",
-        );
+      for (const node of answers) {
+        expect(
+          Array.from(node.querySelectorAll("article"), (n) => [
+            n.getAttribute("aria-label"),
+            n.textContent,
+          ]),
+        ).toEqual([
+          ["助理提问", "地点？"],
+          ["用户回答", "山顶、湖边\n带上支架"],
+          ["助理提问", "几点？"],
+          ["助理提问", "参考资料？"],
+          ["用户回答", "资料.pdf、照片.png、img-2.png"],
+        ]);
+        expect(node.textContent).not.toMatch(/拒绝|Z:|private|attachment/);
+      }
     },
   );
   it("缺少结构化回答的旧日志只保留已知问题，不回显模型文本或空行", () => {
@@ -846,7 +983,8 @@ describe("桌面助理正在回复", () => {
     view.entries = [old, { ...old, key: "missing", input: undefined, seq: 5, callId: "old2" }];
     const { container } = mount(view, { assistantChat: chat });
     expect(container.querySelectorAll(".assistant-answer")).toHaveLength(1);
-    expect(container.textContent).toBe("问：原问题？");
+    expect(container.querySelector('[aria-label="助理提问"]')?.textContent).toBe("原问题？");
+    expect(container.querySelector('[aria-label="用户回答"]')).toBeNull();
   });
   it.each(["permission", "question"])("等待 %s 保留卡片且不出现过程、工具或占位", (kind) => {
     const view = active();
@@ -885,8 +1023,8 @@ describe("桌面助理正在回复", () => {
     update();
     expect(container.textContent).not.toContain("正在回复");
     expect(container.querySelector(".a .conversation-markdown,.think,.chat-process")).toBeNull();
-    if (reason !== "done")
-      expect(container.textContent).toContain(reason === "error" ? "连接出错" : "回复已中断");
+    if (reason === "error") expect(container.textContent).toContain("连接出错");
+    if (reason === "aborted") expect(container.textContent).not.toContain("已中断");
   });
   it("手机长串隐藏工具不会挤走上一条回复或产生占位", () => {
     const view = createSessionView();

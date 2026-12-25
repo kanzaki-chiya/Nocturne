@@ -96,6 +96,12 @@ interface SubjectVerdict {
   errorCode?: string | undefined;
 }
 
+/** 助理在这一轮里允许过同一主体（ADR-0147） */
+const TURN_GRANT: SubjectVerdict = {
+  action: "allow",
+  hit: { origin: "grant", description: "本轮已允许" },
+};
+
 const STRICTNESS: Record<PermissionAction, number> = { deny: 2, ask: 1, allow: 0 };
 
 /**
@@ -573,10 +579,12 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
         }
       }
       if (s.appUnresolved === true && action !== "deny") action = "ask";
-      const grant =
-        action === "ask" && s.appUnresolved !== true && skipApprovals !== true
-          ? matchGrant(resolveGrants(grantsOpt?.session), s, caseSensitive)
-          : undefined;
+      const grantable = action === "ask" && s.appUnresolved !== true && skipApprovals !== true;
+      if (grantable && matchGrant(evalOptions?.turnGrants ?? [], s, caseSensitive))
+        return TURN_GRANT;
+      const grant = grantable
+        ? matchGrant(resolveGrants(grantsOpt?.session), s, caseSensitive)
+        : undefined;
       if (grant !== undefined) {
         return {
           action: "allow",
@@ -834,6 +842,7 @@ export function createRulePolicy(options: RulePolicyOptions): PermissionPolicy {
           (permissions?.send && s.target.startsWith("send:")))
       )
         return { action: "allow", hit: { origin: "grant", description: "始终允许" } };
+      if (matchGrant(evalOptions?.turnGrants ?? [], s, caseSensitive)) return TURN_GRANT;
       const sessionGrants = resolveGrants(grantsOpt?.session);
       const projectGrants = s.kind === "session" ? [] : resolveGrants(grantsOpt?.project);
       const sessionHit =

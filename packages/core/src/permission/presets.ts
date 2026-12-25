@@ -170,7 +170,11 @@ export function presetRules(name: PermissionPresetName, ctx: PresetContext): Pre
       pattern: "*",
       action: name === "read-only" ? "deny" : name === "bypass" ? "allow" : "ask",
     },
-    { kind: "session", pattern: "read:*", action: "allow" },
+    ...["read", "watch", "unwatch"].map((action) => ({
+      kind: "session" as const,
+      pattern: action + ":*",
+      action: "allow" as const,
+    })),
   );
   if (name !== "read-only")
     for (const action of ["rename", "archive", "unarchive"])

@@ -42,6 +42,23 @@ const finished = (chat: Chat, count: number) =>
     expect(results(chat)).toHaveLength(count);
   });
 
+/** 只产生 `app` 主体的软件工具 */
+const launcher = (launched: string[]): ToolDefinition => ({
+  name: "mcp__app__launch",
+  description: "launch app",
+  inputSchema: { type: "object", properties: { name: { type: "string" } } },
+  traits: { mutates: true, concurrencySafe: true, timeoutMs: 10_000 },
+  permissionSubjects: (input) => {
+    const name = String((input as { name?: unknown }).name);
+    return [{ kind: "app", target: name, app: { name } }];
+  },
+  resolveSubject: async (request) => request,
+  async execute(input) {
+    launched.push(String((input as { name?: unknown }).name));
+    return { status: "ok", modelContent: "launched" };
+  },
+});
+
 describe("权限与手机端提交相同", () => {
   const operations = {
     写记忆: () =>
@@ -163,7 +180,7 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     await session.respondPermission(requests[0] ?? "", { decision: "deny" });
     await me.asked("第二次");
     // 上一张卡片的按钮；或者在第二张发出之前就写好的编号
-    if (platform === "qq") chat.qq.click("允许一次", { card: old });
+    if (platform === "qq") chat.qq.click("允许", { card: old });
     else me.say("1", { sentAt: sentAt - 5000 });
     await settle();
     expect(await settingsOf(chat)).toBe("");
@@ -240,53 +257,31 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     await me.replied("改好了");
   });
 
-  it("没有「允许一次」的确认只提示到电脑或手机上处理，不挡后面的卡片", async () => {
+  it("操作软件也能在聊天里允许，同一轮里同一个软件不再问，换软件和下一轮会问", async () => {
     const launched: string[] = [];
-    const appTool: ToolDefinition = {
-      name: "mcp__app__launch",
-      description: "launch app",
-      inputSchema: { type: "object", properties: {} },
-      traits: { mutates: true, concurrencySafe: false, timeoutMs: 10_000 },
-      permissionSubjects: () => [
-        { kind: "app", target: "ChatTestApp", app: { name: "ChatTestApp" } },
-      ],
-      resolveSubject: async (request) => request,
-      async execute() {
-        launched.push("ChatTestApp");
-        return { status: "ok", modelContent: "launched" };
-      },
-    };
-    const chat = await openChat({ connected: [platform], mcpTools: [appTool] });
-    const { session, queue } = chat;
+    const chat = await openChat({ connected: [platform], mcpTools: [launcher(launched)] });
+    const { queue } = chat;
     const me = phone(chat, platform);
-    const requests: { id: string; options: string[] }[] = [];
-    session.subscribe((event) => {
-      if (event.type === "permission.requested")
-        requests.push({ id: event.payload.requestId, options: event.payload.options });
-    });
-    queue.push(call("mcp__app__launch", {}), change("下一张"), text("都好了"));
+    const launch = (name: string) => call("mcp__app__launch", { name });
+    const cards = () => me.texts().filter((t) => t.includes("操作软件"));
+    queue.push(launch("甲"), launch("甲"), launch("乙"), text("都好了"));
     me.say("打开软件");
-    await me.replied("需要确认，请在电脑或手机上处理");
-    expect(requests[0]?.options).not.toContain("allow_once");
-    const notice = me.fake.sent.at(-1);
-    expect(notice?.text).toBe("需要确认，请在电脑或手机上处理");
-    expect(notice?.body.keyboard).toBeUndefined();
-    expect(me.texts().join("\n")).not.toMatch(/1 允许一次|2 拒绝/);
-    // 编号和按钮都不算数，会话仍在等
-    me.say("1");
-    await settle();
-    expect(launched).toHaveLength(0);
-    expect(session.isIdle()).toBe(false);
-    expect(session.durableEvents().filter((e) => e.type === "permission.resolved")).toHaveLength(0);
-    await session.respondPermission(requests[0]?.id ?? "", {
-      decision: "allow",
-      remember: "session",
-    });
-    await me.asked("下一张");
-    expect(launched).toEqual(["ChatTestApp"]);
+    await me.asked("甲");
     me.decide(true);
+    await me.asked("乙");
+    expect(launched).toEqual(["甲", "甲"]);
+    me.decide(false);
     await me.replied("都好了");
-    expect(await settingsOf(chat)).toBe("下一张");
+    expect(launched).toEqual(["甲", "甲"]);
+    expect(cards()).toHaveLength(2);
+    queue.push(launch("甲"), text("又好了"));
+    me.say("再打开");
+    await until(() => {
+      expect(cards()).toHaveLength(3);
+    });
+    me.decide(true);
+    await me.replied("又好了");
+    expect(launched).toEqual(["甲", "甲", "甲"]);
   });
 
   it("Core 不接受聊天里的答复时，卡片不算答完，改提示到电脑或手机上处理", async () => {
@@ -354,7 +349,7 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     queue.push(change("改了"), text("改好了"));
     me.say("改");
     await until(() => {
-      expect(me.texts().at(-1)).toMatch(/1 允许一次\n2 拒绝$/);
+      expect(me.texts().at(-1)).toMatch(/1 允许\n2 拒绝$/);
     });
     me.say("顺便说一句");
     me.say("1");
@@ -387,23 +382,10 @@ it("引用着别的消息说 1，不当作对卡片的回答", async () => {
 });
 
 describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
-  const NOTICE = "需要确认，请在电脑或手机上处理";
-  /** 只产生 `app` 主体的软件工具，确认里没有「允许一次」 */
-  const launcher = (launched: string[]): ToolDefinition => ({
-    name: "mcp__app__launch",
-    description: "launch app",
-    inputSchema: { type: "object", properties: { name: { type: "string" } } },
-    traits: { mutates: true, concurrencySafe: true, timeoutMs: 10_000 },
-    permissionSubjects: (input) => {
-      const name = String((input as { name?: unknown }).name);
-      return [{ kind: "app", target: name, app: { name } }];
-    },
-    resolveSubject: async (request) => request,
-    async execute(input) {
-      launched.push(String((input as { name?: unknown }).name));
-      return { status: "ok", modelContent: "launched" };
-    },
-  });
+  /** 内容太长，聊天里答不了 */
+  const NOTICE = "需要确认，内容太长，请在电脑或手机上处理";
+  const REFUSED = "需要确认，请在电脑或手机上处理";
+  const LONG = "甲".repeat(6000);
   const notices = (me: ReturnType<typeof phone>) => me.texts().filter((t) => t === NOTICE);
 
   it("子代理的待确认清单增减时，剩下的项不再提示", { timeout: 30_000 }, async () => {
@@ -429,7 +411,7 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     });
     queue.push(
       call("task", { task: "打开甲" }),
-      call("mcp__app__launch", { name: "甲" }),
+      call("mcp__app__launch", { name: LONG }),
       call("finish", { result: "ok" }),
       text("都好了"),
     );
@@ -465,10 +447,9 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     // 在电脑上答 A，流程照常结束
     await session.respondSubagentPermission(required(a).childSessionId, required(a).requestId, {
       decision: "allow",
-      remember: "session",
     });
     await me.replied("都好了");
-    expect(launched).toEqual(["甲"]);
+    expect(launched).toEqual([LONG]);
     expect(notices(me)).toHaveLength(2);
   });
 
@@ -483,7 +464,7 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     });
     queue.push(
       call("task", { task: "打开甲" }),
-      call("mcp__app__launch", { name: "甲" }),
+      call("mcp__app__launch", { name: LONG }),
       call("finish", { result: "ok" }),
       text("都好了"),
     );
@@ -506,10 +487,10 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     await session.respondSubagentPermission(
       required(only).childSessionId,
       required(only).requestId,
-      { decision: "allow", remember: "session" },
+      { decision: "allow" },
     );
     await me.replied("都好了");
-    expect(launched).toEqual(["甲"]);
+    expect(launched).toEqual([LONG]);
     expect(notices(me)).toHaveLength(1);
   });
 
@@ -522,7 +503,7 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     session.subscribe((event) => {
       if (event.type === "permission.requested") request = event.payload.requestId;
     });
-    queue.push(call("mcp__app__launch", { name: "甲" }), text("打开了"));
+    queue.push(call("mcp__app__launch", { name: LONG }), text("打开了"));
     me.say("打开");
     await me.replied(NOTICE);
     const other = platform === "qq" ? "weixin" : "qq";
@@ -532,9 +513,9 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
       await settle();
     }
     expect(notices(me)).toHaveLength(1);
-    await session.respondPermission(request, { decision: "allow", remember: "session" });
+    await session.respondPermission(request, { decision: "allow" });
     await me.replied("打开了");
-    expect(launched).toEqual(["甲"]);
+    expect(launched).toEqual([LONG]);
     expect(notices(me)).toHaveLength(1);
   });
 
@@ -555,7 +536,7 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     });
     await settle();
     await me.fake.stop();
-    hold.resolve(call("mcp__app__launch", { name: "甲" }));
+    hold.resolve(call("mcp__app__launch", { name: LONG }));
     await until(() => {
       expect(request).not.toBe("");
     });
@@ -567,48 +548,29 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     });
     await settle(400);
     expect(notices(me)).toHaveLength(1);
-    await session.respondPermission(request, { decision: "allow", remember: "session" });
+    await session.respondPermission(request, { decision: "allow" });
     await me.replied("打开了");
     expect(notices(me)).toHaveLength(1);
   });
 
-  it("内容过长的确认、过长的提问，重新订阅时都不再提示", { timeout: 30_000 }, async () => {
+  it("内容过长的确认，重新订阅时不再提示", { timeout: 30_000 }, async () => {
     const chat = await openChat({ connected: [platform] });
     const { session, queue } = chat;
     const me = phone(chat, platform);
     let request = "";
-    let question = "";
     session.subscribe((event) => {
       if (event.type === "permission.requested") request = event.payload.requestId;
-      if (event.type === "question.requested") question = event.payload.requestId;
     });
-    const long = "长".repeat(6000);
-    queue.push(change(long), call("ask_user", { questions: [{ question: long }] }), text("都好了"));
+    queue.push(change("长".repeat(6000)), text("都好了"));
     me.say("改");
-    const tooLong = "需要确认，内容太长，请在电脑或手机上处理";
-    await me.replied(tooLong);
-    const resubscribe = async () => {
-      chat.weixin.qr.push(chat.weixin.confirmed());
-      await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({
-        state: "connected",
-      });
-      await settle();
-    };
-    await resubscribe();
-    expect(me.texts().filter((t) => t === tooLong)).toHaveLength(1);
+    await me.replied(NOTICE);
+    chat.weixin.qr.push(chat.weixin.confirmed());
+    await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({ state: "connected" });
+    await settle();
+    expect(notices(me)).toHaveLength(1);
     await session.respondPermission(request, { decision: "allow" });
-    await until(() => {
-      expect(question).not.toBe("");
-    });
-    await until(() => {
-      expect(me.texts()).toHaveLength(2);
-    });
-    const asked = me.texts().at(-1);
-    await resubscribe();
-    expect(me.texts().filter((t) => t === asked)).toHaveLength(1);
-    await session.respondQuestion(question, { answers: [{ selected: [], text: "好" }] });
     await me.replied("都好了");
-    expect(me.texts()).toEqual([tooLong, asked, "都好了"]);
+    expect(me.texts()).toEqual([NOTICE, "都好了"]);
   });
 
   it("被 Core 拒收后改发的提示，重新订阅时不再提示", { timeout: 30_000 }, async () => {
@@ -637,15 +599,15 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
     me.say("改");
     await me.asked("改了");
     me.decide(true);
-    await me.replied(NOTICE);
+    await me.replied(REFUSED);
     chat.weixin.qr.push(chat.weixin.confirmed());
     await pairing(chat.runtime, platform === "qq" ? "weixin" : "qq").ends({ state: "connected" });
     await settle();
-    expect(notices(me)).toHaveLength(1);
+    expect(me.texts().filter((t) => t === REFUSED)).toHaveLength(1);
     expect(me.texts().filter((t) => t.includes("附加指令"))).toHaveLength(1);
     await respond(request, { decision: "allow" });
     await me.replied("改好了");
-    expect(notices(me)).toHaveLength(1);
+    expect(me.texts().filter((t) => t === REFUSED)).toHaveLength(1);
   });
 
   it("重新订阅补发时，能答的卡片和已经答过的都不重发", { timeout: 30_000 }, async () => {
@@ -670,39 +632,73 @@ describe.each(BOTH)("%s 只提示到别处处理的确认", (platform) => {
 });
 
 describe.each(BOTH)("%s 提问", (platform) => {
-  it("逐题回答：编号、多选、直接打字，编号不对时重来", async () => {
+  const ask = (question: string, ...labels: string[]) =>
+    call("ask_user", { questions: [{ question, options: labels.map((label) => ({ label })) }] });
+
+  it("题目和选项随这一轮的回复发出，编号和文字都是普通的下一条消息", async () => {
+    const chat = await openChat({ connected: [platform] });
+    const { queue, session, provider } = chat;
+    const me = phone(chat, platform);
+    const asking = ask("什么时候", "上午", "下午");
+    queue.push([{ type: "text_delta", text: "两个时间都行。" }, ...asking]);
+    me.say("安排一下");
+    await me.replied("两个时间都行。\n\n什么时候\n\n1. 上午\n2. 下午");
+    await idle(session);
+    // 问完就结束，没有再请求模型
+    expect(provider.requests).toHaveLength(1);
+    expect(me.texts()).toHaveLength(1);
+    queue.push(text("记下了"));
+    me.say("2");
+    await me.replied("记下了");
+    expect(users(session).at(-1)?.payload).toMatchObject({
+      content: [{ type: "text", text: "2" }],
+      origin: "user",
+    });
+    queue.push(ask("什么时候", "上午", "下午"));
+    me.say("再问一次");
+    await me.replied("什么时候\n\n1. 上午\n2. 下午");
+    queue.push(text("好的"));
+    me.say("改天再说");
+    await me.replied("好的");
+    expect(users(session)).toHaveLength(4);
+    // 平台收到消息之后才写投递记录
+    await until(() => {
+      expect(deliveries(session)).toEqual(["sent", "sent", "sent", "sent"]);
+    });
+  });
+
+  it("超长时照普通回复拆开，一段不少", async () => {
     const chat = await openChat({ connected: [platform] });
     const me = phone(chat, platform);
-    const options = [{ label: "上午" }, { label: "下午" }, { label: "晚上" }];
-    chat.queue.push(
-      call("ask_user", {
-        questions: [
-          { question: "什么时候", options },
-          {
-            question: "哪些天",
-            options: [{ label: "周一" }, { label: "周二" }, { label: "周三" }],
-            multiSelect: true,
-          },
-          { question: "叫什么", options },
-        ],
-      }),
-      text("记下了"),
-    );
+    chat.queue.push(ask("长".repeat(6000), "上午", "下午"));
     me.say("安排一下");
-    await me.replied("什么时候\n\n1 上午\n2 下午\n3 晚上");
-    me.say("7");
-    await me.replied("没有这个编号");
-    me.say("2");
-    await me.replied("哪些天\n\n1 周一\n2 周二\n3 周三\n可多选，编号用空格隔开");
-    me.say("1 3");
-    await me.replied("叫什么\n\n1 上午\n2 下午\n3 晚上");
-    me.say("周会");
-    await me.replied("记下了");
-    expect(results(chat)[0]).toMatchObject({ status: "ok" });
-    const answer = JSON.stringify(results(chat)[0]?.output);
-    for (const value of ["下午", "周一", "周三", "周会"]) expect(answer).toContain(value);
-    expect(answer).not.toContain("周二");
-    expect(users(chat.session)).toHaveLength(1);
+    await until(() => {
+      expect(me.texts().at(-1)).toMatch(/1\. 上午\n2\. 下午$/);
+    });
+    expect(me.texts().length).toBeGreaterThan(1);
+    expect(me.texts().join("").match(/长/g)).toHaveLength(6000);
+  });
+
+  it("引用一条带提问的回复时，引文里有题目和选项", async () => {
+    const chat = await openChat({ connected: [platform] });
+    const { queue, session } = chat;
+    const me = phone(chat, platform);
+    queue.push(ask("什么时候", "上午", "下午"));
+    me.say("安排一下");
+    await me.replied("什么时候\n\n1. 上午\n2. 下午");
+    await idle(session);
+    const asked = session
+      .durableEvents()
+      .findLast((event) => event.type === "message.assistant")?.seq;
+    const sentRef = () => stored(chat, platform)?.refs.find((ref) => ref.seq === asked);
+    await until(() => {
+      expect(sentRef()).toBeDefined();
+    });
+    me.say("第二个", { quote: { id: required(sentRef()).id } });
+    await until(() => {
+      expect(users(session)).toHaveLength(2);
+    });
+    expect(users(session)[1]?.payload.quotes?.[0]?.text).toBe("什么时候\n\n1. 上午\n2. 下午");
   });
 });
 

@@ -132,6 +132,9 @@ import {
   type FileAttachment,
   type MessageQuote,
   type WorkModeName,
+  assistantAnswers,
+  askedQuestion,
+  type PendingInputItem,
   type PendingPermission,
   type ImageAttachment,
   type AssistantEntry,
@@ -282,13 +285,13 @@ import {
 import type { AssistantSessionRow as AssistantSessionRowData } from "./assistant-activity";
 import { AssistantSessionRow, StateDot } from "./AssistantSessionRow";
 import {
-  assistantAnswerText,
   chatDateLabel,
   planChat,
   sessionLinkId,
   type ChatGroup,
   type ChatPlan,
 } from "./assistant-turns";
+import { isOwnMessage } from "./assistant-ui";
 import "./conversation.css";
 
 export { isClosedCodeFence, toolMeta };
@@ -331,6 +334,10 @@ export function isLiveSession(session: RpcSession | ReadOnlySessionRef): session
 
 /** 桌面助理对话页（ADR-0147 修订第 6 节）；手机不传，仍按普通消息流显示 */
 export interface AssistantChat {
+  pending?: readonly PendingInputItem[];
+  withdraw?: (item: PendingInputItem) => Promise<void>;
+  choose?: (text: string) => Promise<boolean | "rejected-draft">;
+  availableQuestions?: ReadonlySet<ToolEntry>;
   phone?: boolean;
   /** 会话的实时状态；已删除时没有 */
   sessionRow: (sessionId: string) => AssistantSessionRowData | undefined;
@@ -2204,7 +2211,10 @@ function UserMessage({
   onJumpQuote?: ((quote: MessageQuote) => void) | undefined;
   quotable?: boolean;
 }) {
-  const phoneChat = useContext(AssistantChatContext)?.phone;
+  const chat = useContext(AssistantChatContext);
+  const phoneChat = chat?.phone;
+  const waiting = entry.seq < 0 && chat?.pending?.find((item) => entry.key === "u:" + item.id);
+  const cancel = useReply(async (item: PendingInputItem) => chat?.withdraw?.(item));
   const bubble = useRef<HTMLDivElement>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editFileInputRef = useRef<HTMLInputElement>(null);
@@ -2502,7 +2512,10 @@ function UserMessage({
   // ADR-0076：Runtime 写入的模式消息（目标核对、继续目标、批准计划）不能重发
   const sessionOpening = useContext(SessionOpeningContext);
   const resubmittable =
-    onResubmit !== undefined && !isRuntimeWorkMode(entry.workMode) && !isImportedTurn(entry.turnId);
+    !chat &&
+    onResubmit !== undefined &&
+    !isRuntimeWorkMode(entry.workMode) &&
+    !isImportedTurn(entry.turnId);
   const busyTitle = busy ? "请先等待或按 Esc 中断" : undefined;
   const restorable = target?.files.filter((file) => file.action !== "untracked") ?? [];
   const editInfoParts: string[] = [];
@@ -2823,6 +2836,31 @@ function UserMessage({
               >
                 <Icon name={copied ? "check" : "copy_2"} size={ICON_SM} />
               </button>
+              {waiting && !waiting.channel && chat?.withdraw && (
+                <button
+                  type="button"
+                  className="u-act u-act-icon"
+                  aria-label="撤回"
+                  title="撤回"
+                  disabled={cancel.busy}
+                  onClick={() => void cancel.reply(waiting)}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3" />
+                  </svg>
+                </button>
+              )}
+              {cancel.error && <span role="alert">{cancel.error}</span>}
               {resubmittable && (
                 <button
                   type="button"
@@ -4942,7 +4980,7 @@ function EntryView({
               quoteSourceSeq={!streaming && quotable ? String(entry.seq) : undefined}
             />
           )}
-          {!streaming && entry.finishReason === "aborted" ? (
+          {!assistantMode && !streaming && entry.finishReason === "aborted" ? (
             <p className="conversation-review">回复已中断</p>
           ) : null}
           {changesCard}
@@ -4952,13 +4990,7 @@ function EntryView({
     }
     case "tool":
       if (assistantMode && effectiveToolName(entry) === "ask_user" && entry.status === "ok") {
-        const answer = assistantAnswerText(entry);
-        if (!answer) return null;
-        return (
-          <div className="assistant-answer" data-session-seq={entry.seq}>
-            {answer}
-          </div>
-        );
+        return <ChatQuestions entry={entry} hit={searchHit} />;
       }
       return (
         <ToolEntryView
@@ -5133,6 +5165,55 @@ function useReply<Reply>(send: (reply: Reply) => Promise<void>) {
   return { reply, busy, error };
 }
 
+function ChatQuestions({ entry, hit }: { entry: ToolEntry; hit?: boolean | undefined }) {
+  const chat = useContext(AssistantChatContext);
+  const { reply, busy, error } = useReply(async (text: string) => {
+    if ((await chat?.choose?.(text)) !== true) throw new Error("消息未发出");
+  });
+  const shown = askedQuestion(entry.target?.input ?? entry.input, entry.result?.output);
+  const lines = assistantAnswers(entry.target?.input ?? entry.input, entry.result?.output);
+  if (!lines.length) return null;
+  return (
+    <div className={"assistant-answer" + (hit ? " search-hit" : "")} data-session-seq={entry.seq}>
+      {lines.map(({ role, text }, i) =>
+        role === "user" ? (
+          <article className="u" aria-label="用户回答" key={i}>
+            <div className="u-body" tabIndex={chat?.phone ? 0 : undefined}>
+              <div className="u-bubble">
+                <div className="u-text">{text}</div>
+              </div>
+              <div className="u-actions">
+                <CopyButton text={text} label="复制" />
+              </div>
+            </div>
+          </article>
+        ) : (
+          <article className="a" aria-label="助理提问" key={i}>
+            <div className="conversation-markdown">{text}</div>
+            <div className="assistant-actions">
+              <CopyButton text={text} label="复制" />
+            </div>
+          </article>
+        ),
+      )}
+      {shown &&
+        chat?.availableQuestions?.has(entry) &&
+        shown.options.map((label, i) => (
+          <button
+            key={i}
+            type="button"
+            className="assistant-session assistant-option"
+            disabled={busy || !chat.choose}
+            onClick={() => void reply(label)}
+          >
+            {label}
+          </button>
+        ))}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}
+
 const appIconCache = new Map<string, string>();
 
 export function shellHistoryFromView(
@@ -5197,6 +5278,7 @@ export function PermissionCard({
   hidePersistentPermissions?: boolean;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
 }) {
+  const assistantCard = !!useContext(AssistantChatContext);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [rulePattern, setRulePattern] = useState<string | null>(null);
   const [inPhone, setInPhone] = useState(false);
@@ -5316,8 +5398,8 @@ export function PermissionCard({
     if (!primaryShortcutRef.current) return;
     if (cardRef.current?.closest("[inert]") != null) return;
     if (document.activeElement?.closest(".ask") != null) return;
-    cardRef.current?.focus();
-  }, []);
+    cardRef.current?.focus({ preventScroll: assistantCard });
+  }, [assistantCard]);
 
   // 数字键直选、Esc 直接拒绝（捕获阶段 + preventDefault，不与输入框中断冲突）。
   // Esc 只在以下情况让位：规则表单展开中先退回选项、目标在卡片内部（反馈 textarea 自己处理 Esc 返回选项）、
@@ -5358,7 +5440,7 @@ export function PermissionCard({
           }
           return;
         }
-        if (insideCard(event.target)) return;
+        if (!assistantCard && insideCard(event.target)) return;
         if (document.querySelector('[role="menu"], .composer-popup') !== null) return;
         event.preventDefault();
         void replyRef.current({ decision: "deny" });
@@ -5380,7 +5462,7 @@ export function PermissionCard({
       const allApp =
         pendingSubjectsRef.current.length > 0 &&
         pendingSubjectsRef.current.every((subject) => subject.kind === "app");
-      if (option === "deny" && !allApp) {
+      if (!assistantCard && option === "deny" && !allApp) {
         setFeedbackRef.current("");
       } else {
         void replyRef.current(permissionReplies[option]);
@@ -5426,11 +5508,13 @@ export function PermissionCard({
     }
     const option = item.option;
     const label =
-      option === "allow_always" && pending.subjects[0]?.kind === "app"
-        ? `始终允许 ${pending.subjects[0].app?.name ?? pending.subjects[0].target}`
-        : option === "allow_session" && networks.length
-          ? `本会话允许访问 ${networks.map((subject) => subject.target).join("、")}`
-          : permissionLabels[option];
+      assistantCard && option === "allow_once"
+        ? "允许"
+        : option === "allow_always" && pending.subjects[0]?.kind === "app"
+          ? `始终允许 ${pending.subjects[0].app?.name ?? pending.subjects[0].target}`
+          : option === "allow_session" && networks.length
+            ? `本会话允许访问 ${networks.map((subject) => subject.target).join("、")}`
+            : permissionLabels[option];
     const variant =
       allowIndex === 0
         ? "primary"
@@ -5446,6 +5530,7 @@ export function PermissionCard({
         disabled={busy}
         onClick={() => {
           if (
+            !assistantCard &&
             option === "deny" &&
             !(
               pending.subjects.length > 0 &&
@@ -5470,13 +5555,14 @@ export function PermissionCard({
             {sourceText}
           </span>
         )}
-        {pending.externalOptions === undefined && (
+        {pending.externalOptions === undefined && (!assistantCard || pending.review) && (
           <span className={`ask-why ask-why-${whyKind}`}>
             <span className="ask-why-dot" aria-hidden="true" />
             {why}
           </span>
         )}
       </div>
+      {assistantCard && pending.review?.reason && <div>{pending.review.reason}</div>}
       {subjects.length > 0 ? (
         <ul className="ask-subjects">
           {subjects.map((subject, index) => {
@@ -6466,6 +6552,14 @@ function inBriefing(mark: TimelineMark, plan: ChatPlan | undefined): boolean {
     plan?.groups.some((group) => group.briefing && group.turnIds.has(turnId)) === true
   );
 }
+function isChatInput(item: PendingInputItem) {
+  return (
+    (item.mode === "steer" || item.mode === "queue") &&
+    !item.schedule &&
+    item.origin !== "schedule" &&
+    !item.openArtifactWake
+  );
+}
 function triggerRow(entry: UserEntry, hit: boolean) {
   return (
     <div data-session-seq={entry.seq} className={"assistant-event" + (hit ? " search-hit" : "")}>
@@ -6548,6 +6642,17 @@ function ConversationContent({
     view.status === "waiting_permission" ||
     view.status === "waiting_user";
   const chatting = chat !== undefined;
+  const availableQuestions = new Set<ToolEntry>();
+  if (chatting) {
+    const collect = (entry: ViewEntry) => {
+      if (entry.kind === "user" && isOwnMessage(entry)) availableQuestions.clear();
+      if (entry.kind === "tool" && effectiveToolName(entry) === "ask_user" && entry.status === "ok")
+        availableQuestions.add(entry);
+    };
+    for (const part of history?.parts ?? []) part.view.entries.forEach(collect);
+    view.entries.forEach(collect);
+    if (localEntries.length || chat.pending?.some(isChatInput)) availableQuestions.clear();
+  }
   const dayLabel = chatting ? chatDateLabel : undefined;
   const older = useMemo(() => {
     let previous: Date | undefined;
@@ -7661,6 +7766,100 @@ function ConversationContent({
     },
     [virtualize, view.entries, captureAnchor, !!history],
   );
+  const renderRequests = () => {
+    if (readOnly !== undefined) {
+      return readOnly.requests !== undefined ? (
+        <div className="conversation-requests">{readOnly.requests}</div>
+      ) : null;
+    }
+    if (hideRequests || !isLiveSession(session)) return null;
+    const allPending = allPendingPermissions(view);
+    const { cards: pendingPermissions, awaitingMembers } =
+      onOpenEnsembleMember !== undefined
+        ? partitionEnsemblePermissions(allPending, view.ensemble)
+        : { cards: allPending, awaitingMembers: [] };
+    if (pendingPermissions.length === 0 && awaitingMembers.length === 0) return null;
+    const activeEnsemble = view.ensemble?.status === "active" ? view.ensemble : undefined;
+    const mergedRuleEligible =
+      liveRuleEligibleRef.current.size === 0
+        ? ruleEligibleCalls
+        : ruleEligibleCalls === undefined || ruleEligibleCalls.size === 0
+          ? liveRuleEligibleRef.current
+          : new Map([...ruleEligibleCalls, ...liveRuleEligibleRef.current]);
+    const shellHistory = shellHistoryFromView(view.entries, mergedRuleEligible);
+    return (
+      <div className="conversation-requests" inert={suspendRequests}>
+        {pendingPermissions.map((item, index) =>
+          item.kind === "session" ? (
+            <PermissionCard
+              key={`permission:${item.permission.requestId}`}
+              pending={item.permission}
+              session={session}
+              cwd={cwd}
+              primaryShortcut={index === 0}
+              shellHistory={shellHistory}
+              {...(hidePersistentPermissions !== undefined ? { hidePersistentPermissions } : {})}
+              {...(shellKind !== undefined ? { shellKind } : {})}
+              {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
+            />
+          ) : (
+            // 子代理转发请求属于 childSessionId，父对话未加载该子会话视图时不混入父会话历史
+            <PermissionCard
+              key={`subagent-permission:${item.permission.childSessionId}:${item.permission.requestId}`}
+              pending={item.permission}
+              onRespond={(value) =>
+                session.respondSubagentPermission(
+                  item.permission.childSessionId,
+                  item.permission.requestId,
+                  value,
+                )
+              }
+              source={{
+                profile: item.permission.profile,
+                taskSummary: item.permission.taskSummary,
+              }}
+              cwd={cwd}
+              primaryShortcut={index === 0}
+              {...(hidePersistentPermissions !== undefined ? { hidePersistentPermissions } : {})}
+              {...(shellKind !== undefined ? { shellKind } : {})}
+              {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
+            />
+          ),
+        )}
+        {activeEnsemble !== undefined && onOpenEnsembleMember !== undefined
+          ? awaitingMembers.map((member) => {
+              const modelLabel = ensembleMemberMetaLabel(member);
+              return (
+                <button
+                  key={`ensemble-ask:${member.childSessionId}`}
+                  type="button"
+                  className="ensemble-ask-hint"
+                  onClick={() => {
+                    onOpenEnsembleMember({
+                      name: member.name,
+                      childSessionId: member.childSessionId,
+                    });
+                  }}
+                >
+                  <EnsembleAvatar
+                    kind="member"
+                    color={ensembleAuthorColor(activeEnsemble.members, member.name, "member")}
+                    size="sm"
+                    warn
+                  />
+                  <span className="ensemble-ask-name">{member.name}</span>
+                  {modelLabel !== "" ? (
+                    <span className="ensemble-ask-meta">{modelLabel}</span>
+                  ) : null}
+                  <span className="ensemble-ask-status">等待确认</span>
+                  <Icon name="right_small" size={ICON_SM} className="ensemble-ask-chevron" />
+                </button>
+              );
+            })
+          : null}
+      </div>
+    );
+  };
   const inner = (
     <div
       className={`conversation${showTurnRail ? " has-turn-rail" : ""}${chatting ? " assistant-chat" : ""}`}
@@ -7845,7 +8044,7 @@ function ConversationContent({
                 }
               }
 
-              const activeCompaction = compaction?.active;
+              const activeCompaction = chatting ? undefined : compaction?.active;
               const inPlaceRunningSeq =
                 activeCompaction?.status === "running"
                   ? firstCompactedSeqAfter(view.entries, activeCompaction.baselineCompactedSeq)
@@ -7865,8 +8064,9 @@ function ConversationContent({
                         item.subtype === "compacted" &&
                         item.seq === activeCompaction.matchedSeq,
                     )));
-              const terminalCompactionPos =
-                activeCompaction?.status === "stopped" || activeCompaction?.status === "failed"
+              const terminalCompactionPos = chatting
+                ? undefined
+                : activeCompaction?.status === "stopped" || activeCompaction?.status === "failed"
                   ? Math.min(Math.max(0, activeCompaction.afterEntryCount), view.entries.length)
                   : undefined;
               const renderTerminalCompaction = (): ReactNode => {
@@ -8331,6 +8531,27 @@ function ConversationContent({
                       />
                     ),
                     ...(chatPlan?.active ? [renderTail(chatPlan.active)] : []),
+                    ...(chat?.pending ?? [])
+                      .filter((item) => isChatInput(item) && !entryKeys.has("u:" + item.id))
+                      .map((item, i) => {
+                        const key = "u:" + item.id;
+                        const entry: UserEntry = {
+                          kind: "user",
+                          key,
+                          seq: -i - 1,
+                          turnId: key,
+                          content: [{ type: "text", text: item.text }],
+                          channel: item.channel,
+                          ...(item.quotes ? { quotes: item.quotes } : {}),
+                        };
+                        return (
+                          <Fragment
+                            key={entryKey?.(key) ?? (item.id.startsWith("local-") ? item.id : key)}
+                          >
+                            {renderEntryBlock(entry, -2)}
+                          </Fragment>
+                        );
+                      }),
                   ]}
                   {ensembleEndedTrailing && ensembleEnded !== undefined ? (
                     <EnsembleEndedRow
@@ -8339,10 +8560,11 @@ function ConversationContent({
                     />
                   ) : null}
                   {trailing.map(renderNotice)}
-                  {trailingCompaction}
+                  {!chatting && trailingCompaction}
                 </>
               );
             })()}
+            {chatting && renderRequests()}
             {chat?.starters}
             {readOnly?.footer}
           </div>
@@ -8363,108 +8585,15 @@ function ConversationContent({
           </Button>
         </div>
       ) : null}
-      {(() => {
-        if (readOnly !== undefined) {
-          return readOnly.requests !== undefined ? (
-            <div className="conversation-requests">{readOnly.requests}</div>
-          ) : null;
-        }
-        if (hideRequests || !isLiveSession(session)) return null;
-        const allPending = allPendingPermissions(view);
-        const { cards: pendingPermissions, awaitingMembers } =
-          onOpenEnsembleMember !== undefined
-            ? partitionEnsemblePermissions(allPending, view.ensemble)
-            : { cards: allPending, awaitingMembers: [] };
-        if (pendingPermissions.length === 0 && awaitingMembers.length === 0) return null;
-        const activeEnsemble = view.ensemble?.status === "active" ? view.ensemble : undefined;
-        const mergedRuleEligible =
-          liveRuleEligibleRef.current.size === 0
-            ? ruleEligibleCalls
-            : ruleEligibleCalls === undefined || ruleEligibleCalls.size === 0
-              ? liveRuleEligibleRef.current
-              : new Map([...ruleEligibleCalls, ...liveRuleEligibleRef.current]);
-        const shellHistory = shellHistoryFromView(view.entries, mergedRuleEligible);
-        return (
-          <div className="conversation-requests" inert={suspendRequests}>
-            {pendingPermissions.map((item, index) =>
-              item.kind === "session" ? (
-                <PermissionCard
-                  key={`permission:${item.permission.requestId}`}
-                  pending={item.permission}
-                  session={session}
-                  cwd={cwd}
-                  primaryShortcut={index === 0}
-                  shellHistory={shellHistory}
-                  {...(hidePersistentPermissions !== undefined
-                    ? { hidePersistentPermissions }
-                    : {})}
-                  {...(shellKind !== undefined ? { shellKind } : {})}
-                  {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
-                />
-              ) : (
-                // 子代理转发请求属于 childSessionId，父对话未加载该子会话视图时不混入父会话历史
-                <PermissionCard
-                  key={`subagent-permission:${item.permission.childSessionId}:${item.permission.requestId}`}
-                  pending={item.permission}
-                  onRespond={(value) =>
-                    session.respondSubagentPermission(
-                      item.permission.childSessionId,
-                      item.permission.requestId,
-                      value,
-                    )
-                  }
-                  source={{
-                    profile: item.permission.profile,
-                    taskSummary: item.permission.taskSummary,
-                  }}
-                  cwd={cwd}
-                  primaryShortcut={index === 0}
-                  {...(hidePersistentPermissions !== undefined
-                    ? { hidePersistentPermissions }
-                    : {})}
-                  {...(shellKind !== undefined ? { shellKind } : {})}
-                  {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
-                />
-              ),
-            )}
-            {activeEnsemble !== undefined && onOpenEnsembleMember !== undefined
-              ? awaitingMembers.map((member) => {
-                  const modelLabel = ensembleMemberMetaLabel(member);
-                  return (
-                    <button
-                      key={`ensemble-ask:${member.childSessionId}`}
-                      type="button"
-                      className="ensemble-ask-hint"
-                      onClick={() => {
-                        onOpenEnsembleMember({
-                          name: member.name,
-                          childSessionId: member.childSessionId,
-                        });
-                      }}
-                    >
-                      <EnsembleAvatar
-                        kind="member"
-                        color={ensembleAuthorColor(activeEnsemble.members, member.name, "member")}
-                        size="sm"
-                        warn
-                      />
-                      <span className="ensemble-ask-name">{member.name}</span>
-                      {modelLabel !== "" ? (
-                        <span className="ensemble-ask-meta">{modelLabel}</span>
-                      ) : null}
-                      <span className="ensemble-ask-status">等待确认</span>
-                      <Icon name="right_small" size={ICON_SM} className="ensemble-ask-chevron" />
-                    </button>
-                  );
-                })
-              : null}
-          </div>
-        );
-      })()}
+      {!chatting && renderRequests()}
     </div>
   );
   if (chatting)
-    return <AssistantChatContext.Provider value={chat}>{inner}</AssistantChatContext.Provider>;
+    return (
+      <AssistantChatContext.Provider value={{ ...chat, availableQuestions }}>
+        {inner}
+      </AssistantChatContext.Provider>
+    );
   return virtualize ? (
     <EntryUiStateContext.Provider value={entryUiState}>{inner}</EntryUiStateContext.Provider>
   ) : (

@@ -85,9 +85,11 @@ export interface PolicyGateOptions extends ReviewInputSources {
   /** Grant 落点与授权键大小写规则 */
   grants?: GateGrantSink | undefined;
   assistantPermissions?: () => AssistantConfig["alwaysAllow"];
-  saveAssistantPermissions?: (
-    permissions: NonNullable<AssistantConfig["alwaysAllow"]>,
-  ) => Promise<void>;
+  /**
+   * 只给「允许」「拒绝」两个选项（助理段和它的子代理，ADR-0147）。
+   * 「允许」管这一次；软件、网络主机和只读 MCP 工具管到这一轮结束。
+   */
+  twoChoices?: boolean | undefined;
   saveAppPermissions?: ((subjects: PermissionSubject[]) => Promise<void>) | undefined;
   caseSensitive?: boolean | undefined;
   /** PermissionRequest Hook 执行器（hooks.md）；缺省时与未启用一致 */
@@ -147,6 +149,16 @@ export function createPolicyGate(
   // 当前 Turn 内被用户拒绝过的调用（按主体集合）：同 Turn 再次出现直接问用户，不再送审
   let deniedTurnId: string | undefined;
   const deniedInTurn = new Set<string>();
+  // twoChoices：当前 Turn 内允许过的主体，换 Turn 即失效
+  let turnGrantsId: string | undefined;
+  const turnGrants: Grant[] = [];
+  const grantForTurn = (turnId: string, subjects: readonly PermissionSubject[]) => {
+    if (turnGrantsId !== turnId) {
+      turnGrantsId = turnId;
+      turnGrants.length = 0;
+    }
+    turnGrants.push(...subjects.map((s) => grantFromSubject(s, caseSensitive)));
+  };
   const subjectSetKey = (subjects: readonly PermissionSubject[]): string =>
     subjects
       .map((s) => `${s.kind}|${s.resolved ?? s.target}`)
@@ -206,17 +218,15 @@ export function createPolicyGate(
     return p;
   }
 
-  function assistantActions(subjects: PermissionSubject[]) {
-    if (!subjects.length || !options.assistantPermissions?.()) return;
-    const patch: NonNullable<AssistantConfig["alwaysAllow"]> = {};
-    for (const subject of subjects) {
-      if (subject.kind !== "session" || subject.elevated) return;
-      if (subject.target.startsWith("start:")) patch.start = true;
-      else if (subject.target.startsWith("send:")) patch.send = true;
-      else return;
-    }
-    return patch;
-  }
+  /** 逐次询问会在同一轮里反复出现的主体；混有其他主体的请求只算一次 */
+  const lastsForTurn = (subjects: PermissionSubject[]) =>
+    subjects.length > 0 &&
+    subjects.every(
+      (s) =>
+        s.kind === "network" ||
+        (s.kind === "mcp" && s.readOnly === true) ||
+        !confirmationOptions([s]).includes("allow_once"),
+    );
   function confirmationOptions(subjects: PermissionSubject[]): PermissionOption[] {
     // 提权会话操作的一次性约束优先于混合主体（包括 unresolved app）的选项。
     if (
@@ -240,8 +250,6 @@ export function createPolicyGate(
     );
     if (once || subjects.some((s) => s.kind === "memory" || s.kind === "assistant"))
       return ["allow_once", "deny", "deny_stop"];
-    if (assistantActions(subjects))
-      return ["allow_once", "allow_session", "allow_always", "deny", "deny_stop"];
     // ADR-0064：Grant 只按 target（动作:任务名）精确匹配、不看指令内容；定时任务会留下
     // 以后无人值守执行的东西，所以不提供落盘的项目级授权，只给本次与本会话
     if (subjects.some((s) => s.kind === "schedule" || s.kind === "session")) {
@@ -394,6 +402,7 @@ export function createPolicyGate(
     }
     const evaluation = policy.evaluate(subjects, {
       assistantPermissions: options.assistantPermissions?.(),
+      ...(turn !== undefined && turn.turnId === turnGrantsId ? { turnGrants } : {}),
       ...(forceAsk ? { skipApprovals: true } : {}),
       session: {
         cwd: options.cwd,
@@ -597,7 +606,9 @@ export function createPolicyGate(
     };
     const resumeTimeouts = options.pauseTimeouts?.();
     let cleaned = false;
-    const reqOptions = confirmationOptions(evaluation.subjects);
+    const reqOptions: PermissionOption[] = options.twoChoices
+      ? ["allow_once", "deny"]
+      : confirmationOptions(evaluation.subjects);
     const single = evaluation.subjects.length === 1 ? evaluation.subjects[0] : undefined;
     const ruleSuggestion =
       single?.kind === "shell" &&
@@ -751,24 +762,6 @@ export function createPolicyGate(
             sink?.session.push(...grants);
             remember = "session";
           }
-        } else if (reply.remember === "always" && p.subjects[0]?.kind === "session") {
-          const patch = assistantActions(p.subjects);
-          if (!patch || !options.saveAssistantPermissions) return "invalid_reply";
-          try {
-            await options.saveAssistantPermissions(patch);
-            remember = "always";
-          } catch (error) {
-            if (pending.get(requestId) !== p) return "unknown_request";
-            p.turn.events.emitEphemeral(
-              "runtime.warning",
-              {
-                code: "grant_persist_failed",
-                message: `始终允许保存失败：${error instanceof Error ? error.message : String(error)}`,
-              },
-              { turnId: p.turn.turnId },
-            );
-          }
-          if (pending.get(requestId) !== p) return "unknown_request";
         } else if (reply.remember === "always") {
           try {
             if (options.saveAppPermissions === undefined) throw new Error("用户规则存储不可用");
@@ -818,6 +811,8 @@ export function createPolicyGate(
       }
       if (pending.get(requestId) !== p) return "unknown_request";
       if (reply.decision === "deny") recordDenied(p.turn.turnId, p.subjects);
+      else if (options.twoChoices && lastsForTurn(p.subjects))
+        grantForTurn(p.turn.turnId, p.subjects);
       const decision: PermissionDecision =
         reply.decision === "allow"
           ? {
@@ -825,9 +820,7 @@ export function createPolicyGate(
               source: "user",
               reason:
                 remember === "always"
-                  ? p.subjects[0]?.kind === "session"
-                    ? "始终允许"
-                    : "用户允许：始终允许（已写入用户规则）"
+                  ? "用户允许：始终允许（已写入用户规则）"
                   : remember === "project" || remember === "pattern"
                     ? "用户允许：本项目始终允许（已写入授权）"
                     : remember === "session"
@@ -909,6 +902,7 @@ export function createPolicyGate(
       for (const controller of reviews) controller.abort();
       cachedGrants.length = 0;
       cachedReasons.clear();
+      turnGrants.length = 0;
       for (const [requestId, p] of [...pending.entries()]) {
         settle(requestId, {
           subjects: p.subjects,

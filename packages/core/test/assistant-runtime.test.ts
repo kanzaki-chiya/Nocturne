@@ -130,6 +130,11 @@ const toolNames = (provider: FakeProvider, index: number) =>
 function expectAssistantBase(system: readonly { text: string }[]) {
   const base = required(system[0]).text;
   expect(base).toMatch(/^You are the user's personal assistant in Nocturne,/);
+  // 助理问完就结束这一轮，编码会话的那条规则不适用
+  expect(base).not.toContain("ask with ask_user instead of ending");
+  expect(base).toContain("It ends your turn.");
+  expect(base).toContain("session_manage with watch");
+  expect(base).toContain("session_manage with set_model");
   expect(base).not.toContain("coding agent");
   for (const rule of [
     "# Scheduled turns",
@@ -418,7 +423,7 @@ describe("设置工具", () => {
     let turn = 0;
     current.subscribe((event) => {
       if (event.type !== "permission.requested") return;
-      expect(event.payload.options).toEqual(["allow_once", "deny", "deny_stop"]);
+      expect(event.payload.options).toEqual(["allow_once", "deny"]);
       subjects.push(event.payload.subjects);
       void current.respondPermission(event.payload.requestId, {
         decision: required(decisions[turn]),
@@ -816,21 +821,28 @@ describe("固定目录", () => {
     expect(requests).not.toMatch(/BLOCKED-|blocked-skill|blocked-agent/);
     expect(s.describeSkills().skills.map((row) => row.name)).not.toContain("blocked-skill");
   });
-  it("本项目允许只存在独立目录名下", async () => {
+  it("确认不接受「记住」的答复，允许之后不留下任何授权", async () => {
     const { runtime, ws, home, queue } = await setup({
       assistant: { permissionPreset: "default" },
     });
     const s = required(runtime.currentAssistantSession());
+    const refused: unknown[] = [];
     s.subscribe((e) => {
-      if (e.type === "permission.requested")
-        void s.respondPermission(e.payload.requestId, { decision: "allow", remember: "project" });
+      if (e.type !== "permission.requested") return;
+      const { requestId } = e.payload;
+      void (async () => {
+        for (const remember of ["session", "project", "always"] as const)
+          await s
+            .respondPermission(requestId, { decision: "allow", remember })
+            .catch((error: unknown) => refused.push((error as { code?: string }).code));
+        await s.respondPermission(requestId, { decision: "allow" });
+      })();
     });
     queue.push(call("shell", { command: "echo hello" }));
     await s.submit({ text: "执行" });
-    expect(
-      await runtime.listGrants({ workspace: path.join(home, "assistant-workspace") }),
-    ).toMatchObject([{ kind: "shell", target: "echo hello" }]);
-    expect(await runtime.listGrants({ workspace: ws })).toEqual([]);
+    expect(refused).toEqual(["invalid_reply", "invalid_reply", "invalid_reply"]);
+    for (const workspace of [ws, path.join(home, "assistant-workspace")])
+      expect(await runtime.listGrants({ workspace })).toEqual([]);
   });
   it("自动压缩期间输入只入队一次", async () => {
     const { runtime, queue } = await setup({
@@ -1057,10 +1069,7 @@ async function dispatchFixture() {
   session.subscribe((e) => {
     if (e.type === "permission.requested") {
       requests.push(e.payload.options);
-      void session.respondPermission(e.payload.requestId, {
-        decision:
-          requests.length === 1 && e.payload.options.includes("allow_always") ? "allow" : "deny",
-      });
+      void session.respondPermission(e.payload.requestId, { decision: "deny" });
     }
   });
   main.queue.push(send());
@@ -1068,17 +1077,18 @@ async function dispatchFixture() {
   return { main, home, session, other, result, requests, runtime, send, reports };
 }
 it.each(["停止", "出错"] as const)(
-  "%s前未消费的回报马上启动，排队消息仍暂停，失败不重试",
+  "%s前未消费的消息和回报接着处理，不需要手动恢复，失败不重试",
   async (mode) => {
     const { main, session, result, reports } = await dispatchFixture();
     const finish = Promise.withResolvers<FakeScript>();
     main.queue.push(
       mode === "停止" ? [{ type: "wait" }] : () => finish.promise,
       mode === "出错" ? [{ type: "throw", error: new Error("failure") }] : text("收到"),
+      text("好"),
     );
     const submitted = session.submit({ text: "开始" });
     await vi.waitFor(() => expect(main.provider.requests.length).toBe(2));
-    await session.enqueueInput("queue", { text: "别发" });
+    await session.enqueueInput("queue", { text: "接着做" });
     result.resolve(text("完成"));
     await vi.waitFor(() =>
       expect(session.pendingInputs().items.some((i) => i.mode === "session")).toBe(true),
@@ -1088,11 +1098,12 @@ it.each(["停止", "出错"] as const)(
     await submitted;
     await vi.waitFor(() => expect(reports()).toHaveLength(1));
     await idle(session);
-    expect(main.provider.requests).toHaveLength(3);
-    expect(session.pendingInputs()).toMatchObject({
-      paused: true,
-      items: [{ text: "别发", paused: true }],
-    });
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    // 「接着做」开启下一轮；回报在那一轮的安全点并入，或在它出错后自己开一轮
+    expect(main.provider.requests).toHaveLength(4);
+    const after = inputs(session).slice(-2);
+    expect(after[0]?.payload.content).toEqual([{ type: "text", text: "接着做" }]);
+    expect(after[1]?.payload.sessionReport).toBeDefined();
   },
 );
 it("停止后才送达的回报不等待，回报轮次不能使用始终允许", async () => {
@@ -1199,7 +1210,7 @@ it.each(["briefing", "check", "reminder", "shell"] as const)(
     await idle(s);
   },
 );
-it("真实用户勾选立即生效，关掉后下一次再问", async () => {
+it("面板里打开始终允许立即生效，关掉后下一次再问", async () => {
   const { runtime, queue, ws } = await setup({
     trusted: true,
     assistant: { permissionPreset: "default" },
@@ -1211,12 +1222,7 @@ it("真实用户勾选立即生效，关掉后下一次再问", async () => {
   s.subscribe((e) => {
     if (e.type === "permission.requested") {
       requests.push(e.payload.options);
-      void s.respondPermission(
-        e.payload.requestId,
-        requests.length === 1 && e.payload.options.includes("allow_always")
-          ? { decision: "allow", remember: "always" }
-          : { decision: "deny" },
-      );
+      void s.respondPermission(e.payload.requestId, { decision: "deny" });
     }
   });
   const start = async (count?: number) => {
@@ -1228,10 +1234,11 @@ it("真实用户勾选立即生效，关掉后下一次再问", async () => {
       );
     await idle(s);
   };
-  await start(1);
-  expect(await runtime.getAssistant()).toMatchObject({ alwaysAllow: { start: true } });
+  await start();
+  expect(requests).toEqual([["allow_once", "deny"]]);
+  await runtime.updateAssistant({ id: existing.id, alwaysAllow: { start: true } });
   expect(changed).toHaveBeenCalled();
-  await start(2);
+  await start(1);
   expect(requests).toHaveLength(1);
   await runtime.updateAssistant({ id: existing.id, alwaysAllow: { start: false } });
   await start();

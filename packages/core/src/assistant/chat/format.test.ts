@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { approvalText, parseAnswer, parseApproval } from "./cards.js";
+import { approvalText, parseApproval } from "./cards.js";
 import { plainText, splitText, visibleText } from "./format.js";
 import { createChatHttp, parseJson } from "./http.js";
 
@@ -38,7 +38,7 @@ describe("要批准的内容", () => {
       new Map([["s1", "周报"]]),
     );
     expect(numbered).toBe(
-      "发送到会话「周报」：\n继续处理\n\n修改文件：\na.txt → C:/real/a.txt\n\n1 允许一次\n2 拒绝",
+      "发送到会话「周报」：\n继续处理\n\n修改文件：\na.txt → C:/real/a.txt\n\n1 允许\n2 拒绝",
     );
     expect(markdown).toContain("```\n周报\n继续处理\n```");
   });
@@ -61,18 +61,6 @@ describe("答复", () => {
       undefined,
       undefined,
     ]);
-  });
-
-  it("按编号或文字回答问题", () => {
-    const options = [{ label: "甲" }, { label: "乙" }, { label: "丙" }];
-    const single = { question: "选", options };
-    const multiple = { ...single, multiSelect: true };
-    expect(parseAnswer(single, "２")).toEqual({ selected: ["乙"] });
-    expect(parseAnswer(single, "1 2")).toHaveProperty("error");
-    expect(parseAnswer(single, "0")).toHaveProperty("error");
-    expect(parseAnswer(multiple, "3、1，3")).toEqual({ selected: ["丙", "甲"] });
-    expect(parseAnswer(single, "都不要")).toEqual({ selected: [], text: "都不要" });
-    expect(parseAnswer({ question: "几点" }, "8")).toEqual({ selected: [], text: "8" });
   });
 });
 

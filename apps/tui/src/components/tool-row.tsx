@@ -6,7 +6,7 @@ import { Box, Text } from "ink";
 import { shellToolStatus } from "../background-shell.js";
 import { useEffect, useState } from "react";
 
-import { questionToolLines } from "../question-format.js";
+import { askedText, questionToolLines } from "../question-format.js";
 import {
   goalCheckFailedItems,
   goalCheckUnavailableReason,
@@ -25,6 +25,7 @@ import {
   formatDuration,
   noteItemsFromEntry,
   permissionReviewLine,
+  stripControls,
   summarizeToolInput,
   subagentModel,
   tailLines,
@@ -120,6 +121,8 @@ export function ToolRow({
   ) : null;
   const running = entry.status === "running";
   const spinner = useSpinner(running);
+  const asked = askedText(entry);
+  if (asked !== undefined) return <Text wrap="wrap">{stripControls(asked)}</Text>;
   if (entry.name === "ask_user")
     return (
       <Box flexDirection="column">

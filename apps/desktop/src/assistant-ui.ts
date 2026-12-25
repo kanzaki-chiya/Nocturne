@@ -214,8 +214,24 @@ export function assistantPending(
 }
 
 /** 用户自己发的消息；定时输入和会话回报不算 */
-export function isOwnMessage(entry: { schedule?: unknown; sessionReport?: unknown }): boolean {
-  return entry.schedule === undefined && entry.sessionReport === undefined;
+export function isOwnMessage(entry: {
+  schedule?: unknown;
+  sessionReport?: unknown;
+  backgroundShell?: unknown;
+  subagent?: unknown;
+  opening?: unknown;
+  origin?: unknown;
+  openArtifactWake?: unknown;
+}): boolean {
+  return (
+    !entry.schedule &&
+    !entry.sessionReport &&
+    !entry.backgroundShell &&
+    !entry.subagent &&
+    !entry.opening &&
+    !entry.openArtifactWake &&
+    entry.origin !== "schedule"
+  );
 }
 
 /** 关闭窗口提醒只数用户自己写的待发输入；定时输入由 Core 产生 */

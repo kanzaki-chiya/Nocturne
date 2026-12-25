@@ -106,7 +106,7 @@ describe.each(BOTH)("%s 完整流程", (platform) => {
     me.say("跑一下脚本");
     await me.asked("执行命令");
     me.say("1", { from: "stranger" });
-    if (platform === "qq") chat.qq.click("允许一次", { from: "stranger" });
+    if (platform === "qq") chat.qq.click("允许", { from: "stranger" });
     await settle();
     expect(session.durableEvents().some((e) => e.type === "tool.completed")).toBe(false);
     expect(me.fake.attempts).toHaveLength(1);

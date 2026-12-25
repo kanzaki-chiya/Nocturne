@@ -4,7 +4,8 @@
  * DOM、不调外壳，全部规则集中在这里便于测试（apps/desktop/test/notify.test.ts）。
  *
  * 三类提醒：
- * - 需要确认：`permission.requested`（含父会话启动 task 的审批）、`question.requested`；
+ * - 需要确认：`permission.requested`（含父会话启动 task 的审批）、`question.requested`，
+ *   以及助理问完问题就结束的一轮（正文是题目）；
  * - 出错停止：`turn.completed` 且 `reason === "error"`（不看用时）；
  * - 完成：`turn.completed` 的其他非中断结束，用时达到阈值才提醒。
  *
@@ -24,7 +25,7 @@ import type {
 } from "@nocturne/core/protocol";
 
 import { Lexer, type Token, type Tokens } from "marked";
-import { userEntryText } from "@nocturne/core/protocol";
+import { askedQuestion, userEntryText } from "@nocturne/core/protocol";
 import { parseSessionReport } from "./session-report-ui";
 import { isTurnStartEntry } from "./turn-rail";
 import type { SettingItem } from "./rpc-types";
@@ -351,6 +352,13 @@ export function decideNotification(input: NotifyInput): NotifyDecision | null {
     const entries = view.entries.filter(
       (entry) => "turnId" in entry && entry.turnId === event.turnId,
     );
+    const asked = entries
+      .map((entry) =>
+        entry.kind === "tool" ? askedQuestion(entry.input, entry.result?.output) : undefined,
+      )
+      .find((question) => question !== undefined);
+    if (asked)
+      return prefs.attention ? { kind: "attention", title, body: ellipsize(asked.question) } : null;
     const reports = entries.filter((entry) => entry.kind === "user" && entry.sessionReport);
     if (reports.length) {
       if (

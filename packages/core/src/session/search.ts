@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { fsErrorCode, type DirEntry, type FileStat, type Platform } from "../platform/index.js";
 import type { DurableEvent } from "../protocol/events.js";
 import { historySearchSnippet, historySearchText } from "../protocol/history-search-text.js";
+import { assistantAnswers } from "../protocol/question.js";
 import { conversationRewindTarget } from "../protocol/rewind.js";
 import { decodeDurableEvent } from "../protocol/schema.js";
 import { visibleSessionTitle } from "../protocol/session-title.js";
@@ -39,6 +40,7 @@ interface SearchLog {
   sessionId?: string | undefined;
   external: boolean;
   assistant: boolean;
+  questions: Map<string, unknown>;
   head: SessionLogSummary;
   fallback: SessionLogSummary;
   body: BodyEntry[];
@@ -216,6 +218,7 @@ export function createSessionSearch(
       sessionId: previous?.sessionId,
       external: previous?.external ?? false,
       assistant: previous?.assistant ?? false,
+      questions: new Map(previous?.questions),
       head: { ...previous?.head },
       fallback: { ...previous?.fallback },
       body: previous?.body.slice() ?? [],
@@ -250,8 +253,27 @@ export function createSessionSearch(
       if (log.sessionId === undefined) break;
       log.end = end;
       const type = EVENT_TYPE_PREFIX.exec(text)?.[1];
+      if (log.assistant && (type === "tool.started" || type === "tool.completed")) {
+        if (type === "tool.started" && !text.includes("ask_user")) continue;
+        const event = decode(text);
+        if (event?.type === "tool.started") {
+          const p = event.payload;
+          if ((p.target?.name ?? p.name) === "ask_user")
+            log.questions.set(p.callId, p.target?.input ?? p.input);
+        } else if (event?.type === "tool.completed") {
+          const p = event.payload;
+          const input = log.questions.get(p.callId);
+          log.questions.delete(p.callId);
+          if (p.status === "ok" && (input !== undefined || p.name === "ask_user")) {
+            const visible = assistantAnswers(input, p.output)
+              .map((line) => line.text)
+              .join("\n");
+            if (visible) log.body.push({ seq: event.seq, text: visible });
+          }
+        }
+        continue;
+      }
       if (type === "tool.completed") {
-        if (log.assistant) continue;
         log.hasTools = true;
         if (tailMatch !== undefined || !couldMatch(text)) continue;
       } else if (type !== undefined && !BODY_TYPES.has(type)) continue;
@@ -283,7 +305,9 @@ export function createSessionSearch(
       } else {
         // ADR-0147：到点投递的助理输入正文是内置指令，界面以触发行代替，不进正文索引。
         const bodyText =
-          event.type === "message.user" && event.payload.schedule !== undefined
+          event.type === "message.user" &&
+          (event.payload.schedule !== undefined ||
+            (log.assistant && (event.payload.backgroundShell || event.payload.subagent)))
             ? undefined
             : historySearchText(event);
         if (bodyText) {

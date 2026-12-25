@@ -157,6 +157,55 @@
   color: var(--a-muted);
   white-space: nowrap;
 }
+.assistant-chat .conversation-requests {
+  width: 78%;
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.assistant-chat .conversation-requests .ask {
+  margin: 0;
+  width: 100%;
+  max-height: none;
+  min-width: 0;
+  overflow: visible;
+}
+.assistant-chat .ask .ask-subjects {
+  max-height: min(28dvh, 14rem);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-chat .ask .ask-actions {
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+.assistant-chat .ask .ask-actions-deny {
+  margin: 0;
+}
+.assistant-answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.assistant-answer .assistant-option {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  min-width: 0;
+}
+.assistant-answer .assistant-option:hover {
+  background: var(--a-raised);
+}
+.assistant-answer .assistant-actions {
+  opacity: 0;
+}
+.assistant-answer .a:is(:hover, :focus-within) .assistant-actions {
+  opacity: 1;
+}
 .assistant-answer {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -526,6 +575,7 @@
     width: auto;
     max-width: 100%;
   }
+  .assistant-chat .conversation-requests,
   .assistant-session,
   .assistant-card {
     width: 100%;

@@ -114,8 +114,6 @@ export interface AssistantPartSummary extends AssistantPart {
 export interface AssistantOverview extends AssistantConfig {
   current?: AssistantPartSummary | undefined;
   awaitingApproval: boolean;
-  /** 当前段正在等用户回答提问 */
-  awaitingAnswer: boolean;
   /** 助理全部段新开或发过消息的会话 */
   dispatched: string[];
   /** 用户给助理发过消息；开场、定时输入和会话回报不算 */

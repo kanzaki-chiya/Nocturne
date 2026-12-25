@@ -232,7 +232,7 @@ describe("助理", () => {
     session.interrupt();
   }, 20000);
 
-  it("失败后已排队和新到点的定时输入继续，用户输入保持暂停", async () => {
+  it("失败后排队的用户输入、定时输入和新到点的定时输入按顺序继续", async () => {
     const gate = Promise.withResolvers<undefined>();
     const { runtime } = await setup(
       new FakeProvider({
@@ -254,6 +254,8 @@ describe("助理", () => {
     await runtime.runSchedule(b);
     gate.resolve(undefined);
     await waitForHistory(runtime, a.id, "error");
+    await waitForHistory(runtime, b.id, "done");
+    await vi.waitFor(() => expect(session.isIdle()).toBe(true));
     await runtime.runSchedule(c);
     await vi.waitFor(async () =>
       expect(
@@ -262,7 +264,12 @@ describe("助理", () => {
         ),
       ).toEqual(["done", "done"]),
     );
-    expect(session.pendingInputs().items).toMatchObject([{ origin: "user", paused: true }]);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    expect(
+      session
+        .durableEvents()
+        .flatMap((e) => (e.type === "message.user" ? [e.payload.schedule?.kind ?? "user"] : [])),
+    ).toEqual(["briefing", "user", "check", "reminder"]);
   });
 
   it("用户停止审批后重启不产生失效记录", async () => {
@@ -292,7 +299,7 @@ describe("助理", () => {
     ).toBe(0);
   });
 
-  it("中断后定时输入越过暂停条目，用户手动恢复前保持原顺序", async () => {
+  it("中断后排队的用户输入和定时输入按原顺序继续，不需要手动恢复", async () => {
     const { runtime, provider } = await setup([[{ type: "wait" }], done, done, done]);
     const { id } = await adopt(runtime, config);
     const session = required(runtime.currentAssistantSession());
@@ -304,14 +311,13 @@ describe("助理", () => {
     session.interrupt();
     await running;
     await waitForHistory(runtime, task.id, "done");
-    expect(session.pendingInputs()).toMatchObject({
-      paused: true,
-      items: [{ origin: "user", paused: true }],
-    });
-    expect(provider.requests).toHaveLength(2);
-    await session.resumeInputs();
-    await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
-    expect(provider.requests.at(-1)?.tools.some((t) => t.name === "schedule")).toBe(true);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
+    expect(provider.requests).toHaveLength(3);
+    expect(provider.requests.map((r) => r.tools.some((t) => t.name === "schedule"))).toEqual([
+      true,
+      true,
+      false,
+    ]);
   });
 
   it.each(["approval", "executing"])("忙时提醒直接落事件，不扰动原轮 %s", async (mode) => {
@@ -632,12 +638,13 @@ describe("助理", () => {
     expect((await runtime.getAssistant())?.tasks[0]?.enabled).toBe(false);
   });
 
-  it("用户直接写，检查即使 bypass 也等批准，插话不换来源，推送可重放", async () => {
+  it("用户直接写，检查即使 bypass 也等批准，用户的消息排到下一轮，推送可重放", async () => {
     const { runtime, provider, home } = await setup([
       call("memory_write", memory),
       done,
       call("memory_write", { ...memory, content: "change" }),
       call("notify_user", { title: "T", body: "B" }),
+      done,
       done,
       done,
     ]);
@@ -662,7 +669,7 @@ describe("助理", () => {
       target: "write:assistant:dates",
       detail: expect.stringContaining("change"),
     });
-    expect(request.payload.options).toEqual(["allow_once", "deny", "deny_stop"]);
+    expect(request.payload.options).toEqual(["allow_once", "deny"]);
     expect(await runtime.runSchedule(task)).toMatchObject({
       started: false,
       reason: "awaiting_approval",
@@ -674,7 +681,10 @@ describe("助理", () => {
     ).toBe(true);
     await session.enqueueInput("steer", { text: "note" });
     await session.enqueueInput("queue", { text: "next" });
-    expect(session.pendingInputs().items.map((item) => item.origin)).toEqual(["user", "user"]);
+    expect(session.pendingInputs().items.map((item) => [item.origin, item.mode])).toEqual([
+      ["user", "queue"],
+      ["user", "queue"],
+    ]);
     await session.respondPermission(request.payload.requestId, { decision: "allow" });
     await vi.waitFor(() => expect(session.isIdle()).toBe(true));
     expect(provider.requests[3]?.tools.map((t) => t.name)).not.toContain("schedule");
@@ -704,9 +714,16 @@ describe("助理", () => {
     const waiting = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let finishBriefing: () => void = () => {
+      throw new Error("简报尚未开始");
+    };
+    const briefing = new Promise<void>((resolve) => {
+      finishBriefing = resolve;
+    });
     const provider = new FakeProvider({
       handler: async (_, index) => {
         if (index === 0) await waiting;
+        if (index === 1) await briefing;
         return index < 2 ? done : [{ type: "wait" }];
       },
     });
@@ -716,8 +733,10 @@ describe("助理", () => {
     const running = session.submit({ text: "first" });
     const task = await runtime.saveSchedule({ ...check(id), kind: "briefing" });
     await runtime.runSchedule(task);
-    await session.enqueueInput("queue", { text: "last" });
     release();
+    await vi.waitFor(() => expect(provider.requests).toHaveLength(2));
+    await session.enqueueInput("queue", { text: "last" });
+    finishBriefing();
     const row = await waitForHistory(runtime, task.id, "done");
     expect(row.sessionId).toBe(session.id);
     await vi.waitFor(() => expect(provider.requests).toHaveLength(3));
@@ -817,7 +836,7 @@ describe("助理", () => {
     },
   );
 
-  it.each(["question", "compaction", "idle"] as const)(
+  it.each(["approval", "compaction", "idle"] as const)(
     "提醒到点只投递一次，结束原操作后不补发 %s",
     async (mode) => {
       vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
@@ -828,8 +847,8 @@ describe("助理", () => {
           handler: (_, index) => {
             if (mode === "compaction") return index === 1 ? summary.promise : done;
             if (index > 0) return done;
-            return mode === "question"
-              ? call("ask_user", { questions: [{ question: "Which day?" }] })
+            return mode === "approval"
+              ? call("assistant_settings", { instructions: "Reply briefly." })
               : call("notify_user", { title: "from model", body: "due now" });
           },
         }),
@@ -846,9 +865,9 @@ describe("助理", () => {
       let requestId: string | undefined;
       let running: Promise<unknown> | undefined;
       session.subscribe((event) => {
-        if (event.type === "question.requested") requestId = event.payload.requestId;
+        if (event.type === "permission.requested") requestId = event.payload.requestId;
       });
-      if (mode === "question") {
+      if (mode === "approval") {
         running = session.submit({ text: "ask" });
         await vi.waitFor(() => expect(requestId).toBeDefined());
       } else if (mode === "compaction") {
@@ -877,11 +896,8 @@ describe("助理", () => {
           expect(event.payload).toEqual({ title: reminder.name, body: "  due now  " });
           expect(provider.requests).toHaveLength(before);
         }
-        if (mode === "question") {
-          await session.respondQuestion(required(requestId), {
-            answers: [{ selected: [], text: "Monday" }],
-          });
-        }
+        if (mode === "approval")
+          await session.respondPermission(required(requestId), { decision: "allow" });
       } finally {
         summary.resolve(done);
       }

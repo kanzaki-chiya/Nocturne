@@ -28,7 +28,6 @@ const overview = (n: number): AssistantOverview => ({
   name: "小夜",
   current: part(n),
   awaitingApproval: false,
-  awaitingAnswer: false,
   started: true,
   dispatched: [],
   memoryCount: 0,
@@ -314,7 +313,7 @@ it("切换电脑丢弃旧连接迟到的概览", async () => {
   expect([...s.opened.keys()]).toEqual(["p5"]);
   expect(c.resume).not.toHaveBeenCalled();
 });
-it("助理聊天隐藏触发、保留通知和跨日分隔，待发只可撤回，输入框历史不泄露", async () => {
+it("助理聊天隐藏触发、保留通知和跨日分隔，隐藏待发简报，输入框历史不泄露", async () => {
   const p = await phone(computer(true));
   await p.open("p2");
   expect(p.container.querySelector(".conversation-virtual-list")?.textContent).toMatch(
@@ -326,8 +325,8 @@ it("助理聊天隐藏触发、保留通知和跨日分隔，待发只可撤回�
   expect(p.container.querySelector(".conversation-virtual-list")?.textContent).not.toContain(
     "每日简报 ·",
   );
-  expect(p.container.querySelector(".pi-row")?.textContent).toContain("每日简报 · 08:00");
-  expect(p.container.querySelectorAll(".pi-row button")).toHaveLength(1);
+  expect(p.container.querySelector(".pi-row,.todo-panel")).toBeNull();
+  expect(p.container.textContent).not.toContain("每日简报 · 08:00");
   expect(p.container.innerHTML).not.toContain(instruction);
   expect(
     p.container.querySelector(
@@ -373,7 +372,8 @@ it("普通会话与侧边栏不出现助理确认，安卓入口直达助理并�
   await p.open("p2");
   expect(push.mock.calls.map(([state]) => state.kind)).toEqual(["assistant"]);
   expect(p.dismiss).toHaveBeenCalledWith("h", "p2");
-  expect(screen.getByLabelText("权限面板")).toBeTruthy();
+  expect(screen.queryByLabelText("权限面板")).toBeNull();
+  expect(screen.getByLabelText("权限确认").closest(".conversation-scroll")).not.toBeNull();
   expect(screen.queryByText("始终允许")).toBeNull();
   expect(p.container.querySelector("h1")?.textContent).toBe("小夜");
   act(() => p.calls.get("p2")?.({ ...request, seq: 7 }));
@@ -383,7 +383,7 @@ it("普通会话与侧边栏不出现助理确认，安卓入口直达助理并�
   });
   expect(JSON.stringify(p.event.mock.lastCall?.[4])).not.toContain(instruction);
   await act(async () => {
-    fireEvent.click(screen.getByText("允许一次"));
+    fireEvent.click(screen.getByText("允许"));
   });
   expect(p.respond).toHaveBeenCalledWith("p2", "r", expect.objectContaining({ decision: "allow" }));
 });
@@ -412,17 +412,14 @@ it("助理开场不进手机消息流，隐藏触发行并显示用户消息", a
   expect(p.container.textContent).not.toContain("内部开场正文");
   expect(p.container.textContent).not.toContain("每日简报 · 08:00");
 });
-it("助理 /review 在当前段提交内联审查", async () => {
+it("助理 /review 在当前段按原文发送", async () => {
   const p = await phone();
   await p.open("p2");
   fireEvent.change(screen.getByPlaceholderText("输入消息"), { target: { value: "/review src" } });
   await act(async () => {
     fireEvent.click(screen.getByLabelText("发送"));
   });
-  expect(p.submit).toHaveBeenCalledWith(
-    "p2",
-    expect.objectContaining({ text: expect.stringMatching(/^Review .*\nsrc\n/) }),
-  );
+  expect(p.submit).toHaveBeenCalledWith("p2", expect.objectContaining({ text: "/review src" }));
 });
 it("首页打开失败后重试，在当前段发送并显示消息", async () => {
   const c = computer();

@@ -4,7 +4,7 @@
  * 各响一次 BEL、聚焦不响、从未回送按没在看）、退出关闭焦点报告。
  */
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -88,6 +88,7 @@ function ttyPair() {
 
 async function openSession(
   scripts?: FakeScript[],
+  scheduler = false,
 ): Promise<{ runtime: Runtime; session: RuntimeSession }> {
   const root = mkdtempSync(path.join(tmpdir(), "nct-notify-ws-"));
   const sessionsDir = mkdtempSync(path.join(tmpdir(), "nct-notify-sd-"));
@@ -100,6 +101,7 @@ async function openSession(
     cwd: root,
     sessionsDir,
     interactive: true,
+    scheduler,
     config,
     providers: [new FakeProvider({ scripts: scripts ?? [] })],
   });
@@ -202,6 +204,17 @@ describe("判定规则", () => {
       shouldRing(completed(600, "done"), { focused: false, turnStartedAt: undefined }, settings()),
     ).toBeUndefined(); // 起点未知（没有对应 turn.started）
     expect(shouldRing(completed(600, "done"), away, settings({ done: false }))).toBeUndefined();
+  });
+
+  it("助理问完就结束的一轮算需要确认，不看用时，也不再按完成提醒", () => {
+    const asked = { ...away, asked: true };
+    expect(shouldRing(completed(1, "done"), asked, settings())).toBe("attention");
+    expect(
+      shouldRing(completed(600, "done"), asked, settings({ attention: false })),
+    ).toBeUndefined();
+    expect(shouldRing(completed(1, "done"), { ...asked, focused: true }, settings())).toBe(
+      undefined,
+    );
   });
 
   it("总开关关闭、聚焦或非提醒事件：不响", () => {
@@ -422,6 +435,64 @@ describe("响铃（集成，全屏）", { timeout: 20_000 }, () => {
       } finally {
         await session.close();
       }
+    }
+  });
+
+  it("助理问完问题响一次；接着的一轮没有提问时不响", async () => {
+    const home = process.env.NOCTURNE_HOME ?? "";
+    writeFileSync(
+      path.join(home, "assistants.json"),
+      JSON.stringify({
+        version: 1,
+        assistants: [
+          {
+            id: "assistant-1",
+            name: "助理",
+            model: "fake/fake-model",
+            permissionPreset: "default",
+            workspaces: [],
+            instructions: "",
+          },
+        ],
+      }),
+    );
+    const scripts: FakeScript[] = [
+      [
+        {
+          type: "tool_call",
+          toolCallId: "q",
+          name: "ask_user",
+          input: {
+            questions: [{ question: "先做哪个？", options: [{ label: "甲" }, { label: "乙" }] }],
+          },
+        },
+        { type: "finish", reason: "tool_calls" },
+      ],
+      ...DONE,
+    ];
+    const { runtime, session: plain } = await openSession(scripts, true);
+    await plain.close();
+    const session = runtime.currentAssistantSession();
+    if (!session) throw new Error("没有助理会话");
+    const io = ttyPair();
+    const done = runTui({ session }, runtime, {
+      stdin: io.stdin,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      patchConsole: false,
+    });
+    try {
+      await waitFor(() => io.stdoutChunks.join("").includes(APP_VERSION));
+      expect(await session.submit({ text: "帮我排一下" })).toBe("done");
+      await waitFor(() => io.stdoutChunks.join("").includes("1. 甲"));
+      expect(bellCount(io.stdoutChunks)).toBe(1);
+      expect(await session.submit({ text: "甲" })).toBe("done");
+      await waitFor(() => io.stdoutChunks.join("").includes("完成文字"));
+      expect(bellCount(io.stdoutChunks)).toBe(1);
+      io.stdin.write("\x03");
+      await done;
+    } finally {
+      await runtime.close();
     }
   });
 

@@ -67,3 +67,10 @@ export * from "./quotes.js";
 export * from "./shell-pattern.js";
 export * from "./git.js";
 export * from "./assistant.js";
+export {
+  assistantAnswers,
+  askedQuestion,
+  askedQuestionText,
+  isAskedOutput,
+  type AskedQuestion,
+} from "./question.js";

@@ -837,6 +837,52 @@ it.each([
   else expect(result).toBeFalsy();
 });
 
+describe("助理问完就结束的一轮", () => {
+  const turn = (turnOrigin: "user" | "schedule", output: unknown = { asked: true }) =>
+    ({
+      name: "助理",
+      turnOrigin,
+      view: () => ({
+        entries: [
+          {
+            kind: "tool",
+            turnId: "a",
+            name: "ask_user",
+            status: "ok",
+            input: {
+              questions: [{ question: "先做哪个？", options: [{ label: "甲" }, { label: "乙" }] }],
+            },
+            result: { output },
+          },
+        ],
+        assistantRecords: [],
+      }),
+    }) as unknown as NotifyAssistant;
+  const event = (seconds: number) =>
+    ({ ...completed({ reason: "done", seconds }), turnId: "a" }) as RuntimeEvent;
+
+  it.each(["user", "schedule"] as const)("%s 轮次：正文是题目，不看用时", (origin) => {
+    expect(decideNotification(input({ event: event(1), assistant: turn(origin) }))).toEqual({
+      kind: "attention",
+      title: "助理",
+      body: "先做哪个？",
+    });
+  });
+
+  it("用时很长也只按需要确认提醒，关掉就不提醒；在看时不提醒", () => {
+    const assistant = turn("user");
+    expect(decideNotification(input({ event: event(600), assistant }))?.kind).toBe("attention");
+    const prefs = { ...NOTIFY_DEFAULTS, attention: false };
+    expect(decideNotification(input({ event: event(600), assistant, prefs }))).toBeNull();
+    expect(decideNotification(input({ event: event(600), assistant, watching: true }))).toBeNull();
+  });
+
+  it("以前回答过的提问不算", () => {
+    const assistant = turn("user", { answers: [{ question: "先做哪个？", selected: ["甲"] }] });
+    expect(decideNotification(input({ event: event(600), assistant }))?.kind).toBe("done");
+  });
+});
+
 describe("助理轮次处理的回报都无需提醒时", () => {
   const base = { sessionId: "a", turnId: "t", time: new Date(TURN_START).toISOString() };
   const report = { dispatchId: "d", targetSessionId: "s1", kind: "final", status: "idle" } as const;

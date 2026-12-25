@@ -70,7 +70,7 @@ MVP 不做快照；若将来出现加载瓶颈，再追加 `session.snapshot` �
 | `create` | 按目标工作区配置检查模型 → 按需准备分支和工作树 → 生成时间有序的会话 ID → 取得排他锁并生成 `runId` → 排他创建日志并写入 `session.created`（`seq = 1`）→ 装配成功后开放。创建失败不留下新会话 |
 | `resume` | 按第 4 节打开 |
 | `submit` | 仅在 `idle` 时接受，启动一个 Turn；运行中的追加消息走 `enqueueInput`（[ADR-0070](../decisions/ADR-0070-steer-and-queue-input.md)） |
-| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停，[助理计划触发](assistant.md#4-定时投递)和[聊天软件来信](assistant.md#5-聊天软件)除外 |
+| `interrupt` | 中止当前 Turn；Turn 以 `aborted` 结束，会话回到 `idle`，剩余待发输入转排队并暂停，[助理段](assistant.md)除外 |
 | `close` | 先拒绝新操作；取消后台标题请求；若 Turn 已被接受（包括尚在提交准备阶段）或正在压缩，先发出中断并等待全部请求收束，再清理资源、释放锁。Turn 按中断语义写入 `turn.completed(reason="aborted")`（`failed` 状态下不再写入）。日志保留，可随时恢复。**待发输入不阻止关闭**：它是内存状态，关闭即丢弃，提醒由客户端负责（桌面在关窗口前确认） |
 
 新建原生会话时，Runtime 用目标工作区的服务商清单解析模型，装配会话时复用同一份清单和解析结果。清单包含可信项目配置，助理段只使用用户配置。服务商未配置、服务商或模型已停用、协议不可识别时，`createSession` 在准备分支、工作树和日志之前返回 `invalid_model`。已配置的服务商仍可按原有规则解析清单外的模型。外部 agent 会话按配方校验。
@@ -216,6 +216,8 @@ Runtime 按来源目录选择续聊模型，不继承权限、信任或来源服
 `Runtime.archiveSession(id)` / `unarchiveSession(id)` 只接受根会话，子会话返回 `invalid_command`。归档时，未打开的会话先按 `renameClosed` 同一正则校验 id 再构造路径，取得排他锁后只读日志首行确认 `session.created.parent` 缺省（不调用 `loadEvents` 或 `repair`，不会截尾、追加修复事件或改变日志 mtime），锁被占用时映射为 `session_busy`；已打开的会话走 `OpenSessionHooks`，Turn、压缩、回退、关闭、后台子代理计数或待发输入任一存在时返回 `session_busy`，归档写入进行中同样占忙，与 `startTurns` 同步置位的 `controller` 互斥。恢复（`unarchiveSession`）对已打开和未打开的会话都只校验 id 与根会话并删除旁路文件，不判断忙状态，也不取会话锁；旁路文件本来不存在时视为成功。
 
 [助理整理会话](../protocols/tool-api.md#整理会话)沿用 Runtime 归档接口，更新会话列表时保持正在查看的对话打开。
+
+盯会话不打开空闲日志。已打开的目标按派发机制保持存活。换模型先复用模型和思考档位校验，再独占目标，等待压缩或中断当前轮，应用新设置后把续做派发放在队首，再解除独占。旧队列的顺序与暂停状态保持不变。
 
 `listSessions` 与 `searchSessions` 新增 `includeArchived`，缺省 false；摘要仅在归档时带 `archivedAt`。归档旁路损坏按未归档处理并记 `session.archive_sidecar_invalid`，不阻塞列表。已归档的会话在开始新一轮（`startTurns` 首个输入准备之前，涵盖 `submit`、`enqueueInput` 空闲与压缩后路径、`pumpQueue` 含「继续发送」、`resumeGoal`、`approvePlan`）时先删除旁路，实际删除了文件才通知列表变化，同一 `startTurns` 接续的下一轮不重复处理；删除失败记 `session.unarchive_failed`，不挡本轮。写入失败记 `session.archive_write_failed`。打开、查看、压缩、回退都不改变归档状态；分叉不复制旁路，新会话默认未归档。`Runtime.onSessionsChanged(listener)` 在归档、恢复及新一轮自动恢复实际删除旁路后通知，供 RPC Hub 并入 `runtime.sessionsChanged` 的合并窗口。
 

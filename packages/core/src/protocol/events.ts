@@ -36,6 +36,7 @@ import type { OpenArtifactWakeSnapshot, ToolCompletedArtifact } from "./open-art
 import type { MessageQuote } from "./quotes.js";
 import type {
   SessionDispatch,
+  SessionWatch,
   SessionDispatchSource,
   SessionReportDelivery,
 } from "./session-dispatch.js";
@@ -615,6 +616,8 @@ export interface InstructionsLoadedPayload {
 
 export interface DurablePayloadMap {
   "session.dispatched": SessionDispatch;
+  "session.watched": SessionWatch;
+  "session.unwatched": SessionWatch;
   "shell.task_stopped": BackgroundShellResult & { status: "killed"; source: "user" | "model" };
   "shell.result_discarded": BackgroundShellResult;
   "session.rewound": SessionRewoundPayload;
@@ -755,6 +758,8 @@ export const DURABLE_EVENT_TYPES: readonly DurableType[] = [
   "checkpoint.file",
   "session.created",
   "session.dispatched",
+  "session.watched",
+  "session.unwatched",
   "session.config_changed",
   "session.titled",
   "session.code_mode",

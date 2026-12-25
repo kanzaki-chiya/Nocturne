@@ -4463,6 +4463,7 @@ function SessionApp({
         key={pendingKey}
         pending={pending}
         source={pendingSource}
+        assistant={view.meta?.assistant !== undefined}
         active={!dialogOpen}
         onReply={replyPermission}
         height={popupHeight}

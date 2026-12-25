@@ -553,8 +553,8 @@ it("一个平台连不上，不影响另一个平台和助理", async () => {
   await online(both.runtime, "weixin");
 });
 
-describe("排队与暂停", () => {
-  it.each(["出错", "停止"] as const)("%s后聊天的消息自动继续，电脑上的仍暂停", async (mode) => {
+describe("排队", () => {
+  it.each(["出错", "停止"] as const)("%s后电脑和聊天的消息都按顺序继续", async (mode) => {
     const chat = await openChat({ connected: ["weixin"] });
     const { session, queue, weixin } = chat;
     const hold = Promise.withResolvers<FakeScript>();
@@ -576,10 +576,12 @@ describe("排队与暂停", () => {
     await running;
     await phone(chat, "weixin").replied("ok");
     await idle(session);
-    expect(users(session).map((e) => e.payload.channel?.platform)).toEqual([undefined, "weixin"]);
-    expect(session.pendingInputs()).toMatchObject({
-      items: [{ text: "电脑上的排队", paused: true }],
-    });
+    expect(users(session).map((e) => e.payload.channel?.platform)).toEqual([
+      undefined,
+      undefined,
+      "weixin",
+    ]);
+    expect(session.pendingInputs()).toEqual({ items: [], paused: false });
   });
 
   it("重启后聊天的排队消息自动继续，只执行一次", async () => {

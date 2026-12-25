@@ -292,6 +292,11 @@ export interface ProjectPagesAccess {
   resolvePage(ref: string): Promise<ProjectPageTarget | undefined>;
 }
 
+export interface SessionModelChange {
+  model?: string | undefined;
+  reasoningEffort?: string | undefined;
+}
+
 /** Runtime 注入的会话间工具能力；tools 只依赖此契约，不依赖 session 模块。 */
 export interface SessionToolsAccess {
   list(input: {
@@ -329,6 +334,11 @@ export interface SessionToolsAccess {
     childSessionId?: string | undefined;
     reply: PermissionReply;
   }): Promise<unknown>;
+  /** 盯着一个会话直到它停下来（ADR-0147 修订 2026-12-25） */
+  watch(input: { sessionId: string; dispatchId: string }): Promise<unknown>;
+  unwatch(input: { sessionId: string }): Promise<unknown>;
+  /** 换模型或思考档位；正在跑的一轮会停下，换好后接着做 */
+  setModel(input: SessionModelChange & { sessionId: string; dispatchId: string }): Promise<unknown>;
   resolve(input: {
     action: string;
     target: string;
@@ -344,6 +354,10 @@ export interface SessionToolsAccess {
         parentSessionId?: string | undefined;
         elevated: boolean;
         ownDispatch: boolean;
+        model?: string | undefined;
+        reasoningEffort?: string | undefined;
+        /** 有轮次正在进行 */
+        running?: boolean | undefined;
       }
     | undefined
   >;

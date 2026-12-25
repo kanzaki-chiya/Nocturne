@@ -58,41 +58,99 @@ function permissionSubject(
   ];
 }
 
-interface ManageInput {
+interface OrganizeInput {
   action: "rename" | "archive" | "unarchive";
   sessionId: string;
   title?: string;
 }
+interface ManageInput {
+  action: OrganizeInput["action"] | "watch" | "unwatch" | "set_model";
+  sessionId: string;
+  title?: string;
+  model?: string;
+  reasoningEffort?: string;
+}
+const change = (label: string, from: string | undefined, to: string | undefined) =>
+  `${label}：${from ?? "未设置"}${to !== undefined && to !== from ? ` → ${to}` : ""}`;
 export function createSessionManageTool(
-  manage: (input: ManageInput) => Promise<void>,
+  manage: (input: OrganizeInput) => Promise<void>,
 ): ToolDefinition<ManageInput> {
   return {
     name: "session_manage",
-    description: "按用户要求重命名、归档或恢复顶层会话。只有 rename 需要 title。",
+    description:
+      "按用户要求管理顶层会话。rename 重命名，需要 title；archive 归档；unarchive 恢复。watch 盯着一个会话，它停下来时自动回报一次，中途等确认或提问时也会回报；结果里 watching 为 true 才算登记成功。unwatch 不再盯。set_model 给已有会话换模型（model，写成 服务商/模型）、思考档位（reasoningEffort）或两者；正在跑的一轮会停下，换好后在原会话接着做并自动回报，不要另开会话或重发任务。",
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["rename", "archive", "unarchive"] },
+        action: {
+          type: "string",
+          enum: ["rename", "archive", "unarchive", "watch", "unwatch", "set_model"],
+        },
         sessionId: stringProp,
         title: { type: "string" },
+        model: stringProp,
+        reasoningEffort: stringProp,
       },
       required: ["action", "sessionId"],
       additionalProperties: false,
     },
     traits: { ...sessionMutation, externalAgentExposed: false, userTurnOnly: true },
-    validateInput: ({ action, title }) =>
-      (action === "rename") === (title !== undefined) ? undefined : "只有 rename 需要 title",
+    validateInput: ({ action, title, model, reasoningEffort }) => {
+      if ((action === "rename") !== (title !== undefined)) return "只有 rename 需要 title";
+      const changes = model !== undefined || reasoningEffort !== undefined;
+      return (action === "set_model") === changes
+        ? undefined
+        : "set_model 需要 model 或 reasoningEffort，其他动作不需要";
+    },
     permissionSubjects: ({ action, sessionId, title }) => [
       {
         kind: "session",
-        target: action + ":" + sessionId,
+        target: (action === "set_model" ? "model" : action) + ":" + sessionId,
         ...(title !== undefined ? { detail: title } : {}),
       },
     ],
-    async execute(input) {
+    async resolveSubject(request, scope, input) {
+      if (!request.target.startsWith("model:")) return { ...request, kind: "session" };
+      const session = await scope.sessions?.resolve({
+        action: "model",
+        target: request.target.slice("model:".length),
+      });
+      if (!session) throw new Error("目标会话不存在或不可读取");
+      const to = objectInput(input ?? {}) as Partial<ManageInput>;
+      return {
+        kind: "session",
+        target: request.target,
+        elevated: session.elevated,
+        detail: [
+          session.title,
+          `工作区：${session.cwd}`,
+          `权限预设：${session.permissionPreset}`,
+          change("模型", session.model, to.model),
+          change("思考档位", session.reasoningEffort, to.reasoningEffort),
+          ...(session.running ? ["会停下当前这一轮，换好后接着做"] : []),
+        ].join("\n"),
+      };
+    },
+    async execute(input, ctx) {
       try {
-        await manage(input);
-        return result({ sessionId: input.sessionId, action: input.action });
+        const { action, sessionId } = input;
+        if (action === "watch" || action === "unwatch" || action === "set_model") {
+          const sessions = need(ctx);
+          if (!sessions) return failure("unavailable", "会话工具不可用");
+          if (action === "watch")
+            return result(await sessions.watch({ sessionId, dispatchId: dispatchId() }));
+          if (action === "unwatch") return result(await sessions.unwatch({ sessionId }));
+          return result(
+            await sessions.setModel({
+              sessionId,
+              dispatchId: dispatchId(),
+              model: input.model,
+              reasoningEffort: input.reasoningEffort,
+            }),
+          );
+        }
+        await manage({ ...input, action });
+        return result({ sessionId, action });
       } catch (error) {
         return failure(
           error instanceof Error && "code" in error ? String(error.code) : "invalid_input",

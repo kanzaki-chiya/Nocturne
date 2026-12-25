@@ -266,7 +266,7 @@ export function phone(chat: Chat, platform: PlatformName) {
     texts: () => fake.texts(),
     /** 对最后一张确认卡片作答 */
     decide(allow: boolean) {
-      if (platform === "qq") chat.qq.click(allow ? "允许一次" : "拒绝");
+      if (platform === "qq") chat.qq.click(allow ? "允许" : "拒绝");
       else chat.weixin.say(allow ? "1" : "2");
     },
     replied: (value: string) =>
@@ -279,7 +279,7 @@ export function phone(chat: Chat, platform: PlatformName) {
         const card = fake.sent.at(-1);
         expect(card?.text).toContain(content);
         if (platform === "qq") expect(card?.body.keyboard).toBeDefined();
-        else expect(card?.text).toMatch(/\n\n1 允许一次\n2 拒绝$/);
+        else expect(card?.text).toMatch(/\n\n1 允许\n2 拒绝$/);
       }),
   };
 }

@@ -2,7 +2,7 @@ import type { SubjectKind } from "../../protocol/index.js";
 
 /** 发到聊天软件里的全部固定文字。只写必要的内容。 */
 export const CHAT_TEXTS = {
-  allow: "允许一次",
+  allow: "允许",
   deny: "拒绝",
   allowed: "已允许",
   denied: "已拒绝",
@@ -16,12 +16,8 @@ export const CHAT_TEXTS = {
   attachmentTooLarge: "附件超过大小限制",
   tooManyAttachments: "每条消息最多 10 个附件",
   approvalTooLong: "需要确认，内容太长，请在电脑或手机上处理",
-  /** 确认的选项里没有「允许一次」 */
+  /** 聊天里的答复没有被接受 */
   approvalElsewhere: "需要确认，请在电脑或手机上处理",
-  questionTooLong: "有一个问题要回答，内容太长，请在电脑或手机上处理",
-  multiple: "可多选，编号用空格隔开",
-  invalidOption: "没有这个编号",
-  answerTooLong: "回答不能超过 2000 字",
   scheduledApproval: "助理有一项待批准",
 } as const;
 
@@ -56,4 +52,5 @@ export const SESSION_ACTIONS: Record<string, string> = {
   rename: "重命名会话",
   archive: "归档会话",
   unarchive: "恢复会话",
+  model: "换模型",
 };

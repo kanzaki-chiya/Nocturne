@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
 import { createElement } from "react";
 import { createSessionView, reduceSessionView, replaySessionView } from "@nocturne/core/protocol";
-import type { DurableEvent, ToolEntry } from "@nocturne/core/protocol";
+import type { DurableEvent, PendingPermission, ToolEntry } from "@nocturne/core/protocol";
 import { layoutEntry } from "../src/lines.js";
 import { ToolRow } from "../src/components/tool-row.js";
 import { PermissionDialog, permissionDialogRows } from "../src/components/permission-dialog.js";
@@ -75,6 +75,88 @@ describe("ask_user 持久显示", () => {
     expect(layoutEntry(replaySessionView(events).entries[0] as ToolEntry, 80, false)).toEqual(
       layoutEntry(tool, 80, false),
     );
+    frame.unmount();
+  });
+
+  it("助理的提问按普通文字显示题目和带编号的选项，长选项折行不截断", () => {
+    const long = "先把整个迁移方案写成文档给大家看过，再决定要不要动手改现在的代码";
+    const events = [
+      {
+        type: "tool.started",
+        sessionId: "s",
+        seq: 1,
+        time: "t",
+        turnId: "turn",
+        payload: {
+          callId: "q",
+          name: "ask_user",
+          input: {
+            questions: [
+              { question: "先做哪个？", options: [{ label: "修登录" }, { label: long }] },
+            ],
+          },
+          subjects: [],
+          permission: { action: "allow", source: "default" },
+        },
+      },
+      {
+        type: "tool.completed",
+        sessionId: "s",
+        seq: 2,
+        time: "t",
+        turnId: "turn",
+        payload: {
+          callId: "q",
+          name: "ask_user",
+          status: "ok",
+          modelContent: "shown",
+          output: { asked: true },
+        },
+      },
+    ] as DurableEvent[];
+    const tool = replaySessionView(events).entries[0] as ToolEntry;
+    const frame = render(createElement(ToolRow, { entry: tool, width: 40 }));
+    const row = frame.lastFrame() ?? "";
+    frame.unmount();
+    for (const text of [
+      row,
+      layoutEntry(tool, 40, false)
+        .map((line) => line.text)
+        .join("\n"),
+    ]) {
+      expect(text).toMatch(/^先做哪个？/);
+      expect(text).toContain("1. 修登录");
+      expect(text.replace(/\s/g, "")).toContain("2." + long);
+      expect(text).not.toContain("提问");
+    }
+  });
+
+  it("助理的确认只写允许和拒绝，拒绝立即生效", async () => {
+    const pending: PendingPermission = {
+      requestId: "p",
+      callId: "c",
+      toolName: "shell",
+      subjects: [{ kind: "shell", target: "echo hi" }],
+      reason: "",
+      options: ["allow_once", "deny"],
+    };
+    const replies: unknown[] = [];
+    const frame = render(
+      createElement(PermissionDialog, {
+        pending,
+        assistant: true,
+        active: true,
+        width: 80,
+        onReply: (reply) => replies.push(reply),
+      }),
+    );
+    expect(frame.lastFrame()).toContain("[a] 允许  [d] 拒绝 ");
+    expect(frame.lastFrame()).not.toMatch(/允许一次|反馈/);
+    // 按键监听在挂载后的 effect 里注册，注册前写入的按键会丢
+    await vi.waitFor(() => {
+      frame.stdin.write("d");
+      expect(replies[0]).toEqual({ decision: "deny" });
+    });
     frame.unmount();
   });
 

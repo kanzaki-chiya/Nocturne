@@ -75,7 +75,7 @@ import {
 import type { PageCommentsSnapshot } from "./page-comments.js";
 import type { MessageQuote } from "./quotes.js";
 import type {
-  SessionDispatch,
+  OpenDispatch,
   SessionDispatchSource,
   SessionReportDelivery,
 } from "./session-dispatch.js";
@@ -118,7 +118,7 @@ export interface SessionView {
   /** 各轮回复发到聊天软件的结果，每个连接一条 */
   chatDeliveries?: Record<string, Omit<AssistantChatDelivery, "turnId">[]> | undefined;
   /** 尚未收到最终回报的顶层会话派发（ADR-0136 §3）。 */
-  dispatches: SessionDispatch[];
+  dispatches: OpenDispatch[];
   backgroundShells: BackgroundShellTask[];
   currentCwd?: string | undefined;
   title: string | undefined;
@@ -670,6 +670,18 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
         !view.dispatches.some((d) => d.dispatchId === event.payload.dispatchId)
       )
         view.dispatches.push({ ...event.payload });
+      break;
+    }
+    case "session.watched": {
+      if (
+        event.seq > forkSeq &&
+        !view.dispatches.some((d) => d.dispatchId === event.payload.dispatchId)
+      )
+        view.dispatches.push({ ...event.payload, action: "watch" });
+      break;
+    }
+    case "session.unwatched": {
+      view.dispatches = view.dispatches.filter((d) => d.dispatchId !== event.payload.dispatchId);
       break;
     }
     case "session.rewound": {

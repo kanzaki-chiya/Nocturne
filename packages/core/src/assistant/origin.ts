@@ -26,7 +26,9 @@ function launchMessage(events: readonly DurableEvent[], input: PreparedInput) {
     }
   } else if (report) {
     turnId = events.findLast(
-      (e) => e.type === "session.dispatched" && e.payload.dispatchId === report.dispatchId,
+      (e) =>
+        (e.type === "session.dispatched" || e.type === "session.watched") &&
+        e.payload.dispatchId === report.dispatchId,
     )?.turnId;
   } else if (input.workMode?.name === "goal") {
     turnId = events.findLast(

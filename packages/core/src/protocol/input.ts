@@ -22,6 +22,7 @@ import type { MessageQuote } from "./quotes.js";
 import type { SessionDispatchSource, SessionReportDelivery } from "./session-dispatch.js";
 
 export interface PreparedInput extends AssistantInput {
+  pendingMessageId?: string | undefined;
   dispatch?: SessionDispatchSource | undefined;
   sessionReport?: SessionReportDelivery | undefined;
   subagent?: SubagentResult | undefined;

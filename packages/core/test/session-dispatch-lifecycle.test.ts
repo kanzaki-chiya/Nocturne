@@ -281,6 +281,10 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
       close: async () => undefined,
       isIdle: () => false,
       onIdle: () => () => undefined,
+      watch: async () => undefined,
+      activity: () => ({ active: true, background: [] }),
+      waiting: () => ({ permissions: [], questions: [] }),
+      switchModel: async () => ({ changed: false, from: {}, to: {}, resumed: false }),
     });
     const manager = createSessionDispatchManager({
       read: async () => {
@@ -289,6 +293,7 @@ describe("ADR-0136 派发恢复与生命周期", { timeout: 15_000 }, () => {
       },
       list: async () => [],
       open: async () => undefined,
+      locked: async () => false,
       create: async () => "unused",
       trust: async (cwd) => cwd,
       defaults: () => ({ permissionPreset: "default" }),

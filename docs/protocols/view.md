@@ -119,7 +119,7 @@ interface SessionView {
 
 ### 持久条目（entries）
 
-ADR-0136 的 `session.dispatched` 加入 `dispatches`，匹配 `dispatchId` 与 `targetSessionId` 的 `message.user.sessionReport.kind = "final"` 才移除派发；权限或问题通知不结清。创建视图时该列表为空，持久事件重放可重建，回退按有效事件重算，分叉不继承来源会话的在途派发。用户条目保留可选 `dispatch` 与 `sessionReport` 快照，结构见 [events.md](events.md) §3.1。待发输入的 `mode` 新增 `session`，用于自动回报。
+ADR-0136 的 `session.dispatched` 加入 `dispatches`，匹配 `dispatchId` 与 `targetSessionId` 的 `message.user.sessionReport.kind = "final"` 才移除派发；权限或问题通知不结清。创建视图时该列表为空，持久事件重放可重建，回退按有效事件重算，分叉不继承来源会话的在途派发。用户条目保留可选 `dispatch` 与 `sessionReport` 快照，结构见 [events.md](events.md) §3.1。待发输入的 `mode` 新增 `session`，用于自动回报。 `session.watched` 将 watch 项加入同一列表，`session.unwatched` 或最终回报将它移除。
 
 Runtime 另外保留尚未落盘回报的去重状态，不能把 `dispatches` 仍在列表中解释为尚未排入回报。回退移除最终回报而保留派发时，Runtime 清除旧待发回报及去重键，按有效日志重新协调补报和引用。恢复补报的目标状态由 `sessionReport.status` 表达，`input.pending.paused` 只表达送达是否暂停，二者不互相替代。
 
@@ -256,6 +256,8 @@ interface SessionNotice {
 ## 3. 持久事件归约
 
 [助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin`、`schedule` 和 `channel`。客户端按 `channel.platform` 显示平台图标，不认识的值按普通消息显示。`chatDeliveries[turnId]` 是这一轮回复发到聊天软件的结果，每个连接一条 `{ platform, connection, status }`，取自[最后一条 `assistant.chat_delivery`](events.md#31-持久化事件)。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。`origin: "schedule"` 也可表示继承权限的回报或外部唤醒，只有 `schedule` 字段存在才显示计划触发行。开场只记 `turnOrigins`，不生成 `UserEntry`、待发项、搜索文本或标题。回复正常显示，完成时沿用 `schedule` 的静默规则。`localTimeContext` 不进入客户端 `content`。首句标题跳过 schedule 来源。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，前者在忙时可无 turnId，后者还生成 `permission` 类型的 notice。`assistant.approval_snapshot` 不生成可答复的卡片。回退时随有效历史重建。
+
+助理的待发用户消息以条目 id 作为送达时的 messageId，客户端按该值替换气泡。成功的 `ask_user` 从输入恢复题目，`output.asked` 标记不等待的提问，旧 `answers` 按题目与回答分别呈现。无需创建 pendingQuestion。
 
 `entries` 只在持久事件到达时创建；同 `callId`/`messageId` 已存在条目则就地更新：
 

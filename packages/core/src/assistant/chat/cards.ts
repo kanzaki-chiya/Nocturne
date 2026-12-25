@@ -1,8 +1,8 @@
-import type { PermissionSubject, QuestionAnswer, QuestionItem } from "../../protocol/index.js";
+import type { PermissionSubject } from "../../protocol/index.js";
 import { visibleText } from "./format.js";
 import { CHAT_TEXTS, OPERATIONS, OTHER_OPERATION, SESSION_ACTIONS } from "./texts.js";
 
-/** 确认和提问的文字。确认用的是电脑卡片的同一份 `subjects`，一个字都不省略。 */
+/** 确认的文字。用的是电脑卡片的同一份 `subjects`，一个字都不省略。 */
 
 interface Section {
   /** 程序写的操作名 */
@@ -88,47 +88,7 @@ export function approvalText(
   };
 }
 
-export function questionText(item: QuestionItem): string {
-  const options = item.options ?? [];
-  return [
-    item.question.trim(),
-    ...(options.length > 0
-      ? [
-          "",
-          ...options.map(
-            ({ label, description }, index) =>
-              `${index + 1} ${label}${description ? `：${description}` : ""}`,
-          ),
-          ...(item.multiSelect ? [CHAT_TEXTS.multiple] : []),
-        ]
-      : []),
-  ].join("\n");
-}
-
-const MAX_ANSWER = 2000;
-
-/** 有选项时纯数字按编号算，其他文字按自由回答算 */
-export function parseAnswer(item: QuestionItem, reply: string): QuestionAnswer | { error: string } {
-  const text = reply.trim();
-  const options = item.options ?? [];
-  if (options.length > 0) {
-    const tokens = text
-      .normalize("NFKC")
-      .split(/[\s,、;]+/)
-      .filter(Boolean);
-    if (tokens.every((token) => /^\d+$/.test(token))) {
-      const picked = [...new Set(tokens.map(Number))].map((number) => options[number - 1]?.label);
-      if (picked.includes(undefined) || (!item.multiSelect && picked.length !== 1))
-        return { error: CHAT_TEXTS.invalidOption };
-      return { selected: picked.filter((label) => label !== undefined) };
-    }
-    if (item.allowText === false) return { error: CHAT_TEXTS.invalidOption };
-  }
-  if (text.length > MAX_ANSWER) return { error: CHAT_TEXTS.answerTooLong };
-  return { selected: [], text };
-}
-
-/** `1` 允许一次，`2` 拒绝，其他文字不是答复 */
+/** `1` 允许，`2` 拒绝，其他文字不是答复 */
 export function parseApproval(reply: string): boolean | undefined {
   const text = reply.normalize("NFKC").trim();
   return text === "1" ? true : text === "2" ? false : undefined;

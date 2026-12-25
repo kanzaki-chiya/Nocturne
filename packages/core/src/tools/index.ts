@@ -83,7 +83,7 @@ export {
   type RenderHtmlInput,
   type RenderHtmlOutput,
 } from "./builtin/render-html.js";
-export { askUserTool } from "./builtin/ask-user.js";
+export { askUserTool, createAssistantAskTool } from "./builtin/ask-user.js";
 export { createNotifyUserTool } from "./builtin/notify-user.js";
 export {
   assistantScheduleTool,

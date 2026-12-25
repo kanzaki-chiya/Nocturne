@@ -70,6 +70,19 @@ export class BackgroundShells {
   count(): number {
     return this.unsettled.size;
   }
+  /** 还在跑的命令名 */
+  running(): string[] {
+    return this.unsettledTasks()
+      .filter((job) => job.task.status === "running")
+      .map((job) => job.task.name);
+  }
+  /** 已经结束、结果正要交给会话 */
+  delivering(): boolean {
+    return this.unsettledTasks().some((job) => job.task.status !== "running" && !job.stopSource);
+  }
+  private unsettledTasks(): Job[] {
+    return [...this.jobs.values()].filter((job) => this.unsettled.has(job.task.taskId));
+  }
   constructor(
     private readonly options: {
       platform: Platform;

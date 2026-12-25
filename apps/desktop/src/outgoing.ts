@@ -47,6 +47,7 @@ export interface OutgoingBook {
   items: readonly LocalOutgoing[];
   /** 正式条目 key → 本地 id，替换后 React key 不变，行不重挂 */
   keys: ReadonlyMap<string, string>;
+  pendingDrafts?: ReadonlyMap<string, LocalOutgoing>;
 }
 
 export function emptyOutgoing(): OutgoingBook {
@@ -108,7 +109,8 @@ function samePending(local: LocalOutgoing, item: PendingInputItem): boolean {
   if (item.mode !== "steer" && item.mode !== "queue") return false;
   if (local.excludePendingIds.includes(item.id)) return false;
   const mode = local.input.workMode ? "queue" : local.mode;
-  if (item.mode !== mode) return false;
+  if (item.mode !== mode && item.origin !== "user") return false;
+  if (item.channel || item.schedule) return false;
   if (item.text !== local.input.text) return false;
   if ((item.workMode ?? undefined) !== local.input.workMode) return false;
   if (!sameQuotes(item.quotes, local.input.quotes)) return false;
@@ -128,7 +130,10 @@ export function reconcileOutgoing(
   entries: readonly ViewEntry[],
   pending: PendingInputsSnapshot,
 ): OutgoingBook {
-  if (book.items.length === 0) return book;
+  const drafts = new Map(book.pendingDrafts);
+  for (const id of drafts.keys())
+    if (!pending.items.some((item) => item.id === id)) drafts.delete(id);
+  if (book.items.length === 0 && drafts.size === (book.pendingDrafts?.size ?? 0)) return book;
   const users = entries.filter(humanUser);
   const keys = new Map(book.keys);
   const claimedSeq = new Set<number>();
@@ -162,24 +167,29 @@ export function reconcileOutgoing(
     const found = index < 0 ? undefined : pendingPool[index];
     if (found !== undefined) {
       claimedPending.add(found.id);
+      if (found.origin === "user") {
+        drafts.set(found.id, local);
+        keys.set("u:" + found.id, local.id);
+      }
       continue;
     }
     items.push(local);
   }
   const same =
     items.length === book.items.length && items.every((item, index) => item === book.items[index]);
-  if (same && keys.size === book.keys.size) return book;
-  return { items, keys };
+  if (same && keys.size === book.keys.size && drafts.size === (book.pendingDrafts?.size ?? 0))
+    return book;
+  return { items, keys, ...(drafts.size ? { pendingDrafts: drafts } : {}) };
 }
 
 export function pushOutgoing(book: OutgoingBook, item: LocalOutgoing): OutgoingBook {
-  return { items: [...book.items, item], keys: book.keys };
+  return { ...book, items: [...book.items, item] };
 }
 
 export function dropOutgoing(book: OutgoingBook, id: string): OutgoingBook {
   const items = book.items.filter((item) => item.id !== id);
   if (items.length === book.items.length) return book;
-  return { items, keys: book.keys };
+  return { ...book, items };
 }
 
 /**
@@ -194,7 +204,7 @@ export function bindPending(book: OutgoingBook, id: string, pendingId: string): 
         ? item
         : { ...item, excludePendingIds: [...item.excludePendingIds, pendingId] },
     );
-  return { items, keys: book.keys };
+  return { ...book, items };
 }
 
 /** 待发本地行被 Core 直接开成了新 Turn（`queued: false`）：转为对话里的本地消息。 */
@@ -207,7 +217,7 @@ export function retargetOutgoing(
     item.id !== id || item.place === place ? item : { ...item, place },
   );
   if (items.every((item, index) => item === book.items[index])) return book;
-  return { items, keys: book.keys };
+  return { ...book, items };
 }
 
 /** Core 已接受这次发送：此后按位置而不是正文对上正式条目。 */
@@ -216,7 +226,7 @@ export function acceptOutgoing(book: OutgoingBook, id: string): OutgoingBook {
     item.id !== id || item.accepted === true ? item : { ...item, accepted: true },
   );
   if (items.every((item, index) => item === book.items[index])) return book;
-  return { items, keys: book.keys };
+  return { ...book, items };
 }
 
 function isImageMime(mime: string): mime is ImageMimeType {
@@ -333,6 +343,11 @@ export function mergePending(
   const local = localPendingItems(book);
   if (local.length === 0) return snapshot;
   return { ...snapshot, items: [...snapshot.items, ...local] };
+}
+
+export function pendingDraft(book: OutgoingBook, item: PendingInputItem): ComposerSubmit {
+  const local = book.pendingDrafts?.get(item.id) ?? book.items.find((x) => x.id === item.id);
+  return { text: item.text, attachments: local?.input.attachments ?? [] };
 }
 
 export function userSeqs(entries: readonly ViewEntry[]): number[] {

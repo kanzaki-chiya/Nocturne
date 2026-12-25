@@ -57,19 +57,26 @@ const OPTION_REPLIES: Record<PermissionOption, PermissionReply> = {
   deny_stop: { decision: "deny", stop: true },
 };
 
-function optionsOf(pending: PendingPermission): Option[] {
+/** 助理的确认只有这两个选项，拒绝立即生效（ADR-0147 修订 2026-12-25） */
+const ASSISTANT_LABELS: Partial<Record<PermissionOption, string>> = {
+  allow_once: "允许",
+  deny: "拒绝",
+};
+
+function optionsOf(pending: PendingPermission, assistant: boolean): Option[] {
   const list: readonly PermissionOption[] =
     pending.options.length > 0 ? pending.options : ["allow_once", "deny"];
   return list.map((option) => ({
     option,
     key: OPTION_KEYS[option],
     label:
-      option === "allow_session" && pending.subjects.some((s) => s.kind === "network")
+      (assistant ? ASSISTANT_LABELS[option] : undefined) ??
+      (option === "allow_session" && pending.subjects.some((s) => s.kind === "network")
         ? `本会话允许访问 ${pending.subjects
             .filter((s) => s.kind === "network")
             .map((s) => s.target)
             .join("、")}`
-        : OPTION_LABELS[option],
+        : OPTION_LABELS[option]),
     reply: OPTION_REPLIES[option],
   }));
 }
@@ -172,6 +179,7 @@ export function permissionDialogRows(
 export function PermissionDialog({
   pending,
   source,
+  assistant = false,
   active,
   onReply,
   width,
@@ -182,6 +190,8 @@ export function PermissionDialog({
 }: {
   pending: PendingPermission;
   source?: SubagentPermissionSource | undefined;
+  /** 助理段的确认 */
+  assistant?: boolean;
   active: boolean;
   onReply: (reply: PermissionReply) => void;
   width: number;
@@ -194,7 +204,7 @@ export function PermissionDialog({
   const env = useTuiEnv();
   const theme = useTheme();
   const g = glyphs(env);
-  const opts = optionsOf(pending);
+  const opts = optionsOf(pending, assistant);
   const [focus, setFocus] = useState(0);
   const [feedback, setFeedback] = useState<string | undefined>(undefined);
   const [scroll, setScroll] = useState(0);
@@ -249,14 +259,14 @@ export function PermissionDialog({
       if (key.return) {
         const opt = opts[focus];
         if (opt === undefined) return;
-        if (opt.option === "deny") setFeedback("");
+        if (opt.option === "deny" && !assistant) setFeedback("");
         else onReply(opt.reply);
         return;
       }
       const lower = input.toLowerCase();
       const opt = opts.find((o) => o.key === lower);
       if (opt === undefined) return;
-      if (opt.option === "deny") setFeedback("");
+      if (opt.option === "deny" && !assistant) setFeedback("");
       else onReply(opt.reply);
     },
     { isActive: active },

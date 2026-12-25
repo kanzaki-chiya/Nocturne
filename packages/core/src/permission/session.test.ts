@@ -447,49 +447,38 @@ describe("助理整理与始终允许", () => {
       ).toBe("deny");
     }
   });
-  it("按类记住，撤销、非用户轮次、混合主体与提权时恢复询问", async () => {
+  it("面板里打开的按类放行；撤销、非用户轮次、混合主体与提权时恢复询问，卡片不能保存", async () => {
     let direct = true;
-    const flags = { send: false, start: false };
+    const flags = { send: true, start: false };
     const s = setup(
       "default",
       {},
-      {
-        assistantPermissions: () => (direct ? flags : undefined),
-        saveAssistantPermissions: async (patch) => {
-          Object.assign(flags, patch);
-        },
-      },
+      { twoChoices: true, assistantPermissions: () => (direct ? flags : undefined) },
     );
-    const first = s.check([subject()]);
-    const request = await s.request();
-    expect(request.options).toContain("allow_always");
-    await s.gate.respondDetailed?.(request.requestId, { decision: "allow", remember: "always" });
-    await first;
-    expect(flags).toEqual({ send: true, start: false });
-    expect(s.grants).toHaveLength(0);
     expect((await s.check([subject("send", { target: "send:other" })])).decision.source).toBe(
       "grant",
     );
-    let n = 1;
-    async function ask(ss: PermissionSubject[], always = false) {
+    let n = 0;
+    async function ask(ss: PermissionSubject[]) {
       const checking = s.check(ss);
       const req = await s.request(++n);
-      expect(req.options.includes("allow_always")).toBe(always);
-      if (!always)
-        expect(
-          await s.gate.respondDetailed?.(req.requestId, { decision: "allow", remember: "always" }),
-        ).toBe("invalid_reply");
-      await s.gate.respondDetailed?.(req.requestId, { decision: "deny" });
-      await checking;
+      expect(req.options).toEqual(["allow_once", "deny"]);
+      expect(
+        await s.gate.respondDetailed?.(req.requestId, { decision: "allow", remember: "always" }),
+      ).toBe("invalid_reply");
+      await s.gate.respondDetailed?.(req.requestId, { decision: "allow" });
+      expect((await checking).decision.action).toBe("allow");
+      expect(s.grants).toHaveLength(0);
     }
-    await ask([subject("start")], true);
+    await ask([subject("start")]);
+    await ask([subject("start")]);
     await ask([subject("send", { elevated: true })]);
     await ask([subject("start"), subject("interrupt")]);
     direct = false;
     await ask([subject()]);
     direct = true;
     flags.send = false;
-    await ask([subject()], true);
+    await ask([subject()]);
   });
   it("smart 已授权操作不审查，拒绝、提权、代答和强制询问优先", async () => {
     const opts = { assistantPermissions: () => ({ send: true, start: true }) };
@@ -528,26 +517,3 @@ it.each(["default", "auto-edit", "smart", "bypass"] as const)(
     }
   },
 );
-it("写入失败时只放行一次并告警", async () => {
-  const s = setup(
-    "default",
-    {},
-    {
-      assistantPermissions: () => ({}),
-      saveAssistantPermissions: async () => {
-        throw new Error("disk full");
-      },
-    },
-  );
-  const pending = s.check([subject()]);
-  const req = await s.request();
-  expect(req.options).toContain("allow_always");
-  await s.gate.respondDetailed?.(req.requestId, { decision: "allow", remember: "always" });
-  expect((await pending).decision.action).toBe("allow");
-  expect(s.grants).toEqual([]);
-  expect(s.warnings).toHaveBeenCalledWith(
-    "runtime.warning",
-    expect.objectContaining({ code: "grant_persist_failed" }),
-    expect.anything(),
-  );
-});

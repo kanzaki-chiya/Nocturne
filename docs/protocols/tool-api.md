@@ -332,6 +332,11 @@ const read: ToolDefinition<{ path: string; offset?: number; limit?: number }> = 
 
 ## 整理会话
 
-顶层助理段在用户来源轮次提供 `session_manage({ action, sessionId, title? })`。仅 `rename` 需要标题，`archive` 和 `unarchive` 不接受标题。主体为 `session`，目标为动作加冒号和会话 id，不计提权。只读预设拒绝，其余预设允许，显式规则可收紧。不能整理助理段和子会话，忙时不能归档。调用 Runtime 后返回会话 id 和动作或原始失败原因，成功时通知列表刷新。
+顶层助理段在用户来源轮次提供 `session_manage({ action, sessionId, title?, model?, reasoningEffort? })`。仅 `rename` 需要标题，`archive` 和 `unarchive` 不接受标题。这三个动作的主体为 `session`，目标为动作加冒号和会话 id，不计提权。只读预设拒绝，其余预设允许，显式规则可收紧。不能整理助理段和子会话，忙时不能归档。调用 Runtime 后返回会话 id 和动作或原始失败原因，成功时通知列表刷新。
+
+- `watch` 和 `unwatch` 沿用读取权限，可由规则收紧。只有结果中的 watching 为 true 才承诺回报。登记时已有的确认和问题直接返回。空闲目标返回状态和最近结局，其他进程持锁时返回 session_locked。登记不授予代答权。
+- `set_model` 接受 model（服务商/模型）和 reasoningEffort 中至少一个。权限主体为 model:会话ID。read-only 拒绝，bypass 放行，smart 送审，其余询问，提权始终需人工确认。结果包含原设置、新设置与是否中断续做，失败报告所处步骤。
+
+助理自己的 ask_user 仅供直接调用，questions 仅一题，可带 label 选项，不接受多选、题头和选项说明。成功返回 { asked: true }，不进入等待。编码会话继续使用原提问协议。
 
 所有提供 `session_list` 的会话均接受 `archived?: boolean`。默认排除归档，传 true 则在取前 limit 条之前只保留已归档项。

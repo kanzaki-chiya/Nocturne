@@ -443,7 +443,6 @@ describe("useSessionControls 模型清单缓存", () => {
       instructions: "",
       tasks: [],
       awaitingApproval: false,
-      awaitingAnswer: false,
       started: true,
       dispatched: [],
       memoryCount: 0,
