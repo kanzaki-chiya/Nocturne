@@ -1,5 +1,4 @@
-import type { AssistantPart } from "./assistant.js";
-import type { AssistantChatDelivery } from "./assistant.js";
+import type { AssistantChatDelivery, AssistantPart } from "./assistant.js";
 import type { AssistantInput } from "./types.js";
 import { userMessageContent } from "./input.js";
 import { formatQuestionAnswers } from "./question.js";

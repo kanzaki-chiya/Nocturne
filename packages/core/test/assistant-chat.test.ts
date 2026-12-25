@@ -1,4 +1,5 @@
 /** ADR-0147 第二期：从扫码到回复的完整流程，以及只认扫码人。 */
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { QQ, WX } from "./chat-platforms.js";
@@ -12,16 +13,19 @@ import {
   openChat,
   pairing,
   phone,
+  readState,
   reopen,
   required,
   seenByModel,
   settle,
+  stateFile,
   status,
   stored,
   text,
   tmp,
   until,
   users,
+  type Chat,
 } from "./assistant-chat-harness.js";
 
 afterEach(cleanupChat);
@@ -178,6 +182,45 @@ describe.each(BOTH)("%s 完整流程", (platform) => {
     me.say("回来了");
     await me.replied("接上了");
     expect(required(stored(chat, platform)).id).toBe(before);
+  });
+});
+
+describe("状态文件一时写不进去", () => {
+  /** 换成同名目录，写入必定失败 */
+  function block(chat: Chat) {
+    const saved = readState(chat);
+    rmSync(stateFile(chat));
+    mkdirSync(stateFile(chat));
+    return () => {
+      rmSync(stateFile(chat), { recursive: true, force: true });
+      return saved;
+    };
+  }
+
+  it("来信等到写进去之后才处理，不丢也不重复", async () => {
+    const chat = await openChat({ connected: ["weixin", "qq"] });
+    const unblock = block(chat);
+    chat.weixin.say("微信来信");
+    chat.qq.say("QQ 来信");
+    await settle();
+    expect(users(chat.session)).toHaveLength(0);
+    unblock();
+    await phone(chat, "weixin").replied("ok");
+    await phone(chat, "qq").replied("ok");
+    await settle();
+    expect(users(chat.session)).toHaveLength(2);
+  });
+
+  it("断开时报错并删掉凭据，再断开一次就清干净", async () => {
+    const chat = await openChat({ connected: ["qq"] });
+    const unblock = block(chat);
+    await expect(chat.runtime.disconnectAssistantChat("qq")).rejects.toThrow();
+    expect(await chat.credentials.get("assistant-chat:qq")).toBeUndefined();
+    writeFileSync(stateFile(chat), unblock());
+    await chat.runtime.disconnectAssistantChat("qq");
+    expect(stored(chat, "qq")).toBeUndefined();
+    const next = await reopen(chat);
+    expect((await status(next.runtime, "qq")).status).toBe("disconnected");
   });
 });
 

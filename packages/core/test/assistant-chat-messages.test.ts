@@ -101,6 +101,22 @@ describe.each(BOTH)("%s 连发合并", (platform) => {
     expect(next.provider.requests).toHaveLength(1);
   });
 
+  it("收到后、写状态前崩溃，平台重新推送，只执行一次", async () => {
+    const chat = await openChat({ connected: [platform], timing: { textMs: 60_000 } });
+    const before = readState(chat);
+    phone(chat, platform).say("还没存下");
+    await until(() => {
+      expect(stored(chat, platform)?.inbox).toHaveLength(1);
+    });
+    const next = await reopen(chat, {}, () => {
+      writeFileSync(stateFile(chat), before);
+    });
+    await phone(next, platform).replied("ok");
+    await settle();
+    expect(users(next.session)).toHaveLength(1);
+    expect(next.provider.requests).toHaveLength(1);
+  });
+
   it("写进对话后、清掉收件前崩溃，重启后不再执行，漏发的回复补上一次", async () => {
     const chat = await openChat({ connected: [platform], timing: { textMs: 300 } });
     const me = phone(chat, platform);

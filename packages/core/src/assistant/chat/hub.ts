@@ -75,6 +75,7 @@ const MERGE_GAP_MS = 15_000;
 /** 配对前的来信不处理；留出两边时钟的误差 */
 const CLOCK_SKEW_MS = 60_000;
 const MAX_CODES = 3;
+const COMMIT_ATTEMPTS = 5;
 const DOWNLOAD_ATTEMPTS = 3;
 const SEEN_KEPT = 1000;
 const REFS_KEPT = 1000;
@@ -229,6 +230,19 @@ export function createChatHub(options: ChatHubOptions) {
       } catch (error) {
         options.warn("chat_state_write_failed", errorLabel(error));
         await delay(wait, undefined, { signal });
+      }
+    }
+  }
+  /** 用户在等结果的操作：文件一时被占用时再试几次，仍写不进去就报错 */
+  async function commit(): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await save();
+        return;
+      } catch (error) {
+        options.warn("chat_state_write_failed", errorLabel(error));
+        if (attempt === COMMIT_ATTEMPTS) throw error;
+        await delay(attempt * 50);
       }
     }
   }
@@ -1159,14 +1173,17 @@ export function createChatHub(options: ChatHubOptions) {
     if (online) await link.connection.close().catch(() => undefined);
   }
 
-  /** 删掉这个聊天的状态。微信留着凭据，供重新扫码时恢复。 */
+  /** 删掉这个聊天的状态，可以重复执行。微信留着凭据，供重新扫码时恢复。 */
   async function forget(platform: string) {
     const link = links.get(platform);
     if (link) await close(link, false);
     chats = Object.fromEntries(Object.entries(chats).filter(([key]) => key !== platform));
-    await save();
-    if (adapters.get(platform)?.retainsCredential !== true)
-      await options.credentials()?.delete(credentialKey(platform));
+    try {
+      await commit();
+    } finally {
+      if (adapters.get(platform)?.retainsCredential !== true)
+        await options.credentials()?.delete(credentialKey(platform));
+    }
   }
 
   async function detach() {
@@ -1215,8 +1232,14 @@ export function createChatHub(options: ChatHubOptions) {
             refs: [],
             done: { session: session.id, seq: session.events().at(-1)?.seq ?? 0 },
           };
+    const before = chats;
     chats = { ...chats, [platform]: chat };
-    await save();
+    try {
+      await commit();
+    } catch (error) {
+      chats = before;
+      throw error;
+    }
     await start(open(chat, adapter, credential));
     listen();
   }
@@ -1279,8 +1302,11 @@ export function createChatHub(options: ChatHubOptions) {
       pairings.get(platform)?.abort(new ChatPairError("superseded"));
       return serial(async () => {
         if (!held) return false;
-        if (chats[platform]) await forget(platform);
-        publish();
+        try {
+          await forget(platform);
+        } finally {
+          publish();
+        }
         return true;
       });
     },
@@ -1288,9 +1314,14 @@ export function createChatHub(options: ChatHubOptions) {
       serial(async () => {
         const chat = chats[platform];
         if (!held || !chat || !adapters.get(platform)?.proactive) return false;
-        if (on) chat.briefing = true;
-        else delete chat.briefing;
-        await save();
+        const before = chat.briefing;
+        chat.briefing = on || undefined;
+        try {
+          await commit();
+        } catch (error) {
+          chat.briefing = before;
+          throw error;
+        }
         publish();
         return true;
       }),
