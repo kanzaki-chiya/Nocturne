@@ -624,6 +624,29 @@ describe("会话回报", () => {
   });
 });
 
+it.each(BOTH)("%s 发起的后台命令，跑完后的回复发回那个聊天", async (platform) => {
+  const chat = await openChat({
+    connected: [platform],
+    background: true,
+    trusted: true,
+    assistant: { permissionPreset: "bypass" },
+  });
+  const me = phone(chat, platform);
+  chat.queue.push(
+    call("shell", { command: 'node -e "setTimeout(()=>{},300)"', background: true, name: "w" }),
+    text("开始了"),
+    text("跑完了"),
+  );
+  me.say("跑一下");
+  await me.replied("开始了");
+  await me.replied("跑完了");
+  expect(users(chat.session)).toHaveLength(2);
+  expect(users(chat.session)[1]?.payload).toMatchObject({
+    backgroundShell: { status: "exited" },
+    channel: { platform, connection: `connection-${platform}` },
+  });
+});
+
 it("状态文件损坏时按没有连接处理，不影响助理", async () => {
   const chat = await openChat({ connected: ["weixin"] });
   const next = await reopen(chat, {}, () => {

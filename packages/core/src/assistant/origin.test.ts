@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DurableEvent, PreparedInput } from "../protocol/index.js";
-import { inheritedOrigin } from "./origin.js";
+import { inheritedChannel, inheritedOrigin } from "./origin.js";
 
 describe("按日志恢复助理输入的启动来源", () => {
   const base = { time: "2026-12-18T10:00:00Z", sessionId: "parent", turnId: "first" };
@@ -108,4 +108,59 @@ describe("按日志恢复助理输入的启动来源", () => {
       expect(inheritedOrigin(events, empty)).toBe("schedule");
     },
   );
+
+  it("后台命令、子代理和派发回报带回发起它的聊天，不带来信标识；查不到或不是用户发起时没有", () => {
+    const channel = { platform: "qq", connection: "c1" };
+    const launch = (turnId: string, origin: "user" | "schedule", chat: boolean): DurableEvent[] => {
+      const at = { ...base, turnId };
+      const completed = (name: string, output: unknown) => ({
+        ...at,
+        seq: 2,
+        type: "tool.completed" as const,
+        payload: { name, status: "ok" as const, callId: name, modelContent: "", output },
+      });
+      return [
+        {
+          ...at,
+          seq: 1,
+          type: "message.user",
+          payload: {
+            messageId: turnId,
+            origin,
+            content: [],
+            ...(chat
+              ? { channel: { ...channel, input: "i1", sentAt: base.time, quoteMissing: true } }
+              : {}),
+          },
+        },
+        completed("shell", { taskId: "job" }),
+        completed("task", { childSessionId: "child" }),
+        {
+          ...at,
+          seq: 3,
+          type: "session.dispatched",
+          payload: { dispatchId: "send", targetSessionId: "other", action: "send" },
+        },
+      ];
+    };
+    const inputs: PreparedInput[] = [
+      { ...empty, backgroundShell: { callId: "shell", taskId: "job", status: "exited" } },
+      { ...empty, subagent: { callId: "task", childSessionId: "child", status: "ok" } },
+      {
+        ...empty,
+        sessionReport: {
+          dispatchId: "send",
+          targetSessionId: "other",
+          kind: "final",
+          status: "idle",
+        },
+      },
+    ];
+    for (const input of inputs) {
+      expect(inheritedChannel(launch("a", "user", true), input)).toEqual(channel);
+      expect(inheritedChannel(launch("a", "user", false), input)).toBeUndefined();
+      expect(inheritedChannel(launch("a", "schedule", true), input)).toBeUndefined();
+      expect(inheritedChannel([], input)).toBeUndefined();
+    }
+  });
 });

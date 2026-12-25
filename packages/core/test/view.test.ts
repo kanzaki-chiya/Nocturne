@@ -53,6 +53,37 @@ function reduceSessionView(view: SessionView, event: RuntimeEvent): void {
   }
 }
 
+it("聊天软件的来源透传给消息，送达结果按轮次和连接取最后一条", () => {
+  const view = createSessionView();
+  let seq = 0;
+  const emit = (type: string, payload: unknown) => {
+    reduceSessionView(view, {
+      sessionId: "s",
+      turnId: "t",
+      type,
+      payload,
+      time: "2020-01-01T00:00:00Z",
+      seq: ++seq,
+    } as RuntimeEvent);
+  };
+  // 不认识的平台也照常显示
+  const channel = { platform: "later", connection: "c1", input: "i1" };
+  emit("message.user", { messageId: "m", origin: "user", channel, content: [] });
+  expect(view.entries[0]).toMatchObject({ kind: "user", channel });
+  const result = (connection: string, status: string) => {
+    emit("assistant.chat_delivery", { turnId: "t", platform: "later", connection, status });
+  };
+  result("c1", "waiting");
+  result("c2", "failed");
+  result("c1", "sent");
+  expect(view.chatDeliveries).toEqual({
+    t: [
+      { platform: "later", connection: "c2", status: "failed" },
+      { platform: "later", connection: "c1", status: "sent" },
+    ],
+  });
+});
+
 it.each(["native", "external"])("%s 正文计时取首个非空分片的事件时间，工具接手时清除", (source) => {
   const view = createSessionView();
   view.config.model = { provider: "test", model: "test" };
