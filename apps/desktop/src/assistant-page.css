@@ -210,12 +210,18 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.assistant-chat .a:not(.assistant-card) > .conversation-markdown {
+.assistant-chat .a:not(.assistant-card) > .conversation-markdown,
+.assistant-chat .assistant-notification-bubble {
   width: fit-content;
   max-width: 78%;
   background: var(--a-raised);
   padding: var(--space-2) var(--ctl-px-md);
   border-radius: var(--radius-dialog) var(--radius-dialog) var(--radius-dialog) var(--radius-1);
+}
+
+.assistant-chat .assistant-notification-bubble {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .assistant-chat .a:not(.assistant-card) > .conversation-markdown:has(pre, table, img, iframe),
 .assistant-chat .assistant-card:has(pre, table, img, iframe) {

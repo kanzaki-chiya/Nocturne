@@ -2570,6 +2570,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       ? { basePrompt: ASSISTANT_BASE_PROMPT, retainBasePromptInTranscript: true }
       : {};
     let turnOrigin: PreparedInput["origin"];
+    let sessionReportTurn = false;
     let openingTurn = false;
     let directAssistantTurn = false;
     const userInterruptions = new EventTarget();
@@ -3263,7 +3264,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const tools: ToolRegistry = createToolRegistry(
       (tool) =>
         !openingTurn &&
-        (tool.traits.scheduledTurnOnly !== true || turnOrigin === "schedule") &&
+        (tool.traits.scheduledTurnOnly !== true ||
+          (turnOrigin === "schedule" && !sessionReportTurn)) &&
         (turnOrigin !== "schedule" ||
           (tool.traits.mutatesSchedule !== true && tool.traits.userTurnOnly !== true)),
     );
@@ -6736,6 +6738,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const prepared = await prepare();
           if (assistantId && !prepared.origin) Object.assign(prepared, inheritedSource(prepared));
           turnOrigin = assistantId ? prepared.origin : undefined;
+          sessionReportTurn = assistantId !== undefined && prepared.sessionReport !== undefined;
           directAssistantTurn = spokenInputs.has(prepared);
           openingTurn = !!assistantId && prepared.opening === true;
           prepare = undefined;
@@ -7007,6 +7010,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return "error";
       } finally {
         turnOrigin = undefined;
+        sessionReportTurn = false;
         directAssistantTurn = false;
         openingTurn = false;
         for (const input of chatSteers)

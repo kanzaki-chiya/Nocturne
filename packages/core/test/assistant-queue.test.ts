@@ -1,7 +1,7 @@
 /** ADR-0147 修订（2026-12-25）第 1 节：发出的消息不暂停、插话由 Core 决定、启动不了时不丢。 */
 import { describe, expect, it, vi } from "vitest";
 
-import type { FakeProvider, FakeScript } from "../src/provider/index.js";
+import { FakeProvider, type FakeScript } from "../src/provider/index.js";
 import type { RuntimeEvent, RuntimeSession } from "../src/index.js";
 import { openChat, phone, settle } from "./assistant-chat-harness.js";
 import {
@@ -440,6 +440,67 @@ describe("notify_user 只在定时轮次可见（ADR-0147 修订第 6 节）", (
     await session.submit({ text: "在吗" });
     expect(provider.requests[0]?.tools.some((tool) => tool.name === "notify_user")).toBe(false);
   });
+
+  it("会话回报从定时轮次派出时也不提供 notify_user", { timeout: 20_000 }, async () => {
+    const held = Promise.withResolvers<FakeScript>();
+    const targetProvider = new FakeProvider({ id: "target", handler: () => held.promise });
+    const { runtime, session, queue, provider } = await openAssistant({
+      providers: [targetProvider],
+      assistant: { permissionPreset: "default", alwaysAllow: { send: true } },
+    });
+    const target = await runtime.createSession({
+      model: "target/fake-1",
+      permissionPreset: "default",
+    });
+    session.subscribe((event) => {
+      if (event.type === "permission.requested")
+        void session
+          .respondPermission(event.payload.requestId, { decision: "allow" })
+          .catch(() => undefined);
+    });
+    queue.push(call("session_send", { sessionId: target.id, prompt: "查日志" }));
+    queue.push(text("已派出"));
+    queue.push(text("收到回报"));
+    const task = await runtime.saveSchedule({
+      name: "检查",
+      kind: "check",
+      target: { assistantId: assistant.id },
+      prompt: "",
+      schedule: { type: "manual" },
+    });
+    await runtime.runSchedule(task);
+    await until(() => expect(targetProvider.requests).toHaveLength(1));
+    await until(() => expect(provider.requests).toHaveLength(2));
+    await idle(session);
+    held.resolve(text("查完了"));
+    await until(() => expect(provider.requests).toHaveLength(3));
+    await idle(session);
+    const report = userInputs(session).find((event) => event.payload.sessionReport);
+    expect(report?.payload.origin).toBe("schedule");
+    expect(provider.requests[2]?.tools.some((tool) => tool.name === "notify_user")).toBe(false);
+    expect(provider.requests[2]?.messages.map((m) => JSON.stringify(m)).join(" ")).toContain(
+      "查完了",
+    );
+  });
+
+  it.each(["briefing", "check", "reminder"] as const)(
+    "%s 定时轮次提供 notify_user",
+    async (kind) => {
+      const { runtime, session, queue, provider } = await openAssistant();
+      queue.push(text("完成后回复"));
+      const task = await runtime.saveSchedule({
+        name: kind,
+        kind,
+        target: { assistantId: assistant.id },
+        prompt: kind === "reminder" ? "喝水" : "",
+        schedule: { type: "manual" },
+      });
+      await runtime.runSchedule(task);
+      await until(() => expect(provider.requests).toHaveLength(1));
+      expect(provider.requests[0]?.tools.some((tool) => tool.name === "notify_user")).toBe(true);
+      await idle(session);
+    },
+  );
 
   it("检查轮次提供；用户插话后下一步起隐藏", async () => {
     const { runtime, session, queue, provider } = await openAssistant();

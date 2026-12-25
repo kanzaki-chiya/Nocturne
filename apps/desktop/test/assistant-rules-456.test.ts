@@ -112,6 +112,25 @@ describe("改动五：通知显示成气泡并按回复隐藏", () => {
     expect(keys).toContain("notified:7");
   });
 
+  it("检查有回复时隐藏通知；提醒带回复也显示气泡", () => {
+    const check = user(1, {
+      schedule: {
+        taskId: "c",
+        kind: "check",
+        scheduledAt: "2026-12-18T00:00:00.000Z",
+        trigger: "schedule",
+      },
+    });
+    const checked = buildTimeline({
+      entries: [check, assistant(3, "检查完了，有一项更新", "t1")],
+      records: [notified(2, "t1")],
+      now: new Date(2026, 11, 18, 20),
+    });
+    expect(
+      [...(checked.before.get(1) ?? []), ...checked.tail].some((m) => m.key === "notified:2"),
+    ).toBe(false);
+  });
+
   it("提醒带回复也显示气泡；简报不显示通知；正在进行的轮次先不显示", () => {
     const reminder = user(1, {
       schedule: {
@@ -158,6 +177,27 @@ describe("改动五：通知显示成气泡并按回复隐藏", () => {
   it("正文已包含标题只写正文，否则标题正文各一行", () => {
     expect(notificationBubbleText({ title: "提醒", body: "交周报" })).toBe("提醒\n交周报");
     expect(notificationBubbleText({ title: "提醒", body: "提醒：交周报" })).toBe("提醒：交周报");
+  });
+
+  it("旧日志中的通知记录按同一规则：有后续回复隐藏，没有回复显示气泡", () => {
+    const reply = assistant(4, "检查结果已整理", "t1");
+    const hidden = buildTimeline({
+      entries: [user(1, { turnId: "t1" }), reply],
+      records: [notified(2, "t1")],
+      now: new Date(2026, 11, 18, 20),
+    });
+    expect((hidden.before.get(1) ?? []).some((mark) => mark.key === "notified:2")).toBe(false);
+    expect(hidden.tail.some((mark) => mark.key === "notified:2")).toBe(false);
+
+    const shown = buildTimeline({
+      entries: [user(1, { turnId: "t1" })],
+      records: [notified(2, "t1")],
+      now: new Date(2026, 11, 18, 20),
+    });
+    const mark = shown.tail.find((item) => item.key === "notified:2");
+    expect(mark?.kind).toBe("notified");
+    if (mark?.kind === "notified")
+      expect(notificationBubbleText(mark.event.payload)).toBe("提醒\n交周报");
   });
 });
 

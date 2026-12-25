@@ -1074,6 +1074,20 @@ describe("桌面助理正在回复", () => {
       tool({ input: { path: "星图文件" } }),
       answer,
       assistant({ seq: 5, text: "星图摘要" }),
+      {
+        kind: "user",
+        key: "u-hidden-notify",
+        seq: 9,
+        turnId: "hidden-turn",
+        content: [{ type: "text", text: "隐藏轮次输入" }],
+      },
+      assistant({
+        key: "a-hidden-notify",
+        seq: 11,
+        messageId: "message-hidden-notify",
+        turnId: "hidden-turn",
+        text: "隐藏轮次的回复",
+      }),
     ];
     view.notices.push({ level: "warning", code: "info", message: "星图提示", afterEntry: 4 });
     view.assistantRecords = [
@@ -1083,6 +1097,14 @@ describe("桌面助理正在回复", () => {
         seq: 6,
         time: "2026-12-24T08:00:00Z",
         payload: { title: "星图提醒", body: "确认地点" },
+      },
+      {
+        type: "assistant.notified",
+        sessionId: "now",
+        seq: 10,
+        turnId: "hidden-turn",
+        time: "2026-12-24T08:04:00Z",
+        payload: { title: "隐藏通知暗号", body: "后续有回复时不可见" },
       },
     ];
     render(
@@ -1121,6 +1143,9 @@ describe("桌面助理正在回复", () => {
     await screen.findByText("1/1");
     fireEvent.change(input, { target: { value: "private" } });
     await screen.findByText("0/0");
+    fireEvent.change(input, { target: { value: "隐藏通知暗号" } });
+    await screen.findByText("0/0");
+    expect(screen.queryByText("隐藏通知暗号")).toBeNull();
   });
   it("旧段即使收到旧的工具命中也不显示工具或思考", ({ onTestFinished }) => {
     if (!Object.hasOwn(Element.prototype, "scrollIntoView")) {
