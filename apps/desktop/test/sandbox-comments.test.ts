@@ -457,11 +457,11 @@ describe("sandbox.html 下载为图片（ADR-0088 第三版）", () => {
   function layoutPage(
     h: Harness,
     boxes: Record<string, Box>,
-    { docHeight = VIEW.height, scrollY = 0 } = {},
+    { docHeight = VIEW.height, scrollX = 0, scrollY = 0 } = {},
   ) {
     const rectOf = (key: string) => {
       const [left, top, width, height] = boxes[key] ?? [0, 0, 0, 0];
-      return new h.window.DOMRect(left, top - scrollY, width, height);
+      return new h.window.DOMRect(left - scrollX, top - scrollY, width, height);
     };
     const root = h.document.documentElement;
     for (const [key, value] of Object.entries({
@@ -475,6 +475,7 @@ describe("sandbox.html 下载为图片（ADR-0088 第三版）", () => {
     for (const [key, value] of Object.entries({
       innerWidth: VIEW.width,
       innerHeight: VIEW.height,
+      scrollX,
       scrollY,
     })) {
       Object.defineProperty(h.window, key, { value, configurable: true });
@@ -662,10 +663,14 @@ describe("sandbox.html 下载为图片（ADR-0088 第三版）", () => {
     h.dom.window.close();
   });
 
-  it("双指放大时导出，结束后恢复倍数与滚动位置", async () => {
+  it("双指放大时只导出原始尺寸，实时页面的缩放与滚动全程不变", async () => {
     const h = createSandboxHarness();
-    h.renderPage('<p id="a">内容</p>');
-    layoutPage(h, { "a:text": [20, 20, 300, 40] });
+    h.renderPage('<body id="page"><p id="a">内容</p><svg id="icon"></svg></body>');
+    layoutPage(
+      h,
+      { page: [0, 0, 738, 1418], "a:text": [200, 400, 120, 80], icon: [200, 480, 60, 40] },
+      { docHeight: 1418, scrollX: 150, scrollY: 200 },
+    );
     dispatchTouch(h.window, h.document, "touchstart", [
       { clientX: 100, clientY: 200 },
       { clientX: 200, clientY: 200 },
@@ -675,20 +680,21 @@ describe("sandbox.html 下载为图片（ADR-0088 第三版）", () => {
       { clientX: 250, clientY: 200 },
     ]);
     dispatchTouch(h.window, h.document, "touchend", []);
-    // 浏览器在缩回 1x 时会把横向滚动夹到 0
     const root = h.document.documentElement;
-    let left = 300;
-    Object.defineProperty(root, "scrollLeft", {
-      get: () => (h.document.body.style.transform === "" ? (left = 0) : left),
-      set: (value: number) => (left = value),
-      configurable: true,
-    });
-    const captured = captureSvg(h);
-    expect(h.document.body.style.transform).toBe("");
-    expect(root.scrollLeft).toBe(0);
-    await captured;
+    Object.defineProperty(root, "scrollWidth", { value: 738 });
+    const changes: MutationRecord[] = [];
+    const observer = new h.window.MutationObserver((records) => changes.push(...records));
+    observer.observe(root, { attributes: true, subtree: true });
+    const { source, viewBox } = await captureSvg(h);
+    observer.disconnect();
+    expect(changes).toHaveLength(0);
     expect(h.document.body.style.transform).toBe("scale(2)");
-    expect(root.scrollLeft).toBe(300);
+    expect([root.scrollLeft, root.scrollTop]).toEqual([150, 200]);
+    expect(viewBox).toBe("76 176 108 108");
+    expect(source).toContain('<foreignObject x="0" y="0" width="369" height="709">');
+    expect(source).not.toContain("scale(2)");
+    expect(source).not.toMatch(/<html [^>]*data-nct-zoomed/);
+    expect(source).toMatch(/<svg [^>]*id="icon"[^>]*width:30px;height:20px/);
     h.dom.window.close();
   });
 });
