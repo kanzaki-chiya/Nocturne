@@ -276,7 +276,7 @@
 
 ## 10. 自动化检查
 
-`pnpm lint` 串联三项样式与 token 检查：
+`pnpm lint` 串联四项样式与 token 检查：
 
 1. **`pnpm lint:css`（stylelint，配置于 [`.stylelintrc.json`](.stylelintrc.json)）**：检查 `apps/desktop/src/**/*.css`（排除生成文件 `tokens.css`）：
    - **报错级（error）**：
@@ -290,6 +290,7 @@
      - 通过 `--max-warnings 577` 锁定存量警告上限，警告数只能减不能增，实际数低于上限时同样失败，需把上限改成实际数；`lint:css` 只输出警告总数，看明细直接跑 `pnpm exec stylelint "apps/desktop/src/**/*.css"`。
 2. **`node scripts/gen-tokens.mjs --check`**：校验 `apps/desktop/src/tokens.css` 与 `design/tokens.json` 完全同步，手工编辑 `tokens.css` 会直接失败。
 3. **`node scripts/check-css-vars.mjs`**：扫描 `apps/desktop/src/**/*.{css,ts,tsx}` 中所有 `var(--*)` 引用，若无回退值且未在任何 CSS 文件中定义则报错退出。
+4. **`node scripts/check-css-animations.mjs`**：扫描 `apps/desktop/src/**/*.css` 中循环播放（`infinite`）的动画，对应 `@keyframes` 只允许修改 `transform`、`translate`、`scale`、`rotate`、`opacity`、`filter`。
 
 ## 11. 动效
 
@@ -308,6 +309,7 @@
 | 运行中流光 | `--shimmer-cycle` | 2.6s | `linear`（参数延后 15% 周期） |
 
 - 所有动效只在 `prefers-reduced-motion: no-preference` 且外观里未开启「减少动态效果」（根元素无 `data-reduce-motion`）时启用；不支持所需 CSS 能力或关闭动效时直接切换状态（运行中工具行退回静止的 `.tool-spin`）。
+- 循环播放（`infinite`）的动画只修改能由合成器处理的属性（`transform`、`translate`、`scale`、`rotate`、`opacity`、`filter`），禁止修改 `background-position` 等会触发主线程重绘或重排的属性。长会话页面节点多时，主线程逐帧重绘会把整个对话拖进重画范围、占满主线程；该约束由 `node scripts/check-css-animations.mjs` 自动检查。
 - 菜单淡入并沿弹出方向移动 4px；对话框淡入、移动 6px 并从 `scale(.985)` 恢复，遮罩只淡入。菜单与对话框关闭直接消失，不延迟卸载。
 - 按钮、图标按钮、服务商预设卡片与主题卡片按下时缩到 `scale(.97)`（禁用态、开关与列表行不缩放）；预设卡片悬停时边框用 `--a-border-strong`、右箭头右移 2px。菜单项、下拉选项、`Ctrl+K` 列表、输入补全列表等支持键盘移动高亮的列表，以及输入框、拖动调宽手柄和终端/代码查看器内部保持瞬时高亮，不加悬停过渡。
 - 输入刷新不重播浮层入场；设置切页和会话切换不触发动效。
