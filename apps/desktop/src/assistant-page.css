@@ -186,10 +186,25 @@
 .assistant-chat .ask .ask-actions-deny {
   margin: 0;
 }
+.assistant-chat .ask .ask-actions .btn {
+  min-height: var(--ctl-h-lg);
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-pill);
+}
+.assistant-chat .ask .ask-actions .btn-ghost {
+  border-color: var(--a-border-strong);
+  color: var(--a-text);
+}
 .assistant-answer {
   display: flex;
   flex-direction: column;
+  gap: var(--space-4);
+}
+.assistant-answer:has(> .assistant-option) {
   gap: var(--space-2);
+}
+.assistant-answer .a {
+  position: relative;
 }
 .assistant-answer .assistant-option {
   white-space: pre-wrap;
@@ -200,11 +215,19 @@
 .assistant-answer .assistant-option:hover {
   background: var(--a-raised);
 }
+/* 不占位置；藏着时不挡下面的选项 */
 .assistant-answer .assistant-actions {
+  position: absolute;
+  top: 100%;
+  padding-top: 0;
+  background: var(--a-bg);
+  z-index: 1;
   opacity: 0;
+  pointer-events: none;
 }
 .assistant-answer .a:is(:hover, :focus-within) .assistant-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 .assistant-answer {
   white-space: pre-wrap;

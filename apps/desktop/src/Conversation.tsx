@@ -5188,7 +5188,12 @@ function ChatQuestions({ entry, hit }: { entry: ToolEntry; hit?: boolean | undef
             </div>
           </article>
         ) : (
-          <article className="a" aria-label="助理提问" key={i}>
+          <article
+            className="a"
+            aria-label="助理提问"
+            key={i}
+            tabIndex={chat?.phone ? 0 : undefined}
+          >
             <div className="conversation-markdown">{text}</div>
             <div className="assistant-actions">
               <CopyButton text={text} label="复制" />

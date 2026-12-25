@@ -101,7 +101,7 @@
 | `--radius-card-inner` | 设置页分组卡片首末行背景贴合圆角（`11px`） |
 | `--radius-card` | 设置页分组卡片圆角（`12px`） |
 | `--radius-dialog` | 模态对话框 `.dlg` 圆角（`14px`） |
-| `--radius-pill` | 胶囊标签、开关轨道、状态圆点、圆形图标按钮 |
+| `--radius-pill` | 胶囊标签、开关轨道、状态圆点、圆形图标按钮、助理确认卡的「允许」「拒绝」 |
 
 - **阴影**（定义于 `design/tokens.json` 的 `shadow` 分组）：
   - `--shadow-popover`：菜单、下拉、上下文面板；
@@ -266,6 +266,7 @@
 | `web/phone.css` | `.phone .phone-attachment .phone-attachment-remove`（`color`） | `color-no-hex` | `#fff` | 深色图片遮罩上的固定白字 |
 | `web/phone.css` | `.phone-attachment small`（`background`） | `function-disallowed-list` | `rgb(0 0 0 / 0.5)` | 缩略图底部角标深色半透明遮罩，与 `--a-overlay` 不同 |
 | `web/phone.css` | `.phone-attachment small`（`color`） | `color-no-hex` | `#fff` | 深色图片遮罩上的固定白字 |
+| `web/phone.css` | `.phone-assistant .conversation-virtual-list:not(:last-child)` | `declaration-property-value-disallowed-list` | `calc(-1 * var(--space-2-5))` | 列表每条自带下边距，后面还有内容时抵掉容器的间隔 |
 | `web/phone.css` | `.phone-popover` | `color-no-hex, declaration-property-value-allowed-list` | `0 12px 40px #0004` | 手机浮层加深阴影，与桌面 `--shadow-popover` 不同 |
 | `web/phone.css` | `.phone-option-check` | `declaration-property-value-allowed-list` | `18px` | 手机选项勾选 `✓` 字符光学居中与触控辨识度 |
 | `web/phone.css` | `.phone-rename-backdrop` | `color-no-hex` | `#0008` | 手机重命名弹窗 53% 黑遮罩，与 `--a-overlay` 不同 |

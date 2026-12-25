@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ReadAttachmentResult } from "@nocturne/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import {
   createSessionView,
   reduceSessionView,
@@ -704,6 +704,82 @@ describe("桌面助理正在回复", () => {
       expect(container.textContent).toContain("哪天出发？");
     },
   );
+  describe("助理对话的样式", () => {
+    const styled = (phone: boolean, node: React.ReactNode) => {
+      const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+      const style = document.createElement("style");
+      style.textContent = ["ui.css", "conversation.css", "assistant-page.css"]
+        .concat(phone ? ["web/phone.css"] : [])
+        .map((name) => readFileSync(join(src, name), "utf8"))
+        .join("\n");
+      document.head.append(style);
+      onTestFinished(() => {
+        style.remove();
+      });
+      return render(<div className={phone ? "phone phone-assistant" : ""}>{node}</div>).container;
+    };
+    const page = (view: SessionView, phone: boolean, assistant = true) => (
+      <Conversation
+        {...conversationProps({ ...sessionFixture(), openUrl: vi.fn() })}
+        view={view}
+        virtualize={phone}
+        {...(assistant ? { assistantChat: { ...chat, phone } } : {})}
+      />
+    );
+    const css = (node: Element | null) => {
+      if (!node) throw Error("没有元素");
+      return getComputedStyle(node);
+    };
+
+    it.each([true, false])("提问的复制按钮不占位置，手机=%s", (phone) => {
+      const view = createSessionView();
+      const q = tool({
+        name: "ask_user",
+        input: { questions: [{ question: "哪天出发？", options: [{ label: "今天" }] }] },
+      });
+      if (!q.result) throw Error("fixture");
+      q.result.output = { asked: true };
+      view.entries = [q];
+      const container = styled(phone, page(view, phone));
+      const bubble = container.querySelector<HTMLElement>('[aria-label="助理提问"]');
+      const actions = container.querySelector(".assistant-answer .assistant-actions");
+      if (phone) expect(css(actions).display).toBe("none");
+      else {
+        expect(css(actions).position).toBe("absolute");
+        // 盖在第一个选项上方，藏着时不能挡住点击
+        expect(css(actions).pointerEvents).toBe("none");
+      }
+      expect(css(container.querySelector(".assistant-answer")).gap).toBe("var(--space-2)");
+      // 手机点一下气泡靠焦点显示按钮（jsdom 不算 :focus-within，这里只看能不能聚焦）
+      bubble?.focus();
+      expect(document.activeElement === bubble).toBe(phone);
+    });
+
+    it.each([true, false])("确认卡片是两个胶囊形按钮，普通会话不变，手机=%s", (phone) => {
+      const view = active();
+      view.pendingPermission = permission({ options: ["allow_once", "deny"] });
+      const buttons = (assistant: boolean) =>
+        Array.from(
+          styled(phone, page(view, phone, assistant)).querySelectorAll(".ask-actions button"),
+          (node) => {
+            const { borderRadius, color } = css(node);
+            return { borderRadius, color };
+          },
+        );
+      expect(buttons(true)).toMatchObject([
+        { borderRadius: "var(--radius-pill)" },
+        { borderRadius: "var(--radius-pill)", color: "var(--a-text)" },
+      ]);
+      expect(document.head.textContent).toMatch(
+        /\.assistant-chat \.ask \.ask-actions \.btn-ghost \{\s*border-color: var\(--a-border-strong\);/,
+      );
+      cleanup();
+      expect(buttons(false)).toMatchObject([
+        { borderRadius: "var(--radius-2)" },
+        { borderRadius: "var(--radius-2)", color: "var(--a-muted)" },
+      ]);
+    });
+  });
   it.each(["Escape", "2", "click", "1"])("助理长命令在对话里直接答复 %s", (key) => {
     const view = active();
     const { session, methods } = sessionFixture();

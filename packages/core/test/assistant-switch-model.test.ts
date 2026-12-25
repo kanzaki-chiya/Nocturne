@@ -1,4 +1,7 @@
 /** ADR-0147 修订（2026-12-25）第 5 节：助理给已有会话换模型，正在跑就停下、换好、接着做。 */
+import { cpSync, readdirSync, rmSync } from "node:fs";
+import path from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
@@ -14,6 +17,7 @@ import {
   required,
   scripted,
   text,
+  tmp,
   until,
   userInputs,
   userTexts,
@@ -324,6 +328,146 @@ describe("换模型", { timeout: 20_000 }, () => {
     f.other.interrupt();
     await idle(f.other);
     expect(replaySessionView(f.other.durableEvents()).goal?.status).toBe("stopped");
+  });
+
+  describe("同一轮带着两个派活时换模型", () => {
+    type Fixture = Awaited<ReturnType<typeof setup>>;
+    /** 第二件并进第一件正在跑的一轮，停在半路 */
+    async function twoDispatches(f: Fixture) {
+      const step = Promise.withResolvers<FakeScript>();
+      f.target.queue.push(() => step.promise, held);
+      await f.tool("session_send", { prompt: "第一件" });
+      await until(() => expect(f.target.provider.requests).toHaveLength(1));
+      await f.tool("session_send", { prompt: "第二件" });
+      await f.other.updateInput(required(f.other.pendingInputs().items[0]).id, { mode: "steer" });
+      step.resolve(call("read", { path: "missing.txt" }));
+      await until(() => expect(f.target.provider.waitState.waiting).toBe(1));
+      const inputs = userInputs(f.other);
+      expect(inputs).toHaveLength(2);
+      expect(new Set(inputs.map((e) => e.turnId)).size).toBe(1);
+    }
+    /** 每个派活恰好一份最终回报，活动里不留 */
+    async function settled(session: RuntimeSession, turnOutcome: string) {
+      const ids = session
+        .durableEvents()
+        .flatMap((e) => (e.type === "session.dispatched" ? [e.payload.dispatchId] : []));
+      expect(ids).toHaveLength(2);
+      await until(() => expect(replaySessionView(session.durableEvents()).dispatches).toEqual([]));
+      await idle(session);
+      const got = reports(session).map((r) => [r.dispatchId, r.kind, r.turnOutcome]);
+      expect(got.toSorted()).toEqual(ids.map((id) => [id, "final", turnOutcome]).toSorted());
+    }
+    /** 复制一份此刻的日志重新打开，等于进程在这一刻消失 */
+    async function crashed(f: Fixture) {
+      const home = tmp("nct-ah-crash-");
+      cpSync(f.home, home, { recursive: true });
+      for (const name of readdirSync(home, { recursive: true, encoding: "utf8" }))
+        if (name.endsWith(".lock")) rmSync(path.join(home, name));
+      return openAssistant({ home, ws: f.ws, providers: [scripted("target").provider] });
+    }
+
+    it("正常完成：都收尾，重开后不再回报", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      await f.change();
+      await settled(f.session, "done");
+      expect(userTexts(f.other)).toEqual(["第一件", "第二件", NEXT]);
+      await settled((await crashed(f)).session, "done");
+    });
+
+    it("都收尾后放开目标会话", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      const locks = () =>
+        readdirSync(f.home, { recursive: true, encoding: "utf8" }).filter(
+          (name) => name.includes(f.other.id) && name.endsWith(".lock"),
+        );
+      // 客户端关掉它，但还有没结束的派活，要等做完才真正关闭
+      await f.other.close();
+      expect(locks()).not.toEqual([]);
+      await f.change();
+      await settled(f.session, "done");
+      await until(() => expect(locks()).toEqual([]));
+    });
+
+    it("换好后出错", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      f.nextQueue.push([{ type: "throw", error: new Error("接着做时出错") }]);
+      await f.change();
+      await settled(f.session, "error");
+    });
+
+    it.each(["用户中断", "助理停掉"])("换好后%s", async (way) => {
+      const f = await setup();
+      await twoDispatches(f);
+      f.nextQueue.push(held);
+      await f.change();
+      await until(() => expect(f.next.waitState.waiting).toBe(1));
+      expect(reports(f.session)).toEqual([]);
+      if (way === "用户中断") f.other.interrupt();
+      else await f.tool("session_interrupt", {});
+      await settled(f.session, "aborted");
+    });
+
+    it("换好后再换一次", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      f.nextQueue.push(held);
+      await f.change();
+      await until(() => expect(f.next.waitState.waiting).toBe(1));
+      await f.change({ model: "target/fake-1" });
+      await settled(f.session, "done");
+      expect(modelOf(f.other)).toBe("target/fake-1");
+    });
+
+    it("没能接着做：都按中断回报", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      const internal = required(
+        (f.other as unknown as Record<symbol, { emit: (...args: unknown[]) => Promise<unknown> }>)[
+          Symbol.for("nocturne.core.internalSession")
+        ],
+      );
+      const emit = internal.emit.bind(internal);
+      const spy = vi.spyOn(internal, "emit").mockImplementation((...args) => {
+        const [type, payload] = args as [string, { model?: unknown }];
+        return type === "session.config_changed" && payload.model
+          ? Promise.reject(new Error("写不进去"))
+          : emit(...args);
+      });
+      expect((await f.change()).status).toBe("error");
+      spy.mockRestore();
+      await settled(f.session, "aborted");
+    });
+
+    it("接着做到一半时进程消失：重开后都按中断回报", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      f.nextQueue.push(held);
+      await f.change();
+      await until(() => expect(f.next.waitState.waiting).toBe(1));
+      await settled((await crashed(f)).session, "aborted");
+    });
+
+    it("已经做完、助理还没收到回报时进程消失：重开后都按做完回报", async () => {
+      const f = await setup();
+      await twoDispatches(f);
+      // 助理这一轮不结束，回报一直等着
+      f.queue.push(
+        call("session_manage", {
+          action: "set_model",
+          sessionId: f.other.id,
+          model: "next/smart",
+        }),
+        held,
+      );
+      void f.session.submit({ text: "换模型" });
+      await until(() => expect(userTexts(f.other)).toContain(NEXT));
+      await idle(f.other);
+      expect(reports(f.session)).toEqual([]);
+      await settled((await crashed(f)).session, "done");
+    });
   });
 
   describe("权限", () => {

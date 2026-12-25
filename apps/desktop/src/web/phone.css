@@ -1844,10 +1844,11 @@
 .phone-assistant .assistant-chat .u:focus-within .u-actions {
   display: flex;
 }
-.phone-assistant .assistant-chat .chat-tail .assistant-actions {
+.phone-assistant .assistant-chat :is(.chat-tail, .assistant-answer) .assistant-actions {
   position: static;
   display: none;
 }
+.phone-assistant .assistant-chat .assistant-answer .a:focus-within .assistant-actions,
 .phone-assistant .assistant-chat .chat-tail:focus-within .assistant-actions,
 .phone-assistant .assistant-chat .a:focus-within + .chat-tail .assistant-actions {
   display: flex;
@@ -1867,6 +1868,13 @@
   gap: var(--space-2-5);
   padding-bottom: var(--space-2-5);
 }
+.phone-assistant .conversation-virtual-list:not(:last-child) {
+  /* stylelint-disable-next-line declaration-property-value-disallowed-list -- 列表每条自带下边距，后面还有内容时抵掉容器的间隔 */
+  margin-bottom: calc(-1 * var(--space-2-5));
+}
+.phone-assistant .assistant-chat .assistant-answer:not(:has(> .assistant-option)) {
+  gap: var(--space-2-5);
+}
 .phone-assistant
   .assistant-chat
   .a:not(.assistant-card)
@@ -1878,6 +1886,9 @@
 .phone-assistant .assistant-chat .assistant-card :is(h1, h2, h3) {
   color: var(--a-muted);
   font-size: var(--fs-2);
+}
+.phone-assistant .assistant-chat .ask .ask-actions .btn {
+  min-height: 44px;
 }
 .phone-assistant .assistant-chat .u-body {
   max-width: 84%;

@@ -1,7 +1,5 @@
 # TUI（`nctrn`，交互终端默认界面）
 
-助理段的插话由 [Core](../architecture/assistant.md) 决定，待发消息不暂停。确认只提供允许和拒绝。助理提问显示题目与编号选项，不打开答题面板，随后输入按新消息处理。
-
 > 状态：v0.3 已发布；v0.4 按 [ADR-0021](../decisions/ADR-0021-tui-daily-usability.md) 实施中｜前置阅读：[apps/cli.md](cli.md)、[protocols/view.md](../protocols/view.md)｜代码位置：`apps/tui/`
 
 `apps/tui` 是 Nocturne 的终端界面客户端：与 CLI 驱动同一套 Runtime，只消费公开 API（`@nocturne/core`）与 `protocol`（含 `SessionView` reducer）。TUI 不包含任何 Agent 逻辑，不复用 CLI 的渲染代码，不自行做事件投影。[ADR-0081](../decisions/ADR-0081-session-worktree-switch.md)：`switch_worktree` 工具行显示 `切换工作树 <路径>`，欢迎区和状态栏目录保持项目目录。
@@ -155,6 +153,8 @@ Markdown 任务列表的 `[ ]` / `[x]` 与首段正文排在同一行，长正�
 | 退出码 | 交互模式 0；用法/配置/恢复错误 2；中断 130 | 正常退出 0；启动错误同 CLI 映射（2）；显式 `--tui` 在非 TTY 报 2 并提示 `nctrn --cli` 或 `nctrn -p` |
 
 目标模式修订（[ADR-0076](../decisions/ADR-0076-work-modes.md#修订2026-11-02取消固定目标上限)）：TUI 增一行目标状态；核对消息只显示 `/goal` 原文，不加图标或计时。`/goal cancel` 调用 `cancelGoal()`，立即中断进行中的轮次、持久取消目标，不询问确认；没有目标报 `invalid_command`。`/goal` 状态使用共用时长格式；目标无轮数、时长停止条件，连续三轮核对没有工具调用则显示受阻，旧 limit 仍显示为已停止并可继续。CLI 不设常驻行。
+
+助理段的插话由 [Core](../architecture/assistant.md) 决定，待发消息不暂停。确认只提供允许和拒绝。助理提问显示题目与编号选项，不打开答题面板，随后输入按新消息处理。
 
 对话输入之外的全局键：`Esc` 次序最前是清除选区，然后依次关闭补全列表、弹层、权限反馈行或提问文本输入；没有这些焦点时忙碌中中断 Turn，空闲时不退出、不清空输入，空输入下 600ms 内双 Esc 打开轮次列表（§12）。选区存在时其他按键（翻阅键除外）清除高亮。拆成 Esc + 字母的 Alt 组合在 80ms 内不会误中断。`Tab` 在权限对话框选项间移动焦点、在提问面板的题间切换；补全列表打开时 `Tab` 补全当前候选。`Shift+Tab`（`\x1B[Z`）在输入框状态下循环思考档位 `[off, …当前模型可用档位]`，只高亮状态栏，不插入对话条目；Turn 进行中同样可切，新档位从下一个 Turn 生效（状态栏显示 `思考:<生效档>→<新档>`，ADR-0018）。权限确认框内 `Shift+Tab` 仍是反向移动焦点；提问面板内 `Tab`/`Shift+Tab` 与 `←`/`→` 一样是题间切换。当前模型没有可用档位时 `Shift+Tab` 不响应、不插入提示。
 

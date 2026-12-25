@@ -260,6 +260,30 @@ const dispatchedFrom = (
       e.turnId === turnId &&
       e.payload.dispatch?.fromSessionId === from,
   );
+/**
+ * 和这个派发一起做的全部派发，含它自己。换模型后接着做的一轮只写其中一个派发，
+ * 同一个派发出现在两轮里，就说明前一轮带着的派发都转到了后一轮。
+ */
+function dispatchedTogether(
+  events: readonly DurableEvent[],
+  source: SessionDispatchSource,
+): SessionDispatchSource[] {
+  const inputs = effectiveEvents(events).flatMap((e) =>
+    e.type === "message.user" && e.payload.dispatch?.fromSessionId === source.fromSessionId
+      ? [{ turnId: e.turnId, dispatch: e.payload.dispatch }]
+      : [],
+  );
+  const found = new Map([[source.dispatchId, source]]);
+  for (let size = 0; size !== found.size;) {
+    size = found.size;
+    const turns = new Set(
+      inputs.filter((i) => found.has(i.dispatch.dispatchId)).map((i) => i.turnId),
+    );
+    for (const { turnId, dispatch } of inputs)
+      if (turns.has(turnId)) found.set(dispatch.dispatchId, dispatch);
+  }
+  return [...found.values()];
+}
 const withBackground = (body: string, background: readonly string[]) =>
   background.length > 0
     ? `${body}\n\n仍在运行的后台任务：\n${background.map((item) => `- ${oneLine(item)}`).join("\n")}`
@@ -491,18 +515,22 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
     ) {
       const turns = active.get(id) ?? new Map<string, SessionDispatchSource[]>();
       const sources = turns.get(ev.turnId) ?? [];
-      sources.push(ev.payload.dispatch);
+      for (const source of dispatchedTogether(h.events(), ev.payload.dispatch))
+        if (!sources.some((item) => refKey(item) === refKey(source))) sources.push(source);
       turns.set(ev.turnId, sources);
       active.set(id, turns);
     }
     if (ev.type === "input.pending") {
-      const pending = h.pendingDispatches().filter((item) => item.paused);
+      const pending = h
+        .pendingDispatches()
+        .filter((item) => item.paused)
+        .flatMap((item) => dispatchedTogether(h.events(), item.source));
       enqueue(id, () => {
-        for (const item of pending)
+        for (const source of pending)
           deliver(
             id,
             h.events(),
-            item.source,
+            source,
             "final",
             "paused",
             "派发尚未消费，目标待发队列已暂停。",
@@ -675,12 +703,14 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         continue;
       }
       // 换模型后接着做的消息沿用原来的派发，以最后一条为准
+      const together = new Set(dispatchedTogether(events, source).map(refKey));
       const input = events.findLast(
         (e) =>
           e.type === "message.user" &&
-          e.payload.dispatch?.dispatchId === dispatch.dispatchId &&
-          e.payload.dispatch.fromSessionId === h.id,
+          e.payload.dispatch !== undefined &&
+          together.has(refKey(e.payload.dispatch)),
       );
+      const waiting = live?.pendingDispatches().filter((i) => together.has(refKey(i.source))) ?? [];
       const end = input
         ? events.find(
             (e) =>
@@ -689,7 +719,10 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
               e.seq > input.seq,
           )
         : undefined;
-      if (end?.type === "turn.completed" || end?.type === "external.turn_completed") {
+      if (
+        waiting.length === 0 &&
+        (end?.type === "turn.completed" || end?.type === "external.turn_completed")
+      ) {
         const outcome =
           end.payload.recovered && end.payload.error?.code === "process_exited"
             ? "aborted"
@@ -706,16 +739,8 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         );
       } else if (
         !live ||
-        live
-          .pendingDispatches()
-          .some((item) => refKey(item.source) === refKey(source) && item.paused) ||
-        (!input &&
-          !live
-            .pendingDispatches()
-            .some((item) => refKey(item.source) === refKey(source) && !item.paused)) ||
-        (input &&
-          live.isIdle() &&
-          !live.pendingDispatches().some((item) => refKey(item.source) === refKey(source)))
+        waiting.some((item) => item.paused) ||
+        (waiting.length === 0 && (!input || live.isIdle()))
       )
         deliver(
           dispatch.targetSessionId,
@@ -731,7 +756,7 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
         );
       else {
         retain(dispatch.targetSessionId, source);
-        if (input?.turnId) {
+        if (input?.turnId && !end) {
           const turns =
             active.get(dispatch.targetSessionId) ?? new Map<string, SessionDispatchSource[]>();
           const sources = turns.get(input.turnId) ?? [];
@@ -1058,7 +1083,8 @@ export function createSessionDispatchManager(env: DispatchEnvironment) {
     cancelPending(id: string, source: SessionDispatchSource) {
       const events = handles.get(id)?.events() ?? [];
       enqueue(id, () => {
-        deliver(id, events, source, "final", "paused", "派发输入在消费前被用户撤回。", "aborted");
+        for (const item of dispatchedTogether(events, source))
+          deliver(id, events, item, "final", "paused", "派发输入在消费前被用户撤回。", "aborted");
       });
     },
     attach(h: DispatchSessionHandle, recovering: boolean): () => void {
