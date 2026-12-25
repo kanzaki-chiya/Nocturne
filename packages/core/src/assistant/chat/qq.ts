@@ -505,11 +505,14 @@ export function createQqAdapter(
         async typing(on) {
           const reply = replies().findLast((r) => Date.now() - r.at < REPLY_WINDOW_MS);
           if (!on || !reply) return;
+          const seq = ++reply.seq;
+          // 序号不能重复，先存下再用，崩溃后也不会用到同一个
+          await save();
           await call("POST", messages, {
             msg_type: 6,
             input_notify: { input_type: 1, input_second: 60 },
             msg_id: reply.id,
-            msg_seq: ++reply.seq,
+            msg_seq: seq,
           });
         },
         async download(ref, maxBytes) {

@@ -381,6 +381,27 @@ describe("QQ 的回复额度", () => {
     expect(order).toEqual([...new Set(order)].sort((a, b) => a - b));
   });
 
+  it("「正在输入」用掉的序号，崩溃重启后不再用", async () => {
+    const chat = await openChat({ connected: ["qq"] });
+    const me = phone(chat, "qq");
+    chat.queue.push(call("assistant_settings", { instructions: "改一下" }), [{ type: "wait" }]);
+    me.say("改设置");
+    await me.asked("改一下");
+    const before = chat.qq.typing.length;
+    me.decide(true);
+    await until(() => {
+      expect(chat.qq.typing.length).toBeGreaterThan(before);
+    });
+    const crashed = readState(chat);
+    const next = await reopen(chat, {}, () => {
+      writeFileSync(stateFile(chat), crashed);
+    });
+    await until(() => {
+      expect(deliveries(next.session)).toEqual(["sent"]);
+    });
+    expect(chat.qq.texts().at(-1)).toBe("已停止");
+  });
+
   it.each([40034005, 40034128])("平台报 %i 时改主动发送重试一次", async (code) => {
     const chat = await openChat({ connected: ["qq"] });
     chat.qq.sendFaults.push({ status: 400, body: { code } });

@@ -332,6 +332,8 @@ export class FakeQq extends FakePlatform {
   blocked = false;
   /** 不检查一条消息最多回复 4 次 */
   private readonly replies = new Map<string, number[]>();
+  /** 「正在输入」不算回复次数，但占用 msg_seq */
+  private readonly typed = new Set<string>();
   private bindKey = Buffer.alloc(32);
   private socket: FakeSocket | undefined;
   private seq = 0;
@@ -497,6 +499,7 @@ export class FakeQq extends FakePlatform {
     }
     if (body.msg_type === 6) {
       this.typing.push(true);
+      this.typed.add(`${String(body.msg_id)} ${String(body.msg_seq)}`);
       this.reply(response, {});
       return;
     }
@@ -504,7 +507,10 @@ export class FakeQq extends FakePlatform {
     if (this.fault(response)) return;
     if (typeof body.msg_id === "string") {
       const used = this.replies.get(body.msg_id) ?? [];
-      if (used.includes(Number(body.msg_seq))) {
+      if (
+        used.includes(Number(body.msg_seq)) ||
+        this.typed.has(`${body.msg_id} ${String(body.msg_seq)}`)
+      ) {
         this.reply(response, { code: 40054005, message: "duplicate" }, 400);
         return;
       }
