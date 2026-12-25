@@ -27,6 +27,7 @@ function setup(
     preset?: PermissionPresetName;
     rules?: AnnotatedRule[];
     twoChoices?: boolean;
+    watchAssistantInput?: ((withdraw: () => void) => () => void) | undefined;
   } = {},
 ) {
   const requests: PermissionRequestedPayload[] = [];
@@ -44,6 +45,9 @@ function setup(
       interactive: true,
       caseSensitive: false,
       twoChoices: options.twoChoices ?? true,
+      ...(options.watchAssistantInput !== undefined
+        ? { watchAssistantInput: options.watchAssistantInput }
+        : {}),
       grants: { session: grants, project: { add: project } },
       saveAppPermissions: save,
     },
@@ -216,6 +220,40 @@ describe("管到这一轮结束的允许", () => {
       }).decision.action,
     ).toBe("deny");
   });
+});
+
+it("发消息同时收回同一时间等待的多张确认卡片", async () => {
+  const withdraws = new Set<() => void>();
+  const s = setup({
+    watchAssistantInput: (withdraw) => {
+      withdraws.add(withdraw);
+      return () => withdraws.delete(withdraw);
+    },
+  });
+  const first = s.check([shell("echo a")]);
+  const second = s.check([network()]);
+  await vi.waitFor(() => expect(s.requests).toHaveLength(2));
+  expect(withdraws.size).toBe(2);
+  for (const withdraw of withdraws) withdraw();
+  await expect(first).resolves.toMatchObject({
+    cancelled: true,
+    decision: {
+      action: "deny",
+      source: "cancelled",
+      reason: "用户没有确认，发来了新消息。操作没有执行，仍然需要时可以重新请求确认。",
+    },
+  });
+  await expect(second).resolves.toMatchObject({
+    cancelled: true,
+    decision: {
+      action: "deny",
+      source: "cancelled",
+      reason: "用户没有确认，发来了新消息。操作没有执行，仍然需要时可以重新请求确认。",
+    },
+  });
+  for (const request of s.requests)
+    expect(await s.respond(request.requestId, { decision: "allow" })).toBe("unknown_request");
+  expect(s.grants).toEqual([]);
 });
 
 it("其他会话不受影响：允许一次不会管到本轮结束，也没有本轮允许", async () => {

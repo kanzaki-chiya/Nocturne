@@ -8,8 +8,10 @@ import { loadConfig } from "../src/config/index.js";
 import {
   createRuntime,
   type AssistantConfig,
+  type FakeHandler,
   type Runtime,
   type RuntimeSession,
+  type ToolDefinition,
 } from "../src/index.js";
 import { createPlatform } from "../src/platform/index.js";
 import { FakeProvider, type FakeScript } from "../src/provider/index.js";
@@ -87,6 +89,11 @@ export async function openAssistant(
     ws?: string | undefined;
     providers?: FakeProvider[] | undefined;
     background?: boolean | undefined;
+    subagent?: { background?: boolean | undefined } | undefined;
+    /** 经本机假 MCP 服务加入的工具 */
+    mcpTools?: ToolDefinition[] | undefined;
+    /** 按请求内容分派脚本（需要区分主会话与子会话时） */
+    handler?: FakeHandler | undefined;
   } = {},
 ) {
   const home = options.home ?? tmp("nct-ah-home-");
@@ -102,7 +109,12 @@ export async function openAssistant(
       JSON.stringify({ version: 1, assistants: [{ ...assistant, ...options.assistant }] }),
     );
   }
-  const { queue, provider } = scripted();
+  const scriptedProvider = scripted();
+  const provider =
+    options.handler === undefined
+      ? scriptedProvider.provider
+      : new FakeProvider({ handler: options.handler });
+  const { queue } = scriptedProvider;
   const config = await loadConfig(createPlatform(), { nocturneHome: home });
   const runtime = await createRuntime({
     cwd: ws,
@@ -112,6 +124,23 @@ export async function openAssistant(
     interactive: true,
     scheduler: true,
     ...(options.background ? { shell: { background: true } } : {}),
+    ...(options.subagent ? { subagent: options.subagent } : {}),
+    ...(options.mcpTools
+      ? {
+          mcpServers: [{ name: "app", command: "fake", origin: "user" as const }],
+          mcp: {
+            probe: async () => ({ ok: true, durationMs: 0, tools: [] }),
+            open: async () => ({
+              startup: async () => undefined,
+              reconcile: async () => undefined,
+              tools: () => options.mcpTools ?? [],
+              status: () => [],
+              applyPendingTools: () => ({ add: [], remove: [] }),
+              close: async () => undefined,
+            }),
+          },
+        }
+      : {}),
     turn: { retryBaseDelayMs: 1 },
   });
   runtimes.push(runtime);
