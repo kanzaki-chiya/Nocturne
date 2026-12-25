@@ -394,6 +394,7 @@ import type { FileRefResolution, LocalFileContent } from "./protocol/file-refs.j
 import { resolveFileRefs } from "./tools/file-refs.js";
 import { buildFileIndex, type FileIndexEntry } from "./tools/file-index.js";
 import {
+  isFreshTurnInput,
   isReasoningEffort,
   isReasoningEffortLevel,
   preparedContent,
@@ -3982,9 +3983,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
      * prepareTurn → applyMcp（applyPendingTools + 模式判定）→ 可用性说明。
      * 中止只放弃等待。没有变化时 recordMcpAvailability 不写事件。
      */
-    const prepareMcpBoundary = async (signal: AbortSignal): Promise<void> => {
+    const prepareMcpBoundary = async (
+      signal: AbortSignal,
+      renewBrowser: boolean,
+    ): Promise<void> => {
       // 每次等待后再读 signal：await 期间可能中止，不能把 aborted 收窄后当成常量。
-      if (!signal.aborted) await mcpSession?.prepareTurn?.(signal);
+      if (!signal.aborted) await mcpSession?.prepareTurn?.(signal, { renewBrowser });
       if (!signal.aborted) await awaitMcpIdle(signal);
       if (!signal.aborted) await recordMcpAvailability(signal);
     };
@@ -4163,9 +4167,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         nocturneVersion: options.version ?? NOCTURNE_VERSION,
         connector: options.externalAgents,
         sessionMcpCommand: options.sessionMcpCommand,
-        async prepareTools(signal) {
+        async prepareTools(signal, renewBrowser) {
           if (!mcpSession) return;
-          await mcpSession.prepareExternalTurn?.(signal);
+          await mcpSession.prepareExternalTurn?.(signal, { renewBrowser });
           if (!signal.aborted) applyStagedTools(mcpSession);
         },
         getAgentConfig: findEnabledExternalSessionAgent,
@@ -6826,6 +6830,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           const enabled = codeModeEnabled();
           const turnTools = prepareTurnTools(ac, enabled);
           activeTurnTools = turnTools.tools;
+          // 只有用户新输入（含插话）或定时任务解除用户浏览器取消封锁；后台结果自动唤起不算。
+          const renewBrowser = isFreshTurnInput(prepared);
+          let steerRenewsBrowser = false;
           if (codeModeApplies && enabled !== (session.state().codeMode ?? false))
             await session.emit("session.code_mode", { enabled });
           const deps: TurnDeps = {
@@ -6844,7 +6851,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 });
               }
               // 与用户插话后同一条边界（ADR-0086）：prepareTurn、暂存切换、可用性说明。
-              await prepareMcpBoundary(signal);
+              await prepareMcpBoundary(signal, renewBrowser);
               // ADR-0137 §3：工具池在边界上变化后重新生成代码目录
               turnTools.refresh?.();
             },
@@ -6856,6 +6863,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
                 .snapshot()
                 .items.some((item) => item.mode === "steer" && !item.paused);
               const steers = pendingInputStore.takeSteers();
+              steerRenewsBrowser = steers.some(isFreshTurnInput);
               for (const input of steers) {
                 if (spokenInputs.has(input)) {
                   turnOrigin = "user";
@@ -6871,9 +6879,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
             afterSteers: async (signal) => {
               for (const input of chatSteers.splice(0)) finishScheduled(input, { result: "done" });
               const refresh = userSteerBoundary;
+              const renew = steerRenewsBrowser;
               userSteerBoundary = false;
+              steerRenewsBrowser = false;
               if (!refresh || meta.parent !== undefined) return;
-              await prepareMcpBoundary(signal);
+              await prepareMcpBoundary(signal, renew);
               turnTools.refresh?.();
             },
             // ADR-0127 第三阶段返工：宿主挂起的提问（handoff_suspended）使本 turn
@@ -12695,6 +12705,7 @@ export type {
   McpAppToolMeta,
   McpConnector,
   McpOpenScope,
+  McpPrepareOptions,
   McpServerConfig,
   McpServerStatus,
   McpSession,

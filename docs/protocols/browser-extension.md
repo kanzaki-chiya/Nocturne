@@ -92,12 +92,12 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 - `id` 单调递增。回复与请求同 `id`：`{"type":"res","id":12,"result":...}` 或 `{"type":"res","id":12,"error":{"code":"...","message":"..."}}`。
 - 扩展的固定错误码：`command_not_allowed`（不在白名单/未知 op）、`tab_closed`、`devtools_attached`、`dialog_open`。其他错误 `code` 为空，外壳保留 `message` 为内部原因；带错误码的回复在发给模型的错误里映射为 `<code>|<message>`。
 - 分帧命令正文超过 1 MiB 时外壳在发送前直接返回 `command_too_large`；扩展回传的截图/可访问性树按 64 MiB 上限接收。
-- 超时：普通请求 20 秒，CDP 30 秒；标签关闭、拖出组、用户取消或网页弹对话框时，外壳可不等到回复提前结束（见下）。上一轮断开时留下的对话框由 `prepare` 探测，最多等 150 毫秒就返回 `dialog_open`，不等满普通超时。
+- 超时：普通请求 20 秒，CDP 30 秒；标签关闭、拖出组、用户取消或网页弹对话框时，外壳可不等到回复提前结束（见下）。上一轮断开时留下的对话框由 `prepare` 探测，最多等 4 秒就返回 `dialog_open`，不等满 20 秒普通超时；页面答完后同步执行长任务时 `Page.enable` 也会延后回复，4 秒覆盖实测 2.5 秒同步任务并留出余量（`chrome.debugger` 没有在不回答对话框的前提下查询是否还开着的可靠命令）。
 
 | `op` | 参数 | 结果 |
 |---|---|---|
 | `open` | `{tab:键, url, group, title}` | 后台建标签、归入组并设组名；`{url,title,loading}`，`url` 取不到最终地址时用待导航地址 |
-| `prepare` | `{tab:键, group, title, dialog}` | 更新组名，标签还没连调试就 attach（后台脚本恢复时先清掉遗留调试连接），开启 32×32 JPEG 录屏（每帧在扩展内立即 ack，不外传），返回 `{url,title,loading}`。`dialog:true` 表示外壳记得这个标签上一轮有没回答的对话框：attach 后只等 150 毫秒 `Page.enable`，没回复就返回 `dialog_open` 并记下等待；对话框还开着时再次 `prepare` 立即返回 `dialog_open`；之后 `Page.enable` 回复（用户已回答）就继续 `DOM.enable` 并上报一次 `Page.javascriptDialogClosed`，下一次 `prepare` 正常返回 |
+| `prepare` | `{tab:键, group, title, dialog}` | 更新组名，标签还没连调试就 attach（后台脚本恢复时先清掉遗留调试连接），开启 32×32 JPEG 录屏（每帧在扩展内立即 ack，不外传），返回 `{url,title,loading}`。`dialog:true` 表示这个标签上一轮断开时可能还有没回答的对话框（断开后外壳只保留这一提示，不再把它当成确认还开着）：attach 后等最多 4 秒 `Page.enable`，没回复才返回 `dialog_open` 并记下等待；同一次连接里等待中的对话框再次 `prepare` 立即返回 `dialog_open`；之后 `Page.enable` 回复（用户已回答、页面忙完）就继续 `DOM.enable` 并上报一次 `Page.javascriptDialogClosed`，下一次 `prepare` 正常返回。页面只是同步忙时 `Page.enable` 会在忙完后回复，按普通等待继续处理，不报 `dialog_open` |
 | `info` | `{tab:键}` | `{url,title,loading}` |
 | `input` | `{tab:键}` | 扩展记下窗口当前 `minimized`，返回 `{minimized}`；点击前调用 |
 | `cdp` | `{tab:键, method, params}` | 转发白名单内调试命令并返回其 JSON 结果 |
@@ -116,8 +116,8 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 | `tabRemoved` | `tab` | 标签被关闭；外壳记标签已失效 |
 | `tabUngrouped` | `tab` | 标签被拖出所属组；外壳立即停止后续操作 |
 | `tabAdopted` | `tab,source,url,title,loading` | 模型标签里的网页打开的新标签（或代开链接），已归组；`source` 为来源标签键，外壳建立新的操作标签记录 |
-| `detached` | `tab,reason` | 调试断开；`reason:"canceled_by_user"` 表示用户点提示条“取消”，立即取消进行中的调用。从这个根会话这一轮的用户消息起，根会话及其所有子代理在本轮都不能再操作这个浏览器（不管取消时是谁在用、根会话这一轮是否用过工具，也不管根会话的轮次是否已经结束）；用户发下一条消息后根会话和子代理一起恢复。每轮的用户消息标识由 `packages/mcp` 的 `rootTurn` 统一给出 |
-| `cdp` | `tab,method,params` | 只转发 `Page.frameNavigated`（顶层）、`Page.javascriptDialogOpening`、`Page.javascriptDialogClosed`；对话框打开期间 CDP 等待返回 `dialog_open`，不由模型/扩展代答。跨轮探测确认对话框已关闭时也补发一次 `Page.javascriptDialogClosed` |
+| `detached` | `tab,reason` | 调试断开；`reason:"canceled_by_user"` 表示用户点提示条“取消”，立即取消进行中的调用。从这个根会话这一轮的用户消息起，根会话及其所有子代理在本轮都不能再操作这个浏览器（不管取消时是谁在用、根会话这一轮是否用过工具，也不管根会话的轮次是否已经结束）；只有用户新发来的输入（包括用户插话）和定时任务的输入会让根会话和子代理一起恢复；后台命令结果、子代理结果、会话汇报等自动唤起的轮次沿用同一标识，不解除封锁。每轮边界的输入性质由 Core 按输入字段判定，`packages/mcp` 据此决定是否换新的 `rootTurn`（内置会话和外部会话都一样） |
+| `cdp` | `tab,method,params` | 只转发 `Page.frameNavigated`（顶层）、`Page.javascriptDialogOpening`、`Page.javascriptDialogClosed`；对话框打开期间 CDP 等待返回 `dialog_open`，不由模型/扩展代答。跨轮探测确认对话框已关闭时也补发一次 `Page.javascriptDialogClosed`；断开调试后外壳不再把旧对话框当成事实（`list_tabs` 不标 `dialog=open`），只有本次连接里收到打开事件才报告 |
 | `focus` | `at` | 该用户配置窗口最后获得焦点的时间 |
 
 - 外壳在标签不可操作后（关闭、移出组、取消、断开）以对应错误码结束等待：`tab_closed`、`tab_ungrouped`、`user_cancelled`、`not_connected`、`dialog_open`、`version_mismatch`、`devtools_attached`、`command_too_large` 等。用户关掉标签、拖出组或关掉浏览器后，模型收到的是 `<错误码>: <具体原因>`（如 `tab_closed: 用户关掉了这个标签`，提示「需要时用 open 重新打开」），不出现「标签已不能操作」这类内部概括；`session` 等非网站主体的解析失败说明不变。
@@ -128,7 +128,7 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 
 外壳在点击/回车前调用 `input` 记录窗口是否最小化，再通过 `Runtime.callFunctionOn` 在点中节点上判定：链接/提交按钮目标是否 `_blank`（按元素→表单→`<base target>` 顺序），跨源 iframe、认不出的元素、多行文本框中的回车不带 Ctrl。单行输入框中的回车在无表单或表单目标为 `_blank` 时带 Ctrl。需要时遮住这次鼠标松开或回车的 `ctrlKey`/`getModifierState("Control")`，只影响该次输入，输入命令返回后立即恢复；回车在用户浏览器用 `DOM.focus` 代替先点击。携带 Ctrl 的 CDP 输入参数只加在 `mouseReleased` 或按键事件上，按下仍按原样派发；不带 Ctrl 时命令参数与内置浏览器相同。
 
-窗口最小化且目标是 `_blank` 的 http(s) 链接、没有 `download`/`ping`/`rel=opener` 时，是否拦下默认动作按点击那一刻链接的地址决定（网页在 `mousedown` 里改 `href` 以新地址为准）：同协议同主机直接建标签；确定跨站则空白标签后带来源页地址导航（来源页地址最多到 origin，只在链接 `referrerpolicy` 或 `<meta name="referrer">` 已知策略时计算，`rel=noreferrer` 不传）；拿不准是否同站、文档已取消默认动作、其他点击或不需要代开时不拦，照常带 Ctrl 点击并收到 `Page.windowOpen` 时由扩展立即反复最小化该窗口最多 300 毫秒。拦下后网页自己的点击处理又把地址改成 http(s) 时按新地址一般代开（空白标签），改成无法打开的协议则返回 `browser_failed` 说明没有打开，不能回「已点击」；网页自己取消了默认动作则不打开。原本不是最小化的窗口不被主动最小化。`Page.screencastFrame` 收到后立即回 `Page.screencastFrameAck`，帧不离开扩展。
+窗口最小化且目标是 `_blank` 的 http(s) 链接、没有 `download`/`ping`/`rel=opener` 时，点击监听装在捕获阶段，网页自己的点击处理调用 `stopPropagation()`/`stopImmediatePropagation()` 也截不住，仍由扩展拦下默认动作并代开。是否拦下按点击那一刻链接的地址决定（网页在 `mousedown` 里改 `href` 以新地址为准）：同协议同主机直接建标签；确定跨站则空白标签后带来源页地址导航（来源页地址最多到 origin，只在链接 `referrerpolicy` 或 `<meta name="referrer">` 已知策略时计算，`rel=noreferrer` 不传）；拿不准是否同站、文档已取消默认动作、其他点击或不需要代开时不拦，照常带 Ctrl 点击并收到 `Page.windowOpen` 时由扩展立即反复最小化该窗口最多 300 毫秒。拦下后网页自己的点击处理又把地址改成 http(s) 时按新地址一般代开（空白标签），改成无法打开的协议则返回 `browser_failed` 说明没有打开，不能回「已点击」；网页自己取消了默认动作则不打开。原本不是最小化的窗口不被主动最小化。`Page.screencastFrame` 收到后立即回 `Page.screencastFrameAck`，帧不离开扩展。
 
 ## 5. 生命周期
 

@@ -701,6 +701,12 @@ export interface McpToolDiff {
  * list_changed 与惰性重连刷新的工具集先暂存，applyPendingTools()
  * 在 Turn 边界由 Runtime 调用并应用到会话注册表。
  */
+/** Turn 边界准备时可带的输入性质，供需要按新输入恢复状态的来源使用。 */
+export interface McpPrepareOptions {
+  /** 本轮来自用户或定时任务的新输入（不是后台结果自动唤起）；缺省按新输入处理。 */
+  renewBrowser?: boolean | undefined;
+}
+
 export interface McpSession {
   reconnectOAuth?(key: string): Promise<void>;
   /** 等待初始启动结束；中止只停止等待，不取消后台连接。 */
@@ -708,7 +714,7 @@ export interface McpSession {
   /** 仅等待 origin === "host" 服务器的初始启动结束（ADR-0120 §3）。 */
   startupHost?(signal?: AbortSignal): Promise<void>;
   /** 仅等待向外部会话提供工具的运行时来源，沿用初始启动和 HTTP 恢复预算。 */
-  prepareExternalTurn?(signal: AbortSignal): Promise<void>;
+  prepareExternalTurn?(signal: AbortSignal, options?: McpPrepareOptions): Promise<void>;
   /**
    * 边界准备（可选）：Runtime 在每个主 Turn 开始，以及用户插话写入后、下一次
    * 模型请求前，于 `applyPendingTools()` 之前调用。用于对失败且已过冷却的
@@ -717,7 +723,7 @@ export interface McpSession {
    * `specs()` 保持逐字节稳定（ADR-0086）。空闲 `reconcile` 不调用它。
    * 未实现时行为与本钩子不存在时一致。
    */
-  prepareTurn?(signal?: AbortSignal): Promise<void>;
+  prepareTurn?(signal?: AbortSignal, options?: McpPrepareOptions): Promise<void>;
   /** 仅按需模式：复用 HTTP 恢复策略，最多等 3 秒；返回恢复工具供私有池更新，不消费边界暂存。 */
   recoverTools?(server?: string, signal?: AbortSignal): Promise<McpToolDiff>;
   finishTurn?(sessionId: string): Promise<void>;

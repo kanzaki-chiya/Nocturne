@@ -314,6 +314,36 @@ describe.skipIf(process.platform !== "win32")("用户浏览器来源", () => {
     expect(await call("root")).not.toBe(second);
   });
 
+  it("后台结果自动唤起的轮次不换根轮次，新的用户输入才换", async () => {
+    const shell = await fakeShell();
+    await shell.on();
+    const session = await openSession(shell);
+    await session.prepareTurn?.(new AbortController().signal, { renewBrowser: true });
+    session.applyPendingTools();
+    const call = async () => {
+      await tool(session, "read").execute({ tabId: "t" }, context("root", ["a.test"]));
+      return shell.calls.at(-1)?.caller.rootTurn;
+    };
+    const first = await call();
+    for (const external of [false, true]) {
+      for (const renewBrowser of [false, false]) {
+        const signal = new AbortController().signal;
+        if (external) await session.prepareExternalTurn?.(signal, { renewBrowser });
+        else await session.prepareTurn?.(signal, { renewBrowser });
+        session.applyPendingTools();
+        expect(await call()).toBe(first);
+      }
+    }
+    await session.prepareTurn?.(new AbortController().signal, { renewBrowser: true });
+    session.applyPendingTools();
+    const second = await call();
+    expect(second).not.toBe(first);
+    await session.prepareExternalTurn?.(new AbortController().signal, { renewBrowser: true });
+    session.applyPendingTools();
+    const third = await call();
+    expect(third).not.toBe(second);
+  });
+
   it("一轮结束只通知用过这组工具的会话，按需模式也通知", async () => {
     const shell = await fakeShell();
     await shell.on();

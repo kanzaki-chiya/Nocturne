@@ -176,6 +176,7 @@ impl UserHooks for UserBrowser {
                 profile: conn.profile.clone(),
                 key: tab.id.clone(),
                 attached: false,
+                dialog_maybe: false,
             },
         );
         let title = lock(&op.meta).title.clone();
@@ -281,15 +282,7 @@ impl UserHooks for UserBrowser {
             if let Some(conn) = self.conn_of(&link) {
                 conn.post("detach", json!({ "tab": link.key }));
             }
-            self.detached(&tab.id);
-        }
-        match actor {
-            Some(actor) => self.turn_finished(actor),
-            None => {
-                if let Some(root) = state.binding_root(binding_id) {
-                    self.turn_finished(&root);
-                }
-            }
+            self.detached(&tab.id, true);
         }
     }
 }

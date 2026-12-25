@@ -294,7 +294,7 @@ pub const CLASSIFY: &str = r#"function(mode, minimized){
 }"#;
 
 /// 窗口最小化时拦下这次点击的默认动作（[`CLASSIFY`] 返回 own 且外壳确认能代开之后才装）。
-/// 网页自己取消了默认动作时结果为 null。
+/// 捕获阶段监听，网页自己的点击处理就算截住事件也照样由扩展代开；网页自己取消了默认动作时结果为 null。
 pub const ARM_OWN: &str = r#"function(){
   const doc = this.ownerDocument || this;
   const w = doc.defaultView;
@@ -339,8 +339,9 @@ pub const ARM_OWN: &str = r#"function(){
         });
       }, 0);
     };
-    w.addEventListener("click", handler, false);
-    undo.push(() => w.removeEventListener("click", handler, false));
+    // 捕获阶段先于网页自己的点击处理；网页 stopPropagation/stopImmediatePropagation 也拦不住
+    w.addEventListener("click", handler, true);
+    undo.push(() => w.removeEventListener("click", handler, true));
   });
   return true;
 }"#;

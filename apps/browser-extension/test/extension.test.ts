@@ -393,12 +393,12 @@ describe("调试", () => {
     expect(
       (await reply("prepare", { tab: "t1", group: "s1", title: null, dialog: true })).error?.code,
     ).toBe("dialog_open");
-    expect(browser.now - before).toBe(150);
+    expect(browser.now - before).toBe(4000);
     // 对话框还开着时再次进入不等第二次超时
     expect(
       (await reply("prepare", { tab: "t1", group: "s1", title: null, dialog: true })).error?.code,
     ).toBe("dialog_open");
-    expect(browser.now - before).toBe(150);
+    expect(browser.now - before).toBe(4000);
     release();
     await vi.waitFor(() => {
       expect(

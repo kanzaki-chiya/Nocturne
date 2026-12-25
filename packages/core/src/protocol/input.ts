@@ -21,6 +21,27 @@ import type { OpenArtifactWakeSnapshot } from "./open-artifact.js";
 import type { MessageQuote } from "./quotes.js";
 import type { SessionDispatchSource, SessionReportDelivery } from "./session-dispatch.js";
 
+/**
+ * 是否是用户新发来的输入（含插话）或定时任务输入，而不是后台命令结果、子代理结果、
+ * 会话汇报等自动唤起的轮次。用于只在真正的新输入边界恢复一次性权限。
+ */
+export function isFreshTurnInput(input: PreparedInput): boolean {
+  if (input.opening === true) return false;
+  if (
+    input.sessionReport !== undefined ||
+    input.subagent !== undefined ||
+    input.backgroundShell !== undefined ||
+    input.dispatch !== undefined ||
+    input.ensemble !== undefined ||
+    input.ensembleQuietReminder === true ||
+    input.suiteReport !== undefined ||
+    input.openArtifactWake !== undefined ||
+    input.workMode?.source === "runtime"
+  )
+    return false;
+  return true;
+}
+
 export interface PreparedInput extends AssistantInput {
   pendingMessageId?: string | undefined;
   dispatch?: SessionDispatchSource | undefined;

@@ -17,6 +17,7 @@ import {
   externalAvailableCommands,
   hasExternalCommand,
   isExternalAgentReasoningEffort,
+  isFreshTurnInput,
   parseExternalAgentMcpToolName,
   preparedContent,
   rewindNote,
@@ -82,7 +83,8 @@ export interface ExternalAgentSessionControllerOptions {
   nocturneVersion: string;
   connector: ExternalAgentConnector | undefined;
   sessionMcpCommand: SessionMcpCommandSpec | undefined;
-  prepareTools(signal: AbortSignal): Promise<void>;
+  /** 每轮和插话边界准备 MCP；renewBrowser 表示这是用户或定时任务的新输入。 */
+  prepareTools(signal: AbortSignal, renewBrowser: boolean): Promise<void>;
   getAgentConfig: (recipeName: string) => ExternalAgentConfig | undefined;
   onPresetChanged: (preset: PermissionPresetName) => Promise<void>;
   currentCwd: () => string;
@@ -610,10 +612,11 @@ export function createExternalAgentSessionController(
   async function ensureProcess(
     forceRestart = false,
     signal = options.closeSignal,
+    renewBrowser = false,
   ): Promise<ExternalAgentSessionHandle> {
     if (disposed) throw new Error("会话已关闭");
     if (sessionRecipe.mcpServerName && options.sessionMcpCommand)
-      await options.prepareTools(signal);
+      await options.prepareTools(signal, renewBrowser);
     signal.throwIfAborted();
     const state = session.state();
     const desiredLaunchArgs = externalAgentPresetLaunchArgs(
@@ -844,6 +847,7 @@ export function createExternalAgentSessionController(
     }
 
     async function stage(item: ReservedSteer): Promise<void> {
+      const stopped = () => turnSignal.aborted;
       const messageId = randomBytes(12).toString("hex");
       const { prepared: input, blocks } = prepareMessage(item.input);
       const message = steerMessage(input, messageId);
@@ -858,6 +862,11 @@ export function createExternalAgentSessionController(
         pendingRestartForPreset ||
         !sameStringArray(currentTools, toolNames())
       ) {
+        item.restore();
+        return;
+      }
+      await options.prepareTools(turnSignal, isFreshTurnInput(input));
+      if (stopped()) {
         item.restore();
         return;
       }
@@ -1030,7 +1039,7 @@ export function createExternalAgentSessionController(
 
       try {
         const promptBlocks = await buildPromptBlocks(prepared, blocks);
-        const procHandle = await ensureProcess(false, signal);
+        const procHandle = await ensureProcess(false, signal, isFreshTurnInput(prepared));
         signal.throwIfAborted();
         promptController = new AbortController();
         const result = await promptTurn(procHandle, promptBlocks, turnId, signal).finally(() => {

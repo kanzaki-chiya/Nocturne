@@ -61,7 +61,6 @@ function errorResult(code: string, message: string): ToolResult {
   return { status: "error", modelContent: message, error: { code, message } };
 }
 
-/** 步骤 4：把未解析主体经 platform 解析为真实路径（路径类主体） */
 /** 权限主体解析失败时给模型看的错误：有码的走「码: 说明」，没有码的保留原说明。 */
 export function resolveFailure(error: unknown): { code: string; message: string } {
   const code =
@@ -75,6 +74,7 @@ export function resolveFailure(error: unknown): { code: string; message: string 
   };
 }
 
+/** 步骤 4：把未解析主体经 platform 解析为真实路径（路径类主体） */
 export async function resolveSubjects(
   requests: SubjectRequest[],
   scope: Pick<ExecutionScope, "platform">,

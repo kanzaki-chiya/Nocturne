@@ -386,8 +386,7 @@ fn busy_to<T: UserResult>(
     body: impl FnOnce() -> Result<T, ToolError>,
 ) -> Result<T, ToolError> {
     ctx.check(tab)?;
-    // 用户浏览器的对话框可能已在上一轮断开后回答：先让外壳经 hooks.prepare 探测，
-    // 不能拿保留了跨轮的旧状态直接短路。内置浏览器仍在这里立即返回。
+    // 内置浏览器在这里直接报已知对话框；用户浏览器由 hooks.prepare 确认（断开后不保留旧状态）。
     if hooks(state).is_none() {
         if let Some(error) = dialog_error(tab) {
             return Err(error);
@@ -439,9 +438,9 @@ fn user_busy<T: UserResult>(
 ) -> Result<T, ToolError> {
     if let Err(error) = hooks.prepare(tab, &ctx.op) {
         hooks.finish(tab);
-        return Err(dialog_error(tab)
-            .or_else(|| hooks.fault(tab, &ctx.op))
-            .unwrap_or(error));
+        // 只有本次确认还开着的对话框才盖过别的原因；prepare 失败来自取消、开发者工具、
+        // 标签关闭等就照实返回，不能拿上一轮留下的状态一律说成 dialog_open。
+        return Err(hooks.fault(tab, &ctx.op).unwrap_or(error));
     }
     let result = (|| {
         let checked = match target {

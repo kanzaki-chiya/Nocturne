@@ -322,17 +322,17 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
       };
       const lease: McpSession = {
         startup: sync,
-        async prepareTurn(signal) {
+        async prepareTurn(signal, options) {
           if (signal?.aborted) return;
-          rootTurn = randomUUID();
+          if (options?.renewBrowser ?? true) rootTurn = randomUUID();
           await sync();
-          await inner?.connection.prepareTurn?.(signal);
+          await inner?.connection.prepareTurn?.(signal, options);
         },
-        async prepareExternalTurn(signal) {
+        async prepareExternalTurn(signal, options) {
           if (signal.aborted) return;
-          rootTurn = randomUUID();
+          if (options?.renewBrowser ?? true) rootTurn = randomUUID();
           await sync();
-          await inner?.connection.prepareExternalTurn?.(signal);
+          await inner?.connection.prepareExternalTurn?.(signal, options);
         },
         finishTurn,
         tools: () => [...applied.values()],

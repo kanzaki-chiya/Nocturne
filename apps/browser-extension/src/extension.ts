@@ -11,8 +11,12 @@ const RECONNECT = "reconnect";
 const COLLAPSE_MS = 300;
 /** 输入命令返回后，多久之内打开的新标签仍算这次输入打开的。 */
 const INPUT_SLACK_MS = 100;
-/** 上一轮留下的对话框：Page.enable 多久不回就认为还开着。 */
-const DIALOG_PROBE_MS = 150;
+/**
+ * 上一轮可能还开着对话框：Page.enable 多久不回就认为还开着。
+ * 对话框开着和页面同步执行长任务时 Page.enable 都不回，chrome.debugger 没有单独查询对话框
+ * 的命令；实测 2.5 秒同步任务答完后 Page.enable 约 2.5 秒才回，这里留出余量。
+ */
+const DIALOG_PROBE_MS = 4000;
 
 export interface Deps {
   hostName: string;

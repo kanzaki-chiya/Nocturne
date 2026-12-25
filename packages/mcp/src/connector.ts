@@ -33,6 +33,7 @@ import type {
   McpAppToolMeta,
   McpConnector,
   McpOpenScope,
+  McpPrepareOptions,
   McpServerConfig,
   McpServerStatus,
   McpSession,
@@ -1928,10 +1929,12 @@ export function createMcpConnector(options?: {
         async startupHost(signal?: AbortSignal) {
           await waitWithAbort(hostStartup, signal);
         },
-        async prepareExternalTurn(signal) {
+        async prepareExternalTurn(signal: AbortSignal, options?: McpPrepareOptions) {
           await waitWithAbort(externalStartup, signal);
           await Promise.all([
-            ...runtimeConnections.map((connection) => connection.prepareExternalTurn?.(signal)),
+            ...runtimeConnections.map((connection) =>
+              connection.prepareExternalTurn?.(signal, options),
+            ),
             recoverHttpServers(effectiveScope, externalServers, signal),
           ]);
         },
@@ -2080,10 +2083,10 @@ export function createMcpConnector(options?: {
          * 工具仍只在 applyPendingTools() 时切换（本次边界内完成的才本次生效）。
          * 空闲 reconcile 不经过这里，因此不会触发 Turn 外的重试。
          */
-        async prepareTurn(signal?: AbortSignal) {
+        async prepareTurn(signal?: AbortSignal, options?: McpPrepareOptions) {
           if (signal?.aborted) return;
           await Promise.all([
-            ...runtimeConnections.map((connection) => connection.prepareTurn?.(signal)),
+            ...runtimeConnections.map((connection) => connection.prepareTurn?.(signal, options)),
             recoverHttpServers(effectiveScope, servers, signal),
           ]);
         },

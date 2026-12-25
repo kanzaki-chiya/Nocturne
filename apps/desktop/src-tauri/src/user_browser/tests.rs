@@ -1332,6 +1332,145 @@ fn a_dialog_still_open_next_turn_is_reported_without_sending_blindly_and_closes_
 }
 
 #[test]
+fn cancel_with_a_dialog_open_reports_user_cancelled_not_dialog_open() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let session = session(&rig, "r");
+    let tab = session.open();
+    extension.event(
+        "cdp",
+        json!({ "tab": tab, "method": "Page.javascriptDialogOpening",
+            "params": { "type": "alert", "message": "还在等", "url": "https://a.test/" } }),
+    );
+    extension.event(
+        "detached",
+        json!({ "tab": tab, "reason": "canceled_by_user" }),
+    );
+    let before = extension.ops("prepare").len();
+    let error = session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap_err();
+    assert_eq!(error.code, "user_cancelled");
+    assert_eq!(
+        extension.ops("prepare").len(),
+        before,
+        "取消后不能再探测对话框"
+    );
+    assert!(rig
+        .browser
+        .agents()
+        .tab(&tab)
+        .unwrap()
+        .dialog
+        .lock()
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_prepare_failure_with_a_previous_dialog_reports_devtools_attached() {
+    let rig = rig();
+    let base = page_handler(Arc::default());
+    let fail = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&fail);
+    let extension = ready(
+        &rig,
+        "chrome",
+        "p",
+        Arc::new(move |op, body| {
+            if op == "prepare" && flag.load(Ordering::SeqCst) {
+                return Err((
+                    "devtools_attached".into(),
+                    "开发者工具正连着这个标签".into(),
+                ));
+            }
+            base(op, body)
+        }),
+    );
+    let mut session = session(&rig, "r");
+    let tab = session.open();
+    extension.event(
+        "cdp",
+        json!({ "tab": tab, "method": "Page.javascriptDialogOpening",
+            "params": { "type": "alert", "message": "还在等", "url": "https://a.test/" } }),
+    );
+    let agents = rig.browser.agents();
+    agents
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(agents, &session.binding, Some("r"));
+    extension.wait_op("detach");
+    fail.store(true, Ordering::SeqCst);
+    session.turn = "t2".into();
+    let error = session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap_err();
+    assert_eq!(error.code, "devtools_attached");
+    assert!(!error.message.contains("对话框"), "{}", error.message);
+}
+
+#[test]
+fn a_closed_browser_with_a_previous_dialog_reports_tab_closed() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let mut session = session(&rig, "r");
+    let tab = session.open();
+    extension.event(
+        "cdp",
+        json!({ "tab": tab, "method": "Page.javascriptDialogOpening",
+            "params": { "type": "alert", "message": "还在等", "url": "https://a.test/" } }),
+    );
+    let agents = rig.browser.agents();
+    agents
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(agents, &session.binding, Some("r"));
+    extension.wait_op("detach");
+    rig.browser.disconnected(&extension.conn);
+    lock(&rig.env.running).clear();
+    session.turn = "t2".into();
+    let error = session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap_err();
+    assert_eq!(error.code, "tab_closed");
+    assert!(!error.message.contains("对话框"), "{}", error.message);
+}
+
+#[test]
+fn list_tabs_does_not_claim_an_unknown_dialog_is_open_across_turns() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let session = session(&rig, "r");
+    let tab = session.open();
+    extension.event(
+        "cdp",
+        json!({ "tab": tab, "method": "Page.javascriptDialogOpening",
+            "params": { "type": "alert", "message": "还在等", "url": "https://a.test/" } }),
+    );
+    let agents = rig.browser.agents();
+    agents
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(agents, &session.binding, Some("r"));
+    extension.wait_op("detach");
+    assert!(rig
+        .browser
+        .agents()
+        .tab(&tab)
+        .unwrap()
+        .dialog
+        .lock()
+        .unwrap()
+        .is_none());
+    let listed = session.call(None, "list_tabs", json!({})).unwrap();
+    assert!(!listed.text.contains("dialog=open"), "{}", listed.text);
+    assert_eq!(listed.structured["tabs"][0]["dialog"], false);
+}
+
+#[test]
 fn commands_over_one_megabyte_are_refused_before_sending() {
     let rig = rig();
     let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));

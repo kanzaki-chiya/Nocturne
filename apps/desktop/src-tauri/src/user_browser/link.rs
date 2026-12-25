@@ -107,6 +107,8 @@ pub struct TabLink {
     pub key: String,
     /// 本轮连过调试（用户点「取消」时据此知道哪些会话正在操作）
     pub attached: bool,
+    /// 断开时可能还开着对话框，下一轮第一次 prepare 要交给扩展探测
+    pub dialog_maybe: bool,
 }
 
 /// 用户点过「取消」：这个根会话和它的子代理在本轮内不再操作这个浏览器。
@@ -208,7 +210,7 @@ impl UserBrowser {
         lock(&self.conns).retain(|other| !Arc::ptr_eq(other, conn));
         // 后台脚本重启或 Nocturne 断开后调试已经不在，网页可能变了
         for (id, _) in self.links_of(conn.kind, &conn.profile) {
-            self.detached(&id);
+            self.detached(&id, true);
         }
         (self.notify)();
     }
@@ -235,11 +237,21 @@ impl UserBrowser {
         self.agents().forget_tab(id, code);
     }
 
-    /// 调试断开：旧的 ref 作废，标签保留。网页对话框不会因为断开而消失，保留到扩展报告关闭
-    /// 或下一次探测确认已回答，否则下一轮会卡在 Page.enable 上白等。
-    pub(super) fn detached(&self, id: &str) {
+    /// 调试断开：旧的 ref 作废，标签保留。断开时不能确认网页对话框还在不在：
+    /// 从已确认的状态降为「可能还开着」交给下一轮探测，不能把旧状态当事实告诉模型。
+    /// `keep_dialog` 为 false 时（用户点取消）连这个提示也清掉。
+    pub(super) fn detached(&self, id: &str, keep_dialog: bool) {
+        let had_dialog = self
+            .agents()
+            .tab(id)
+            .is_some_and(|tab| lock(&tab.dialog).take().is_some());
         if let Some(link) = lock(&self.links).get_mut(id) {
             link.attached = false;
+            if had_dialog {
+                link.dialog_maybe = true;
+            } else if !keep_dialog {
+                link.dialog_maybe = false;
+            }
         }
         if let Some(tab) = self.agents().tab(id) {
             *lock(&tab.snapshot) = None;
@@ -296,12 +308,13 @@ impl UserBrowser {
             "tabRemoved" => self.forget(&tab.id, "tab_closed"),
             "tabUngrouped" => self.forget(&tab.id, "tab_ungrouped"),
             "detached" => {
-                if event["reason"] == "canceled_by_user" {
+                let canceled = event["reason"] == "canceled_by_user";
+                if canceled {
                     let root_turn = lock(&self.turns).get(&tab.root).cloned();
                     lock(&self.blocked).insert((conn.kind, tab.root.clone()), Block { root_turn });
                     self.agents().cancel_tab_ops(&tab.id);
                 }
-                self.detached(&tab.id);
+                self.detached(&tab.id, !canceled);
             }
             "cdp" => self.cdp_event(
                 &tab,
@@ -315,7 +328,11 @@ impl UserBrowser {
     fn cdp_event(&self, tab: &Arc<AgentTab>, method: &str, params: &Value) {
         let text = |key: &str| params[key].as_str().unwrap_or("").to_string();
         match method {
-            "Page.javascriptDialogOpening" => self.agents().dialog_opened(
+            "Page.javascriptDialogOpening" => {
+                if let Some(link) = lock(&self.links).get_mut(&tab.id) {
+                    link.dialog_maybe = false;
+                }
+                self.agents().dialog_opened(
                 tab,
                 DialogInfo {
                     kind: text("type"),
@@ -323,8 +340,14 @@ impl UserBrowser {
                     message: text("message"),
                     default_text: text("defaultPrompt"),
                 },
-            ),
-            "Page.javascriptDialogClosed" => *lock(&tab.dialog) = None,
+            )
+            }
+            "Page.javascriptDialogClosed" => {
+                *lock(&tab.dialog) = None;
+                if let Some(link) = lock(&self.links).get_mut(&tab.id) {
+                    link.dialog_maybe = false;
+                }
+            }
             "Page.frameNavigated" if params["frame"]["parentId"].is_null() => {
                 if let Some(url) = params["frame"]["url"].as_str() {
                     self.agents().document_changed(tab, url);
@@ -358,6 +381,7 @@ impl UserBrowser {
                 profile: conn.profile.clone(),
                 key: key.to_string(),
                 attached: false,
+                dialog_maybe: false,
             },
         );
         self.apply(&tab, event);
@@ -400,8 +424,11 @@ impl UserBrowser {
             .ok_or("not_connected|与浏览器扩展的连接已断开")?;
         body["tab"] = json!(link.key);
         let cdp = op == "cdp";
-        // 已连上调试时知道对话框还开着就直接结束；断开后保留的状态可能已过时，第一次 prepare
+        // 已连上调试且扩展确认还开着时直接结束；断开后不知道是否还在，第一次 prepare
         // 要发给扩展探测（body.dialog），否则用户回答后永远恢复不了。
+        if op == "prepare" {
+            body["dialog"] = json!(link.dialog_maybe || lock(&tab.dialog).is_some());
+        }
         let guard_dialog = cdp || (op == "prepare" && link.attached);
         let timeout = if cdp { CDP_TIMEOUT } else { REQUEST_TIMEOUT };
         let result = conn.request(op, body, timeout, || {
@@ -415,6 +442,11 @@ impl UserBrowser {
             (guard_dialog && lock(&tab.dialog).is_some())
                 .then(|| "dialog_open|网页弹出了对话框，正在等用户在浏览器里回答".into())
         })?;
+        if op == "prepare" {
+            if let Some(link) = lock(&self.links).get_mut(&tab.id) {
+                link.dialog_maybe = false;
+            }
+        }
         if matches!(op, "open" | "prepare" | "info") {
             self.apply(tab, &result);
         }
@@ -442,9 +474,6 @@ impl UserBrowser {
         }
         true
     }
-
-    /// 一轮结束不解除取消封锁：根会话结束后后台子代理仍在这一轮里；等用户下一条消息。
-    pub(super) fn turn_finished(&self, _actor: &str) {}
 
     /// 按主机名取网站图标（浏览器已有的缓存，不联网）。没有时为 None。
     pub fn site_icon(&self, site: &str) -> Option<String> {
