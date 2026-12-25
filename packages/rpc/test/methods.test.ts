@@ -660,6 +660,8 @@ describe("公开 API 与 RPC 方法集合一致", () => {
       "subagent.unsubscribe",
       "login.submitManual",
       "mcp.cancelLogin", // LoginSession.cancel() on the connection that started the MCP login
+      "assistant.submitChatPairingCode", // ChatPairingHandle 的方法
+      "assistant.cancelChatPairing",
       "remote.describe",
       "remote.register",
       "remote.unregister",
