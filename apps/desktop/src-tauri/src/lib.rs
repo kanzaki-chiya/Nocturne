@@ -421,18 +421,15 @@ pub fn run() {
                         &format!("WindowEvent::Focused {focused}"),
                     );
                 }
-                // 网页全屏：窗口切到全屏后尺寸才变，全屏中的子 webview 跟着铺满；Windows 最小化时保持原尺寸
-                if let tauri::WindowEvent::Resized(_) = event {
-                    if main_window::handle_resized(window) {
-                        if let Some(browsers) = window.try_state::<Arc<browser::BrowserState>>() {
-                            browsers.window_resized(window.app_handle());
-                        }
-                        if let Some(artifacts) =
-                            window.try_state::<Arc<artifact_view::ArtifactViewState>>()
-                        {
-                            artifacts.window_resized(window.app_handle());
-                        }
+                // 网页全屏：窗口切到全屏后尺寸才变，全屏中的子 webview 跟着铺满；
+                // Windows 最小化时保持原尺寸，跨 DPI 缩放时推迟到 WM_DPICHANGED_AFTERPARENT 后再对齐
+                match event {
+                    tauri::WindowEvent::Resized(_) => main_window::handle_resized(window),
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        main_window::handle_scale_factor_changed(window);
                     }
+                    tauri::WindowEvent::Moved(_) => main_window::handle_moved(window),
+                    _ => {}
                 }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
