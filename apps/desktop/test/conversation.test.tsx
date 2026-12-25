@@ -1,6 +1,6 @@
 import { StrictMode, useState } from "react";
 import { webcrypto } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ReadAttachmentResult } from "@nocturne/core";
@@ -3673,6 +3673,53 @@ describe("Conversation 渲染与滚动", () => {
       delete document.documentElement.dataset.reduceMotion;
       vi.unstubAllGlobals();
     }
+  });
+
+  it("对话条目布局隔离不随 :hover 或 :focus-within 切换，助理页底边距容纳悬停操作栏", () => {
+    const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+    const walkCss = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) files.push(...walkCss(full));
+        else if (entry.name.endsWith(".css")) files.push(full);
+      }
+      return files;
+    };
+    const hoverContainOffenders: string[] = [];
+    for (const file of walkCss(srcDir)) {
+      const stripped = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+      let match: RegExpExecArray | null;
+      while ((match = ruleRe.exec(stripped)) !== null) {
+        const selector = match[1]?.replace(/\s+/g, " ").trim() ?? "";
+        const body = match[2] ?? "";
+        if (/(?:^|;)\s*contain\s*:/i.test(body) && /:(?:hover|focus-within)\b/i.test(selector)) {
+          hoverContainOffenders.push(`${file.slice(srcDir.length + 1)}: ${selector}`);
+        }
+      }
+    }
+    expect(hoverContainOffenders).toEqual([]);
+
+    const convCss = readFileSync(join(srcDir, "conversation.css"), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    expect(convCss).toMatch(
+      /\.conversation-transcript\s*>\s*:where\(\.tool,\s*\.u,\s*\.a\):not\([\s\S]*?\)\s*\{\s*contain:\s*layout\s+style;\s*z-index:\s*0;/,
+    );
+    expect(convCss).toMatch(
+      /\.conversation-transcript\s*>\s*:where\(\.tool,\s*\.u,\s*\.a\):is\(:hover,\s*:focus-within\):not\([\s\S]*?\)\s*\{\s*z-index:\s*2;/,
+    );
+
+    const assistantCss = readFileSync(join(srcDir, "assistant-page.css"), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    const assistantScrollMatch = /\.assistant-chat\s+\.conversation-scroll\s*\{([^}]*)\}/.exec(
+      assistantCss,
+    );
+    expect(assistantScrollMatch?.[1] ?? "").toMatch(/padding-bottom:\s*var\(--space-6\)/);
   });
 });
 

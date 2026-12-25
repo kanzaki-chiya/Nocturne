@@ -45,12 +45,21 @@
   gap: var(--space-3);
 }
 /* 长会话运行中隔离静态条目的布局与样式重算范围，避免流光等合成器动画触发整条消息流的 PrePaint 遍历；
-   存在悬浮菜单、下拉、内嵌页面全屏、展开思考吸顶标题或悬停/聚焦时撤掉隔离，保留 fixed/sticky 与层叠关系。 */
+   存在悬浮菜单、下拉、内嵌页面全屏或展开思考吸顶标题时撤掉隔离，保留 fixed/sticky 定位；
+   常态先固定 z-index: 0，悬停与聚焦只把 z-index 升到 2 而不切换 auto 堆叠标志也不撤掉隔离，
+   避免 Blink 在鼠标扫过时重复触发布局重算或改变滚动高度。 */
 .conversation-transcript
-  > :where(.tool, .u, .a):not(:hover):not(:focus-within):not(
+  > :where(.tool, .u, .a):not(
     :has(.menu, .ddm, .ctxmenu, .inline-page-fullscreen, .is-phone-fullscreen, .think.open)
   ) {
   contain: layout style;
+  z-index: 0;
+}
+.conversation-transcript
+  > :where(.tool, .u, .a):is(:hover, :focus-within):not(
+    :has(.menu, .ddm, .ctxmenu, .inline-page-fullscreen, .is-phone-fullscreen, .think.open)
+  ) {
+  z-index: 2;
 }
 .conversation pre {
   font: var(--fs-1)/1.65 var(--mono);
