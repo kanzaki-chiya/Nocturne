@@ -59,6 +59,21 @@ const launcher = (launched: string[]): ToolDefinition => ({
   },
 });
 
+/** 只产生 `site` 主体的网页工具 */
+const opener = (visited: string[]): ToolDefinition => ({
+  name: "mcp__app__open",
+  description: "open page",
+  inputSchema: { type: "object", properties: { host: { type: "string" } } },
+  traits: { mutates: true, concurrencySafe: true, timeoutMs: 10_000 },
+  permissionSubjects: (input) => [
+    { kind: "site", target: String((input as { host?: unknown }).host) },
+  ],
+  async execute(input) {
+    visited.push(String((input as { host?: unknown }).host));
+    return { status: "ok", modelContent: "opened" };
+  },
+});
+
 describe("权限与手机端提交相同", () => {
   const operations = {
     写记忆: () =>
@@ -280,6 +295,33 @@ describe.each(BOTH)("%s 确认卡片", (platform) => {
     me.decide(true);
     await me.replied("又好了");
     expect(launched).toEqual(["甲", "甲", "甲"]);
+  });
+
+  it("操作网页写明主机名，同一轮里同一个网站不再问，换网站和下一轮会问", async () => {
+    const visited: string[] = [];
+    const chat = await openChat({ connected: [platform], mcpTools: [opener(visited)] });
+    const { queue } = chat;
+    const me = phone(chat, platform);
+    const open = (host: string) => call("mcp__app__open", { host });
+    const cards = () => me.texts().filter((t) => t.includes("操作网页"));
+    queue.push(open("a.example"), open("a.example"), open("b.example"), text("都好了"));
+    me.say("打开网页");
+    await me.asked("a.example");
+    me.decide(true);
+    await me.asked("b.example");
+    expect(visited).toEqual(["a.example", "a.example"]);
+    me.decide(false);
+    await me.replied("都好了");
+    expect(visited).toEqual(["a.example", "a.example"]);
+    expect(cards()).toHaveLength(2);
+    queue.push(open("a.example"), text("又好了"));
+    me.say("再打开");
+    await until(() => {
+      expect(cards()).toHaveLength(3);
+    });
+    me.decide(true);
+    await me.replied("又好了");
+    expect(visited).toEqual(["a.example", "a.example", "a.example"]);
   });
 
   it("Core 不接受聊天里的答复时，卡片不算答完，改提示到电脑或手机上处理", async () => {

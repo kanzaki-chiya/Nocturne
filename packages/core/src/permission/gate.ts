@@ -88,7 +88,7 @@ export interface PolicyGateOptions extends ReviewInputSources {
   assistantPermissions?: () => AssistantConfig["alwaysAllow"];
   /**
    * 只给「允许」「拒绝」两个选项（助理段和它的子代理，ADR-0147）。
-   * 「允许」管这一次；软件、网络主机和只读 MCP 工具管到这一轮结束。
+   * 「允许」管这一次；软件、网站、网络主机和只读 MCP 工具管到这一轮结束。
    */
   twoChoices?: boolean | undefined;
   watchAssistantInput?: ((withdraw: () => void) => () => void) | undefined;

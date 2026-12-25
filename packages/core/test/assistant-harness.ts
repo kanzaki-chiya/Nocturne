@@ -9,6 +9,7 @@ import {
   createRuntime,
   type AssistantConfig,
   type FakeHandler,
+  type McpConnector,
   type Runtime,
   type RuntimeSession,
   type ToolDefinition,
@@ -92,6 +93,8 @@ export async function openAssistant(
     subagent?: { background?: boolean | undefined } | undefined;
     /** 经本机假 MCP 服务加入的工具 */
     mcpTools?: ToolDefinition[] | undefined;
+    /** 自带的 MCP 连接器 */
+    mcp?: McpConnector | undefined;
     /** 按请求内容分派脚本（需要区分主会话与子会话时） */
     handler?: FakeHandler | undefined;
   } = {},
@@ -141,6 +144,7 @@ export async function openAssistant(
           },
         }
       : {}),
+    ...(options.mcp ? { mcp: options.mcp } : {}),
     turn: { retryBaseDelayMs: 1 },
   });
   runtimes.push(runtime);

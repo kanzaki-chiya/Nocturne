@@ -11,6 +11,7 @@ import {
   createRuntime,
   type AssistantChatPairing,
   type AssistantConfig,
+  type McpConnector,
   type Runtime,
   type RuntimeSession,
 } from "../src/index.js";
@@ -119,6 +120,8 @@ export interface ChatOptions {
   ws?: string;
   /** 经本机假 MCP 服务加入的工具 */
   mcpTools?: ToolDefinition[];
+  /** 自带的 MCP 连接器 */
+  mcp?: McpConnector;
 }
 
 export async function memoryCredentials(home: string, backend: "memory" | "none" = "memory") {
@@ -205,6 +208,7 @@ export async function openChat(options: ChatOptions = {}) {
           },
         }
       : {}),
+    ...(options.mcp ? { mcp: options.mcp } : {}),
     assistantChat: {
       weixin: { api: weixin.url, cdn: `${weixin.url}/c2c` },
       qq: { portal: qq.url, api: qq.url },

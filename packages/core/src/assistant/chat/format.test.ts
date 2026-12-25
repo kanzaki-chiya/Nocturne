@@ -48,7 +48,7 @@ describe("要批准的内容", () => {
       [{ kind: "site", target: "example.com:8443", detail: "/docs" }],
       NO_TITLES,
     );
-    expect(numbered).toBe("操作网页：\nexample.com:8443\n/docs\n\n1 允许一次\n2 拒绝");
+    expect(numbered).toBe("操作网页：\nexample.com:8443\n/docs\n\n1 允许\n2 拒绝");
     expect(markdown).toContain("操作网页\n\n```\nexample.com:8443\n/docs\n```");
   });
 

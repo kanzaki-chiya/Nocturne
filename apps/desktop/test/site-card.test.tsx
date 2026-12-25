@@ -21,7 +21,11 @@ it.each([
   render(<PermissionCard pending={pending} onRespond={respond} cwd="Z:/project" />);
   expect(screen.getByText("操作网页")).toBeTruthy();
   expect(screen.getByText("example.org:8080")).toBeTruthy();
-  expect(screen.getAllByRole("button")).toHaveLength(3);
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    expect.stringContaining("本会话允许"),
+    expect.stringContaining("始终允许 example.org:8080"),
+    expect.stringContaining("拒绝"),
+  ]);
   fireEvent.click(screen.getByText(label));
   await waitFor(() => expect(respond).toHaveBeenCalledWith(expected));
 });

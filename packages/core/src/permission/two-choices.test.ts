@@ -15,6 +15,7 @@ import type { GateHookContext, GateTurnContext } from "./types.js";
 const base = { workspaceRoot: "C:/ws", caseSensitive: false, nocturneHome: "C:/home" };
 const network = (target = "example.com"): PermissionSubject => ({ kind: "network", target });
 const app = (target = "excel.exe"): PermissionSubject => ({ kind: "app", target });
+const site = (target = "example.com"): PermissionSubject => ({ kind: "site", target });
 const mcp = (target = "docs/search", readOnly = true): PermissionSubject => ({
   kind: "mcp",
   target,
@@ -102,6 +103,7 @@ const kinds: [string, PermissionSubject][] = [
   ["内置写操作", { ...mcp("docs/write", false), builtinAccess: "write" }],
   ["软件", app()],
   ["无法识别的软件", { ...app("PID 99"), appUnresolved: true }],
+  ["网站", site()],
   ["会话", { kind: "session", target: "start:x", ownDispatch: true }],
   ["更高权限的会话", { kind: "session", target: "send:x", ownDispatch: true, elevated: true }],
   ["定时任务", { kind: "schedule", target: "create:x" }],
@@ -139,6 +141,7 @@ const lasting: [string, PermissionSubject, PermissionSubject][] = [
   ["网络按主机", network(), network("other.example")],
   ["只读 MCP 按工具", mcp(), mcp("docs/list")],
   ["软件按程序", app(), app("notepad.exe")],
+  ["网站按主机", site(), site("other.example")],
 ];
 
 describe("管到这一轮结束的允许", () => {
@@ -152,6 +155,8 @@ describe("管到这一轮结束的允许", () => {
     // 前一轮的允许不会因为再次询问而恢复
     await s.asked([second], "t2");
     expect(s.grants).toEqual([]);
+    expect(s.project).not.toHaveBeenCalled();
+    expect(s.save).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -220,6 +225,20 @@ describe("管到这一轮结束的允许", () => {
       }).decision.action,
     ).toBe("deny");
   });
+
+  it("用户拒绝的网站不会被本轮的允许放行", async () => {
+    const rules: AnnotatedRule[] = [
+      { origin: "user", rule: { kind: "site", pattern: "example.com", action: "deny" } },
+    ];
+    const strict = setup({ rules });
+    await strict.asked([site("other.example")]);
+    expect((await strict.check([site()])).decision.action).toBe("deny");
+    const turnGrants: Grant[] = [{ kind: "site", target: "example.com", createdAt: "" }];
+    const decide = (user: AnnotatedRule[]) =>
+      createRulePolicy({ ...base, rules: user }).evaluate([site()], { turnGrants }).decision.action;
+    expect(decide([])).toBe("allow");
+    expect(decide(rules)).toBe("deny");
+  });
 });
 
 it("发消息同时收回同一时间等待的多张确认卡片", async () => {
@@ -267,4 +286,17 @@ it("其他会话不受影响：允许一次不会管到本轮结束，也没有�
     "deny_stop",
   ]);
   await s.asked([network()]);
+});
+
+it("其他会话的网站确认仍是本会话允许、始终允许、拒绝", async () => {
+  const s = setup({ twoChoices: false });
+  const checking = s.check([site()]);
+  await vi.waitFor(() => expect(s.requests).toHaveLength(1));
+  const request = s.requests[0];
+  if (!request) throw new Error("没有确认");
+  expect(request.options).toEqual(["allow_session", "allow_always", "deny"]);
+  expect(await s.respond(request.requestId, { decision: "allow" })).toBe("invalid_reply");
+  expect(await s.respond(request.requestId, { decision: "allow", remember: "session" })).toBe("ok");
+  expect((await checking).decision.action).toBe("allow");
+  expect(s.grants).toMatchObject([{ kind: "site", target: "example.com" }]);
 });

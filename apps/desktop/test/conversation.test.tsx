@@ -812,6 +812,31 @@ describe("桌面助理正在回复", () => {
     });
     expect(card?.querySelector("textarea")).toBeNull();
   });
+  it.each([true, false])("助理的网站确认只有允许和拒绝，手机=%s", (phone) => {
+    const view = active();
+    const { session, methods } = sessionFixture();
+    view.pendingPermission = permission({
+      options: ["allow_once", "deny"],
+      subjects: [{ kind: "site", target: "example.org:8080" }],
+    });
+    const { container } = render(
+      <Conversation
+        {...conversationProps({ session, openUrl: vi.fn() })}
+        view={view}
+        virtualize={phone}
+        assistantChat={{ ...chat, phone }}
+      />,
+    );
+    const card = container.querySelector(".ask");
+    expect(card?.textContent).toContain("操作网页");
+    expect(card?.textContent).toContain("example.org:8080");
+    expect(Array.from(card?.querySelectorAll("button") ?? [], (b) => b.textContent)).toEqual([
+      "允许",
+      "拒绝",
+    ]);
+    fireEvent.click(screen.getByText("允许"));
+    expect(methods.respondPermission).toHaveBeenCalledWith("permission-1", { decision: "allow" });
+  });
   function display(view: SessionView) {
     const props = conversationProps({ ...sessionFixture(), openUrl: vi.fn() });
     const page = () => <Conversation {...props} assistantChat={chat} view={view} />;
