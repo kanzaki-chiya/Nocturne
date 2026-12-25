@@ -40,6 +40,7 @@ import {
 import { ArtifactEntryRow, InlinePage, PageEntryRow } from "./InlinePage";
 import "./grants.css";
 import "./code-colors.css";
+import { isEditableTarget, isUserTyping } from "./card-focus";
 import { diffRows } from "./code-lines";
 import { useCodeHighlight } from "./use-code-highlight";
 import {
@@ -5398,11 +5399,12 @@ export function PermissionCard({
     setInPhone(cardRef.current?.closest(".phone") != null);
   }, []);
 
-  // 卡片挂载即拿走焦点：数字键/Esc 立刻可用（多卡并发时不抢已聚焦卡）
+  // 卡片挂载时若用户未在打字则拿走焦点：数字键/Esc 立刻可用（多卡并发时不抢已聚焦卡）
   useEffect(() => {
     if (!primaryShortcutRef.current) return;
     if (cardRef.current?.closest("[inert]") != null) return;
     if (document.activeElement?.closest(".ask") != null) return;
+    if (isUserTyping()) return;
     cardRef.current?.focus({ preventScroll: assistantCard });
   }, [assistantCard]);
 
@@ -5410,9 +5412,7 @@ export function PermissionCard({
   // Esc 只在以下情况让位：规则表单展开中先退回选项、目标在卡片内部（反馈 textarea 自己处理 Esc 返回选项）、
   // 或输入框的补全/菜单弹层开着（Esc 先关弹层）；焦点在输入框时 Esc 也直接拒绝。
   useEffect(() => {
-    const editable = (target: EventTarget | null): boolean =>
-      target instanceof HTMLElement &&
-      (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
+    const editable = (target: EventTarget | null): boolean => isEditableTarget(target);
     const insideCard = (target: EventTarget | null): boolean =>
       target instanceof Node &&
       cardRef.current !== null &&
@@ -6033,9 +6033,14 @@ export function QuestionCard({
     );
   };
 
-  // 挂载拿走焦点（PermissionCard 同样）：数字键立刻可用。
-  // 自由文本题与已展开的「其他」输入框用 autoFocus 接管；切回选项题时回到卡片。
+  const [allowMountFocus] = useState(() => autoFocus && !isUserTyping());
+  const focusedIndexRef = useRef<number | null>(null);
+  // 挂载时若用户未在打字则拿走焦点（PermissionCard 同样）：数字键立刻可用；
+  // 用户已经在答题、切到下一题时照旧把焦点移到新题输入或卡片。
   useEffect(() => {
+    const isInitial = focusedIndexRef.current === null || focusedIndexRef.current === index;
+    focusedIndexRef.current = index;
+    if (isInitial && !allowMountFocus) return;
     if (cardRef.current?.closest("[inert]") != null) return;
     const current = draftsRef.current[stateRef.current.index];
     const currentQuestion = questionsRef.current[stateRef.current.index];
@@ -6043,7 +6048,7 @@ export function QuestionCard({
     const input = cardRef.current?.querySelector<HTMLElement>("input, textarea");
     if (input) input.focus();
     else cardRef.current?.focus();
-  }, [index]);
+  }, [index, allowMountFocus]);
 
   useEffect(() => {
     resizeQuestionTextarea(otherRef.current, OTHER_MAX_HEIGHT);
@@ -6064,9 +6069,7 @@ export function QuestionCard({
       const currentQuestion = questionsRef.current[at];
       if (currentQuestion === undefined) return;
       const target = event.target;
-      const editable =
-        target instanceof HTMLElement &&
-        (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable);
+      const editable = isEditableTarget(target);
       const inside = target instanceof Node && (cardRef.current?.contains(target) ?? false);
       if (/^[1-9]$/.test(event.key)) {
         if (editable) return;
@@ -6225,7 +6228,6 @@ export function QuestionCard({
               ref={freeRef}
               className="free"
               rows={1}
-              autoFocus={autoFocus}
               aria-label={`${question.question} · 回答`}
               placeholder="输入回答"
               value={draft.text}

@@ -32,6 +32,7 @@ import {
   type FileLinkHooks,
   type ReadOnlyConversationProps,
 } from "../src/Conversation";
+import { Composer } from "../src/Composer";
 import { createAttachmentImageSource } from "../src/attachment-images";
 import { findConversationMatches } from "../src/conversation-find";
 
@@ -4774,6 +4775,302 @@ describe("Conversation 权限卡片 v2", () => {
       }),
     );
     document.body.removeChild(outside);
+  });
+
+  const composerStubProps = {
+    variant: "session" as const,
+    running: true,
+    onSubmit: () => true,
+    onInterrupt: () => undefined,
+    onSlash: () => true,
+    fileRefs: null,
+    pickImages: async () => [],
+  };
+
+  it("普通会话：输入框有字时弹出确认卡片不抢焦点，按数字不触发回复", () => {
+    const view = createSessionView();
+    const fixture = sessionFixture();
+    const props = conversationProps({ ...fixture, openUrl: vi.fn() });
+    const rendered = render(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+    input.setSelectionRange(3, 3);
+    expect(document.activeElement).toBe(input);
+
+    view.pendingPermission = permission();
+    rendered.rerender(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(3);
+    fireEvent.keyDown(input, { key: "x" });
+    fireEvent.keyDown(input, { key: "1" });
+    fireEvent.keyDown(input, { key: "y" });
+    fireEvent.change(input, { target: { value: "abcx1y" } });
+    expect(input.value).toBe("abcx1y");
+    expect(fixture.methods.respondPermission).not.toHaveBeenCalled();
+  });
+
+  it("助理会话：输入框有字时弹出确认卡片不抢焦点，按数字不触发回复", () => {
+    const view = createSessionView();
+    const fixture = sessionFixture();
+    const props = conversationProps({ ...fixture, openUrl: vi.fn() });
+    const assistantChat = {
+      phone: false,
+      sessionRow: () => undefined,
+      onOpenSession: () => undefined,
+    };
+    const rendered = render(
+      <>
+        <Conversation view={view} {...props} assistantChat={assistantChat} />
+        <Composer {...composerStubProps} plain />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+
+    view.pendingPermission = permission({ options: ["allow_once", "deny"] });
+    rendered.rerender(
+      <>
+        <Conversation view={view} {...props} assistantChat={assistantChat} />
+        <Composer {...composerStubProps} plain />
+      </>,
+    );
+    expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "1" });
+    expect(fixture.methods.respondPermission).not.toHaveBeenCalled();
+  });
+
+  it("输入框为空时弹出确认卡片：卡片拿到焦点，按 1 触发第一个选项", async () => {
+    const view = createSessionView();
+    const fixture = sessionFixture();
+    const props = conversationProps({ ...fixture, openUrl: vi.fn() });
+    const rendered = render(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    expect(input.value).toBe("");
+
+    view.pendingPermission = permission();
+    rendered.rerender(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const card = screen.getByRole("region", { name: "权限确认" });
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    fireEvent.keyDown(card, { key: "1" });
+    await waitFor(() =>
+      expect(fixture.methods.respondPermission).toHaveBeenCalledWith("permission-1", {
+        decision: "allow",
+      }),
+    );
+  });
+
+  it("输入框为空但正在组字时弹出确认卡片不抢焦点", () => {
+    const view = createSessionView();
+    const fixture = sessionFixture();
+    const props = conversationProps({ ...fixture, openUrl: vi.fn() });
+    const rendered = render(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.compositionStart(input);
+    expect(input.value).toBe("");
+
+    view.pendingPermission = permission();
+    rendered.rerender(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "1" });
+    expect(fixture.methods.respondPermission).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+  });
+
+  it("焦点在消息输入框以外的可输入位置（即使为空）时弹出确认卡片不抢焦点", () => {
+    const cases: { name: string; build: () => HTMLElement }[] = [
+      {
+        name: "搜索框",
+        build: () => {
+          const el = document.createElement("input");
+          el.type = "search";
+          return el;
+        },
+      },
+      {
+        name: "终端",
+        build: () => {
+          const wrap = document.createElement("div");
+          wrap.className = "xterm";
+          const ta = document.createElement("textarea");
+          ta.className = "xterm-helper-textarea";
+          wrap.appendChild(ta);
+          document.body.appendChild(wrap);
+          return ta;
+        },
+      },
+      {
+        name: "内嵌页面评论框",
+        build: () => {
+          const ta = document.createElement("textarea");
+          ta.className = "page-comment-popover-input";
+          return ta;
+        },
+      },
+    ];
+    for (const item of cases) {
+      const target = item.build();
+      if (!target.isConnected) document.body.appendChild(target);
+      target.focus();
+      expect(document.activeElement).toBe(target);
+
+      const view = createSessionView();
+      view.pendingPermission = permission();
+      const { methods } = mount(view);
+      expect(screen.getByRole("region", { name: "权限确认" })).toBeTruthy();
+      expect(document.activeElement).toBe(target);
+      fireEvent.keyDown(target, { key: "1" });
+      expect(methods.respondPermission).not.toHaveBeenCalled();
+
+      cleanup();
+      (target.closest(".xterm") ?? target).remove();
+    }
+  });
+
+  it("没拿到焦点的确认卡片：清空输入框或发消息后焦点不动，点一下卡片后数字键可用", async () => {
+    const view = createSessionView();
+    const fixture = sessionFixture();
+    const props = conversationProps({ ...fixture, openUrl: vi.fn() });
+    const rendered = render(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+
+    view.pendingPermission = permission();
+    rendered.rerender(
+      <>
+        <Conversation view={view} {...props} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const card = screen.getByRole("region", { name: "权限确认" });
+    expect(document.activeElement).toBe(input);
+
+    // 清空输入框后焦点仍停在输入框，卡片不自己来抢
+    fireEvent.change(input, { target: { value: "" } });
+    expect(document.activeElement).toBe(input);
+    // 发送消息后焦点也不跳到卡片
+    fireEvent.change(input, { target: { value: "继续" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement).toBe(input);
+
+    // 点一下（聚焦）卡片后数字键照常可用
+    card.focus();
+    fireEvent.click(card);
+    fireEvent.keyDown(card, { key: "1" });
+    await waitFor(() =>
+      expect(fixture.methods.respondPermission).toHaveBeenCalledWith("permission-1", {
+        decision: "allow",
+      }),
+    );
+  });
+
+  it("提问卡片出现时不抢打字中的焦点；答题中切到下一题时焦点照旧移动", async () => {
+    const fixture = sessionFixture();
+    const pending: PendingQuestion = {
+      requestId: "q-focus-1",
+      callId: "call-q-1",
+      questions: [
+        {
+          header: "第一题",
+          question: "选一个方案",
+          options: [{ label: "方案 A" }, { label: "方案 B" }],
+        },
+        {
+          header: "第二题",
+          question: "补充说明",
+        },
+      ],
+    };
+    // 自由文本题在首个位置时也不因 autoFocus 抢焦点
+    const freePending: PendingQuestion = {
+      requestId: "q-focus-free",
+      callId: "call-q-free",
+      questions: [{ header: "自由", question: "随便说点什么" }],
+    };
+
+    const rendered = render(
+      <>
+        {null}
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.change(input, { target: { value: "正在写" } });
+
+    rendered.rerender(
+      <>
+        <QuestionCard key={freePending.requestId} pending={freePending} session={fixture.session} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    expect(screen.getByRole("region", { name: "提问" })).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+
+    // 换两题提问卡片：出现时不抢焦点
+    rendered.rerender(
+      <>
+        <QuestionCard key={pending.requestId} pending={pending} session={fixture.session} />
+        <Composer {...composerStubProps} />
+      </>,
+    );
+    expect(document.activeElement).toBe(input);
+
+    // 清空输入框焦点也不跳走
+    fireEvent.change(input, { target: { value: "" } });
+    expect(document.activeElement).toBe(input);
+
+    // 用户开始答题并切到第二题（自由文本题）：焦点照旧移到第二题输入框
+    fireEvent.click(screen.getByRole("tab", { name: "第二题" }));
+    const freeBox = screen.getByLabelText("补充说明 · 回答");
+    await waitFor(() => expect(document.activeElement).toBe(freeBox));
+
+    // 再切回第一题（选项题）：焦点照旧移回卡片
+    fireEvent.click(screen.getByRole("tab", { name: "第一题" }));
+    const qcard = screen.getByRole("region", { name: "提问" });
+    await waitFor(() => expect(document.activeElement).toBe(qcard));
   });
 });
 

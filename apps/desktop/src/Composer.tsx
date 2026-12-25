@@ -1670,6 +1670,9 @@ export function Composer({
         ref={textarea}
         rows={1}
         value={visibleDraft}
+        data-composer-input=""
+        data-composer-has-text={draft.length > 0 ? "true" : undefined}
+        data-composing={composing ? "true" : undefined}
         placeholder={draftSkill ? undefined : (placeholder ?? defaultPlaceholder)}
         aria-autocomplete="list"
         aria-controls={popup !== null ? listId : undefined}

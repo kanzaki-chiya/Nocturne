@@ -935,3 +935,90 @@ it("手机端编辑并重发：附件超过远程单条上限时显示输入框�
     URL.revokeObjectURL = origRevoke;
   }
 });
+
+it("手机会话页打字时弹出确认卡片不抢焦点，按数字不误选", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  history.replaceState(null, "", "/");
+  const [transport] = createMemoryTransportPair();
+  const client = createRpcClient(transport, { clientName: "test" });
+  const storage = memoryStorage();
+  await storage.putHost({ hostId: "host", hostPub: "pub", name: "电脑 1", pairedAt: 1 });
+  await storage.identity();
+  let receive: ((e: RuntimeEvent) => void) | undefined;
+  const respondPermission = vi.fn(() => Promise.resolve());
+  const session = fakeSession({
+    id: "s-phone-focus",
+    respondPermission,
+    pendingInputs: async () => ({ items: [], paused: false }),
+    describeSkills: async () => ({ skills: [] }),
+    describeExternalAgents: async () => ({ agents: [] }),
+    listGrants: async () => [],
+    subscribe: (fn: typeof receive) => {
+      receive = fn;
+      return Promise.resolve({ lastSeq: 0, unsubscribe: vi.fn() });
+    },
+  });
+  vi.spyOn(client.runtime, "listSessions").mockResolvedValue([
+    {
+      id: "s-phone-focus",
+      createdAt: new Date().toISOString(),
+      model: { provider: "fake", model: "fake-1" },
+      cwd: "Z:/work",
+      workspaceRoot: "Z:/work",
+      mtimeMs: 1,
+      locked: true,
+      firstText: "手机打字会话",
+    },
+  ]);
+  vi.spyOn(client.runtime, "resumeSession").mockResolvedValue({
+    session,
+    opened: { warnings: [] as string[] } as SessionOpened,
+  } as Awaited<ReturnType<typeof client.runtime.resumeSession>>);
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<PhoneApp storage={storage} />);
+  });
+  await act(async () => {
+    await shared.connect?.(client, { subscribePush: vi.fn(), unsubscribePush: vi.fn() });
+  });
+  const project = [...container.querySelectorAll<HTMLButtonElement>(".phone-row")].find((row) =>
+    row.textContent?.includes("work"),
+  );
+  await act(() => project?.click());
+  await act(() => container.querySelector<HTMLButtonElement>(".phone-row.session")?.click());
+
+  const input = container.querySelector<HTMLTextAreaElement>(".phone-composer textarea");
+  if (input === null) throw new Error("缺少手机输入框");
+  await act(() => {
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+  });
+  expect(document.activeElement).toBe(input);
+
+  const perm: PendingPermission = {
+    requestId: "phone-perm-1",
+    callId: "call-1",
+    toolName: "shell",
+    subjects: [{ kind: "shell", target: "ls" }],
+    reason: "需要执行命令",
+    options: ["allow_once", "deny"],
+  };
+  await act(() =>
+    receive?.({
+      sessionId: "s-phone-focus",
+      seq: 0,
+      time: new Date().toISOString(),
+      type: "permission.requested",
+      payload: perm,
+    }),
+  );
+  expect(container.querySelector(".phone-sheet .ask")).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "1" });
+  expect(respondPermission).not.toHaveBeenCalled();
+  client.close();
+});

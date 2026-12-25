@@ -909,6 +909,9 @@ export function PhoneComposer({
             aria-label="消息"
             rows={1}
             value={visibleDraft}
+            data-composer-input=""
+            data-composer-has-text={draft.length > 0 ? "true" : undefined}
+            data-composing={composing ? "true" : undefined}
             placeholder={draftSkill ? undefined : (placeholder ?? "输入消息")}
             onChange={(event) => {
               historyIndex.current = undefined;
