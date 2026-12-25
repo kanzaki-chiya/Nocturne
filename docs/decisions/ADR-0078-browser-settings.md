@@ -45,7 +45,7 @@
 
 ## 之后
 
-- 网站权限：按网站选允许、询问、拒绝，另有「其他网站」的缺省。判定必须放在权限层（[permissions.md](../architecture/permissions.md)），不能在外壳或界面里自行决定；第一步不做，界面上不留任何入口。用户自己的 Chrome 和 Edge 的网站权限见 [ADR-0155](ADR-0155-user-browser-extension.md)，内置浏览器仍没有。
+- 网站权限：按网站选允许、询问、拒绝，另有「其他网站」的缺省。判定必须放在权限层（[permissions.md](../architecture/permissions.md)），不能在外壳或界面里自行决定；第一步不做，界面上不留任何入口。
 
 ## 不做
 
@@ -68,3 +68,7 @@
 主窗口原本未注册 `on_download`，图片查看器的「下载」与对话内文件附件卡片的下载走 WebView2 默认行为直接落到系统「下载」文件夹，不询问位置。现给主窗口注册 `on_download`，与面板浏览器用户标签共用 `browser::resolve_download_destination`、`download_prefs`、`pending_saves` 与 `browser_policy::plan_download`（主窗口不发面板浏览器的 `BrowserMessage::Download` 通知；`download_prefs` 尚未同步时同样按询问处理）。
 
 既然这两项管应用内所有下载而不再只属于面板浏览器，「下载」分组（标题与两行控件、文字、存储字段 `downloadAsk` / `downloadDir`、`browser_downloads_set` 命令及同步时机原样保留）从「设置 › 浏览器」移至「设置 › 常规」，位于「普通对话」之后、「更新」之前；没有 `downloads` 外壳能力时仍不显示，「浏览器」页保留「Agent 浏览器」「打开方式」「浏览数据」三组。
+
+## 修订（2026-12-25）：用户自己的浏览器有网站权限
+
+「之后」里的网站权限，用在用户自己的 Chrome 和 Edge 上，见 [ADR-0155](ADR-0155-user-browser-extension.md)。内置浏览器仍按工具判定，不加网站权限。
