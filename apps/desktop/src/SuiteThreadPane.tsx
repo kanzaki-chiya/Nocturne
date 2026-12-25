@@ -159,6 +159,7 @@ export function SuiteThreadPane({
       ) : null}
       <Composer
         key={`suite-thread-composer:${childSessionId}`}
+        sessionId={childSessionId}
         controls={controls}
         externalCommands={view.meta?.agent ? (view.externalCommands ?? []) : undefined}
         hidden={view.pendingQuestion !== undefined}

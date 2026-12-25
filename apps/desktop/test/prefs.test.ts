@@ -554,4 +554,39 @@ describe("外观：字体与字号", () => {
       expect(parsed.reduceMotion).toBeUndefined();
     }
   });
+
+  it("todosCollapsed 与 todosCollapsedSessions 读写往返，损坏项逐条丢弃", () => {
+    const storage = memoryStorage();
+    const store = createPrefsStore(storage);
+    store.update({
+      todosCollapsed: true,
+      todosCollapsedSessions: { a: true, b: false },
+    });
+    const reread = createPrefsStore(storage);
+    expect(reread.get().todosCollapsed).toBe(true);
+    expect(reread.get().todosCollapsedSessions).toEqual({ a: true, b: false });
+    // 修改返回值不影响内部状态
+    const copy = reread.get().todosCollapsedSessions;
+    if (copy !== undefined) copy.a = false;
+    expect(reread.get().todosCollapsedSessions?.a).toBe(true);
+
+    // 损坏项逐条过滤，空键与非布尔丢弃，整体类型不对回退 undefined
+    const mixed = createPrefsStore(
+      memoryStorage({
+        [PREFS_KEY]: JSON.stringify({
+          todosCollapsed: "yes",
+          todosCollapsedSessions: { a: true, b: "no", "": true, c: false, d: 1 },
+        }),
+      }),
+    ).get();
+    expect(mixed.todosCollapsed).toBeUndefined();
+    expect(mixed.todosCollapsedSessions).toEqual({ a: true, c: false });
+
+    for (const bad of ["nope", [true], null, 42, {}]) {
+      const parsed = createPrefsStore(
+        memoryStorage({ [PREFS_KEY]: JSON.stringify({ todosCollapsedSessions: bad }) }),
+      ).get();
+      expect(parsed.todosCollapsedSessions).toBeUndefined();
+    }
+  });
 });

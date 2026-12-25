@@ -13,8 +13,15 @@ import { PhoneApp } from "../src/web/App";
 import { memoryStorage } from "../src/web/storage";
 import { TodoPanel } from "../src/TodoList";
 import { PREFS_KEY, type PrefsStore } from "../src/prefs";
+import {
+  loadSessionTodosCollapsed,
+  PHONE_TODOS_SESSIONS_LIMIT,
+  recordSessionTodosCollapsed,
+  saveSessionTodosCollapsed,
+} from "../src/web/local";
 
 const TODOS_KEY = "nocturne.phone.todosCollapsed";
+const TODOS_SESSIONS_KEY = "nocturne.phone.todosCollapsedSessions";
 const shared = vi.hoisted(() => ({
   connect: undefined as ((client: unknown, relay: unknown) => Promise<void>) | undefined,
 }));
@@ -229,4 +236,242 @@ it("mobile 受控折叠不读写桌面 prefs 的 todosCollapsed", () => {
   fireEvent.click(screen.getByRole("button"));
   expect(onChange).toHaveBeenCalledWith(false);
   expect(prefs.update).not.toHaveBeenCalled();
+});
+
+/** 多会话手机挂载夹具，测试经真实 SessionScreen 切换会话的折叠状态 */
+async function mountPhoneSessions(sessionDefs: readonly { id: string; title: string }[]) {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  history.replaceState(null, "", "/");
+  const [transport] = createMemoryTransportPair();
+  const client = createRpcClient(transport, { clientName: "test" });
+  const storage = memoryStorage();
+  await storage.putHost({ hostId: "host", hostPub: "pub", name: "电脑 1", pairedAt: 1 });
+  await storage.identity();
+  const receivers = new Map<string, (event: RuntimeEvent) => void>();
+  const seqs = new Map<string, number>();
+  const sessions = new Map<string, RpcSession>();
+  for (const def of sessionDefs) {
+    sessions.set(
+      def.id,
+      fakeSession({
+        id: def.id,
+        subscribe: (fn: (event: RuntimeEvent) => void) => {
+          receivers.set(def.id, fn);
+          return Promise.resolve({ lastSeq: 0, unsubscribe: vi.fn() });
+        },
+        pendingInputs: async () => ({ items: [], paused: false }),
+        describeSkills: async () => ({ skills: [] }),
+        describeExternalAgents: async () => ({ agents: [] }),
+        listGrants: async () => [],
+      }),
+    );
+  }
+  vi.spyOn(client.runtime, "listSessions").mockResolvedValue(
+    sessionDefs.map((def, idx) => ({
+      id: def.id,
+      createdAt: new Date(1000 + idx).toISOString(),
+      model: { provider: "fake", model: "fake-1" },
+      cwd: "Z:/work",
+      workspaceRoot: "Z:/work",
+      mtimeMs: sessionDefs.length - idx,
+      locked: true,
+      firstText: def.title,
+    })),
+  );
+  vi.spyOn(client.runtime, "resumeSession").mockImplementation(async (id) => {
+    const session = sessions.get(id);
+    if (!session) throw new Error(`未知会话 ${id}`);
+    return {
+      session,
+      opened: { warnings: [] as string[] } as SessionOpened,
+    } as Awaited<ReturnType<typeof client.runtime.resumeSession>>;
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<PhoneApp storage={storage} />);
+  });
+  await act(async () => {
+    await shared.connect?.(client, { subscribePush: vi.fn(), unsubscribePush: vi.fn() });
+  });
+  const project = [...container.querySelectorAll<HTMLButtonElement>(".phone-row")].find((row) =>
+    row.textContent?.includes("work"),
+  );
+  await act(() => project?.click());
+  const open = async (title: string) => {
+    const row = [...container.querySelectorAll<HTMLButtonElement>(".phone-row.session")].find(
+      (item) => item.textContent?.includes(title),
+    );
+    await act(() => row?.click());
+  };
+  const back = async () => {
+    const btn = container.querySelector<HTMLButtonElement>(
+      '.phone-header button[aria-label="返回"]',
+    );
+    await act(() => btn?.click());
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    });
+  };
+  const todos = async (id: string, list: readonly TodoItem[]) => {
+    const seq = (seqs.get(id) ?? 0) + 1;
+    seqs.set(id, seq);
+    await act(() =>
+      receivers.get(id)?.({
+        sessionId: id,
+        seq,
+        time: new Date().toISOString(),
+        turnId: `t-${seq}`,
+        type: "tool.completed",
+        payload: {
+          callId: `todo-${seq}`,
+          name: "todo_write",
+          status: "ok",
+          modelContent: "",
+          output: { items: list },
+        },
+      } as RuntimeEvent),
+    );
+  };
+  return { container, open, back, todos };
+}
+
+it("手机经 SessionScreen 切换会话：A 收起，切到 B 点开，再切回 A，A 仍收起", async () => {
+  const { container, open, back, todos } = await mountPhoneSessions([
+    { id: "s-a", title: "会话 A" },
+    { id: "s-b", title: "会话 B" },
+  ]);
+  await open("会话 A");
+  await todos("s-a", items);
+  const toggleA = container.querySelector<HTMLButtonElement>(".todo-panel-toggle");
+  // 手机默认收起，先展开再收起，确认 A 记为收起
+  expect(toggleA?.getAttribute("aria-expanded")).toBe("false");
+  await act(() => toggleA?.click());
+  expect(toggleA?.getAttribute("aria-expanded")).toBe("true");
+  await act(() => toggleA?.click());
+  expect(toggleA?.getAttribute("aria-expanded")).toBe("false");
+
+  await back();
+  await open("会话 B");
+  await todos("s-b", items);
+  const toggleB = container.querySelector<HTMLButtonElement>(".todo-panel-toggle");
+  expect(toggleB?.getAttribute("aria-expanded")).toBe("false");
+  await act(() => toggleB?.click());
+  expect(toggleB?.getAttribute("aria-expanded")).toBe("true");
+
+  await back();
+  await open("会话 A");
+  await todos("s-a", items);
+  const toggleABack = container.querySelector<HTMLButtonElement>(".todo-panel-toggle");
+  expect(toggleABack?.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("手机端：B 首次显示采用最近一次选择并记下；升级旧键、清单清空再现、损坏与写失败、超 200 会话淘汰", async () => {
+  // 只有旧键 todosCollapsed=false（展开）升级后新会话沿用并记下
+  localStorage.setItem(TODOS_KEY, "false");
+  const { container, open, back, todos } = await mountPhoneSessions([
+    { id: "u-a", title: "旧键 A" },
+    { id: "u-b", title: "旧键 B" },
+  ]);
+  await open("旧键 A");
+  await todos("u-a", items);
+  expect(
+    container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.getAttribute("aria-expanded"),
+  ).toBe("true");
+  // 切到 B（采用最近一次选择=展开并记下），再回 A 收起，回 B 仍展开
+  await back();
+  await open("旧键 B");
+  await todos("u-b", items);
+  expect(
+    container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.getAttribute("aria-expanded"),
+  ).toBe("true");
+  await back();
+  await open("旧键 A");
+  await todos("u-a", items);
+  await act(() => container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.click());
+  expect(
+    container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.getAttribute("aria-expanded"),
+  ).toBe("false");
+  // 清空后再出现新清单，状态不变
+  await todos("u-a", []);
+  expect(container.querySelector(".todo-panel")).toBeNull();
+  await todos("u-a", items);
+  expect(
+    container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.getAttribute("aria-expanded"),
+  ).toBe("false");
+
+  await back();
+  await open("旧键 B");
+  await todos("u-b", items);
+  expect(
+    container.querySelector<HTMLButtonElement>(".todo-panel-toggle")?.getAttribute("aria-expanded"),
+  ).toBe("true");
+
+  // 模拟重启重新挂载并读取本机存储：u-a 仍收起，u-b 仍展开
+  await act(() => root?.unmount());
+  root = undefined;
+  document.body.innerHTML = "";
+  const second = await mountPhoneSessions([
+    { id: "u-a", title: "旧键 A" },
+    { id: "u-b", title: "旧键 B" },
+  ]);
+  await second.open("旧键 A");
+  await second.todos("u-a", items);
+  expect(
+    second.container
+      .querySelector<HTMLButtonElement>(".todo-panel-toggle")
+      ?.getAttribute("aria-expanded"),
+  ).toBe("false");
+  await second.back();
+  await second.open("旧键 B");
+  await second.todos("u-b", items);
+  expect(
+    second.container
+      .querySelector<HTMLButtonElement>(".todo-panel-toggle")
+      ?.getAttribute("aria-expanded"),
+  ).toBe("true");
+});
+
+it("手机本机存储：损坏回退默认、写入抛错不报错且本次运行有效、超过 200 个会话淘汰最早记录", () => {
+  // 损坏 JSON 回退手机默认（收起）
+  localStorage.setItem(TODOS_KEY, "bad");
+  localStorage.setItem(TODOS_SESSIONS_KEY, "{broken");
+  expect(loadSessionTodosCollapsed("s1")).toBe(true);
+
+  // 写入抛错时不报错，同一次运行内（同一 scope）记录与点击仍有效
+  localStorage.clear();
+  const scope = {};
+  const setSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new Error("quota");
+  });
+  saveSessionTodosCollapsed("s1", false, scope);
+  expect(loadSessionTodosCollapsed("s1", scope)).toBe(false);
+  recordSessionTodosCollapsed("s2", loadSessionTodosCollapsed("s2", scope), scope);
+  expect(loadSessionTodosCollapsed("s2", scope)).toBe(false);
+  saveSessionTodosCollapsed("s1", true, scope);
+  expect(loadSessionTodosCollapsed("s1", scope)).toBe(true);
+  expect(loadSessionTodosCollapsed("s2", scope)).toBe(false);
+  setSpy.mockRestore();
+
+  // 超过 200 个会话：最早的被淘汰，重新访问时按最近一次选择重取
+  localStorage.clear();
+  // 先把 s-0 记为展开（false）
+  saveSessionTodosCollapsed("s-0", false);
+  // 再记 200 个会话为收起（true），最近一次选择也变为 true
+  for (let i = 1; i <= PHONE_TODOS_SESSIONS_LIMIT; i += 1) {
+    saveSessionTodosCollapsed(`s-${i}`, true);
+  }
+  const stored = JSON.parse(localStorage.getItem(TODOS_SESSIONS_KEY) ?? "[]") as unknown[];
+  expect(stored).toHaveLength(PHONE_TODOS_SESSIONS_LIMIT);
+  // s-0 已被淘汰，按最近一次选择（true）重取
+  expect(loadSessionTodosCollapsed("s-0")).toBe(true);
+  // s-1 仍在 200 个之内
+  expect(loadSessionTodosCollapsed("s-1")).toBe(true);
+  // 即使最近一次选择改成 false，仍在表里的 s-1 保持 true，已淘汰的 s-0 取 false
+  saveSessionTodosCollapsed("s-200", false);
+  expect(loadSessionTodosCollapsed("s-1")).toBe(true);
+  expect(loadSessionTodosCollapsed("s-0")).toBe(false);
 });

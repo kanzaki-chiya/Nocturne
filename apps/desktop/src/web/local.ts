@@ -12,6 +12,8 @@ const THEME_KEY = "nocturne.phone.theme";
 const THEME_PRESETS_KEY = "nocturne.phone.themePresets";
 const THEME_HOST_KEY = "nocturne.phone.themeHost";
 const TODOS_KEY = "nocturne.phone.todosCollapsed";
+const TODOS_SESSIONS_KEY = "nocturne.phone.todosCollapsedSessions";
+export const PHONE_TODOS_SESSIONS_LIMIT = 200;
 const DIAGNOSTICS_KEY = "nocturne.phone.diagnostics";
 const DIAGNOSTICS_LIMIT = 8;
 
@@ -30,11 +32,13 @@ function read(key: string): string | null {
   }
 }
 
-function write(key: string, value: string): void {
+function write(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
     // 存不下只影响下次打开的默认值
+    return false;
   }
 }
 
@@ -152,13 +156,127 @@ export function applyStoredPhoneAppearance(root: HTMLElement): void {
   );
 }
 
-/** 会话页任务清单默认收起；手机自己的状态，不读写桌面 prefs 的 todosCollapsed。 */
-export function loadTodosCollapsed(): boolean {
+interface PhoneTodosMemory {
+  last?: boolean;
+  sessions?: Map<string, boolean>;
+}
+
+/** 写不进 localStorage 时在本次运行内保持内存副本，按 PhoneSessions 实例隔离避免跨次运行串扰。 */
+const phoneTodosFallback = new WeakMap<object, PhoneTodosMemory>();
+
+function fallbackFor(scope: object | undefined): PhoneTodosMemory | undefined {
+  if (scope === undefined) return undefined;
+  let mem = phoneTodosFallback.get(scope);
+  if (mem === undefined) {
+    mem = {};
+    phoneTodosFallback.set(scope, mem);
+  }
+  return mem;
+}
+
+function trimSessionMap(map: Map<string, boolean>): Map<string, boolean> {
+  while (map.size > PHONE_TODOS_SESSIONS_LIMIT) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  return map;
+}
+
+function readStoredTodoSessions(): Map<string, boolean> {
+  const map = new Map<string, boolean>();
+  const raw = read(TODOS_SESSIONS_KEY);
+  if (raw === null) return map;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return map;
+    for (const item of parsed) {
+      if (
+        Array.isArray(item) &&
+        item.length === 2 &&
+        typeof item[0] === "string" &&
+        item[0] !== "" &&
+        typeof item[1] === "boolean"
+      ) {
+        map.delete(item[0]);
+        map.set(item[0], item[1]);
+      }
+    }
+  } catch {
+    return new Map<string, boolean>();
+  }
+  return trimSessionMap(map);
+}
+
+function readTodoSessions(scope?: object): Map<string, boolean> {
+  const mem = scope !== undefined ? phoneTodosFallback.get(scope) : undefined;
+  if (mem?.sessions !== undefined) return new Map(mem.sessions);
+  return readStoredTodoSessions();
+}
+
+function writeTodoSessions(map: Map<string, boolean>, scope?: object): void {
+  trimSessionMap(map);
+  const ok = write(TODOS_SESSIONS_KEY, JSON.stringify([...map.entries()]));
+  if (ok) {
+    const mem = scope !== undefined ? phoneTodosFallback.get(scope) : undefined;
+    if (mem !== undefined) delete mem.sessions;
+  } else {
+    const mem = fallbackFor(scope);
+    if (mem !== undefined) mem.sessions = new Map(map);
+  }
+}
+
+/** 会话页任务清单最近一次点击的选择（默认收起）；手机自己的状态，不读写桌面 prefs 的 todosCollapsed。 */
+export function loadTodosCollapsed(scope?: object): boolean {
+  const mem = scope !== undefined ? phoneTodosFallback.get(scope) : undefined;
+  if (mem?.last !== undefined) return mem.last;
   return read(TODOS_KEY) !== "false";
 }
 
-export function saveTodosCollapsed(collapsed: boolean): void {
-  write(TODOS_KEY, collapsed ? "true" : "false");
+export function saveTodosCollapsed(collapsed: boolean, scope?: object): void {
+  const ok = write(TODOS_KEY, collapsed ? "true" : "false");
+  if (ok) {
+    const mem = scope !== undefined ? phoneTodosFallback.get(scope) : undefined;
+    if (mem !== undefined) delete mem.last;
+  } else {
+    const mem = fallbackFor(scope);
+    if (mem !== undefined) mem.last = collapsed;
+  }
+}
+
+/** 读取某个会话的任务清单折叠状态；没记过则采用这台设备上最近一次点击的选择（默认收起）。 */
+export function loadSessionTodosCollapsed(sessionId: string, scope?: object): boolean {
+  const sessions = readTodoSessions(scope);
+  const recorded = sessions.get(sessionId);
+  if (recorded !== undefined) return recorded;
+  return loadTodosCollapsed(scope);
+}
+
+/** 首次显示清单时按当前解析值记下该会话，已记过则保持原值并刷新最近使用顺序；只留最近 200 个会话。 */
+export function recordSessionTodosCollapsed(
+  sessionId: string,
+  collapsed: boolean,
+  scope?: object,
+): void {
+  const sessions = readTodoSessions(scope);
+  const existing = sessions.get(sessionId);
+  const value = existing ?? collapsed;
+  sessions.delete(sessionId);
+  sessions.set(sessionId, value);
+  writeTodoSessions(sessions, scope);
+}
+
+/** 用户在某个会话里点任务清单开关：同时更新这个会话的记录和最近一次选择。 */
+export function saveSessionTodosCollapsed(
+  sessionId: string,
+  collapsed: boolean,
+  scope?: object,
+): void {
+  saveTodosCollapsed(collapsed, scope);
+  const sessions = readTodoSessions(scope);
+  sessions.delete(sessionId);
+  sessions.set(sessionId, collapsed);
+  writeTodoSessions(sessions, scope);
 }
 
 export function loadDisconnects(): DisconnectRecord[] {

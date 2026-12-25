@@ -32,7 +32,11 @@ import { Icon } from "../ui";
 import { SessionHeaderTools, sessionInputHistory } from "./SessionHeaderTools";
 import { SessionGrants, useSessionGrants } from "../SessionGrants";
 import { TodoPanel } from "../TodoList";
-import { loadTodosCollapsed, saveTodosCollapsed } from "./local";
+import {
+  loadSessionTodosCollapsed,
+  recordSessionTodosCollapsed,
+  saveSessionTodosCollapsed,
+} from "./local";
 import { checkSubmitSize, submitOversizeMessage } from "./phone-images";
 import {
   phoneStatus,
@@ -258,7 +262,41 @@ export function SessionScreen({
 }) {
   const { session, view } = entry;
   const observed = entry.observed === true;
-  const [todosCollapsed, setTodosCollapsed] = useState(() => loadTodosCollapsed());
+  const hasTodos = !assistantChat && view.todos.length > 0;
+  const [todoFold, setTodoFold] = useState<{
+    sessionId: string;
+    ready: boolean;
+    collapsed: boolean;
+  }>(() =>
+    hasTodos
+      ? {
+          sessionId: session.id,
+          ready: true,
+          collapsed: loadSessionTodosCollapsed(session.id, sessions),
+        }
+      : { sessionId: session.id, ready: false, collapsed: true },
+  );
+  if (todoFold.sessionId !== session.id) {
+    setTodoFold(
+      hasTodos
+        ? {
+            sessionId: session.id,
+            ready: true,
+            collapsed: loadSessionTodosCollapsed(session.id, sessions),
+          }
+        : { sessionId: session.id, ready: false, collapsed: true },
+    );
+  } else if (hasTodos && !todoFold.ready) {
+    setTodoFold({
+      sessionId: session.id,
+      ready: true,
+      collapsed: loadSessionTodosCollapsed(session.id, sessions),
+    });
+  }
+  useEffect(() => {
+    if (!hasTodos || !todoFold.ready || todoFold.sessionId !== session.id) return;
+    recordSessionTodosCollapsed(session.id, todoFold.collapsed, sessions);
+  }, [hasTodos, todoFold.ready, todoFold.sessionId, todoFold.collapsed, session.id, sessions]);
   const { grants } = useSessionGrants(session, entry.client, observed);
   // 查询函数按会话稳定：圆环的刷新边界由 replaying/key 决定，不因父组件重绘重建。
   const loadContext = useCallback(() => session.describeContext(), [session]);
@@ -772,10 +810,10 @@ export function SessionScreen({
             onError(errorText(error));
           }}
           mobile={{
-            collapsed: todosCollapsed,
+            collapsed: todoFold.collapsed,
             onChange: (next) => {
-              setTodosCollapsed(next);
-              saveTodosCollapsed(next);
+              setTodoFold({ sessionId: session.id, ready: true, collapsed: next });
+              saveSessionTodosCollapsed(session.id, next, sessions);
             },
           }}
         />

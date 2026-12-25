@@ -89,8 +89,10 @@ export interface Prefs {
   plainWorkspaces: string[];
   /** 自动检查更新（默认开；只有显式 false 才关闭） */
   autoUpdate?: boolean | undefined;
-  /** 常驻任务清单折叠状态；缺省展开，全局一份 */
+  /** 任务清单折叠状态：这台设备上最近一次点击的选择（缺省展开），作为新会话首次显示清单时的初始值 */
   todosCollapsed?: boolean | undefined;
+  /** 按会话记录的任务清单折叠状态；会话被删除时随 panelSessions 一并清掉 */
+  todosCollapsedSessions?: Record<string, boolean> | undefined;
   /**
    * 回答内文件引用"默认打开方式"（U-09、ADR-0060）：Nocturne 面板 / 系统默认程序 /
    * VS Code / Cursor。存应用数据（localStorage），不进 settings.json；缺省 panel。
@@ -168,6 +170,19 @@ function strings(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   if (!value.every((v): v is string => typeof v === "string")) return undefined;
   return value;
+}
+
+function parseTodosCollapsedSessions(value: unknown): Record<string, boolean> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const result: Record<string, boolean> = {};
+  let count = 0;
+  for (const [id, collapsed] of Object.entries(value as Record<string, unknown>)) {
+    if (id !== "" && typeof collapsed === "boolean") {
+      result[id] = collapsed;
+      count += 1;
+    }
+  }
+  return count > 0 ? result : undefined;
 }
 
 /** 字号设置的取值：12–20 的整数 */
@@ -253,6 +268,8 @@ function parse(raw: string | null): Prefs {
   if (plainWorkspaces !== undefined) prefs.plainWorkspaces = plainWorkspaces;
   if (typeof obj.autoUpdate === "boolean") prefs.autoUpdate = obj.autoUpdate;
   if (typeof obj.todosCollapsed === "boolean") prefs.todosCollapsed = obj.todosCollapsed;
+  const todoSessions = parseTodosCollapsedSessions(obj.todosCollapsedSessions);
+  if (todoSessions !== undefined) prefs.todosCollapsedSessions = todoSessions;
   // ADR-0060：没有迁移标记的旧选择不读，统一回到缺省的 Nocturne 面板
   if (obj.fileOpenerMigrated === true) {
     prefs.fileOpenerMigrated = true;
@@ -371,6 +388,10 @@ export function createPrefsStore(storage: Storage | undefined): PrefsStore {
         ...(prefs.plainWorkspace !== undefined ? { plainWorkspace: prefs.plainWorkspace } : {}),
         ...(prefs.autoUpdate !== undefined ? { autoUpdate: prefs.autoUpdate } : {}),
         ...(prefs.todosCollapsed !== undefined ? { todosCollapsed: prefs.todosCollapsed } : {}),
+        ...(prefs.todosCollapsedSessions !== undefined &&
+        Object.keys(prefs.todosCollapsedSessions).length > 0
+          ? { todosCollapsedSessions: { ...prefs.todosCollapsedSessions } }
+          : {}),
         ...(prefs.fileOpener !== undefined ? { fileOpener: prefs.fileOpener } : {}),
         ...(prefs.fileOpenerMigrated !== undefined
           ? { fileOpenerMigrated: prefs.fileOpenerMigrated }

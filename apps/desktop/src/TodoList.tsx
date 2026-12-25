@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { TodoItem } from "@nocturne/core/protocol";
 import { visibleGoal, type GoalState } from "@nocturne/core/protocol";
 import { GoalDetail, GoalRow, useGoalExpansion, type GoalActions } from "./GoalRow";
-import type { PrefsStore } from "./prefs";
+import type { Prefs, PrefsStore } from "./prefs";
 import { ICON_SM, Icon } from "./ui";
 import "./todos.css";
 
@@ -60,9 +60,25 @@ export interface TodoPanelMobile {
   onChange: (collapsed: boolean) => void;
 }
 
+function resolveDesktopTodosCollapsed(
+  prefs: Prefs | undefined,
+  sessionId: string | undefined,
+): boolean {
+  if (prefs === undefined) return false;
+  if (
+    sessionId !== undefined &&
+    prefs.todosCollapsedSessions !== undefined &&
+    Object.hasOwn(prefs.todosCollapsedSessions, sessionId)
+  ) {
+    return prefs.todosCollapsedSessions[sessionId] === true;
+  }
+  return prefs.todosCollapsed ?? false;
+}
+
 export function TodoPanel({
   items,
   prefs,
+  sessionId,
   goal,
   goalActions,
   onGoalError = () => undefined,
@@ -70,20 +86,92 @@ export function TodoPanel({
 }: {
   items: readonly TodoItem[];
   prefs?: PrefsStore | undefined;
+  sessionId?: string | undefined;
   goal?: GoalState | undefined;
   goalActions?: GoalActions | undefined;
   onGoalError?: ((error: unknown) => void) | undefined;
   mobile?: TodoPanelMobile | undefined;
 }) {
-  const [innerCollapsed, setInnerCollapsed] = useState(() => prefs?.get().todosCollapsed ?? false);
-  const collapsed = mobile?.collapsed ?? innerCollapsed;
+  const hasTodos = items.length > 0;
+  const [inner, setInner] = useState<{
+    sessionId: string | undefined;
+    ready: boolean;
+    collapsed: boolean;
+  }>(() => {
+    if (mobile) return { sessionId, ready: false, collapsed: mobile.collapsed };
+    if (!hasTodos && sessionId !== undefined) {
+      return { sessionId, ready: false, collapsed: false };
+    }
+    return {
+      sessionId,
+      ready: hasTodos,
+      collapsed: resolveDesktopTodosCollapsed(prefs?.get(), sessionId),
+    };
+  });
+  if (!mobile) {
+    if (inner.sessionId !== sessionId) {
+      setInner(
+        hasTodos || sessionId === undefined
+          ? {
+              sessionId,
+              ready: hasTodos,
+              collapsed: resolveDesktopTodosCollapsed(prefs?.get(), sessionId),
+            }
+          : { sessionId, ready: false, collapsed: false },
+      );
+    } else if (hasTodos && !inner.ready) {
+      setInner({
+        sessionId,
+        ready: true,
+        collapsed: resolveDesktopTodosCollapsed(prefs?.get(), sessionId),
+      });
+    }
+  }
+  useEffect(() => {
+    if (
+      mobile ||
+      prefs === undefined ||
+      sessionId === undefined ||
+      !hasTodos ||
+      !inner.ready ||
+      inner.sessionId !== sessionId
+    ) {
+      return;
+    }
+    const current = prefs.get();
+    if (
+      current.todosCollapsedSessions !== undefined &&
+      Object.hasOwn(current.todosCollapsedSessions, sessionId)
+    ) {
+      return;
+    }
+    prefs.update({
+      todosCollapsedSessions: {
+        ...current.todosCollapsedSessions,
+        [sessionId]: inner.collapsed,
+      },
+    });
+  }, [mobile, prefs, sessionId, hasTodos, inner.ready, inner.sessionId, inner.collapsed]);
+  const collapsed = mobile?.collapsed ?? inner.collapsed;
   const setCollapsed = (next: boolean) => {
     if (mobile) {
       mobile.onChange(next);
       return;
     }
-    setInnerCollapsed(next);
-    prefs?.update({ todosCollapsed: next ? true : undefined });
+    setInner({ sessionId, ready: true, collapsed: next });
+    if (prefs === undefined) return;
+    if (sessionId !== undefined) {
+      const current = prefs.get();
+      prefs.update({
+        todosCollapsed: next,
+        todosCollapsedSessions: {
+          ...current.todosCollapsedSessions,
+          [sessionId]: next,
+        },
+      });
+    } else {
+      prefs.update({ todosCollapsed: next });
+    }
   };
   const shownGoal = visibleGoal(goal);
   const [goalExpanded, setGoalExpanded] = useGoalExpansion(shownGoal);

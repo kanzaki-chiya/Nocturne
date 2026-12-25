@@ -180,6 +180,7 @@ export interface ComposerSubmit {
 export type ComposerSubmitResult = boolean | "rejected-draft";
 
 export interface ComposerProps {
+  sessionId?: string | undefined;
   sessionOpening?: boolean;
   hidden?: boolean;
   todos?: readonly TodoItem[];
@@ -340,6 +341,7 @@ interface PopupRow {
 }
 
 export function Composer({
+  sessionId,
   hidden = false,
   running,
   disabled = false,
@@ -1847,6 +1849,7 @@ export function Composer({
           <TodoPanel
             items={todos}
             prefs={prefs}
+            sessionId={sessionId}
             goal={goal}
             goalActions={goalActions}
             onGoalError={onGoalError}

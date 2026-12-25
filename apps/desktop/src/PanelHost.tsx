@@ -643,7 +643,7 @@ export function useSidePanel({
     }
     for (const s of sessions) seenIds.current.add(s.id);
     const gone = vanishedSessions(
-      [...Object.keys(stored), ...panels.keys()],
+      [...Object.keys(stored), ...Object.keys(p.todosCollapsedSessions ?? {}), ...panels.keys()],
       sessions,
       seenIds.current,
       openIds,
@@ -663,10 +663,22 @@ export function useSidePanel({
       return next;
     });
     const removed = new Set(gone);
+    const latest = prefs.get();
     const rest = Object.fromEntries(
-      Object.entries(prefs.get().panelSessions ?? {}).filter(([id]) => !removed.has(id)),
+      Object.entries(latest.panelSessions ?? {}).filter(([id]) => !removed.has(id)),
     );
-    prefs.update({ panelSessions: rest });
+    const todoEntries = Object.entries(latest.todosCollapsedSessions ?? {}).filter(
+      ([id]) => !removed.has(id),
+    );
+    prefs.update({
+      panelSessions: rest,
+      ...(latest.todosCollapsedSessions !== undefined
+        ? {
+            todosCollapsedSessions:
+              todoEntries.length > 0 ? Object.fromEntries(todoEntries) : undefined,
+          }
+        : {}),
+    });
     // panels / openIds / sessionId 变化不重跑：只在拿到新列表时比对
   }, [sessions, prefs, watcher]);
 

@@ -4621,6 +4621,7 @@ function SessionComposer({
         </div>
       ) : null}
       <Composer
+        sessionId={id}
         sessionOpening={session === undefined}
         hidden={question !== undefined && !questionLayout.keepComposer}
         skills={skills}

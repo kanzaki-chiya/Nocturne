@@ -292,6 +292,7 @@ export function EnsembleMemberPane({
       ) : null}
       <Composer
         key={`member-composer:${childSessionId}`}
+        sessionId={childSessionId}
         controls={controls}
         externalCommands={view.meta?.agent ? (view.externalCommands ?? []) : undefined}
         hidden={view.pendingQuestion !== undefined}

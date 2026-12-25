@@ -435,6 +435,44 @@ it("每个会话一套面板：切换会话换内容，终端在后台继续；�
   expect(Object.keys(after)).toEqual(["b"]);
 });
 
+it("会话被删除后，todosCollapsedSessions 随 panelSessions 在同一处清掉（即使没有面板记录）", () => {
+  const storage = memoryStorage({
+    [PREFS_KEY]: JSON.stringify({
+      panelSessionsMigrated: true,
+      panelSessions: { a: { open: false, tabs: [] } },
+      todosCollapsed: true,
+      todosCollapsedSessions: { a: true, b: false, c: true },
+    }),
+  });
+  const { prefs, host } = setup(storage);
+  const view = render(
+    <Harness
+      prefs={prefs}
+      host={host}
+      sessionId="b"
+      sessions={[
+        { id: "a", mtimeMs: 1 },
+        { id: "b", mtimeMs: 2 },
+        { id: "c", mtimeMs: 3 },
+      ]}
+      openIds={new Set(["b"])}
+    />,
+  );
+  // a（有面板也有清单记录）和 c（只有清单记录，没有面板记录）都被删除
+  view.rerender(
+    <Harness
+      prefs={prefs}
+      host={host}
+      sessionId="b"
+      sessions={[{ id: "b", mtimeMs: 2 }]}
+      openIds={new Set(["b"])}
+    />,
+  );
+  expect(prefs.get().todosCollapsedSessions).toEqual({ b: false });
+  expect(prefs.get().todosCollapsed).toBe(true);
+  expect(stored(storage).todosCollapsedSessions).toEqual({ b: false });
+});
+
 it("刚建好的会话还没进列表时不当作被删除", async () => {
   const { prefs, host, terminals } = setup();
   const view = render(<Harness prefs={prefs} host={host} sessionId="new" sessions={[]} />);
