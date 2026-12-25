@@ -14,6 +14,7 @@ import {
 import type { RpcSession } from "@nocturne/rpc/client";
 
 import { Conversation, QuestionCard } from "../src/Conversation";
+import { planChat } from "../src/assistant-turns";
 import { createAttachmentImageSource } from "../src/attachment-images";
 import {
   buildVirtualOffsets,
@@ -187,6 +188,75 @@ describe("virtual-stream 纯算法", () => {
     const firstEntry = view.entries[0];
     if (!firstEntry) throw new Error("expected first entry");
     expect(estimateEntryHeight(firstEntry)).toBeGreaterThan(0);
+  });
+
+  it("空回复和手机隐藏条目估算、挂载前后都为 0，有内容或附带日期按实测高度", () => {
+    const empty = { ...makeAssistant(1, "  "), turnId: "t1" } as AssistantEntry;
+    expect(estimateEntryHeight(empty)).toBe(0);
+    expect(estimateEntryHeight({ ...makeAssistant(2, "", "想想"), turnId: "t1" })).toBeGreaterThan(
+      0,
+    );
+    expect(
+      estimateEntryHeight({ ...makeAssistant(3, ""), turnId: "t1", finishReason: "aborted" }),
+    ).toBeGreaterThan(0);
+
+    const trigger = {
+      ...makeUser(4, "触发"),
+      schedule: {
+        taskId: "job",
+        kind: "briefing",
+        scheduledAt: "2026-11-19T10:00:00.000Z",
+        trigger: "schedule",
+      },
+    } as ViewEntry;
+    const compacted = {
+      kind: "notice",
+      key: "n:compacted",
+      turnId: "t1",
+      seq: 5,
+      subtype: "compacted",
+      payload: {},
+    } as unknown as ViewEntry;
+    const aborted = {
+      kind: "notice",
+      key: "n:aborted",
+      turnId: "t1",
+      seq: 6,
+      subtype: "turn_end",
+      payload: { reason: "aborted" },
+    } as unknown as ViewEntry;
+    const background = {
+      ...makeUser(7, "后台结果"),
+      backgroundShell: { taskId: "bg" },
+    } as unknown as ViewEntry;
+    const subagent = {
+      ...makeUser(8, "子代理结果"),
+      subagent: { sessionId: "child" },
+    } as unknown as ViewEntry;
+    const entries = [empty, trigger, compacted, aborted, background, subagent];
+    const plan = planChat({ entries, running: false, hideScheduleTrigger: true });
+    for (const entry of entries) expect(plan.hidden.has(entry.key)).toBe(true);
+    const keys = entries.map((entry) => entry.key);
+    expect(buildVirtualOffsets(entries, keys, new Map(), plan.hidden)[entries.length]).toBe(0);
+    const mountedEmpty = new Map([[empty.key, 0]]);
+    expect(buildVirtualOffsets(entries, keys, mountedEmpty, plan.hidden)[entries.length]).toBe(0);
+
+    // 条目后来又有了内容（附带日期、会话行或文字），按实测高度计算。
+    const full = makeAssistant(9, "有内容");
+    const extra = { ...makeAssistant(10, ""), turnId: "t1" } as AssistantEntry;
+    const withExtra = [full, extra];
+    const extraKeys = withExtra.map((entry) => entry.key);
+    const measured = new Map([
+      [full.key, 123],
+      [extra.key, 24],
+    ]);
+    const offsets = buildVirtualOffsets(withExtra, extraKeys, measured, new Set([extra.key]));
+    expect(offsets[1]).toBe(123);
+    expect(offsets[2]).toBe(147);
+    const zeroText = makeAssistant(11, "刚开始有字又清空");
+    expect(buildVirtualOffsets([zeroText], [zeroText.key], new Map([[zeroText.key, 0]]))[1]).toBe(
+      0,
+    );
   });
 });
 
