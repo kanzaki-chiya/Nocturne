@@ -236,6 +236,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
         firstText: "派发目标",
         status: "running",
         openHere: true,
+        clientOpen: false,
         locked: true,
       });
       expect(dispatched?.runningSince).toEqual(expect.any(String));
@@ -265,6 +266,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
         (s) => s.id === dispatched?.id,
       );
       expect(closed?.openHere).toBe(false);
+      expect(closed?.clientOpen).toBe(false);
       expect(closed?.locked).toBe(false);
       expect(closed?.runningSince).toBeUndefined();
       expect(closed !== undefined && "status" in closed).toBe(false);
@@ -859,9 +861,29 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       )?.id;
       if (!targetId) throw new Error("未找到派发目标");
 
+      const beforeOpen = (await h.client.runtime.listSessions({ includeArchived: true })).find(
+        (s) => s.id === targetId,
+      );
+      expect(beforeOpen).toMatchObject({
+        id: targetId,
+        openHere: true,
+        clientOpen: false,
+        status: "running",
+      });
+
       const changed = countSessionsChanged(h.client);
-      // 本机客户端打开正在运行的派发会话，不应触发多余的 sessionsChanged
+      // 本机客户端打开正在运行的派发会话，clientOpen 变为 true 且不触发多余的 sessionsChanged
       const { session: localOpened } = await h.client.runtime.resumeSession(targetId);
+      expect(
+        (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === targetId,
+        ),
+      ).toMatchObject({
+        id: targetId,
+        openHere: true,
+        clientOpen: true,
+        status: "running",
+      });
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 100);
       expect(changed.count()).toBe(0);
 
@@ -899,6 +921,11 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
         );
         return item?.openHere === false && item.locked === false;
       }, "客户端都离开且空闲后照常关闭并释放锁");
+      expect(
+        (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === targetId,
+        ),
+      ).toMatchObject({ openHere: false, clientOpen: false, locked: false });
 
       // 等待发起方处理完首轮回报后空闲
       await waitUntil(async () => {
@@ -993,6 +1020,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       expect(runningItem).toMatchObject({
         id: schedSessionId,
         openHere: true,
+        clientOpen: false,
         status: "running",
         locked: true,
       });
@@ -1020,10 +1048,12 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
     }
   });
 
-  it("Open Artifact 唤醒入口：唤醒已关闭会话后带 openHere、running、runningSince 并通知，结束后关闭", async () => {
-    const holdWake = deferred();
+  it("Open Artifact 唤醒入口：唤醒已关闭会话后带 openHere、running、runningSince 并通知，无人打开时自动关闭，客户端接管后 clientOpen 切换正确", async () => {
+    const holdWake1 = deferred();
+    const holdWake2 = deferred();
     let calls = 0;
-    let wakeRunning = false;
+    let wake1Running = false;
+    let wake2Running = false;
     const wakeConnector = makeWakeConnector();
     const provider = new FakeProvider({
       id: "wake",
@@ -1031,9 +1061,14 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       handler: async (): Promise<FakeScript> => {
         calls += 1;
         if (calls === 1) return textScript("初版完成");
-        wakeRunning = true;
-        await holdWake.promise;
-        return textScript("已按评论修改");
+        if (calls === 2) {
+          wake1Running = true;
+          await holdWake1.promise;
+          return textScript("已按评论修改");
+        }
+        wake2Running = true;
+        await holdWake2.promise;
+        return textScript("二次评论修改");
       },
     });
     const h = await setupMultiProviderRpc({
@@ -1054,6 +1089,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 100);
       const changed = countSessionsChanged(h.client);
 
+      // 第一次唤醒：无人打开时自动关闭并释放锁
       const wakeResult = await wakeConnector.triggerWake({
         sessionId: session.id,
         workspace: h.ws,
@@ -1067,7 +1103,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
         dedupeKey: "wake-1",
       });
       expect(wakeResult.status).toBe("resumed");
-      await until(() => wakeRunning, "唤醒后的轮次进入模型流");
+      await until(() => wake1Running, "唤醒后的轮次进入模型流");
 
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 50);
       expect(changed.count()).toBeGreaterThanOrEqual(1);
@@ -1078,23 +1114,73 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       expect(activeItem).toMatchObject({
         id: session.id,
         openHere: true,
+        clientOpen: false,
         status: "running",
         locked: true,
       });
       expect(activeItem?.runningSince).toEqual(expect.any(String));
 
       changed.reset();
-      holdWake.resolve();
+      holdWake1.resolve();
       await waitUntil(async () => {
         const item = (await h.client.runtime.listSessions({ includeArchived: true })).find(
           (s) => s.id === session.id,
         );
         return item?.openHere === false && item.locked === false;
-      }, "唤醒会话结束后自动关闭并释放锁");
+      }, "唤醒会话结束后无人打开自动关闭并释放锁");
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 50);
       expect(changed.count()).toBeGreaterThanOrEqual(1);
+
+      // 第二次唤醒：客户端打开接管后 clientOpen 变为 true，离开后变回 false
+      const wakeResult2 = await wakeConnector.triggerWake({
+        sessionId: session.id,
+        workspace: h.ws,
+        artifactId: "design-1",
+        artifactUrl: "open-artifact://artifact/design-1",
+        title: "设计稿",
+        reason: "comment",
+        fromKind: "owner",
+        text: "再调一下配色",
+        summary: "再调一下配色",
+        dedupeKey: "wake-2",
+      });
+      expect(wakeResult2.status).toBe("resumed");
+      await until(() => wake2Running, "二次唤醒进入模型流");
+      expect(
+        (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === session.id,
+        ),
+      ).toMatchObject({ id: session.id, openHere: true, clientOpen: false, status: "running" });
+
+      const { session: claimedWake } = await h.client.runtime.resumeSession(session.id);
+      expect(
+        (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === session.id,
+        ),
+      ).toMatchObject({ id: session.id, openHere: true, clientOpen: true, status: "running" });
+
+      holdWake2.resolve();
+      await waitUntil(async () => {
+        const item = (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === session.id,
+        );
+        return item?.status === undefined;
+      }, "二次唤醒运行结束");
+      await claimedWake.close();
+      await waitUntil(async () => {
+        const item = (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === session.id,
+        );
+        return item?.openHere === false && item.locked === false;
+      }, "客户端离开后关闭并释放锁");
+      expect(
+        (await h.client.runtime.listSessions({ includeArchived: true })).find(
+          (s) => s.id === session.id,
+        ),
+      ).toMatchObject({ id: session.id, openHere: false, clientOpen: false, locked: false });
     } finally {
-      holdWake.resolve();
+      holdWake1.resolve();
+      holdWake2.resolve();
       await h.client.shutdown();
       await h.served;
     }

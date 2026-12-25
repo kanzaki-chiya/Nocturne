@@ -635,6 +635,8 @@ export interface RpcMethods {
     };
     result: (SessionSummary & {
       openHere?: boolean;
+      /** 是否有 RPC 客户端已打开或正在打开该会话（不含仅 Core 自主打开者） */
+      clientOpen?: boolean;
       status?: HubSessionStatus;
       /** 正在进行的一轮的开始时间（ISO）；只有本后台打开且在运行的会话才有 */
       runningSince?: string;

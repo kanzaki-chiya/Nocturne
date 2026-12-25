@@ -472,6 +472,11 @@ export class Hub {
     );
   }
 
+  /** 是否有 RPC 客户端正在打开或已打开该会话（不含仅 Core 自主打开的会话） */
+  isClientOpen(sessionId: string): boolean {
+    return this.sessions.has(sessionId) || this.opening.has(sessionId);
+  }
+
   sessionStatus(sessionId: string): HubSessionStatus | undefined {
     if (!this.sessions.has(sessionId) && !this.coreSessions.has(sessionId)) return undefined;
     return this.sessionStatuses.get(sessionId);

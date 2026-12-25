@@ -666,12 +666,12 @@ export class PhoneSessions {
     this.tracked = Promise.all([
       previous,
       this.track(
-        list.filter(
-          (item) =>
-            !isAssistantSession(item) &&
-            (item.openHere ?? item.locked) &&
-            (item.client?.kind !== "session" || this.opened.get(item.id)?.observed === true),
-        ),
+        list.filter((item) => {
+          if (isAssistantSession(item)) return false;
+          const clientOpen = item.clientOpen ?? item.openHere ?? item.locked;
+          if (clientOpen) return true;
+          return this.opened.get(item.id)?.observed === true && item.openHere === true;
+        }),
       ),
     ]).then(() => undefined);
   }
@@ -697,7 +697,8 @@ export class PhoneSessions {
     });
     return (pending ?? this.list[0])?.id;
   }
-  // 本后台已打开的会话才可能需要跟踪；旧后台缺 openHere 时按锁退回。
+  // 有客户端打开着的会话才在后台跟踪（旧后台缺 clientOpen 时依次退回 openHere 与锁）；
+  // 手机上已处于只读观察且后台变为 openHere 的会话同步升级，避免误开仅 Core 自主打开的会话。
   // 订阅回放后再判空闲，避免保留手机自己的历史引用；后台跟踪不阻塞连接。
   private async track(items: SessionSummary[]): Promise<void> {
     const generation = this.generation;
@@ -1165,8 +1166,9 @@ export class PhoneSessions {
     const item = this.list.find((s) => s.id === id);
     const workspace = item?.cwd ?? fallbackWorkspace ?? "";
     const existingView = this.opened.get(id)?.view;
+    const clientOpen = item?.clientOpen ?? item?.openHere;
     const canObserve =
-      id !== this.assistantId && !member && !this.observeUnsupported && item?.openHere === false;
+      id !== this.assistantId && !member && !this.observeUnsupported && clientOpen === false;
     const run = canObserve
       ? this.observe(client, id, workspace, existingView, generation)
       : this.resume(client, id, workspace, existingView, generation, member);

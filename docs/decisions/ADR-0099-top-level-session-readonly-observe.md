@@ -47,16 +47,16 @@
 桌面端打开会话的流程保持不变。手机网页端（`apps/desktop/src/web/sessions.ts`）按以下状态机运行：
 
 1. **打开判定**：
-   - 若会话列表里该会话 `openHere === true`（已在桌面后台运行），直接走既有 `runtime.resumeSession` + `trackSessionView`（命中后台已有内存会话，无需装配，且能立即收实时流）。
-   - 若 `openHere !== true` 且当前连接支持只读观察，调用 `client.runtime.observeSession({ sessionId })` 把持久事件归约进 `SessionView`，将条目置为只读观察态（`observed = true`），**不调用 `resumeSession`，不持有后台会话引用，不触发 `session.state` / `session.listGrants` / `session.describeSkills` / `session.reasoningEffortInfo` / `session.shellInfo`**。
-   - 若观察返回 `openHere === true`（打开瞬间桌面刚好打开了它），立即无缝升级为实时订阅。
+   - 若会话列表里该会话有客户端打开着（`clientOpen === true`，旧后台缺省 `clientOpen` 时退回 `openHere === true`），直接走既有 `runtime.resumeSession` + `trackSessionView`（命中后台已有内存会话，无需装配，且能立即收实时流）。
+   - 若没有客户端打开着（`(clientOpen ?? openHere) === false`）且当前连接支持只读观察，调用 `client.runtime.observeSession({ sessionId })` 把持久事件归约进 `SessionView`，将条目置为只读观察态（`observed = true`），**不调用 `resumeSession`，不持有后台会话引用，不触发 `session.state` / `session.listGrants` / `session.describeSkills` / `session.reasoningEffortInfo` / `session.shellInfo`**。
+   - 若观察返回 `openHere === true`（打开瞬间桌面刚好打开了它，或会话正由 Core 自主打开运行如派发会话、定时任务），立即按现有逻辑尝试无损升级为实时订阅；若目标不可被接管（如无人值守运行中的定时任务返回 `session_locked`），升级失败静默忽略，页面停留在只读观察态正常展示内容。
 2. **只读态行为**：
    - 正常渲染消息、虚拟列表滚动、展开工具详情、读取已登记图片附件（路由到 `client.runtime.readSessionAttachment`）、打开会话概览跳转。
    - 切离该会话或清理空闲会话时，直接释放前端条目，**不发 `session.close`**。
    - 重连后若该会话仍处于只读观察态且后台未打开，用当前 `view.lastSeq` 作为 `afterSeq` 做增量只读观察补齐期间新增事件。
 3. **按需升级触发点**：
    - **用户交互**：用户在会话内发起任意需要活跃会话的操作（发送/插话/排队消息、批准/拒绝权限、回答提问、中断、切换模型/思考档位/权限预设/shell、压缩、回退、查看单轮变更/diff、撤销会话授权、读写输入历史、打开子代理侧栏/工作树等），代理句柄自动调用 `upgrade(id)`。
-   - **后台状态变化**：收到 `runtime.sessionsChanged` 刷新列表后，若某个处于只读观察态的会话在后台变为 `openHere === true`，自动后台升级并订阅实时流。
+   - **后台状态变化**：收到 `runtime.sessionsChanged` 刷新列表后，后台仅自动跟踪有客户端打开着的会话（`clientOpen ?? openHere ?? locked`），不再因 `openHere: true` 而静默打开仅由 Core 自主打开的会话；若手机上某个**已处于只读观察态**的会话在后台变为 `openHere === true`，仍自动后台升级并订阅实时流（若无法接管则保持只读）。
 4. **无损续接规则**：
    - 同一会话的并发升级请求合并到同一个升级 Promise，避免重复 `resumeSession`。
    - 升级时记录升级前已完成归约的 `afterSeq = entry.view.lastSeq`，依次执行 `resumeSession(id)` 与 `trackSessionView(session, { afterSeq, view: entry.view })`，在原有 `SessionView` 上原地衔接。

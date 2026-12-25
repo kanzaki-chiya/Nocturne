@@ -1664,6 +1664,7 @@ class Connection implements HubPeer {
           return {
             ...summary,
             openHere: this.hub.isOpenHere(summary.id),
+            clientOpen: this.hub.isClientOpen(summary.id),
             ...(status !== undefined ? { status } : {}),
             ...(runningSince !== undefined ? { runningSince } : {}),
           };
