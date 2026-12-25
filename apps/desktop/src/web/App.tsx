@@ -70,6 +70,12 @@ import {
 } from "./icons";
 import { Popover, PopoverOption } from "./Popover";
 import { AssistantScreen, DraftComposer, SessionScreen } from "./SessionScreen";
+import {
+  PhoneAssistantSettings,
+  type PhoneAssistantCommitHandle,
+  type PhoneAssistantSettingsView,
+} from "./PhoneAssistantSettings";
+import type { AssistantDrafts } from "../assistant-settings";
 import { ChoiceProvider } from "./ChoicePage";
 import { ImageViewerProvider, type ImageViewerControl } from "../ImageViewer";
 import { Switch } from "../ui";
@@ -95,6 +101,13 @@ type Page =
   | { kind: "welcome" }
   | { kind: "home"; hostId: string }
   | { kind: "assistant"; hostId: string; target?: string }
+  | {
+      kind: "assistant-settings";
+      hostId: string;
+      view: PhoneAssistantSettingsView;
+      memoryName?: string;
+      fromAssistant: Extract<Page, { kind: "assistant" }>;
+    }
   | { kind: "project"; hostId: string; path: string }
   | {
       kind: "session";
@@ -302,6 +315,15 @@ export function PhoneApp({
   const viewerControl = useRef<ImageViewerControl | null>(null);
   const pageRef = useRef(page);
   pageRef.current = page;
+  const assistantDraftsRef = useRef<{ key: string; drafts: AssistantDrafts }>({
+    key: "",
+    drafts: { text: {}, errors: {} },
+  });
+  const assistantCommitRef = useRef<PhoneAssistantCommitHandle | null>(null);
+  const assistantSettingsKey = `${hostId ?? ""}:${sessions.assistant?.id ?? ""}`;
+  if (assistantDraftsRef.current.key !== assistantSettingsKey) {
+    assistantDraftsRef.current = { key: assistantSettingsKey, drafts: { text: {}, errors: {} } };
+  }
   /** 最近一次 board:true 合奏导航的时间戳（0 = 从未直达留言板） */
   const boardNavStamp = useRef(0);
   const closingViewerFromPop = useRef(false);
@@ -415,12 +437,27 @@ export function PhoneApp({
       ) {
         return;
       }
-      syncSelection(next);
-      setPage(next);
-      setAddingHost(false);
-      setCameraDenied(false);
-      setError("");
-      setMenu(null);
+      const applyPop = () => {
+        syncSelection(next);
+        setPage(next);
+        setAddingHost(false);
+        setCameraDenied(false);
+        setError("");
+        setMenu(null);
+      };
+      if (pageRef.current.kind === "assistant-settings" && assistantCommitRef.current?.hasDirty()) {
+        const previous = pageRef.current;
+        void assistantCommitRef.current.commit().then((ok) => {
+          if (ok) {
+            applyPop();
+          } else {
+            history.pushState(previous, "", location.pathname);
+            setPage(previous);
+          }
+        });
+        return;
+      }
+      applyPop();
     };
     window.addEventListener("popstate", pop);
     return () => {
@@ -483,11 +520,25 @@ export function PhoneApp({
     }
   }, [page, platform, assistantId, viewingSessionId, offer]);
   useEffect(() => platform.onNotificationTarget?.(setNotificationTarget), [platform]);
+  useEffect(() => {
+    if (page.kind === "assistant-settings" && sameHost && sessions.assistant === null) {
+      navigate({ kind: "home", hostId: page.hostId }, true);
+    }
+  }, [page, sameHost, sessions.assistant]);
   useEffect(
     () =>
       platform.onAndroidBack?.(() => {
         if (viewerControl.current?.isOpen === true) {
           history.back();
+          return;
+        }
+        if (
+          pageRef.current.kind === "assistant-settings" &&
+          assistantCommitRef.current?.hasDirty()
+        ) {
+          void assistantCommitRef.current.commit().then((ok) => {
+            if (ok) history.back();
+          });
           return;
         }
         if (page.kind === "welcome" || page.kind === "home") platform.moveTaskToBack?.();
@@ -913,6 +964,7 @@ export function PhoneApp({
       case "schedules":
         return "定时任务";
       case "assistant":
+      case "assistant-settings":
         return sessions.assistant?.name ?? "助理";
       case "suites":
         return "组曲";
@@ -946,7 +998,13 @@ export function PhoneApp({
   })();
 
   const assistantPage =
-    page.kind === "assistant" ? page : page.kind === "session" ? page.fromAssistant : undefined;
+    page.kind === "assistant"
+      ? page
+      : page.kind === "assistant-settings"
+        ? page.fromAssistant
+        : page.kind === "session"
+          ? page.fromAssistant
+          : undefined;
   let body: ReactNode;
   if (offer) {
     body = (
@@ -1212,6 +1270,31 @@ export function PhoneApp({
     );
   } else if (page.kind === "assistant") {
     body = null;
+  } else if (page.kind === "assistant-settings") {
+    body = (
+      <PhoneAssistantSettings
+        sessions={sessions}
+        connected={connected}
+        plainWorkspace={plainWorkspace}
+        view={page.view}
+        memoryName={page.memoryName}
+        drafts={assistantDraftsRef.current.drafts}
+        commitRef={assistantCommitRef}
+        openUrl={openAssistantUrl}
+        onBack={() => {
+          history.back();
+        }}
+        onNavigate={(next) => {
+          navigate({
+            kind: "assistant-settings",
+            hostId: page.hostId,
+            view: next.view,
+            ...(next.memoryName !== undefined ? { memoryName: next.memoryName } : {}),
+            fromAssistant: page.fromAssistant,
+          });
+        }}
+      />
+    );
   } else if (page.kind === "session") {
     const isSuiteCoordinator = page.suiteId !== undefined || entry?.view.suite !== undefined;
     const openSuiteThread = (thread: SuiteThreadView) => {
@@ -1690,6 +1773,7 @@ export function PhoneApp({
   const homeHeader = page.kind === "home" && !offer;
   const sessionHeader = page.kind === "session" && !offer;
   const assistantHeader = page.kind === "assistant" && !offer;
+  const assistantSettingsScreen = page.kind === "assistant-settings" && !offer;
   const suiteThreadHeader = page.kind === "suite-thread" && !offer;
   const ensembleHeaderDot =
     page.kind === "ensemble" && !offer ? ensembleStatusDot(maestroEntry?.view.ensemble) : undefined;
@@ -1706,87 +1790,89 @@ export function PhoneApp({
     >
       <main className="phone">
         {platform.updateLifecycle?.()}
-        <header
-          className={`phone-header${homeHeader ? " home" : ""}${sessionHeader ? " session" : ""}${assistantHeader ? " assistant" : ""}`}
-        >
-          {homeHeader ? (
-            <span className="phone-header-side" />
-          ) : (
-            <button
-              className="phone-icon-button"
-              aria-label="返回"
-              disabled={(page.kind === "welcome" && !offer) || (!offer && history.length <= 1)}
-              onClick={() => {
-                if (offer) setOffer(undefined);
-                else history.back();
-              }}
-            >
-              <IconBack />
-            </button>
-          )}
-          {homeHeader ? (
-            <button
-              ref={hostTrigger}
-              className="phone-host-switch"
-              aria-label="切换电脑"
-              aria-haspopup="dialog"
-              aria-expanded={menu === "hosts"}
-              onClick={() => {
-                setMenu(menu === "hosts" ? null : "hosts");
-              }}
-            >
-              <IconComputer />
+        {!assistantSettingsScreen && (
+          <header
+            className={`phone-header${homeHeader ? " home" : ""}${sessionHeader ? " session" : ""}${assistantHeader ? " assistant" : ""}`}
+          >
+            {homeHeader ? (
+              <span className="phone-header-side" />
+            ) : (
+              <button
+                className="phone-icon-button"
+                aria-label="返回"
+                disabled={(page.kind === "welcome" && !offer) || (!offer && history.length <= 1)}
+                onClick={() => {
+                  if (offer) setOffer(undefined);
+                  else history.back();
+                }}
+              >
+                <IconBack />
+              </button>
+            )}
+            {homeHeader ? (
+              <button
+                ref={hostTrigger}
+                className="phone-host-switch"
+                aria-label="切换电脑"
+                aria-haspopup="dialog"
+                aria-expanded={menu === "hosts"}
+                onClick={() => {
+                  setMenu(menu === "hosts" ? null : "hosts");
+                }}
+              >
+                <IconComputer />
+                <h1>{title}</h1>
+                <i
+                  className={`phone-dot ${connection?.state ?? "offline"}`}
+                  aria-label={STATE_TEXT[connection?.state ?? "offline"]}
+                  role="img"
+                />
+                <IconChevron />
+              </button>
+            ) : sessionHeader ? (
+              <div className="phone-header-title">
+                <h1>{title}</h1>
+                {sessionPath !== undefined && (
+                  <p className="phone-header-project">
+                    {phoneProjectName(sessionPath, plainWorkspace)}
+                  </p>
+                )}
+              </div>
+            ) : assistantHeader ? null : page.kind === "ensemble" && !offer ? (
+              <div className="phone-ensemble-head-title">
+                {ensembleHeaderDot !== undefined && (
+                  <span className={`sp-ensemble-dot ${ensembleHeaderDot}`} aria-hidden="true" />
+                )}
+                <h1>{title}</h1>
+              </div>
+            ) : (
               <h1>{title}</h1>
-              <i
-                className={`phone-dot ${connection?.state ?? "offline"}`}
-                aria-label={STATE_TEXT[connection?.state ?? "offline"]}
-                role="img"
-              />
-              <IconChevron />
-            </button>
-          ) : sessionHeader ? (
-            <div className="phone-header-title">
-              <h1>{title}</h1>
-              {sessionPath !== undefined && (
-                <p className="phone-header-project">
-                  {phoneProjectName(sessionPath, plainWorkspace)}
-                </p>
-              )}
-            </div>
-          ) : assistantHeader ? null : page.kind === "ensemble" && !offer ? (
-            <div className="phone-ensemble-head-title">
-              {ensembleHeaderDot !== undefined && (
-                <span className={`sp-ensemble-dot ${ensembleHeaderDot}`} aria-hidden="true" />
-              )}
-              <h1>{title}</h1>
-            </div>
-          ) : (
-            <h1>{title}</h1>
-          )}
-          {assistantHeader ? null : sessionHeader || suiteThreadHeader ? (
-            <div className="phone-header-tools" ref={setHeaderSlot} />
-          ) : page.kind === "ensemble" ||
-            page.kind === "ensemble-member" ||
-            page.kind === "settings" ||
-            page.kind === "diagnostics" ||
-            page.kind === "usage" ||
-            page.kind === "schedules" ||
-            page.kind === "suites" ||
-            page.kind === "ext" ||
-            offer ? (
-            <span className="phone-header-side" />
-          ) : (
-            <button
-              className="phone-icon-button"
-              aria-label="设置"
-              onClick={() => {
-                navigate({ kind: "settings", ...(hostId ? { hostId } : {}) });
-              }}
-            >
-              <IconSettings />
-            </button>
-          )}
-        </header>
+            )}
+            {assistantHeader ? null : sessionHeader || suiteThreadHeader ? (
+              <div className="phone-header-tools" ref={setHeaderSlot} />
+            ) : page.kind === "ensemble" ||
+              page.kind === "ensemble-member" ||
+              page.kind === "settings" ||
+              page.kind === "diagnostics" ||
+              page.kind === "usage" ||
+              page.kind === "schedules" ||
+              page.kind === "suites" ||
+              page.kind === "ext" ||
+              offer ? (
+              <span className="phone-header-side" />
+            ) : (
+              <button
+                className="phone-icon-button"
+                aria-label="设置"
+                onClick={() => {
+                  navigate({ kind: "settings", ...(hostId ? { hostId } : {}) });
+                }}
+              >
+                <IconSettings />
+              </button>
+            )}
+          </header>
+        )}
         {error && (
           <p className="phone-error" role="alert">
             {error}
@@ -1829,6 +1915,15 @@ export function PhoneApp({
                 target={assistantPage.target}
                 images={images}
                 openUrl={openAssistantUrl}
+                canOpenSettings={connection?.assistantSettings === true}
+                onOpenSettings={() => {
+                  navigate({
+                    kind: "assistant-settings",
+                    hostId: assistantPage.hostId,
+                    view: "main",
+                    fromAssistant: assistantPage,
+                  });
+                }}
                 onOpenSession={(id) => {
                   if (!sessions.list.some((item) => item.id === id)) return;
                   navigate({
@@ -1856,7 +1951,13 @@ export function PhoneApp({
           </PaneErrorBoundary>
         )}
         <PaneErrorBoundary
-          key={JSON.stringify(page.kind === "session" ? { ...page, panel: undefined } : page)}
+          key={JSON.stringify(
+            page.kind === "session"
+              ? { ...page, panel: undefined }
+              : page.kind === "assistant-settings"
+                ? { kind: page.kind, hostId: page.hostId }
+                : page,
+          )}
         >
           <ChoiceProvider sessions={sessions} hostId={hostId} sessionId={entry?.session.id}>
             {body}

@@ -57,11 +57,18 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 export function AssistantScreen({
   target,
   onOpenSession,
+  canOpenSettings = false,
+  onOpenSettings,
   ...props
 }: Pick<
   ComponentProps<typeof SessionScreen>,
   "sessions" | "connected" | "images" | "openUrl" | "onError" | "onOpenEnsemble"
-> & { target: string | undefined; onOpenSession: (id: string) => void }) {
+> & {
+  target: string | undefined;
+  onOpenSession: (id: string) => void;
+  canOpenSettings?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
+}) {
   const { sessions, connected } = props;
   const overview = sessions.assistant;
   const current = overview?.current;
@@ -143,19 +150,33 @@ export function AssistantScreen({
     activeAt: Date.parse([...(entry.assistantTimes?.values() ?? [])].at(-1) ?? current.createdAt),
   });
   const image = file && photo?.name === file ? photo.url : undefined;
+  const faceContent = (
+    <>
+      <AssistantFigure
+        avatar={overview.avatar?.figure === "image" && !image ? undefined : overview.avatar}
+        image={image}
+        mood={mood}
+        size={56}
+      />
+      <span className="assistant-name">
+        <span>{overview.name}</span>
+      </span>
+    </>
+  );
   return (
     <>
-      <h1 className="assistant-face">
-        <AssistantFigure
-          avatar={overview.avatar?.figure === "image" && !image ? undefined : overview.avatar}
-          image={image}
-          mood={mood}
-          size={56}
-        />
-        <span className="assistant-name">
-          <span>{overview.name}</span>
-        </span>
-      </h1>
+      {canOpenSettings && onOpenSettings ? (
+        <button
+          type="button"
+          className="assistant-face assistant-face-trigger"
+          aria-label={overview.name}
+          onClick={onOpenSettings}
+        >
+          {faceContent}
+        </button>
+      ) : (
+        <h1 className="assistant-face">{faceContent}</h1>
+      )}
       <SessionScreen
         {...props}
         assistantChat={{ phone: true, sessionRow, onOpenSession }}

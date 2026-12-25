@@ -225,14 +225,34 @@
   pointer-events: none;
   user-select: none;
 }
+.phone .phone-assistant .assistant-face-trigger {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.phone .phone-assistant .assistant-face-trigger:hover:not(:disabled) {
+  background: transparent;
+}
+.phone .phone-assistant .assistant-face-trigger:hover:not(:disabled) .assistant-name {
+  background: var(--a-raised);
+}
 .phone-assistant .assistant-face .assistant-name {
   min-width: 0;
   pointer-events: none;
   padding-inline: var(--space-3);
 }
 .phone-assistant .assistant-chat .conversation-scroll {
-  --conversation-scroll-top: calc(2 * var(--space-12) + var(--space-3));
-  mask-image: linear-gradient(transparent, currentColor var(--space-12));
+  --conversation-scroll-top: calc(var(--space-12) * 2 + var(--space-8) + var(--space-2));
+  mask-image: linear-gradient(
+    transparent 0,
+    transparent calc(var(--space-12) * 2),
+    currentColor calc(var(--space-12) * 2 + var(--space-8))
+  );
   display: flex;
   flex-direction: column;
   scrollbar-width: none;
@@ -241,7 +261,10 @@
 .phone-assistant .phone-card {
   padding: var(--space-1);
   gap: var(--space-1);
-  border-radius: var(--radius-pill);
+  border-radius: var(--space-6);
+}
+.phone-assistant .phone-card .phone-attachments {
+  padding: var(--space-1) var(--space-2) 0;
 }
 .phone-assistant .phone-composer {
   max-height: 45%;
@@ -259,8 +282,11 @@
 }
 @media (max-height: 480px) {
   .phone-assistant .assistant-face {
+    top: var(--space-1);
+    min-height: var(--composer-min-h);
     grid-template-columns: auto minmax(0, auto);
     align-items: center;
+    gap: var(--space-2);
     max-width: 60%;
   }
   .phone-assistant .assistant-face :is(svg, img) {
@@ -268,7 +294,12 @@
     height: var(--space-8);
   }
   .phone-assistant .assistant-chat .conversation-scroll {
-    --conversation-scroll-top: var(--space-12);
+    --conversation-scroll-top: calc(var(--space-12) + var(--space-8));
+    mask-image: linear-gradient(
+      transparent 0,
+      transparent var(--space-12),
+      currentColor calc(var(--space-12) + var(--space-6))
+    );
   }
 }
 .phone-header-title h1 {
@@ -909,6 +940,11 @@
   margin: 0;
   padding: 0;
   border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.phone .phone-card .phone-tools .phone-tool {
+  border-radius: var(--radius-pill);
 }
 .phone .phone-tool.grow {
   flex: 1;
@@ -1848,6 +1884,13 @@
   position: static;
   display: none;
 }
+.phone-assistant .assistant-chat .assistant-answer .a {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.phone-assistant .assistant-chat .assistant-answer .assistant-actions {
+  padding: 0;
+}
 .phone-assistant .assistant-chat .assistant-answer .a:focus-within .assistant-actions,
 .phone-assistant .assistant-chat .chat-tail:focus-within .assistant-actions,
 .phone-assistant .assistant-chat .a:focus-within + .chat-tail .assistant-actions {
@@ -2149,4 +2192,442 @@
   color: var(--a-secondary);
   background: var(--a-raised);
   border-radius: 50%;
+}
+
+/* ── 手机助理设置页（ADR-0147 修订第 7 节） ── */
+.phone-assistant-settings {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--a-side);
+  overflow: hidden;
+  isolation: isolate;
+}
+.phone-assistant-settings::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--space-12) * 5);
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0.36;
+  background: radial-gradient(75% 90% at 50% 0, var(--assistant-glow, transparent), transparent);
+}
+.phone-assistant-settings.pas-memory-page::before {
+  display: none;
+}
+.phone .pas-back {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 3;
+}
+.pas-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pas-id {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: var(--space-2-5);
+  padding: var(--space-7) var(--space-4) var(--space-4);
+}
+.pas-id-gallery {
+  gap: var(--space-4);
+}
+.pas-id-editor {
+  flex: none;
+  padding: var(--space-6) var(--space-4) var(--space-3);
+}
+.pas-title {
+  margin: 0;
+  max-width: 100%;
+  font-size: var(--fs-5);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.phone .pas-edit,
+.phone .pas-tile-edit {
+  position: absolute;
+  bottom: calc(-1 * var(--space-2));
+  right: calc(-1 * var(--space-2));
+  width: var(--composer-min-h);
+  height: var(--composer-min-h);
+  min-width: var(--composer-min-h);
+  min-height: var(--composer-min-h);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.phone .pas-edit:hover:not(:disabled),
+.phone .pas-tile-edit:hover:not(:disabled) {
+  background: transparent;
+}
+.pas-edit-circle {
+  width: var(--ctl-h-lg);
+  height: var(--ctl-h-lg);
+  border-radius: 50%;
+  background: var(--a-panel);
+  color: var(--a-secondary);
+  display: grid;
+  place-items: center;
+  box-shadow:
+    var(--shadow-seg),
+    0 0 0 1px var(--a-border);
+}
+.phone .pas-edit:hover:not(:disabled) .pas-edit-circle,
+.phone .pas-tile-edit:hover:not(:disabled) .pas-edit-circle {
+  background: var(--a-raised);
+}
+.pas-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: 0 var(--space-4) var(--space-safe-bottom);
+}
+.pas-memory-page .pas-body {
+  padding-top: var(--space-3);
+}
+.pas-group {
+  display: flex;
+  flex-direction: column;
+}
+.pas-group > h5 {
+  margin: 0 0 var(--space-2) var(--space-4);
+  font-size: var(--fs-2);
+  font-weight: var(--fw-regular);
+  color: var(--a-muted);
+}
+.pas-card {
+  background: var(--a-panel);
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-dialog);
+  overflow: hidden;
+}
+.pas-row-wrap {
+  position: relative;
+}
+.pas-row-wrap + .pas-row-wrap::before,
+.pas-row + .pas-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-3) auto;
+  border-top: 1px solid var(--a-border);
+  pointer-events: none;
+}
+.pas-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--settings-row-h);
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--fs-3);
+  color: var(--a-text);
+  text-align: left;
+  background: transparent;
+  border: 0;
+}
+.phone button.pas-row {
+  padding: var(--space-1) var(--space-4);
+  border-radius: 0;
+  justify-content: space-between;
+  text-align: left;
+}
+.phone button.pas-row.pas-add {
+  justify-content: flex-start;
+  color: var(--a-secondary);
+}
+.pas-label {
+  flex: none;
+  color: var(--a-text);
+}
+.pas-val {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--a-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pas-val-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pas-val svg {
+  flex: none;
+  color: var(--a-faint);
+}
+.pas-ctl {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.phone .phone-assistant-settings input.pas-time {
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
+  color: var(--a-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-2);
+  padding: 0 var(--space-1);
+  min-height: var(--composer-min-h);
+  text-align: right;
+}
+.phone .phone-assistant-settings input.pas-time:focus {
+  border-color: var(--a-accent);
+  color: var(--a-text);
+  outline: none;
+}
+.phone .pas-inline-pick {
+  padding: 0 var(--space-2);
+  min-height: var(--composer-min-h);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--a-muted);
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
+}
+.phone-assistant-settings .switch {
+  width: var(--ctl-h-touch);
+  height: var(--ctl-h-sm);
+  border-radius: var(--radius-pill);
+}
+.phone-assistant-settings .switch::after {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+.phone-assistant-settings .switch[aria-checked="true"]::after {
+  transform: translateX(var(--space-4));
+}
+.pas-dir-row {
+  padding-right: var(--space-1);
+}
+.pas-dir {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  flex: 1;
+  min-width: 0;
+}
+.pas-dir svg,
+.pas-add svg {
+  flex: none;
+  color: var(--a-muted);
+}
+.pas-dir-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone .pas-remove {
+  flex: none;
+  width: var(--composer-min-h);
+  height: var(--composer-min-h);
+  min-width: var(--composer-min-h);
+  min-height: var(--composer-min-h);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--a-muted);
+  display: grid;
+  place-items: center;
+}
+.phone .pas-instructions {
+  display: block;
+  width: 100%;
+  min-height: calc(var(--space-12) + var(--space-6));
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--a-text);
+  font-family: var(--sans);
+  font-size: var(--fs-4);
+  line-height: var(--lh-base);
+  resize: none;
+}
+.phone .pas-instructions:focus {
+  outline: none;
+}
+.pas-error {
+  padding: 0 var(--space-4) var(--space-2-5);
+  color: var(--a-error);
+  font-size: var(--fs-2);
+  overflow-wrap: anywhere;
+}
+.phone .pas-name-input {
+  width: min(100%, var(--w-field-md));
+  min-height: var(--composer-min-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-card);
+  background: var(--a-panel);
+  color: var(--a-text);
+  font-family: var(--sans);
+  font-size: var(--fs-4);
+  font-weight: var(--fw-medium);
+  text-align: center;
+}
+.phone .pas-name-input:focus {
+  border-color: var(--a-accent);
+  outline: none;
+}
+.pas-seg-wrap {
+  flex: none;
+  padding: 0 var(--space-4);
+}
+.pas-seg-wrap .seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--a-raised);
+  border-radius: var(--radius-composer);
+  padding: var(--space-0-5);
+}
+.pas-seg-wrap .seg button {
+  min-height: var(--composer-min-h);
+  border-radius: var(--radius-3);
+  font-size: var(--fs-3);
+}
+.pas-seg-wrap .seg button[aria-selected="true"],
+.pas-seg-wrap .seg button[aria-pressed="true"] {
+  background: var(--a-seg-on);
+  box-shadow: var(--shadow-seg);
+}
+.pas-tiles-scroll {
+  flex: 1;
+  min-height: 0;
+}
+.pas-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2-5);
+  padding: var(--space-4);
+}
+.pas-tile-wrap {
+  position: relative;
+}
+.phone .pas-tile {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-dialog);
+  background: var(--a-panel);
+  color: var(--a-secondary);
+}
+.phone .pas-tile[aria-pressed="true"] {
+  border-color: var(--a-accent);
+  box-shadow: inset 0 0 0 1px var(--a-accent);
+}
+.pas-colors {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  align-items: center;
+  padding: var(--space-2) var(--space-2) var(--space-safe-bottom);
+  background: var(--a-panel);
+  border-top: 1px solid var(--a-border);
+}
+.phone .pas-color-btn {
+  min-height: var(--composer-min-h);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  display: grid;
+  place-items: center;
+}
+.phone .pas-color-btn:hover:not(:disabled) {
+  background: transparent;
+}
+.pas-color-dot {
+  width: var(--space-6);
+  height: var(--space-6);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--a-border);
+}
+.pas-color-btn[aria-pressed="true"] .pas-color-dot {
+  outline: 2px solid var(--a-accent);
+  outline-offset: var(--space-0-5);
+}
+.pas-mem-row {
+  align-items: center;
+}
+.pas-mem-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-2) 0;
+}
+.pas-mem-name {
+  font-size: var(--fs-3);
+  color: var(--a-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pas-mem-desc {
+  font-size: var(--fs-2);
+  color: var(--a-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pas-mem-type {
+  font-size: var(--fs-2);
+  color: var(--a-muted);
+}
+.pas-mem-content {
+  padding: var(--space-3) var(--space-4);
+  background: var(--a-panel);
+  border: 1px solid var(--a-border);
+  border-radius: var(--radius-dialog);
+  font-size: var(--fs-3);
+  line-height: var(--lh-prose);
+  overflow-wrap: anywhere;
+}
+.pas-mem-content > :first-child {
+  margin-top: 0;
+}
+.pas-mem-content > :last-child {
+  margin-bottom: 0;
+}
+@media (max-height: 480px) {
+  .pas-id {
+    padding: var(--space-4) var(--space-4) var(--space-2);
+  }
+  .pas-id-editor {
+    padding: var(--space-3) var(--space-4) var(--space-2);
+  }
+  .pas-id-editor .assistant-figure,
+  .pas-id-editor .assistant-photo {
+    width: var(--space-12);
+    height: var(--space-12);
+  }
 }

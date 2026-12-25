@@ -96,6 +96,8 @@ export interface PhoneConnectionLike {
   readonly state: ConnectionState;
   readonly message: string;
   readonly sessionsDir: string | undefined;
+  /** 服务端声明支持远程修改助理设置（ADR-0147 修订第 7 节）；旧电脑缺省或为 false */
+  readonly assistantSettings?: boolean | undefined;
   start(): void;
   stop(): void;
   visibility(visible: boolean): void;
@@ -107,6 +109,7 @@ export class PhoneConnection implements PhoneConnectionLike {
   message = "";
   /** 电脑的会话目录（initialize 的只读信息），用来推导普通对话工作区 */
   sessionsDir: string | undefined;
+  assistantSettings: boolean | undefined;
   private generation = 0;
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -221,6 +224,7 @@ export class PhoneConnection implements PhoneConnectionLike {
       const initialized = await client.initialize();
       if (generation !== this.generation) return;
       this.sessionsDir = initialized.sessionsDir;
+      this.assistantSettings = initialized.assistantSettings === true;
       this.options.initialized?.(initialized.nocturneVersion);
       if (initialized.protocolVersion !== RPC_PROTOCOL_VERSION) {
         this.stop();

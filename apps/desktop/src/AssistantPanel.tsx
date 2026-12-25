@@ -5,7 +5,6 @@
 import {
   useEffect,
   useLayoutEffect,
-  useReducer,
   useRef,
   useState,
   type CSSProperties,
@@ -15,18 +14,12 @@ import {
   ASSISTANT_FIGURES,
   ASSISTANT_LOOK_OPTIONS,
   describeSchedulePlan,
-  PERMISSION_PRESET_NAMES,
-  type AssistantAvatar,
   type AssistantFigure as Figure,
   type AssistantLookKey,
   type AssistantOverview,
-  type AssistantUpdate,
   type MemoryEntry,
   type MemoryScopeOverview,
   type ReasoningEffort,
-  type SchedulePlan,
-  type ScheduleSaveInput,
-  type ScheduleTaskOverview,
 } from "@nocturne/core/protocol";
 import type { RpcRuntime } from "@nocturne/rpc/client";
 
@@ -40,24 +33,29 @@ import {
 import {
   COLOR_VALUES,
   FIGURE_LABELS,
-  figureOf,
   glowOf,
   LOOK_LABELS,
   lookOf,
   type AssistantMood,
-  type Look,
 } from "./assistant-avatar";
 import { AssistantFigure, FigureSvg } from "./AssistantFigure";
-import { ASSISTANT_IMAGE_TYPES, squareImage } from "./assistant-image";
+import { ASSISTANT_IMAGE_TYPES } from "./assistant-image";
 import { StateDot } from "./AssistantSessionRow";
 import {
-  assistantKindLabel,
-  assistantTask,
-  CHECK_INTERVALS,
-  DEFAULT_BRIEFING_TIME,
-  DEFAULT_CHECK_MINUTES,
-  intervalLabel,
-} from "./assistant-ui";
+  assistantFailure,
+  assistantTaskInput,
+  checkIntervalOptions,
+  effortSelectOptions,
+  LOOK_TABS,
+  modelChangePatch,
+  modelSelectOptions,
+  permissionSelectOptions,
+  useAssistantSettings,
+  type AssistantDrafts,
+  type AssistantPatch,
+  type AssistantScheduleKind,
+} from "./assistant-settings";
+import { assistantKindLabel, assistantTask } from "./assistant-ui";
 import { Dropdown } from "./Dropdown";
 import { MemoryDeleteDialog, MemoryEntryDetail, MemoryEntryRow } from "./MemoryPage";
 import { motionAllowed, subscribeMotionChange } from "./motion";
@@ -76,19 +74,10 @@ import {
 import "./assistant-page.css";
 
 export const ASSISTANT_PANEL_WIDTH = 340;
+export type { AssistantDrafts };
+export const taskInput = assistantTaskInput;
 
-type Patch = Omit<AssistantUpdate, "id">;
-type Kind = "briefing" | "check";
 type View = "activity" | "settings" | "figures" | "figure" | "memory";
-
-function failure(e: unknown, field = "general") {
-  const data = (e as { data?: { code?: string; field?: string } } | null)?.data;
-  return {
-    field: data?.code === "invalid_field" ? (data.field ?? field) : field,
-    message:
-      data?.code === "assistant_busy" ? "助理正忙" : e instanceof Error ? e.message : String(e),
-  };
-}
 
 /** 对话页里 /model 等斜杠命令改的是助理配置，不是当前段 */
 export function assistantTarget(
@@ -96,11 +85,11 @@ export function assistantTarget(
   overview: AssistantOverview,
   busy: boolean,
 ): SessionConfigTarget {
-  const update = async (patch: Patch) => {
+  const update = async (patch: AssistantPatch) => {
     try {
       await api.updateAssistant({ id: overview.id, ...patch });
     } catch (e) {
-      throw new Error(failure(e).message);
+      throw new Error(assistantFailure(e).message);
     }
   };
   return {
@@ -110,39 +99,6 @@ export function assistantTarget(
     setReasoningEffort: (value) => update({ reasoningEffort: value as ReasoningEffort }),
     setPermissionPreset: (value) => update({ permissionPreset: value }),
   };
-}
-
-export function taskInput(
-  id: string,
-  kind: Kind,
-  schedule: SchedulePlan,
-  enabled: boolean,
-  task?: ScheduleTaskOverview,
-): ScheduleSaveInput {
-  return {
-    target: { assistantId: id },
-    kind,
-    schedule,
-    enabled,
-    name: task?.name ?? assistantKindLabel(kind),
-    prompt: task?.prompt ?? "",
-    ...(task
-      ? {
-          id: task.id,
-          workspace: task.workspace,
-          model: task.model,
-          permissionPreset: task.permissionPreset,
-          reasoningEffort: task.reasoningEffort,
-          maxDurationMinutes: task.maxDurationMinutes,
-        }
-      : {}),
-  };
-}
-
-/** 没保存成功的输入和错误。面板关掉或切走后仍然保留，再打开时接着显示。 */
-export interface AssistantDrafts {
-  text: Record<string, string>;
-  errors: Record<string, string | undefined>;
 }
 
 /**
@@ -252,13 +208,6 @@ export interface AssistantPanelProps {
   onClose: () => void;
 }
 
-const LOOK_TABS: { value: Exclude<AssistantLookKey, "color">; label: string }[] = [
-  { value: "eyes", label: "眼睛" },
-  { value: "glasses", label: "眼镜" },
-  { value: "acc", label: "配饰" },
-  { value: "pattern", label: "花纹" },
-];
-
 export function AssistantPanel({
   api,
   overview,
@@ -281,76 +230,35 @@ export function AssistantPanel({
   const upload = useRef<HTMLInputElement>(null);
   const [view, setView] = useState<View>("activity");
   const [tab, setTab] = useState<Exclude<AssistantLookKey, "color">>("eyes");
-  const [models, setModels] = useState<Awaited<ReturnType<RpcRuntime["listModels"]>>>([]);
-  /** 还没建任务时控件里的计划；建好之后以任务为准 */
-  const [plans, setPlans] = useState<Record<Kind, SchedulePlan>>({
-    briefing: { type: "daily", time: DEFAULT_BRIEFING_TIME },
-    check: { type: "interval", minutes: DEFAULT_CHECK_MINUTES },
-  });
-  const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const setText = (update: (text: Record<string, string>) => Record<string, string>) => {
-    drafts.text = update(drafts.text);
-    redraw();
-  };
-  const setErrors = (errors: Record<string, string | undefined>) => {
-    drafts.errors = { ...drafts.errors, ...errors };
-    redraw();
-  };
-  const { text, errors } = drafts;
-  const [saving, setSaving] = useState<string[]>([]);
-  const locks = useRef(new Set<string>());
-  /** 字段保存进行中又来的提交：上一次结束后只提交最新的一次 */
-  const queued = useRef(
-    new Map<string, { action: () => Promise<void>; done: ((ok: boolean) => void)[] }>(),
-  );
-  /** 正在提交的输入框值：失焦和 Esc 先后提交同一个值时只发一次 */
-  const submitted = useRef(new Map<string, { value: string; promise: Promise<boolean> }>());
-  /** 本次渲染里有改动的输入框及其提交函数，离开前逐个提交 */
-  const dirty = useRef(new Map<string, () => Promise<boolean>>());
-  dirty.current = new Map();
-  const [chosen, setChosen] = useState<AssistantAvatar>();
   const [memory, setMemory] = useState<MemoryScopeOverview>();
   const [selected, setSelected] = useState<string>();
   const [detail, setDetail] = useState<MemoryEntry>();
   const [deleting, setDeleting] = useState(false);
-  const avatar = chosen ?? overview.avatar;
-  const figure = figureOf(avatar);
 
-  useEffect(() => {
-    let alive = true;
-    api
-      .listModels(workspace ? { workspaceRoot: workspace } : {})
-      .then((list) => {
-        if (alive) setModels(list);
-      })
-      .catch((e: unknown) => {
-        if (alive) setErrors({ model: failure(e).message });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [api, workspace]);
-
-  const commitAll = async () =>
-    (await Promise.all([...dirty.current.values()].map((commit) => commit()))).every(Boolean);
-  const leaving = useRef(false);
-  /** 先提交正在编辑的输入框；有一个失败就留在原地显示错误，文字保留 */
-  const leave = async (then: () => void) => {
-    if (leaving.current) return;
-    leaving.current = true;
-    try {
-      if (await commitAll()) then();
-    } finally {
-      leaving.current = false;
-    }
-  };
-  // 切到别的页面时面板直接卸载，没失焦的输入框在这里提交
-  useEffect(
-    () => () => {
-      for (const commit of dirty.current.values()) void commit();
-    },
-    [],
-  );
+  const {
+    models,
+    plans,
+    errors,
+    saving,
+    avatar,
+    figure,
+    save,
+    patch,
+    registerField,
+    leave,
+    saveAvatar,
+    setLook,
+    uploadImage,
+    changeTask,
+  } = useAssistantSettings({
+    api,
+    overview,
+    workspace,
+    drafts,
+    reload,
+    saveTask: (kind, schedule, enabled, task) =>
+      api.saveSchedule(assistantTaskInput(overview.id, kind, schedule, enabled, task)),
+  });
 
   const show = (next: View) => {
     setView(next);
@@ -390,51 +298,6 @@ export function AssistantPanel({
     };
   });
 
-  /**
-   * 同一字段同时只保存一次。开关、下拉在保存中再点直接忽略（连点不会建出两个任务）；
-   * 输入框和形象（queue）在保存中再提交时排队，上一次结束后提交最新的值。返回是否保存成功。
-   */
-  async function save(field: string, action: () => Promise<void>, queue = false): Promise<boolean> {
-    if (locks.current.has(field)) {
-      if (!queue) return false;
-      const waiting = queued.current.get(field);
-      return new Promise<boolean>((resolve) => {
-        queued.current.set(field, { action, done: [...(waiting?.done ?? []), resolve] });
-      });
-    }
-    locks.current.add(field);
-    setSaving([...locks.current]);
-    setErrors({ [field]: undefined });
-    let ok = true;
-    try {
-      await action();
-    } catch (e) {
-      ok = false;
-      const problem = failure(e, field);
-      setErrors({
-        [field === "briefing" || field === "check" ? field : problem.field]: problem.message,
-      });
-    } finally {
-      locks.current.delete(field);
-      setSaving([...locks.current]);
-    }
-    const next = queued.current.get(field);
-    if (next !== undefined) {
-      queued.current.delete(field);
-      const result = await save(field, next.action, true);
-      for (const done of next.done) done(result);
-    }
-    return ok;
-  }
-  const patch = (field: string, change: Patch, queue = false) =>
-    save(
-      field,
-      async () => {
-        await api.updateAssistant({ id: overview.id, ...change });
-        await reload();
-      },
-      queue,
-    );
   const input = (
     field: string,
     label: string,
@@ -442,29 +305,15 @@ export function AssistantPanel({
     commit: (value: string) => Promise<boolean | undefined>,
     multi = false,
   ) => {
-    const shown = text[field] ?? value;
-    const submit = () => {
-      const running = submitted.current.get(field);
-      if (running?.value === shown) return running.promise;
-      const promise = commit(shown).then((ok) => ok !== false);
-      submitted.current.set(field, { value: shown, promise });
-      void promise.finally(() => {
-        if (submitted.current.get(field)?.promise === promise) submitted.current.delete(field);
-      });
-      return promise;
-    };
-    if (shown !== value) dirty.current.set(field, submit);
+    const binding = registerField(field, value, commit);
     const props = {
       "aria-label": label,
       "aria-invalid": errors[field] !== undefined || undefined,
-      value: shown,
+      value: binding.shown,
       onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-        const next = e.target.value;
-        setText((prev) => ({ ...prev, [field]: next }));
+        binding.onChangeValue(e.target.value);
       },
-      onBlur: () => {
-        if (shown !== value) void submit();
-      },
+      onBlur: binding.onBlurCommit,
       onKeyDown: (e: React.KeyboardEvent) => {
         if (!multi && e.key === "Enter" && !e.nativeEvent.isComposing) {
           e.preventDefault();
@@ -478,93 +327,28 @@ export function AssistantPanel({
       <input {...props} className="input" />
     );
   };
-  useEffect(() => {
-    setText((prev) => {
-      const next = { ...prev };
-      if (next.name === overview.name) delete next.name;
-      if (next.instructions === overview.instructions) delete next.instructions;
-      const plan = assistantTask(overview.tasks, "briefing")?.schedule ?? plans.briefing;
-      if (plan.type === "daily" && plan.time === next.briefing) delete next.briefing;
-      return next;
-    });
-  }, [overview, plans]);
-
-  // ── 形象 ──
-  const pickedAvatar = useRef<AssistantAvatar | undefined>(undefined);
-  const saveAvatar = (change: AssistantAvatar) => {
-    const base = pickedAvatar.current ?? overview.avatar;
-    const next: AssistantAvatar = {
-      ...base,
-      ...change,
-      looks: { ...base?.looks, ...change.looks },
-    };
-    pickedAvatar.current = next;
-    setChosen(next);
-    void save(
-      "avatar",
-      async () => {
-        await api.updateAssistant({
-          id: overview.id,
-          avatar: { figure: next.figure, looks: next.looks },
-        });
-        await reload();
-      },
-      true,
-    ).finally(() => {
-      // 之后又点过别的就继续显示那一次的选择
-      if (pickedAvatar.current !== next) return;
-      pickedAvatar.current = undefined;
-      setChosen(undefined);
-    });
-  };
-  const setLook = (change: Partial<Look>) => {
-    if (figure === undefined) return;
-    saveAvatar({ figure, looks: { [figure]: { ...lookOf(avatar, figure), ...change } } });
-  };
-  const uploadImage = (file: File) =>
-    save("avatar", async () => {
-      await api.setAssistantImage({ id: overview.id, data: await squareImage(file) });
-      await reload();
-    });
 
   // ── 任务 ──
-  const taskRow = (kind: Kind) => {
+  const taskRow = (kind: AssistantScheduleKind) => {
     const task = assistantTask(overview.tasks, kind);
     const plan = task?.schedule ?? plans[kind];
     const on = task?.enabled ?? false;
     const title = assistantKindLabel(kind);
-    const change = async (next: SchedulePlan, checked: boolean, queue = false) => {
-      if (!task && !checked) {
-        setPlans((prev) => ({ ...prev, [kind]: next }));
-        return true;
-      }
-      return save(
-        kind,
-        async () => {
-          await api.saveSchedule(taskInput(overview.id, kind, next, checked, task));
-          setPlans((prev) => ({ ...prev, [kind]: next }));
-          await reload();
-        },
-        queue,
-      );
-    };
     return (
       <SettingsRow key={kind} label={title} error={errors[kind]}>
         {kind === "briefing" && plan.type === "daily" ? (
-          input(kind, "时间", plan.time, (time) => change({ type: "daily", time }, on, true))
+          input(kind, "时间", plan.time, (time) =>
+            changeTask(kind, { type: "daily", time }, on, true),
+          )
         ) : kind === "check" && plan.type === "interval" ? (
           <Dropdown
             appearance="flat"
             label="间隔"
             value={String(plan.minutes)}
-            options={[
-              ...(CHECK_INTERVALS.some((i) => i.minutes === plan.minutes)
-                ? []
-                : [{ minutes: plan.minutes, label: intervalLabel(plan.minutes) }]),
-              ...CHECK_INTERVALS,
-            ].map((i) => ({ value: String(i.minutes), label: i.label }))}
+            options={checkIntervalOptions(plan.minutes)}
             onChange={(value) => {
-              if (+value !== plan.minutes) void change({ type: "interval", minutes: +value }, on);
+              if (+value !== plan.minutes)
+                void changeTask(kind, { type: "interval", minutes: +value }, on);
             }}
           />
         ) : (
@@ -574,7 +358,7 @@ export function AssistantPanel({
           aria-label={title}
           checked={on}
           disabled={saving.includes(kind)}
-          onChange={(value) => void change(plan, value)}
+          onChange={(value) => void changeTask(kind, plan, value)}
         />
       </SettingsRow>
     );
@@ -585,7 +369,7 @@ export function AssistantPanel({
     label: string,
     value: string,
     options: { label: string; value: string; disabled?: string }[],
-    change: (value: string) => Patch,
+    change: (value: string) => AssistantPatch,
   ) => (
     <SettingsRow label={label} error={errors[field]}>
       <Dropdown
@@ -600,8 +384,6 @@ export function AssistantPanel({
       />
     </SettingsRow>
   );
-  const levels = (model: string) =>
-    models.find((m) => refKey(m.ref) === model)?.capabilities.reasoningEffort ?? [];
 
   const loadMemory = async () => {
     setMemory((await api.describeMemory({ assistantId: overview.id })).assistant);
@@ -668,41 +450,21 @@ export function AssistantPanel({
           "model",
           "模型",
           overview.model,
-          [
-            // 清单里没有当前模型（服务商停用、还没读到）时照实显示标识
-            ...(models.some((m) => refKey(m.ref) === overview.model)
-              ? []
-              : [{ label: overview.model, value: overview.model }]),
-            ...models.map((m) => ({
-              label: m.displayName ?? m.ref.model,
-              value: refKey(m.ref),
-              ...(m.unavailable ? { disabled: m.unavailable.reason } : {}),
-            })),
-          ],
-          (model) => ({
-            model,
-            ...(overview.reasoningEffort &&
-            overview.reasoningEffort !== "off" &&
-            !levels(model).some((v) => v === overview.reasoningEffort)
-              ? { reasoningEffort: null }
-              : {}),
-          }),
+          modelSelectOptions(models, overview.model),
+          (model) => modelChangePatch(models, overview.reasoningEffort, model),
         )}
         {choices(
           "reasoningEffort",
           "思考档位",
           overview.reasoningEffort ?? "",
-          [
-            { label: "默认", value: "" },
-            ...["off", ...levels(overview.model)].map((value) => ({ value, label: value })),
-          ],
+          effortSelectOptions(models, overview.model),
           (value) => ({ reasoningEffort: value ? (value as ReasoningEffort) : null }),
         )}
         {choices(
           "permissionPreset",
           "权限",
           overview.permissionPreset,
-          PERMISSION_PRESET_NAMES.map((value) => ({ value, label: value })),
+          permissionSelectOptions(),
           (permissionPreset) => ({ permissionPreset }),
         )}
       </SettingsGroup>

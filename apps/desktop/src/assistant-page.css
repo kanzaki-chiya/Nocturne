@@ -205,6 +205,8 @@
 }
 .assistant-answer .a {
   position: relative;
+  display: flex;
+  align-items: flex-end;
 }
 .assistant-answer .assistant-option {
   white-space: pre-wrap;
@@ -215,13 +217,12 @@
 .assistant-answer .assistant-option:hover {
   background: var(--a-raised);
 }
-/* 不占位置；藏着时不挡下面的选项 */
+/* 贴在提问气泡右侧，不占下方高度、不盖住下面的选项；经自身左内边距衔接气泡，鼠标移过去不消失 */
 .assistant-answer .assistant-actions {
-  position: absolute;
-  top: 100%;
-  padding-top: 0;
-  background: var(--a-bg);
-  z-index: 1;
+  position: static;
+  flex: none;
+  padding: 0 0 0 var(--space-1);
+  background: transparent;
   opacity: 0;
   pointer-events: none;
 }

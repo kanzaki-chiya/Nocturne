@@ -521,9 +521,24 @@ export class PhoneSessions {
     const generation = ++this.generation;
     this.unsubscribeAssistant?.();
     this.assistantReload = undefined;
-    this.unsubscribeAssistant = client.onNotification("assistant.changed", () => {
+    const reloadAssistantIfPresent = () => {
+      if (generation === this.generation && this.assistant !== undefined) {
+        void this.refreshAssistant();
+      }
+    };
+    const offAssistant = client.onNotification("assistant.changed", () => {
       if (generation === this.generation) void this.refreshAssistant();
     });
+    const offSchedule = client.onNotification("schedule.changed", reloadAssistantIfPresent);
+    const offProviders = client.onNotification(
+      "runtime.providersChanged",
+      reloadAssistantIfPresent,
+    );
+    this.unsubscribeAssistant = () => {
+      offAssistant();
+      offSchedule();
+      offProviders();
+    };
     void this.refreshAssistant();
     // 电脑上新建或分叉了会话：旧后台没有这条通知，退化为 App 回前台时刷新
     this.unsubscribeChanged?.();

@@ -453,6 +453,7 @@ export class LanPhoneConnection implements PhoneConnectionLike {
   state: ConnectionState = "offline";
   message = "";
   sessionsDir: string | undefined;
+  assistantSettings: boolean | undefined;
   /** 当前底层传输类型（仅用于内部测试观察，不暴露到任何界面） */
   transportKind: "none" | "lan" | "relay" = "none";
 
@@ -1004,6 +1005,7 @@ export class LanPhoneConnection implements PhoneConnectionLike {
         return;
       }
       this.sessionsDir = initialized.sessionsDir;
+      this.assistantSettings = initialized.assistantSettings === true;
       this.options.initialized?.(initialized.nocturneVersion);
       if (initialized.protocolVersion !== RPC_PROTOCOL_VERSION) {
         rawClient.close();
@@ -1065,6 +1067,7 @@ export class LanPhoneConnection implements PhoneConnectionLike {
         return false;
       }
       this.sessionsDir = initialized.sessionsDir;
+      this.assistantSettings = initialized.assistantSettings === true;
       this.options.initialized?.(initialized.nocturneVersion);
       if (initialized.protocolVersion !== RPC_PROTOCOL_VERSION) {
         relayClient.close();
@@ -1194,6 +1197,7 @@ export class LanPhoneConnection implements PhoneConnectionLike {
           return;
         }
         this.sessionsDir = initialized.sessionsDir;
+        this.assistantSettings = initialized.assistantSettings === true;
         this.options.initialized?.(initialized.nocturneVersion);
 
         facade.bindTarget(directClient);
