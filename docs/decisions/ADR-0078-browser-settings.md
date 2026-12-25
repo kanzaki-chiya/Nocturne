@@ -45,7 +45,7 @@
 
 ## 之后
 
-- 网站权限：按网站选允许、询问、拒绝，另有「其他网站」的缺省。判定必须放在权限层（[permissions.md](../architecture/permissions.md)），不能在外壳或界面里自行决定；第一步不做，界面上不留任何入口。
+- 网站权限：按网站选允许、询问、拒绝，另有「其他网站」的缺省。判定必须放在权限层（[permissions.md](../architecture/permissions.md)），不能在外壳或界面里自行决定；第一步不做，界面上不留任何入口。用户自己的 Chrome 和 Edge 的网站权限见 [ADR-0155](ADR-0155-user-browser-extension.md)，内置浏览器仍没有。
 
 ## 不做
 
