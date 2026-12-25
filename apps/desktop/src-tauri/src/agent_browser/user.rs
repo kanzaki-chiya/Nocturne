@@ -69,11 +69,8 @@ pub fn platform_error(error: &str) -> Option<ToolError> {
             "用户点了浏览器提示条上的「取消」；本轮不要再操作这个浏览器，等用户的下一条消息",
         ),
         "site_changed" => ("site_changed", "重新调用，按新网站确认后再操作"),
-        "tab_closed" => ("tab_closed", "用户关掉了这个标签；需要时用 open 重新打开"),
-        "tab_ungrouped" => (
-            "tab_ungrouped",
-            "用户把标签拖出了 Nocturne 的组，不能再操作它；需要时用 open 重新打开",
-        ),
+        "tab_closed" => ("tab_closed", "需要时用 open 重新打开"),
+        "tab_ungrouped" => ("tab_ungrouped", "需要时用 open 重新打开"),
         "devtools_attached" => (
             "devtools_attached",
             "开发者工具正连着这个标签，请用户关掉后重试",
@@ -97,6 +94,16 @@ pub fn platform_error(error: &str) -> Option<ToolError> {
     } else {
         error.hint(hint)
     })
+}
+
+/// 不可再操作的标签用具体原因作为错误说明，不把「标签已不能操作」这类内部概括给用户看。
+pub fn gone_message(code: &str) -> &'static str {
+    match code {
+        "tab_closed" => "用户关掉了这个标签",
+        "tab_ungrouped" => "用户把标签拖出了 Nocturne 的组",
+        "browser_disabled" => "用户在设置里关掉了这个浏览器",
+        _ => "标签已不能操作",
+    }
 }
 
 /// site 主体的身份：小写主机名，非默认端口一并计入；只认 http 和 https。
@@ -127,7 +134,7 @@ pub fn tab_site(
 ) -> Result<(String, String), ToolError> {
     if let Some(error) = state
         .gone_code(tab_id)
-        .and_then(|code| platform_error(&format!("{code}|标签已不能操作")))
+        .and_then(|code| platform_error(&format!("{code}|{}", gone_message(code))))
     {
         return Err(error);
     }
@@ -294,32 +301,47 @@ pub const ARM_OWN: &str = r#"function(){
   const at = w && w.__nocturneLink;
   const undo = w && w.__nocturneUndo;
   if (!at || !undo) return false;
-  {
-    w.__nocturneOwn = new w.Promise((resolve) => {
-      const handler = (ev) => {
-        if (!w.__nocturneMatch(ev)) return;
-        w.removeEventListener("click", handler, true);
-        let stopped = ev.defaultPrevented;
-        ev.preventDefault();
-        Object.defineProperty(ev, "defaultPrevented", { get: () => stopped, configurable: true });
-        Object.defineProperty(ev, "preventDefault", { value: () => { stopped = true; }, configurable: true });
-        Object.defineProperty(ev, "returnValue", { get: () => !stopped, set: (v) => { if (v === false) stopped = true; }, configurable: true });
-        w.setTimeout(() => {
-          if (stopped) return resolve(null);
-          const metas = doc.querySelectorAll('meta[name="referrer" i]');
-          const meta = metas.length ? (metas[metas.length - 1].getAttribute("content") || "") : "";
-          resolve({
-            url: at.href,
-            from: doc.URL,
-            noreferrer: (at.getAttribute("rel") || "").toLowerCase().split(/\s+/).includes("noreferrer"),
-            policy: at.getAttribute("referrerpolicy") || meta || null,
-          });
-        }, 0);
-      };
-      w.addEventListener("click", handler, true);
-      undo.push(() => w.removeEventListener("click", handler, true));
-    });
-  }
+  w.__nocturneOwn = new w.Promise((resolve) => {
+    const ownKind = (from, to) => {
+      try {
+        const a = new URL(from), b = new URL(to);
+        if (!/^https?:$/.test(b.protocol)) return "";
+        const ah = a.hostname.toLowerCase(), bh = b.hostname.toLowerCase();
+        if (a.protocol === b.protocol && ah === bh) return "direct";
+        const ip = (h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.startsWith("[");
+        const two = (h) => h.replace(/\.$/, "").split(".").slice(-2).join(".");
+        return (ip(ah) || ip(bh) ? ah !== bh : two(ah) !== two(bh)) ? "cross" : "";
+      } catch (_) { return ""; }
+    };
+    const handler = (ev) => {
+      if (!w.__nocturneMatch(ev)) return;
+      w.removeEventListener("click", handler, false);
+      if (ev.defaultPrevented) { resolve({ handled: false }); return; }
+      const rel = (at.getAttribute("rel") || "").toLowerCase().split(/\s+/);
+      const destination = at.href && /^https?:$/.test(at.protocol) && !at.hasAttribute("download") &&
+        !at.hasAttribute("ping") && !rel.includes("opener") ? at.href : "";
+      if (!destination || !ownKind(doc.URL, destination)) { resolve({ handled: false }); return; }
+      let stopped = false;
+      ev.preventDefault();
+      Object.defineProperty(ev, "defaultPrevented", { get: () => stopped, configurable: true });
+      Object.defineProperty(ev, "preventDefault", { value: () => { stopped = true; }, configurable: true });
+      Object.defineProperty(ev, "returnValue", { get: () => !stopped, set: (v) => { if (v === false) stopped = true; }, configurable: true });
+      w.setTimeout(() => {
+        if (stopped) return resolve(null);
+        const metas = doc.querySelectorAll('meta[name="referrer" i]');
+        const meta = metas.length ? (metas[metas.length - 1].getAttribute("content") || "") : "";
+        resolve({
+          handled: true,
+          url: at.href,
+          from: doc.URL,
+          noreferrer: (at.getAttribute("rel") || "").toLowerCase().split(/\s+/).includes("noreferrer"),
+          policy: at.getAttribute("referrerpolicy") || meta || null,
+        });
+      }, 0);
+    };
+    w.addEventListener("click", handler, false);
+    undo.push(() => w.removeEventListener("click", handler, false));
+  });
   return true;
 }"#;
 

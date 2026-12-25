@@ -293,6 +293,27 @@ describe.skipIf(process.platform !== "win32")("用户浏览器来源", () => {
     ]);
   });
 
+  it("同一轮根会话和子代理共用一个根轮次，用户下一条消息后换新", async () => {
+    const shell = await fakeShell();
+    await shell.on();
+    const session = await openSession(shell);
+    await nextTurn(session);
+    const call = async (sessionId: string) => {
+      await tool(session, "read").execute({ tabId: "t" }, context(sessionId, ["a.test"]));
+      return shell.calls.at(-1)?.caller.rootTurn;
+    };
+    const first = await call("root");
+    expect(typeof first).toBe("string");
+    expect(await call("child")).toBe(first);
+    await nextTurn(session);
+    const second = await call("root");
+    expect(typeof second).toBe("string");
+    expect(second).not.toBe(first);
+    expect(await call("child")).toBe(second);
+    await session.prepareExternalTurn?.(new AbortController().signal);
+    expect(await call("root")).not.toBe(second);
+  });
+
   it("一轮结束只通知用过这组工具的会话，按需模式也通知", async () => {
     const shell = await fakeShell();
     await shell.on();

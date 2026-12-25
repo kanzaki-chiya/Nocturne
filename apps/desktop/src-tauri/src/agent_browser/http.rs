@@ -659,9 +659,15 @@ fn call_tool(
         .get("sessionId")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let turn = caller.get("turnId").and_then(Value::as_str).unwrap_or("");
+    let actor_turn = caller.get("turnId").and_then(Value::as_str).unwrap_or("");
+    // 根会话这一轮的用户消息标识由来源给出，子代理共用；旧调用方没有时退回调用者的轮次
+    let turn = caller
+        .get("rootTurn")
+        .and_then(Value::as_str)
+        .filter(|turn| !turn.is_empty())
+        .unwrap_or(actor_turn);
     let call = caller.get("callId").and_then(Value::as_str).unwrap_or("");
-    if session.is_empty() || turn.is_empty() || call.is_empty() {
+    if session.is_empty() || actor_turn.is_empty() || call.is_empty() {
         return tool_error_result(
             ToolError::new("caller_required", "调用者信息不完整"),
             &request_key,
@@ -673,7 +679,7 @@ fn call_tool(
     if !state.touch_actor(binding_id, session) {
         return tool_error_result(ToolError::new("forbidden", "绑定已撤销"), &request_key);
     }
-    let caller_key = format!("{session}/{turn}/{call}");
+    let caller_key = format!("{session}/{actor_turn}/{call}");
     let op = match state.begin_call(binding_id, &request_key, &caller_key) {
         Ok(op) => op,
         Err(code) => {

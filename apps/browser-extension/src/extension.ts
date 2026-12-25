@@ -11,6 +11,8 @@ const RECONNECT = "reconnect";
 const COLLAPSE_MS = 300;
 /** 输入命令返回后，多久之内打开的新标签仍算这次输入打开的。 */
 const INPUT_SLACK_MS = 100;
+/** 上一轮留下的对话框：Page.enable 多久不回就认为还开着。 */
+const DIALOG_PROBE_MS = 150;
 
 export interface Deps {
   hostName: string;
@@ -45,6 +47,8 @@ interface Request {
   referrer: string | null;
   direct: boolean;
   site: string;
+  /** prepare 时外壳记得这个标签上一轮有对话框没回答 */
+  dialog?: boolean;
 }
 
 /** 有固定错误码的失败，外壳按错误码给模型说明。 */
@@ -90,6 +94,9 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
   /** 点了图标，等连上本机程序后打开 Nocturne */
   let clicked = false;
   const attached = new Set<number>();
+  /** 见过打开、还没见到关闭的对话框；断开调试后仍保留，等探测确认 */
+  const dialogs = new Set<number>();
+  const dialogWaits = new Map<number, { done: boolean; promise: Promise<void> }>();
   /** 每个窗口当前和上一个标签，用来切回用户原来的标签 */
   const active = new Map<number, { current: number; previous: number | undefined }>();
   /** 模型输入之前窗口是不是最小化，`until` 之前打开的新标签以它为准 */
@@ -117,6 +124,8 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
     if (!tab) return;
     state.tabs = Object.fromEntries(Object.entries(state.tabs).filter(([other]) => other !== key));
     inputs.delete(tab.tabId);
+    dialogs.delete(tab.tabId);
+    dialogWaits.delete(tab.tabId);
     save();
   };
   const event = (name: string, body: object) => {
@@ -144,7 +153,13 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
     api.debugger.sendCommand({ tabId }, method, params);
   const detachNow = (tabId: number) => api.debugger.detach({ tabId }).catch(ignore);
 
-  async function attach(tabId: number): Promise<void> {
+  function closedDialog(tabId: number): void {
+    dialogs.delete(tabId);
+    const key = keyOf(tabId);
+    if (key) event("cdp", { tab: key, method: "Page.javascriptDialogClosed", params: {} });
+  }
+
+  async function attach(tabId: number, mayDialog = false): Promise<void> {
     // 后台脚本重启后自己的调试可能还连着：先断开再连
     await detachNow(tabId);
     const busy = () => new Fault("devtools_attached", "开发者工具正连着这个标签");
@@ -156,7 +171,36 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
     attached.add(tabId);
     // 网页当作自己有焦点，后台标签的定时器和输入才正常
     void send(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(ignore);
-    await send(tabId, "Page.enable");
+    const known = dialogs.has(tabId) || mayDialog;
+    const enabling = send(tabId, "Page.enable");
+    if (known) {
+      // 对话框还开着时 Page.enable 不会回复；短暂等一下，没回复就当还在等用户
+      const first = await Promise.race([
+        enabling.then(() => "ok" as const),
+        deps.sleep(DIALOG_PROBE_MS).then(() => "wait" as const),
+      ]);
+      if (first === "wait") {
+        dialogs.add(tabId);
+        const waiting = { done: false, promise: Promise.resolve() };
+        const ready = enabling
+          .then(() => send(tabId, "DOM.enable"))
+          .then(() => {
+            if (attached.has(tabId)) closedDialog(tabId);
+          })
+          .catch(ignore)
+          .finally(() => {
+            waiting.done = true;
+            if (dialogWaits.get(tabId) === waiting) dialogWaits.delete(tabId);
+          });
+        waiting.promise = ready;
+        dialogWaits.set(tabId, waiting);
+        throw new Fault("dialog_open", "网页弹出了对话框，正在等用户在浏览器里回答");
+      }
+      closedDialog(tabId);
+      await send(tabId, "DOM.enable");
+      return;
+    }
+    await enabling;
     await send(tabId, "DOM.enable");
   }
 
@@ -226,7 +270,13 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
   async function prepare(request: Request) {
     const tab = await getOwned(request.tab);
     await exclusive(() => rename(request.group, request.title));
-    if (!attached.has(tab.id)) await attach(tab.id);
+    const waiting = dialogWaits.get(tab.id);
+    if (waiting) {
+      if (!waiting.done)
+        throw new Fault("dialog_open", "网页弹出了对话框，正在等用户在浏览器里回答");
+      await waiting.promise;
+    }
+    if (!attached.has(tab.id)) await attach(tab.id, request.dialog === true);
     // Windows 上的浏览器不绘制看不见的标签：操作期间保持一路很小的录制
     void send(tab.id, "Page.startScreencast", {
       format: "jpeg",
@@ -542,6 +592,8 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
   api.tabs.onRemoved.addListener((tabId) => {
     later(() => {
       attached.delete(tabId);
+      dialogs.delete(tabId);
+      dialogWaits.delete(tabId);
       const key = keyOf(tabId);
       if (!key) return;
       forget(key);
@@ -588,7 +640,11 @@ export function startExtension(api: ChromeApi, deps: Deps): void {
           if (key) event("cdp", { tab: key, method, params });
           break;
         case "Page.javascriptDialogOpening":
+          dialogs.add(tabId);
+          if (key) event("cdp", { tab: key, method, params });
+          break;
         case "Page.javascriptDialogClosed":
+          dialogs.delete(tabId);
           if (key) event("cdp", { tab: key, method, params });
           break;
       }

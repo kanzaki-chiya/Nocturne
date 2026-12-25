@@ -1061,6 +1061,85 @@ fn pressing_cancel_blocks_the_session_for_the_rest_of_the_turn() {
 }
 
 #[test]
+fn cancel_by_a_child_blocks_the_root_and_all_children_for_the_rest_of_the_turn() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let mut one = session(&rig, "r1");
+    one.actor = "child".into();
+    one.turn = "root-turn-1".into();
+    let tab = one.open();
+    extension.event("detached", json!({ "tab": tab, "reason": "canceled_by_user" }));
+    one.rig
+        .browser
+        .agents()
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(one.rig.browser.agents(), &one.binding, Some("child"));
+    let open = json!({ "url": "https://a.test/", "browser": "chrome" });
+    one.actor = "r1".into();
+    assert_eq!(one.code(Some(&["a.test"]), "open", open.clone()), "user_cancelled");
+    one.actor = "child2".into();
+    assert_eq!(one.code(Some(&["a.test"]), "open", open.clone()), "user_cancelled");
+    assert!(extension.ops("open").len() == 1);
+    // 下一条用户消息后根会话恢复
+    one.turn = "root-turn-2".into();
+    one.actor = "r1".into();
+    one.open();
+    assert_eq!(extension.ops("open").len(), 2);
+}
+
+#[test]
+fn the_next_user_message_unblocks_a_child_even_when_only_a_child_used_the_browser() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let mut one = session(&rig, "r1");
+    one.actor = "child".into();
+    one.turn = "root-turn-1".into();
+    let tab = one.open();
+    extension.event("detached", json!({ "tab": tab, "reason": "canceled_by_user" }));
+    one.rig
+        .browser
+        .agents()
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(one.rig.browser.agents(), &one.binding, Some("child"));
+    // 下一条用户消息：根会话上一轮没亲自用过浏览器，子代理也恢复
+    one.turn = "root-turn-2".into();
+    one.actor = "child2".into();
+    one.open();
+    one.actor = "r1".into();
+    one.open();
+    assert_eq!(extension.ops("open").len(), 3);
+}
+
+#[test]
+fn cancel_by_a_background_child_after_the_root_turn_ended_clears_on_the_next_user_message() {
+    let rig = rig();
+    let extension = ready(&rig, "chrome", "p", page_handler(Arc::default()));
+    let mut one = session(&rig, "r1");
+    one.actor = "child".into();
+    one.turn = "root-turn-1".into();
+    let tab = one.open();
+    let hooks = rig.browser.agents().platform().user().unwrap();
+    // 根会话这一轮已经结束，后台子代理还在用浏览器
+    hooks.finish_turn(rig.browser.agents(), &one.binding, Some("r1"));
+    extension.event("detached", json!({ "tab": tab, "reason": "canceled_by_user" }));
+    one.actor = "child2".into();
+    assert_eq!(
+        one.code(Some(&["a.test"]), "open", json!({ "url": "https://a.test/", "browser": "chrome" })),
+        "user_cancelled"
+    );
+    one.turn = "root-turn-2".into();
+    one.actor = "r1".into();
+    one.open();
+    one.actor = "child2".into();
+    one.open();
+    assert_eq!(extension.ops("open").len(), 3);
+}
+
+#[test]
 fn a_running_operation_stops_when_the_tab_is_cancelled_closed_moved_or_disabled() {
     for (action, code) in [
         ("canceled_by_user", "user_cancelled"),
@@ -1176,6 +1255,80 @@ fn a_dialog_ends_the_wait_without_leaking_its_text() {
     session
         .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
         .unwrap();
+}
+
+#[test]
+fn a_dialog_still_open_next_turn_is_reported_without_sending_blindly_and_closes_after_answer() {
+    let rig = rig();
+    let base = page_handler(Arc::default());
+    let still_open = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&still_open);
+    let pauses: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = Arc::clone(&pauses);
+    let conn_slot: Arc<Mutex<Option<Arc<Conn>>>> = Arc::default();
+    let slot = Arc::clone(&conn_slot);
+    let browser = Arc::clone(&rig.browser);
+    let extension = ready(
+        &rig,
+        "chrome",
+        "p",
+        Arc::new(move |op, body| {
+            if op == "prepare" {
+                lock(&log).push(body.clone());
+            }
+            if op == "prepare" && body["dialog"] == true {
+                if flag.load(Ordering::SeqCst) {
+                    return Err(("dialog_open".into(), "网页还开着对话框".into()));
+                }
+                if let Some(conn) = lock(&slot).clone() {
+                    browser.message(
+                        &conn,
+                        &json!({
+                            "type": "event", "event": "cdp", "tab": body["tab"],
+                            "method": "Page.javascriptDialogClosed", "params": {}
+                        }),
+                    );
+                }
+            }
+            base(op, body)
+        }),
+    );
+    *lock(&conn_slot) = Some(Arc::clone(&extension.conn));
+    let mut session = session(&rig, "r");
+    let tab = session.open();
+    extension.event(
+        "cdp",
+        json!({ "tab": tab, "method": "Page.javascriptDialogOpening",
+            "params": { "type": "alert", "message": "还在等", "url": "https://a.test/" } }),
+    );
+    let agents = rig.browser.agents();
+    agents
+        .platform()
+        .user()
+        .unwrap()
+        .finish_turn(agents, &session.binding, Some("r"));
+    extension.wait_op("detach");
+    lock(&pauses).clear();
+
+    session.turn = "t2".into();
+    let started = Instant::now();
+    let error = session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap_err();
+    assert_eq!(error.code, "dialog_open");
+    assert!(started.elapsed() < Duration::from_secs(2), "应当直接报对话框，不等超时");
+    assert_eq!(lock(&pauses).len(), 1, "下一轮第一次操作要让扩展探测，不能外壳直接短路");
+    assert_eq!(lock(&pauses)[0]["dialog"], true);
+
+    // 用户在没连着调试时回答了：下一次操作正常，并且不把已关闭的对话框当成还开着
+    still_open.store(false, Ordering::SeqCst);
+    session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap();
+    session
+        .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
+        .unwrap();
+    assert_eq!(lock(&pauses).last().unwrap()["dialog"], false);
 }
 
 #[test]
@@ -1433,11 +1586,11 @@ fn closing_the_session_releases_tabs_instead_of_closing_them() {
 
 // ── 点击带不带 Ctrl、最小化时代开（分类本身在真浏览器里测） ──
 
-fn click_with(
+fn click_attempt(
     minimized: bool,
     classified: Value,
     own: Value,
-) -> (Vec<Value>, Vec<Value>, Vec<String>) {
+) -> (Result<crate::agent_browser::tools::ToolOutcome, crate::agent_browser::tools::ToolError>, Vec<Value>, Vec<Value>, Vec<String>) {
     let rig = rig();
     let page = Arc::new(Page::default());
     let base = page_handler(page);
@@ -1464,23 +1617,32 @@ fn click_with(
         .call(Some(&["a.test"]), "read", json!({ "tabId": tab }))
         .unwrap();
     let target = json!({ "snapshotId": read.structured["snapshotId"], "ref": "e1" });
-    session
-        .call(
-            Some(&["a.test"]),
-            "click",
-            json!({ "tabId": tab, "target": target }),
-        )
-        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let outcome = session.call(
+        Some(&["a.test"]),
+        "click",
+        json!({ "tabId": tab, "target": target }),
+    );
     let calls = extension
         .cdp("Runtime.callFunctionOn")
         .iter()
         .map(|params| params["functionDeclaration"].as_str().unwrap().to_string())
         .collect();
     (
+        outcome,
         extension.cdp("Input.dispatchMouseEvent"),
         extension.ops("openLink"),
         calls,
     )
+}
+
+fn click_with(
+    minimized: bool,
+    classified: Value,
+    own: Value,
+) -> (Vec<Value>, Vec<Value>, Vec<String>) {
+    let (outcome, mouse, links, calls) = click_attempt(minimized, classified, own);
+    outcome.unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    (mouse, links, calls)
 }
 
 #[test]
@@ -1510,7 +1672,7 @@ fn ctrl_is_held_only_while_releasing_the_button() {
 #[test]
 fn minimized_windows_open_links_through_the_extension_when_the_site_is_certain() {
     let own = |href: &str| json!({ "kind": "own", "href": href, "page": "https://a.test/x" });
-    let picked = |url: &str, policy: Value| json!({ "url": url, "from": "https://a.test/x?q=1", "noreferrer": false, "policy": policy });
+    let picked = |url: &str, policy: Value| json!({ "handled": true, "url": url, "from": "https://a.test/x?q=1", "noreferrer": false, "policy": policy });
     // 同协议同主机：直接建标签
     let (_, links, _) = click_with(
         true,
@@ -1538,16 +1700,61 @@ fn minimized_windows_open_links_through_the_extension_when_the_site_is_certain()
         picked("https://b.org/", Value::Null),
     );
     assert_eq!(links[0]["referrer"], Value::Null);
-    // 拿不准：照常带 Ctrl 点击，不代开
+    // 点击那一刻拿不准：页面监听不拦，照常带 Ctrl 点击，不代开
     let (mouse, links, _) = click_with(
         true,
         own("https://sub.a.test/"),
-        picked("https://sub.a.test/", Value::Null),
+        json!({ "handled": false }),
     );
     assert!(links.is_empty());
     assert!(mouse.iter().any(|event| event["modifiers"] == 2));
     // 网页自己取消了默认动作：不打开
     let (_, links, _) = click_with(true, own("https://a.test/y"), Value::Null);
+    assert!(links.is_empty());
+}
+
+#[test]
+fn a_link_rewritten_to_uncertain_after_interception_is_opened_generally() {
+    // 拦下时确定是另一个网站，网页自己的处理又改成同站子域名（拿不准）
+    let (outcome, _, links, _) = click_attempt(
+        true,
+        json!({ "kind": "own", "href": "https://b.org/", "page": "https://a.test/x" }),
+        json!({
+            "handled": true,
+            "url": "https://sub.a.test/y",
+            "from": "https://a.test/x",
+            "noreferrer": false,
+            "policy": Value::Null,
+        }),
+    );
+    outcome.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        (&links[0]["url"], &links[0]["direct"], &links[0]["referrer"]),
+        (
+            &json!("https://sub.a.test/y"),
+            &json!(false),
+            &json!(null)
+        )
+    );
+}
+
+#[test]
+fn a_link_rewritten_to_something_unopenable_reports_it_was_not_opened() {
+    let (outcome, _, links, _) = click_attempt(
+        true,
+        json!({ "kind": "own", "href": "https://b.org/", "page": "https://a.test/x" }),
+        json!({
+            "handled": true,
+            "url": "mailto:nobody@example.test",
+            "from": "https://a.test/x",
+            "noreferrer": false,
+            "policy": Value::Null,
+        }),
+    );
+    let error = outcome.expect_err("不能回已点击");
+    assert_eq!(error.code, "browser_failed");
+    assert!(error.message.contains("没有打开"));
     assert!(links.is_empty());
 }
 

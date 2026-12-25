@@ -373,6 +373,43 @@ describe("调试", () => {
     expect(browser.debugged.get(tab)).toBe("devtools");
   });
 
+  it("跨轮还开着的对话框用短暂 Page.enable 探测为 dialog_open，回答后恢复并回报关闭", async () => {
+    const tab = await open();
+    page.events.onDebugEvent.emit({ tabId: tab }, "Page.javascriptDialogOpening", {
+      type: "alert",
+      message: "还在等",
+      url: "https://a.test/",
+    });
+    await vi.waitFor(() => {
+      expect(browser.port.events("cdp")).toHaveLength(1);
+    });
+    await ask("detach", { tab: "t1" });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    browser.respond = (_tabId, method) => (method === "Page.enable" ? pending : {});
+    const before = browser.now;
+    expect(
+      (await reply("prepare", { tab: "t1", group: "s1", title: null, dialog: true })).error?.code,
+    ).toBe("dialog_open");
+    expect(browser.now - before).toBe(150);
+    // 对话框还开着时再次进入不等第二次超时
+    expect(
+      (await reply("prepare", { tab: "t1", group: "s1", title: null, dialog: true })).error?.code,
+    ).toBe("dialog_open");
+    expect(browser.now - before).toBe(150);
+    release();
+    await vi.waitFor(() => {
+      expect(
+        browser.port.events("cdp").some((event) => event.method === "Page.javascriptDialogClosed"),
+      ).toBe(true);
+    });
+    await ask("prepare", { tab: "t1", group: "s1", title: null, dialog: true });
+    expect(browser.debugged.has(tab)).toBe(true);
+    expect(browser.commands.some((command) => command.method === "DOM.enable")).toBe(true);
+  });
+
   it("报告取消和对话框，内嵌页面的跳转不报告", async () => {
     const tab = await open();
     const dialog = { type: "confirm", message: "确定吗", url: "https://a.test/" };

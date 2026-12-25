@@ -62,6 +62,19 @@ function errorResult(code: string, message: string): ToolResult {
 }
 
 /** 步骤 4：把未解析主体经 platform 解析为真实路径（路径类主体） */
+/** 权限主体解析失败时给模型看的错误：有码的走「码: 说明」，没有码的保留原说明。 */
+export function resolveFailure(error: unknown): { code: string; message: string } {
+  const code =
+    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+      ? error.code
+      : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    code: code ?? "resource_unavailable",
+    message: code === undefined ? `无法解析权限主体：${message}` : `${code}: ${message}`,
+  };
+}
+
 export async function resolveSubjects(
   requests: SubjectRequest[],
   scope: Pick<ExecutionScope, "platform">,
@@ -564,15 +577,8 @@ export function createToolExecutor(
           resolver === undefined ? undefined : (request) => resolver(request, scope, input),
         );
       } catch (e) {
-        return finish(
-          "error",
-          errorResult(
-            typeof e === "object" && e !== null && "code" in e && typeof e.code === "string"
-              ? e.code
-              : "resource_unavailable",
-            `无法解析权限主体：${e instanceof Error ? e.message : String(e)}`,
-          ),
-        );
+        const failure = resolveFailure(e);
+        return finish("error", errorResult(failure.code, failure.message));
       }
 
       sensitiveForModel = options?.sensitiveForModel?.(subjects) ?? false;

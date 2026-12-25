@@ -5,6 +5,7 @@
  * 所以开关从下一轮起生效，不用重启后台。经管道拿到回环 MCP 的端口后，协议与内置浏览器
  * 相同，另外多两件事：每次调用带上权限层判定过的主机名，一轮结束时通知外壳断开调试。
  */
+import { randomUUID } from "node:crypto";
 import { connect } from "node:net";
 
 import {
@@ -178,6 +179,7 @@ async function openInner(
   key: string,
   endpoint: Endpoint,
   scope: McpOpenScope,
+  rootTurn: () => string,
 ): Promise<Inner | undefined> {
   const binding = await Binding.create(endpoint, scope.sessionId);
   if (binding === undefined) return undefined;
@@ -206,6 +208,7 @@ async function openInner(
             callerMeta: (ctx) => {
               const title = scope.sessionTitle?.();
               return {
+                rootTurn: rootTurn(),
                 sites: ctx.subjects
                   .filter((subject) => subject.kind === "site")
                   .map((subject) => subject.target),
@@ -242,6 +245,8 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
       let closed = false;
       let applied = new Map<string, ToolDefinition>();
       let pending: Promise<void> = Promise.resolve();
+      /** 根会话这一轮的用户消息标识；用户发下一条消息时换新，子代理共用 */
+      let rootTurn = randomUUID();
       const wrappers = new WeakMap<ToolDefinition, ToolDefinition>();
       /** 本轮用过这组工具的会话（含子代理） */
       const used = new Set<string>();
@@ -305,7 +310,7 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
             await previous?.connection.close().catch(() => undefined);
           }
           if (endpoint === undefined || key === undefined || inner !== undefined) return;
-          inner = await openInner(key, endpoint, scope).catch(() => undefined);
+          inner = await openInner(key, endpoint, scope, () => rootTurn).catch(() => undefined);
         });
         return pending;
       };
@@ -319,11 +324,13 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
         startup: sync,
         async prepareTurn(signal) {
           if (signal?.aborted) return;
+          rootTurn = randomUUID();
           await sync();
           await inner?.connection.prepareTurn?.(signal);
         },
         async prepareExternalTurn(signal) {
           if (signal.aborted) return;
+          rootTurn = randomUUID();
           await sync();
           await inner?.connection.prepareExternalTurn?.(signal);
         },

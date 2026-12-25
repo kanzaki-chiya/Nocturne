@@ -386,13 +386,20 @@ fn busy_to<T: UserResult>(
     body: impl FnOnce() -> Result<T, ToolError>,
 ) -> Result<T, ToolError> {
     ctx.check(tab)?;
-    if let Some(error) = dialog_error(tab) {
-        return Err(error);
+    // 用户浏览器的对话框可能已在上一轮断开后回答：先让外壳经 hooks.prepare 探测，
+    // 不能拿保留了跨轮的旧状态直接短路。内置浏览器仍在这里立即返回。
+    if hooks(state).is_none() {
+        if let Some(error) = dialog_error(tab) {
+            return Err(error);
+        }
     }
     let _guard = tab.busy.lock().unwrap_or_else(|p| p.into_inner());
     ctx.check(tab)?;
     if let Some(hooks) = hooks(state) {
         return user_busy(ctx, tab, target, hooks, body);
+    }
+    if let Some(error) = dialog_error(tab) {
+        return Err(error);
     }
     if tab.tab_state() == STATE_AGENT {
         tab.state.store(STATE_BUSY, Ordering::SeqCst);
@@ -1008,7 +1015,8 @@ const CTRL: i64 = 2;
 struct UserInput {
     object: Option<String>,
     delivery: Delivery,
-    own: Option<(String, String)>,
+    /// 最小化窗口里听了这次点击：返回时要有网页处理后的结果
+    own: bool,
 }
 
 impl UserInput {
@@ -1033,7 +1041,7 @@ fn user_input_begin(
     let plain = UserInput {
         object: None,
         delivery: Delivery::Plain,
-        own: None,
+        own: false,
     };
     // 落点上的节点：认不出就照常操作
     let backend = match (hit, focused) {
@@ -1068,24 +1076,16 @@ fn user_input_begin(
     ) else {
         return plain;
     };
-    let (mut delivery, href, page) = user::delivery_of(&value);
-    let mut own = None;
+    let (mut delivery, _, _) = user::delivery_of(&value);
+    let mut own = false;
     if delivery == Delivery::Own {
-        // 拿不准是不是同一个网站时不代开：照常带 Ctrl 点击，扩展收回窗口
-        let decided = match (&page, &href) {
-            (Some(page), Some(href)) => user::own_open(page, href).map(|_| (page.clone(), href.clone())),
-            _ => None,
-        };
-        if let Some(pair) = decided {
-            let armed = call_function(state, tab, &object, user::ARM_OWN, json!([]))
-                .ok()
-                .and_then(|value| value.pointer("/result/value").and_then(Value::as_bool))
-                .unwrap_or(false);
-            if armed {
-                own = Some(pair);
-            } else {
-                delivery = Delivery::Ctrl;
-            }
+        // 点击那一刻的地址由页面里的监听决定拦不拦：拿不准就不拦，照常带 Ctrl 点击
+        let armed = call_function(state, tab, &object, user::ARM_OWN, json!([]))
+            .ok()
+            .and_then(|value| value.pointer("/result/value").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if armed {
+            own = true;
         } else {
             delivery = Delivery::Ctrl;
         }
@@ -1109,7 +1109,7 @@ fn user_input_end(
     };
     let _ = call_function(state, tab, &object, user::CLEANUP, json!([]));
     let mut result = Ok(());
-    if input.own.is_some() {
+    if input.own {
         let picked = state
             .platform()
             .cdp(
@@ -1127,6 +1127,9 @@ fn user_input_end(
             .filter(|value| value.is_object());
         // 网址在网页自己的点击处理跑完之后才读：网页可能改了它
         if let Some(picked) = picked {
+            if picked.get("handled").and_then(Value::as_bool) != Some(true) {
+                return result;
+            }
             let url = picked.get("url").and_then(Value::as_str).unwrap_or("");
             let from = picked.get("from").and_then(Value::as_str).unwrap_or("");
             match user::own_open(from, url) {
@@ -1142,8 +1145,20 @@ fn user_input_end(
                     );
                     result = hooks.open_link(tab, url, referrer.as_deref(), false);
                 }
-                // 改成了拿不准的地址：拦下的默认动作不再补，交给扩展不打开
-                None => {}
+                // 拦下之后网页又改成拿不准的地址：默认动作已经拦掉，改走一般代开；
+                // 不是 http(s) 确实打不开时如实报错，不能回「已点击」
+                None => {
+                    let openable = tauri::Url::parse(url)
+                        .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"));
+                    result = if openable {
+                        hooks.open_link(tab, url, None, false)
+                    } else {
+                        Err(ToolError::new(
+                            "browser_failed",
+                            "网页在点击时把链接改成了无法打开的地址，没有打开新标签",
+                        ))
+                    };
+                }
             }
         }
     }

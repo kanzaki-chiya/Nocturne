@@ -32,6 +32,7 @@ export const OPERATIONS: Partial<Record<SubjectKind, string>> = {
   schedule: "定时任务",
   assistant: "助理设置",
   app: "操作软件",
+  site: "操作网页",
 };
 export const OTHER_OPERATION = "操作";
 

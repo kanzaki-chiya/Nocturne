@@ -109,9 +109,9 @@ pub struct TabLink {
     pub attached: bool,
 }
 
-/// 用户点过「取消」：这个会话在本轮内不再操作这个浏览器。
+/// 用户点过「取消」：这个根会话和它的子代理在本轮内不再操作这个浏览器。
 pub struct Block {
-    /// 取消时根会话所在的轮次；根会话还没有调用过时为 None
+    /// 取消时根会话的用户轮次标识
     root_turn: Option<String>,
 }
 
@@ -235,13 +235,13 @@ impl UserBrowser {
         self.agents().forget_tab(id, code);
     }
 
-    /// 调试断开：旧的 ref 和对话框状态作废，标签保留。
+    /// 调试断开：旧的 ref 作废，标签保留。网页对话框不会因为断开而消失，保留到扩展报告关闭
+    /// 或下一次探测确认已回答，否则下一轮会卡在 Page.enable 上白等。
     pub(super) fn detached(&self, id: &str) {
         if let Some(link) = lock(&self.links).get_mut(id) {
             link.attached = false;
         }
         if let Some(tab) = self.agents().tab(id) {
-            *lock(&tab.dialog) = None;
             *lock(&tab.snapshot) = None;
             tab.bump_generation();
         }
@@ -400,16 +400,19 @@ impl UserBrowser {
             .ok_or("not_connected|与浏览器扩展的连接已断开")?;
         body["tab"] = json!(link.key);
         let cdp = op == "cdp";
+        // 已连上调试时知道对话框还开着就直接结束；断开后保留的状态可能已过时，第一次 prepare
+        // 要发给扩展探测（body.dialog），否则用户回答后永远恢复不了。
+        let guard_dialog = cdp || (op == "prepare" && link.attached);
         let timeout = if cdp { CDP_TIMEOUT } else { REQUEST_TIMEOUT };
         let result = conn.request(op, body, timeout, || {
             if !tab.live.load(Ordering::SeqCst) {
                 let code = self.agents().gone_code(&tab.id).unwrap_or("tab_closed");
-                return Some(format!("{code}|标签已不能操作"));
+                return Some(format!("{code}|{}", crate::agent_browser::user::gone_message(code)));
             }
             if self.is_blocked(link.kind, &tab.root) {
                 return Some("user_cancelled|用户点了「取消」".into());
             }
-            (cdp && lock(&tab.dialog).is_some())
+            (guard_dialog && lock(&tab.dialog).is_some())
                 .then(|| "dialog_open|网页弹出了对话框，正在等用户在浏览器里回答".into())
         })?;
         if matches!(op, "open" | "prepare" | "info") {
@@ -424,26 +427,24 @@ impl UserBrowser {
         lock(&self.blocked).contains_key(&(kind, root.to_string()))
     }
 
-    /// 操作开始时记下轮次，并看这个会话在本轮能不能操作这个浏览器。根会话进入新的一轮
-    /// 就解除；子代理跟随上级会话。
-    pub(super) fn turn_blocked(&self, kind: Kind, root: &str, actor: &str, turn: &str) -> bool {
-        lock(&self.turns).insert(actor.to_string(), turn.to_string());
+    /// 操作开始时记下根会话这一轮的用户轮次标识，并看它和子代理能不能操作这个浏览器。
+    /// 用户发下一条消息后所有会话拿到的标识都会变，于是解除封锁；单轮或子代理结束不解除。
+    pub(super) fn turn_blocked(&self, kind: Kind, root: &str, _actor: &str, turn: &str) -> bool {
+        lock(&self.turns).insert(root.to_string(), turn.to_string());
         let key = (kind, root.to_string());
         let mut blocked = lock(&self.blocked);
         let Some(block) = blocked.get(&key) else {
             return false;
         };
-        if actor == root && block.root_turn.as_deref().is_some_and(|old| old != turn) {
+        if block.root_turn.as_deref() != Some(turn) {
             blocked.remove(&key);
             return false;
         }
         true
     }
 
-    pub(super) fn turn_finished(&self, actor: &str) {
-        lock(&self.turns).remove(actor);
-        lock(&self.blocked).retain(|(_, root), _| root != actor);
-    }
+    /// 一轮结束不解除取消封锁：根会话结束后后台子代理仍在这一轮里；等用户下一条消息。
+    pub(super) fn turn_finished(&self, _actor: &str) {}
 
     /// 按主机名取网站图标（浏览器已有的缓存，不联网）。没有时为 None。
     pub fn site_icon(&self, site: &str) -> Option<String> {

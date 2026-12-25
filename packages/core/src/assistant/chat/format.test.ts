@@ -43,6 +43,15 @@ describe("要批准的内容", () => {
     expect(markdown).toContain("```\n周报\n继续处理\n```");
   });
 
+  it("网站权限的确认写明是操作网页", () => {
+    const { numbered, markdown } = approvalText(
+      [{ kind: "site", target: "example.com:8443", detail: "/docs" }],
+      NO_TITLES,
+    );
+    expect(numbered).toBe("操作网页：\nexample.com:8443\n/docs\n\n1 允许一次\n2 拒绝");
+    expect(markdown).toContain("操作网页\n\n```\nexample.com:8443\n/docs\n```");
+  });
+
   it("内容能跳出代码块时不用按钮卡片", () => {
     expect(
       approvalText([{ kind: "shell", target: "echo ```" }], NO_TITLES).markdown,

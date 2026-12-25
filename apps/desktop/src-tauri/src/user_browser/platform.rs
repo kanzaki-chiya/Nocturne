@@ -143,13 +143,18 @@ impl UserBrowser {
 
     /// 连上调试、更新组名、开始录制。
     fn begin(&self, tab: &Arc<AgentTab>, op: &Op) -> Result<(), ToolError> {
+        let title = lock(&op.meta).title.clone();
+        let dialog = lock(&tab.dialog).is_some();
+        self.tab_request(
+            tab,
+            "prepare",
+            json!({ "group": tab.root, "title": title, "dialog": dialog }),
+        )
+        .map_err(|error| failure(&error))?;
         if let Some(link) = lock(&self.links).get_mut(&tab.id) {
             link.attached = true;
         }
-        let title = lock(&op.meta).title.clone();
-        self.tab_request(tab, "prepare", json!({ "group": tab.root, "title": title }))
-            .map(drop)
-            .map_err(|error| failure(&error))
+        Ok(())
     }
 }
 
@@ -238,7 +243,10 @@ impl UserHooks for UserBrowser {
 
     fn fault(&self, tab: &Arc<AgentTab>, op: &Op) -> Option<ToolError> {
         if let Some(code) = self.agents().gone_code(&tab.id) {
-            return Some(failure(&format!("{code}|标签已不能操作")));
+            return Some(failure(&format!(
+                "{code}|{}",
+                crate::agent_browser::user::gone_message(code)
+            )));
         }
         let link = self.link(tab)?;
         if let Err(error) = self.check_turn(link.kind, tab, op) {
