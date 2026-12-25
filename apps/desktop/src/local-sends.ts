@@ -31,7 +31,6 @@ export function sentByThisDevice(sessionId: string, view: SessionView, turnId: s
 
 /** 本轮里有别处发来的用户消息（不是聊天软件，也不是程序写入的回报等） */
 export function sentByOtherDevice(sessionId: string, view: SessionView, turnId: string): boolean {
-  if (sentByThisDevice(sessionId, view, turnId)) return false;
   const ids = sent.get(sessionId);
   return view.entries.some(
     (entry) =>

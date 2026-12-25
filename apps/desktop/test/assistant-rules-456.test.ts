@@ -208,21 +208,21 @@ describe("改动六：发消息的设备不看阈值", () => {
       user(2, { key: "u:m2", turnId: "t1", steer: true }),
     ],
   } as unknown as Parameters<typeof sentByThisDevice>[1];
-  const event = (seconds: number) =>
+  const event = (seconds: number, turnId = "t1") =>
     ({
       type: "turn.completed",
       sessionId: "s1",
       seq: 9,
-      turnId: "t1",
+      turnId,
       time: new Date(Date.parse("2026-10-12T10:00:00.000Z") + seconds * 1000).toISOString(),
       payload: { reason: "done", steps: 1, usage: { inputTokens: 1, outputTokens: 1 } },
     }) as never;
-  const base = (flags: Partial<NotifyAssistant>) =>
+  const base = (flags: Partial<NotifyAssistant>, turnId = "t1") =>
     ({
       name: "小夜",
       turnOrigin: "user",
       view: () => ({
-        entries: [{ kind: "assistant", turnId: "t1", text: "**好了**" }],
+        entries: [{ kind: "assistant", turnId, text: "**好了**" }],
         assistantRecords: [],
       }),
       ...flags,
@@ -232,16 +232,21 @@ describe("改动六：发消息的设备不看阈值", () => {
     flags: Partial<NotifyAssistant>,
     prefs = NOTIFY_DEFAULTS,
     watching = false,
+    turnId = "t1",
   ) =>
     decideNotification({
-      event: event(seconds),
+      event: event(seconds, turnId),
       live: true,
       watching,
       prefs,
       session: { title: "会话" },
       turnStartedAt: Date.parse("2026-10-12T10:00:00.000Z"),
-      assistant: base(flags),
+      assistant: base(flags, turnId),
     });
+  const sentView = (entries: Parameters<typeof user>[1][]) =>
+    ({ entries: entries.map((fields) => user(fields?.seq ?? 1, fields)) }) as unknown as Parameters<
+      typeof sentByThisDevice
+    >[1];
 
   it("本设备发的消息不看阈值；其他设备不满阈值只给手机远程提醒；都不满足则静默", () => {
     expect(decide(1, { sentByThisDevice: true })).toEqual({
@@ -274,7 +279,7 @@ describe("改动六：发消息的设备不看阈值", () => {
   it("经典本地消息按 messageId 归轮次，插入也算；聊天软件与别的设备分开", () => {
     rememberSentKeys("s1", ["u:m1", "a:x"]);
     expect(sentByThisDevice("s1", view, "t1")).toBe(true);
-    expect(sentByOtherDevice("s1", view, "t1")).toBe(false);
+    expect(sentByOtherDevice("s1", view, "t1")).toBe(true);
     expect(sentByThisDevice("other-session", view, "t1")).toBe(false);
     expect(sentByOtherDevice("other-session", view, "t1")).toBe(true);
     const chat = {
@@ -297,6 +302,151 @@ describe("改动六：发消息的设备不看阈值", () => {
     forgetSessionSends("s1");
     expect(sentByThisDevice("s1", view, "t1")).toBe(false);
     expect(sentByOtherDevice("s1", view, "t1")).toBe(true);
+  });
+
+  it("中途插入的消息只按本轮 messageId 算本设备发出", () => {
+    const midView = sentView([{ seq: 2, key: "u:local-steer", turnId: "t1", steer: true }]);
+    rememberSentKeys("mid", ["u:local-steer"]);
+    try {
+      expect(sentByThisDevice("mid", midView, "t1")).toBe(true);
+      expect(sentByOtherDevice("mid", midView, "t1")).toBe(false);
+      expect(
+        decide(1, {
+          sentByThisDevice: sentByThisDevice("mid", midView, "t1"),
+          sentByOtherDevice: sentByOtherDevice("mid", midView, "t1"),
+        }),
+      ).toEqual({ kind: "done", title: "小夜", body: "好了" });
+    } finally {
+      forgetSessionSends("mid");
+    }
+  });
+
+  it.each(["briefing", "check", "reminder"] as const)(
+    "插进 %s 定时轮次的本地消息也算本设备发出",
+    (kind) => {
+      const sessionId = "sched-" + kind;
+      const localKey = "u:local-" + kind;
+      const scheduledView = sentView([
+        {
+          seq: 1,
+          key: "u:scheduled-" + kind,
+          turnId: "t1",
+          origin: "schedule",
+          schedule: {
+            taskId: "task-" + kind,
+            kind,
+            trigger: "schedule",
+            scheduledAt: "2026-10-12T10:00:00.000Z",
+          },
+        },
+        { seq: 2, key: localKey, turnId: "t1", steer: true },
+      ]);
+      rememberSentKeys(sessionId, [localKey]);
+      try {
+        expect(sentByThisDevice(sessionId, scheduledView, "t1")).toBe(true);
+        expect(sentByOtherDevice(sessionId, scheduledView, "t1")).toBe(false);
+        expect(decide(1, { sentByThisDevice: true, sentByOtherDevice: false })).toEqual({
+          kind: "done",
+          title: "小夜",
+          body: "好了",
+        });
+      } finally {
+        forgetSessionSends(sessionId);
+      }
+    },
+  );
+
+  it("插进会话回报轮次的本地消息也算本设备发出", () => {
+    const reportView = sentView([
+      {
+        seq: 1,
+        key: "u:report",
+        turnId: "t1",
+        sessionReport: {
+          dispatchId: "d",
+          targetSessionId: "s2",
+          kind: "final",
+          status: "idle",
+        },
+      },
+      { seq: 2, key: "u:local-in-report", turnId: "t1", steer: true },
+    ]);
+    rememberSentKeys("report-turn", ["u:local-in-report"]);
+    try {
+      expect(sentByThisDevice("report-turn", reportView, "t1")).toBe(true);
+      expect(sentByOtherDevice("report-turn", reportView, "t1")).toBe(false);
+    } finally {
+      forgetSessionSends("report-turn");
+    }
+  });
+
+  it("同一轮有两台设备的消息时，两台都识别且本设备立即提醒", () => {
+    const bothView = sentView([
+      { seq: 1, key: "u:desktop-sent", turnId: "t1" },
+      { seq: 2, key: "u:phone-sent", turnId: "t1", steer: true },
+    ]);
+    rememberSentKeys("both", ["u:desktop-sent"]);
+    try {
+      expect(sentByThisDevice("both", bothView, "t1")).toBe(true);
+      expect(sentByOtherDevice("both", bothView, "t1")).toBe(true);
+      expect(decide(1, { sentByThisDevice: true, sentByOtherDevice: true })).toEqual({
+        kind: "done",
+        title: "小夜",
+        body: "好了",
+      });
+    } finally {
+      forgetSessionSends("both");
+    }
+  });
+
+  it("消息没赶上这一轮时不算本地来源，下一轮才按本设备发出处理", () => {
+    const nextView = sentView([{ seq: 3, key: "u:next-local", turnId: "t2" }]);
+    rememberSentKeys("next-turn", ["u:next-local"]);
+    try {
+      expect(sentByThisDevice("next-turn", nextView, "t1")).toBe(false);
+      expect(sentByOtherDevice("next-turn", nextView, "t1")).toBe(false);
+      expect(decide(1, { sentByThisDevice: false, sentByOtherDevice: false })).toBeNull();
+      expect(sentByThisDevice("next-turn", nextView, "t2")).toBe(true);
+      expect(sentByOtherDevice("next-turn", nextView, "t2")).toBe(false);
+      expect(
+        decide(
+          1,
+          {
+            sentByThisDevice: sentByThisDevice("next-turn", nextView, "t2"),
+            sentByOtherDevice: sentByOtherDevice("next-turn", nextView, "t2"),
+          },
+          NOTIFY_DEFAULTS,
+          false,
+          "t2",
+        ),
+      ).toEqual({ kind: "done", title: "小夜", body: "好了" });
+    } finally {
+      forgetSessionSends("next-turn");
+    }
+  });
+
+  it("手机网页发来的消息在桌面不满阈值只走远程推送；聊天软件发来的不触发", () => {
+    const phoneView = sentView([{ seq: 1, key: "u:from-phone-web", turnId: "t1" }]);
+    expect(sentByThisDevice("desktop-no-send", phoneView, "t1")).toBe(false);
+    expect(sentByOtherDevice("desktop-no-send", phoneView, "t1")).toBe(true);
+    expect(
+      decide(1, {
+        sentByThisDevice: sentByThisDevice("desktop-no-send", phoneView, "t1"),
+        sentByOtherDevice: sentByOtherDevice("desktop-no-send", phoneView, "t1"),
+      }),
+    ).toEqual({ kind: "done", title: "小夜", body: "好了", remoteOnly: true });
+
+    const chatView = sentView([
+      {
+        seq: 1,
+        key: "u:from-chat",
+        turnId: "t1",
+        channel: { platform: "weixin", connection: "weixin" },
+      },
+    ]);
+    expect(sentByThisDevice("desktop-no-send", chatView, "t1")).toBe(false);
+    expect(sentByOtherDevice("desktop-no-send", chatView, "t1")).toBe(false);
+    expect(decide(1, { sentByThisDevice: false, sentByOtherDevice: false })).toBeNull();
   });
 });
 
