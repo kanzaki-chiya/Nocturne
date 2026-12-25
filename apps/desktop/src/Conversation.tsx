@@ -1598,7 +1598,7 @@ function durationText(seconds: number): string {
 }
 
 const THINK_PHRASE_FADE_MS = 200;
-const SHIMMER_ANIMATION_NAME = "nct-shimmer";
+const SHIMMER_ANIMATION_NAMES = new Set(["nct-shimmer-band", "nct-shimmer-text"]);
 
 /** 将思考流光动画对齐到同一时间原点（document.timeline 0ms），避免切换文案时跳回第 0 帧。 */
 function syncShimmerPhase(root: Element | null): void {
@@ -1606,12 +1606,28 @@ function syncShimmerPhase(root: Element | null): void {
   for (const anim of root.getAnimations({ subtree: true })) {
     if (
       "animationName" in anim &&
-      anim.animationName === SHIMMER_ANIMATION_NAME &&
+      typeof anim.animationName === "string" &&
+      SHIMMER_ANIMATION_NAMES.has(anim.animationName) &&
       anim.startTime !== 0
     ) {
       anim.startTime = 0;
     }
   }
+}
+
+/** 仅用位移与遮罩叠画流光亮带；伪元素内容不产生 DOM 文本节点，不参与选中、复制、查找或读屏。 */
+function ShimmerOverlay({ text, children }: { text?: string | undefined; children?: ReactNode }) {
+  return (
+    <span className="shim-clip" aria-hidden="true">
+      <span className="shim-band">
+        {children !== undefined ? (
+          <span className="shim-hi">{children}</span>
+        ) : (
+          <span className="shim-hi" data-shim-text={text ?? ""} />
+        )}
+      </span>
+    </span>
+  );
 }
 
 /** 思考进行中文案切换槽：允许动效时 200ms 淡入淡出，禁用动效时直接替换。 */
@@ -1668,10 +1684,16 @@ function ThinkPhrase({
   return (
     <span ref={slotRef} className="think-phrase-slot" aria-hidden="true">
       <span key={`out:${transition.exiting}`} className="think-phrase-layer think-phrase-out">
-        <span className={shimmer ? "shim" : undefined}>{transition.exiting}</span>
+        <span className={shimmer ? "shim" : undefined}>
+          {transition.exiting}
+          {shimmer && <ShimmerOverlay text={transition.exiting} />}
+        </span>
       </span>
       <span key={transition.current} className={inClass}>
-        <span className={shimmer ? "shim" : undefined}>{transition.current}</span>
+        <span className={shimmer ? "shim" : undefined}>
+          {transition.current}
+          {shimmer && <ShimmerOverlay text={transition.current} />}
+        </span>
       </span>
     </span>
   );
@@ -1700,11 +1722,14 @@ function ReplyWaiting({ startedAt }: { startedAt: number | undefined }) {
     };
   }, [startedAt, frozen]);
   const seconds = startedAt === undefined ? 0 : Math.max(0, Math.floor((now - startedAt) / 1000));
+  const phrase = replyPhrase(startedAt, now);
+  const suffix = seconds >= 1 ? ` ${seconds}s` : "";
   return (
     <div className="think" role="status" aria-label="回复中">
       <span ref={label} className={`think-label${shimmer ? " shim" : ""}`} aria-hidden="true">
-        <ThinkPhrase phrase={replyPhrase(startedAt, now)} animate={shimmer} shimmer={shimmer} />
-        {seconds >= 1 && ` ${seconds}s`}
+        <ThinkPhrase phrase={phrase} animate={shimmer} shimmer={shimmer} />
+        {suffix}
+        {shimmer && <ShimmerOverlay text={`${phrase}${suffix}`} />}
       </span>
     </div>
   );
@@ -1738,7 +1763,7 @@ function Think({
   useLayoutEffect(() => {
     if (!shimmer) return;
     syncShimmerPhase(labelRef.current);
-  }, [shimmer, hasBody]);
+  }, [shimmer, hasBody, open]);
 
   // 展开时量一次：思考不到一屏就不显示底部「收起思考」，只用标题行
   useLayoutEffect(() => {
@@ -1781,6 +1806,8 @@ function Think({
     ) : (
       `思考了 ${seconds}s`
     );
+  const collapsedShimmerText =
+    seconds < 1 ? "思考" : phrase !== undefined ? `${phrase} ${seconds}s` : `思考了 ${seconds}s`;
   if (body === "") {
     return (
       <div className="think">
@@ -1791,6 +1818,7 @@ function Think({
           aria-hidden={rotating ? true : undefined}
         >
           {label}
+          {shimmer && <ShimmerOverlay text={collapsedShimmerText} />}
         </span>
       </div>
     );
@@ -1807,6 +1835,15 @@ function Think({
         )}
         <span className="muted-value">{durationText(seconds)}</span>
       </>
+    );
+  const openShimmer =
+    seconds < 1 ? (
+      <ShimmerOverlay text="思考" />
+    ) : (
+      <ShimmerOverlay>
+        <span data-shim-text={phrase ?? "思考"} />
+        <span className="muted-value" data-shim-text={durationText(seconds)} />
+      </ShimmerOverlay>
     );
   const collapse = () => {
     reveal.current = true;
@@ -1832,6 +1869,7 @@ function Think({
           aria-hidden={rotating ? true : undefined}
         >
           {open ? openLabel : label}
+          {shimmer && (open ? openShimmer : <ShimmerOverlay text={collapsedShimmerText} />)}
         </span>
         <span className="think-tw" aria-hidden="true">
           <Icon name="right_small" size={ICON_SM} className={`fold-arrow${open ? " up" : ""}`} />
@@ -1863,10 +1901,12 @@ function CompactionRunningRow({ startedAt, now }: { startedAt: number; now: numb
     syncShimmerPhase(labelRef.current);
   }, [shimmer]);
   const seconds = elapsedCompactionSeconds(startedAt, now);
+  const text = compactionRunningText(seconds);
   return (
     <div className="think" aria-live="polite" data-compaction-status="running">
       <span ref={labelRef} className={`think-label${shimmer ? " shim" : ""}`}>
-        {compactionRunningText(seconds)}
+        {text}
+        {shimmer && <ShimmerOverlay text={text} />}
       </span>
     </div>
   );
@@ -3432,6 +3472,7 @@ export function ToolLine({
   extras,
   profile,
   status,
+  shimmer = false,
   onToggle,
 }: {
   open: boolean;
@@ -3442,6 +3483,7 @@ export function ToolLine({
   extras?: ReactNode;
   profile?: string | undefined;
   status: ReactNode;
+  shimmer?: boolean | undefined;
   onToggle: () => void;
 }) {
   return (
@@ -3456,7 +3498,10 @@ export function ToolLine({
       }}
     >
       <Icon name="right_small" size={ICON_SM} className={`fold-arrow${open ? " down" : ""}`} />
-      <span className="tool-name">{label}</span>
+      <span className="tool-name">
+        {label}
+        {shimmer && <ShimmerOverlay text={label} />}
+      </span>
       {profile !== undefined && <span className="subagent-badge">{profile}</span>}
       <span
         className={`tool-arg${argClassName ? ` ${argClassName}` : ""}`}
@@ -3468,6 +3513,17 @@ export function ToolLine({
             {arg.name !== "" ? " " : null}
             <span className="tool-dir">{arg.dir}</span>
           </>
+        )}
+        {shimmer && (arg.name !== "" || arg.dir !== "") && (
+          <ShimmerOverlay>
+            {arg.name !== "" && <span data-shim-text={arg.name} />}
+            {arg.dir !== "" && (
+              <>
+                {arg.name !== "" ? <span data-shim-text=" " /> : null}
+                <span className="tool-dir" data-shim-text={arg.dir} />
+              </>
+            )}
+          </ShimmerOverlay>
         )}
       </span>
       {extras}
@@ -4141,6 +4197,7 @@ function ToolRow({
               }
               extras={file === undefined ? extras : null}
               status={file === undefined ? status : <DiffCounts diff={file.diff} />}
+              shimmer={shimmer}
               onToggle={() => {
                 if (file === undefined) {
                   setOpen((current) => !current);
@@ -4230,6 +4287,7 @@ function AssistantStream({
   fileLinks?: FileLinkHooks | undefined;
 }) {
   // 同一轮里工具和正文可反复交替。仅首次进入等待状态时更新读屏区域。
+  const motion = useMotionAllowed();
   const announced = useRef(false);
   const [announcement, setAnnouncement] = useState("");
   useEffect(() => {
@@ -4240,7 +4298,10 @@ function AssistantStream({
   }, [waiting]);
   const placeholder = (
     <div className="conversation-markdown" aria-hidden="true">
-      <div className="assistant-replying">正在回复…</div>
+      <div className="assistant-replying">
+        正在回复…
+        {motion && <ShimmerOverlay text="正在回复…" />}
+      </div>
     </div>
   );
   const body = text.trim() !== "";

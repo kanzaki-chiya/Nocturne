@@ -36,7 +36,7 @@ import {
 import { Composer } from "../src/Composer";
 import { useQuestionComposerLayout } from "../src/card-focus";
 import { createAttachmentImageSource } from "../src/attachment-images";
-import { findConversationMatches } from "../src/conversation-find";
+import { collectElementMatchRanges, findConversationMatches } from "../src/conversation-find";
 
 import { displayPart } from "../src/assistant-history";
 const imageData = new Uint8Array([1, 2, 3]);
@@ -3487,20 +3487,34 @@ describe("Conversation 渲染与滚动", () => {
     expect(inFrames).toMatch(/from\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateY\(100%\)/);
     expect(inFrames).toMatch(/to\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*translateY\(0\)/);
     const parentReset = rule(
-      ":root:not([data-reduce-motion]) .conversation .think .think-label.shim:has(.think-phrase-slot)",
+      ":root:not([data-reduce-motion]) .conversation .think .think-label.shim:has(.think-phrase-slot) > .shim-clip",
     );
-    expect(parentReset).toMatch(/background-clip:\s*border-box/);
-    expect(parentReset).toMatch(/color:\s*inherit/);
+    expect(parentReset).toMatch(/visibility:\s*hidden/);
     expect(parentReset).not.toMatch(/animation:\s*none/);
+    expect(
+      rule(
+        ":root:not([data-reduce-motion]) .conversation .tool.shim .tool-arg .shim-band, :root:not([data-reduce-motion]) .conversation .tool.shim .tool-arg .shim-hi",
+      ),
+    ).toMatch(/animation-delay:\s*calc\(var\(--shimmer-cycle\)\s*\*\s*0\.15\)/);
+    expect(rule(":root:not([data-reduce-motion]) .conversation .shim-clip")).toMatch(
+      /user-select:\s*none/,
+    );
+    expect(keyframes("nct-shimmer-band")).toMatch(/translateX\(-80%\)[\s\S]*translateX\(80%\)/);
+    expect(keyframes("nct-shimmer-text")).toMatch(/translateX\(80%\)[\s\S]*translateX\(-80%\)/);
   });
 
   it("思考流光相位在挂载与切换文案时对齐同一时间原点，不影响淡入淡出动画", () => {
     vi.useFakeTimers();
     const listeners = new Set<(event: RuntimeEvent) => void>();
-    const labelAnims = [{ animationName: "nct-shimmer", startTime: 1234 }];
+    const labelAnims = [
+      { animationName: "nct-shimmer-band", startTime: 1234 },
+      { animationName: "nct-shimmer-text", startTime: 1234 },
+    ];
     const slotAnims = [
-      { animationName: "nct-shimmer", startTime: 4000 },
-      { animationName: "nct-shimmer", startTime: 4000 },
+      { animationName: "nct-shimmer-band", startTime: 4000 },
+      { animationName: "nct-shimmer-text", startTime: 4000 },
+      { animationName: "nct-shimmer-band", startTime: 4000 },
+      { animationName: "nct-shimmer-text", startTime: 4000 },
       { animationName: "nct-think-phrase-out", startTime: 4000 },
       { animationName: "nct-think-phrase-in", startTime: 4000 },
     ];
@@ -3546,6 +3560,7 @@ describe("Conversation 渲染与滚动", () => {
         }
       });
       expect(labelAnims[0]?.startTime).toBe(0);
+      expect(labelAnims[1]?.startTime).toBe(0);
 
       act(() => {
         vi.advanceTimersByTime(1000);
@@ -3555,12 +3570,108 @@ describe("Conversation 渲染与滚动", () => {
       });
       expect(slotAnims[0]?.startTime).toBe(0);
       expect(slotAnims[1]?.startTime).toBe(0);
-      expect(slotAnims[2]?.startTime).toBe(4000);
-      expect(slotAnims[3]?.startTime).toBe(4000);
+      expect(slotAnims[2]?.startTime).toBe(0);
+      expect(slotAnims[3]?.startTime).toBe(0);
+      expect(slotAnims[4]?.startTime).toBe(4000);
+      expect(slotAnims[5]?.startTime).toBe(4000);
     } finally {
       Element.prototype.getAnimations = origGetAnimations;
       vi.unstubAllGlobals();
       vi.useRealTimers();
+    }
+  });
+
+  it("流光叠层不产生重复 DOM 文本，不参与复制、对话内查找或读屏，关闭动效时不渲染流光", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(prefers-reduced-motion: no-preference)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const listeners = new Set<(event: RuntimeEvent) => void>();
+    try {
+      const view = createSessionView();
+      view.status = "running_tool";
+      view.entries = [
+        assistant({ reasoning: "检查文件路径" }),
+        tool({
+          status: "running",
+          name: "read",
+          input: { path: "Z:\\project\\apps\\desktop\\src\\Conversation.tsx" },
+          result: undefined,
+        }),
+      ];
+      const rendered = mount(view, {
+        subscribeEvents: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+      });
+      act(() => {
+        for (const listener of listeners) {
+          listener({
+            type: "message.assistant.delta",
+            sessionId: "session-1",
+            runId: "run-1",
+            eseq: 1,
+            afterSeq: 1,
+            time: new Date().toISOString(),
+            turnId: "turn-1",
+            payload: { messageId: "message-1", kind: "reasoning", delta: "检查文件路径" },
+          });
+        }
+      });
+
+      const toolRow = rendered.container.querySelector("article.tool.running.shim");
+      expect(toolRow).not.toBeNull();
+      if (toolRow === null) throw new Error("missing running tool row");
+      const toolClips = toolRow.querySelectorAll(".shim-clip");
+      expect(toolClips.length).toBe(2);
+      for (const clip of toolClips) {
+        expect(clip.getAttribute("aria-hidden")).toBe("true");
+        expect(clip.textContent).toBe("");
+      }
+      expect(toolRow.querySelector(".tool-name")?.textContent).toBe("读取");
+      expect(toolRow.querySelector(".tool-arg")?.textContent).toBe(
+        "Conversation.tsx apps/desktop/src",
+      );
+      expect(collectElementMatchRanges(toolRow, "conversation.tsx")).toHaveLength(1);
+      expect(collectElementMatchRanges(toolRow, "读取")).toHaveLength(1);
+
+      const thinkLabel = rendered.container.querySelector(".think-label.shim");
+      expect(thinkLabel).not.toBeNull();
+      if (thinkLabel === null) throw new Error("missing think label");
+      expect(thinkLabel.querySelector(".shim-clip")?.getAttribute("aria-hidden")).toBe("true");
+      expect(thinkLabel.querySelector(".shim-clip")?.textContent).toBe("");
+      expect(collectElementMatchRanges(thinkLabel, "思考")).toHaveLength(1);
+
+      // 助理等待气泡同样不产生重复文本，且关闭动效时撤掉流光叠层
+      const assistantView = createSessionView();
+      assistantView.status = "thinking";
+      assistantView.currentTurn = { turnId: "turn-1", turnIndex: 1 };
+      const assistantRendered = mount(assistantView, {
+        assistantChat: { sessionRow: () => undefined, onOpenSession: vi.fn() },
+      });
+      const replying = assistantRendered.container.querySelector(".assistant-replying");
+      expect(replying).not.toBeNull();
+      if (replying === null) throw new Error("missing assistant replying bubble");
+      expect(replying.textContent).toBe("正在回复…");
+      expect(replying.querySelector(".shim-clip")?.getAttribute("aria-hidden")).toBe("true");
+      expect(replying.querySelector(".shim-clip")?.textContent).toBe("");
+      expect(collectElementMatchRanges(replying, "正在回复")).toHaveLength(1);
+
+      act(() => {
+        document.documentElement.dataset.reduceMotion = "";
+      });
+      await waitFor(() => {
+        expect(rendered.container.querySelectorAll(".shim-clip")).toHaveLength(0);
+        expect(rendered.container.querySelector("article.tool.running .tool-spin")).not.toBeNull();
+        expect(assistantRendered.container.querySelectorAll(".shim-clip")).toHaveLength(0);
+      });
+    } finally {
+      delete document.documentElement.dataset.reduceMotion;
+      vi.unstubAllGlobals();
     }
   });
 });
