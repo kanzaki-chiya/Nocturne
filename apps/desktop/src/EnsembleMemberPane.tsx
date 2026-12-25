@@ -15,6 +15,7 @@ import {
   useCompactionFeedbackStore,
   type CompactionFeedbackStore,
 } from "./compaction-feedback";
+import { useQuestionComposerLayout } from "./card-focus";
 import { Composer, type ComposerSubmit, type FileRefSource } from "./Composer";
 import { Conversation, QuestionCard, type FileLinkHooks } from "./Conversation";
 import type { DesktopHost } from "./host";
@@ -91,6 +92,9 @@ export function EnsembleMemberPane({
   }, [store, childSessionId, readyView, readyPending, readyVersion, compactionStatus]);
   const frozen =
     ensembleStatus !== "active" || memberStatus === undefined || memberStatus === "removed";
+  const questionLayout = useQuestionComposerLayout(
+    frozen ? undefined : readyView?.pendingQuestion?.requestId,
+  );
   const recipientLabel = `@${memberName}`;
 
   const readySession = state.status === "ready" ? state.session : undefined;
@@ -287,6 +291,7 @@ export function EnsembleMemberPane({
             key={view.pendingQuestion.requestId}
             pending={view.pendingQuestion}
             session={session}
+            autoFocus={questionLayout.questionAutoFocus}
           />
         </div>
       ) : null}
@@ -295,7 +300,8 @@ export function EnsembleMemberPane({
         sessionId={childSessionId}
         controls={controls}
         externalCommands={view.meta?.agent ? (view.externalCommands ?? []) : undefined}
-        hidden={view.pendingQuestion !== undefined}
+        hidden={questionLayout.composerHidden}
+        focusNonce={questionLayout.returnFocusNonce}
         variant="session"
         {...(prefs !== undefined ? { prefs } : {})}
         skills={skills}

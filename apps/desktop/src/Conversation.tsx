@@ -6298,7 +6298,7 @@ export function QuestionCard({
                       ref={otherRef}
                       className="other-in"
                       rows={1}
-                      autoFocus={autoFocus}
+                      autoFocus
                       aria-label={`${question.question} · 其他`}
                       placeholder="自己输入…"
                       value={draft.other ?? ""}

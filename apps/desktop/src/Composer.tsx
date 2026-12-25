@@ -68,6 +68,7 @@ import {
 import "./composer.css";
 import { PendingInputs } from "./PendingInputs";
 import type { PrefsStore } from "./prefs";
+import { isEditableTarget } from "./card-focus";
 import { TodoPanel } from "./TodoList";
 import type { GoalActions } from "./GoalRow";
 import { ICON_MD, ICON_SM, Icon, IconButton } from "./ui";
@@ -436,7 +437,7 @@ export function Composer({
       setDismissed(true);
       setHistoryOpen(false);
     } else if (wasHidden.current) {
-      textarea.current?.focus();
+      if (!isEditableTarget(document.activeElement)) textarea.current?.focus();
     }
     wasHidden.current = hidden;
   }, [hidden]);

@@ -1022,3 +1022,92 @@ it("手机会话页打字时弹出确认卡片不抢焦点，按数字不误选"
   expect(respondPermission).not.toHaveBeenCalled();
   client.close();
 });
+
+it("手机会话页打字时弹出提问卡片：输入框不隐藏、不失焦，数字和回车不替用户答题", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  history.replaceState(null, "", "/");
+  const [transport] = createMemoryTransportPair();
+  const client = createRpcClient(transport, { clientName: "test" });
+  const storage = memoryStorage();
+  await storage.putHost({ hostId: "host", hostPub: "pub", name: "电脑 1", pairedAt: 1 });
+  await storage.identity();
+  let receive: ((e: RuntimeEvent) => void) | undefined;
+  const respondQuestion = vi.fn(() => Promise.resolve());
+  const session = fakeSession({
+    id: "s-phone-q-focus",
+    respondQuestion,
+    pendingInputs: async () => ({ items: [], paused: false }),
+    describeSkills: async () => ({ skills: [] }),
+    describeExternalAgents: async () => ({ agents: [] }),
+    listGrants: async () => [],
+    subscribe: (fn: typeof receive) => {
+      receive = fn;
+      return Promise.resolve({ lastSeq: 0, unsubscribe: vi.fn() });
+    },
+  });
+  vi.spyOn(client.runtime, "listSessions").mockResolvedValue([
+    {
+      id: "s-phone-q-focus",
+      createdAt: new Date().toISOString(),
+      model: { provider: "fake", model: "fake-1" },
+      cwd: "Z:/work",
+      workspaceRoot: "Z:/work",
+      mtimeMs: 1,
+      locked: true,
+      firstText: "手机提问打字会话",
+    },
+  ]);
+  vi.spyOn(client.runtime, "resumeSession").mockResolvedValue({
+    session,
+    opened: { warnings: [] as string[] } as SessionOpened,
+  } as Awaited<ReturnType<typeof client.runtime.resumeSession>>);
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<PhoneApp storage={storage} />);
+  });
+  await act(async () => {
+    await shared.connect?.(client, { subscribePush: vi.fn(), unsubscribePush: vi.fn() });
+  });
+  const project = [...container.querySelectorAll<HTMLButtonElement>(".phone-row")].find((row) =>
+    row.textContent?.includes("work"),
+  );
+  await act(() => project?.click());
+  await act(() => container.querySelector<HTMLButtonElement>(".phone-row.session")?.click());
+
+  const input = container.querySelector<HTMLTextAreaElement>(".phone-composer textarea");
+  if (input === null) throw new Error("缺少手机输入框");
+  await act(() => {
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+  });
+  expect(document.activeElement).toBe(input);
+
+  await act(() =>
+    receive?.({
+      sessionId: "s-phone-q-focus",
+      runId: "run-1",
+      eseq: 1,
+      afterSeq: 0,
+      time: new Date().toISOString(),
+      type: "question.requested",
+      payload: {
+        requestId: "phone-q-1",
+        callId: "call-q-1",
+        questions: [
+          { question: "先处理哪一个？", options: [{ label: "登录页" }, { label: "订单列表" }] },
+        ],
+      },
+    } as RuntimeEvent),
+  );
+  expect(container.querySelector(".phone-sheet .qcard")).not.toBeNull();
+  expect(input.closest(".phone-composer")).toHaveProperty("hidden", false);
+  expect(document.activeElement).toBe(input);
+  fireEvent.keyDown(input, { key: "1" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(respondQuestion).not.toHaveBeenCalled();
+  client.close();
+});

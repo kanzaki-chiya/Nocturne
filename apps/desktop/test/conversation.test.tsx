@@ -1,3 +1,4 @@
+import { StrictMode, useState } from "react";
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,6 +34,7 @@ import {
   type ReadOnlyConversationProps,
 } from "../src/Conversation";
 import { Composer } from "../src/Composer";
+import { useQuestionComposerLayout } from "../src/card-focus";
 import { createAttachmentImageSource } from "../src/attachment-images";
 import { findConversationMatches } from "../src/conversation-find";
 
@@ -5071,6 +5073,62 @@ describe("Conversation 权限卡片 v2", () => {
     fireEvent.click(screen.getByRole("tab", { name: "第一题" }));
     const qcard = screen.getByRole("region", { name: "提问" });
     await waitFor(() => expect(document.activeElement).toBe(qcard));
+  });
+
+  it("StrictMode 下同一个提问只判断一次，不会因双渲染翻转隐藏状态", () => {
+    const fixture = sessionFixture();
+    const pending: PendingQuestion = {
+      requestId: "q-strict-1",
+      callId: "call-q-strict",
+      questions: [
+        {
+          header: "第一题",
+          question: "先处理哪一个？",
+          options: [{ label: "登录页" }, { label: "订单列表" }],
+        },
+      ],
+    };
+    let showQuestion: (() => void) | undefined;
+    function Harness() {
+      const [on, setOn] = useState(false);
+      showQuestion = () => {
+        setOn(true);
+      };
+      const layout = useQuestionComposerLayout(on ? pending.requestId : undefined);
+      return (
+        <>
+          {on ? (
+            <div className="question-dock">
+              <QuestionCard
+                key={pending.requestId}
+                pending={pending}
+                session={fixture.session}
+                autoFocus={layout.questionAutoFocus}
+              />
+            </div>
+          ) : null}
+          <Composer
+            {...composerStubProps}
+            hidden={layout.composerHidden}
+            focusNonce={layout.returnFocusNonce}
+          />
+        </>
+      );
+    }
+    render(
+      <StrictMode>
+        <Harness />
+      </StrictMode>,
+    );
+    const input = screen.getByLabelText<HTMLTextAreaElement>("消息输入");
+    input.focus();
+    fireEvent.change(input, { target: { value: "abc" } });
+    act(() => {
+      showQuestion?.();
+    });
+    expect(screen.getByRole("region", { name: "提问" })).toBeTruthy();
+    expect(input.closest(".composer")).toHaveProperty("hidden", false);
+    expect(document.activeElement).toBe(input);
   });
 });
 

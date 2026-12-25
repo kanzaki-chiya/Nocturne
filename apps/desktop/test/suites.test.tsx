@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatSuiteThreadReport,
@@ -731,6 +731,100 @@ describe("SuiteThreadPane 组曲线程标签", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(sendToThread).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
+
+    f.close();
+  });
+
+  it("组曲线程面板打字时弹出提问卡片：输入框不隐藏，焦点与输入不被抢走", async () => {
+    const f = fakeServer(
+      withInit({
+        "session.open": {
+          sessionId: "child-t1",
+          meta: {
+            id: "child-t1",
+            cwd: "Z:/nocturne",
+            workspaceRoot: "Z:/nocturne",
+            formatVersion: 1,
+            nocturneVersion: "test",
+          },
+          config: { model: { provider: "anthropic", model: "claude-opus-5.5" } },
+          warnings: [],
+          lastSeq: 0,
+        },
+        "session.subscribe": { lastSeq: 0 },
+        "session.pendingInputs": { items: [], paused: false },
+        "session.describeSkills": {
+          skills: [],
+          warnings: [],
+          budget: {},
+          scannedDirs: [],
+          homeDir: "C:/home",
+        },
+        "session.describeExternalAgents": { agents: [], warnings: [] },
+        "session.shellInfo": {
+          selected: "auto",
+          source: "auto",
+          effective: { kind: "pwsh", name: "PowerShell 7", path: "pwsh" },
+        },
+        "session.readInputHistory": { entries: [] },
+        "session.recordInputHistory": null,
+        "session.fileIndex": [],
+        "session.close": null,
+      }),
+    );
+
+    const { container } = render(
+      <SuiteThreadPane
+        threadId="t1"
+        childSessionId="child-t1"
+        coordinatorSession={{ sendToThread: vi.fn(async () => undefined) }}
+        workspace="Z:/nocturne"
+        ensureClient={async () => {
+          await f.initialize();
+          return f.client;
+        }}
+        images={createAttachmentImageSource()}
+        openUrl={vi.fn()}
+        pickImages={vi.fn(async () => [])}
+      />,
+    );
+
+    const textarea = await waitFor(() => {
+      const el = container.querySelector<HTMLTextAreaElement>(".composer textarea");
+      expect(el).not.toBeNull();
+      if (el === null) throw new Error("缺少线程输入框");
+      return el;
+    });
+    textarea.focus();
+    fireEvent.change(textarea, { target: { value: "abc" } });
+
+    act(() => {
+      f.notify("event", {
+        sessionId: "child-t1",
+        event: {
+          type: "question.requested",
+          sessionId: "child-t1",
+          runId: "run-1",
+          eseq: 1,
+          afterSeq: 0,
+          time: "2026-11-19T00:00:05.000Z",
+          payload: {
+            requestId: "suite-q1",
+            callId: "suite-c1",
+            questions: [
+              { question: "先跑哪套测试？", options: [{ label: "单测" }, { label: "构建" }] },
+            ],
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector(".qcard")).not.toBeNull();
+    });
+    expect(textarea.closest(".composer")).toHaveProperty("hidden", false);
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.value).toBe("abc");
 
     f.close();
   });

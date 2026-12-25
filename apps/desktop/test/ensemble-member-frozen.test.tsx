@@ -6,7 +6,7 @@
  *    对话以 readOnly + frozen 只读展示（保留私信气泡但无编辑/重发按钮，不误标子代理「任务/催促」）；
  * 3) Ensemble 仍为 "active" 但成员 status 变为 "removed"（或同会话新建第二个 Ensemble 不再包含该成员）时，同样只读并收起输入框。
  */
-import { act, cleanup, render, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatEnsemblePostForModel,
@@ -344,6 +344,63 @@ describe("SidePanel 成员会话标签只读冻结", () => {
 
     rerender(renderPanel(makeEnsembleView({ ensembleStatus: "active", memberStatus: "absent" })));
     expect(container.querySelector(".sp-ensemble-member .composer")).toBeNull();
+
+    images.dispose();
+    h.close();
+  });
+
+  it("合奏成员面板打字时弹出提问卡片：输入框不隐藏，焦点与输入不被抢走", async () => {
+    const h = createMemberHarness();
+    const images = createAttachmentImageSource();
+    const baseProps = makeBaseSidePanelProps();
+    const { container } = render(
+      <SidePanel
+        {...baseProps}
+        ensemble={{
+          ensemble: makeEnsembleView({ ensembleStatus: "active", memberStatus: "working" }),
+          session: NOOP_ENSEMBLE_SESSION,
+          ensureClient: h.ensureClient,
+          images,
+          pickImages: async () => [],
+          openUrl: vi.fn(),
+          onOpenMember: vi.fn(),
+        }}
+      />,
+    );
+
+    const textarea = await vi.waitFor(() => {
+      const el = container.querySelector<HTMLTextAreaElement>(
+        ".sp-ensemble-member .composer textarea",
+      );
+      expect(el).not.toBeNull();
+      if (el === null) throw new Error("缺少成员输入框");
+      return el;
+    });
+    textarea.focus();
+    fireEvent.change(textarea, { target: { value: "abc" } });
+
+    await act(async () => {
+      h.emit({
+        type: "question.requested",
+        sessionId: CHILD,
+        runId: "run-1",
+        eseq: 1,
+        afterSeq: 0,
+        time: "2026-11-12T00:00:05.000Z",
+        payload: {
+          requestId: "member-q1",
+          callId: "member-c1",
+          questions: [{ question: "先改哪块？", options: [{ label: "前端" }, { label: "后端" }] }],
+        },
+      } as RuntimeEvent);
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelector(".sp-ensemble-member .qcard")).not.toBeNull();
+    });
+    expect(textarea.closest(".composer")).toHaveProperty("hidden", false);
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.value).toBe("abc");
 
     images.dispose();
     h.close();

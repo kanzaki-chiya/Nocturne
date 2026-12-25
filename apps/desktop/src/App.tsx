@@ -69,6 +69,7 @@ import {
   SHELL_LOG_ID,
   type BackendLogTarget,
 } from "./BackendLogsPage";
+import { useQuestionComposerLayout } from "./card-focus";
 import {
   Composer,
   type ComposerDraft,
@@ -4602,12 +4603,7 @@ function SessionComposer({
   const isPlain = plainKey !== null && projectKey(workspace) === plainKey;
   const currentCwd = view.currentCwd ?? workspace;
   const question = view.pendingQuestion;
-  const requestId = question?.requestId;
-  // A question delivered during recovery should not hide an already visible editor.
-  const [questionLayout, setQuestionLayout] = useState({ requestId, keepComposer: restoringDead });
-  if (questionLayout.requestId !== requestId) {
-    setQuestionLayout({ requestId, keepComposer: restoringDead });
-  }
+  const questionLayout = useQuestionComposerLayout(question?.requestId, restoringDead);
   return (
     <>
       {question && session !== undefined ? (
@@ -4616,14 +4612,14 @@ function SessionComposer({
             key={question.requestId}
             pending={question}
             session={session}
-            autoFocus={!restoringDead}
+            autoFocus={questionLayout.questionAutoFocus}
           />
         </div>
       ) : null}
       <Composer
         sessionId={id}
         sessionOpening={session === undefined}
-        hidden={question !== undefined && !questionLayout.keepComposer}
+        hidden={questionLayout.composerHidden}
         skills={skills}
         externalAgents={externalAgents}
         externalCommands={externalCommands}
@@ -4682,7 +4678,7 @@ function SessionComposer({
         onSubmit={onSubmit}
         quotes={quotes}
         onRemoveQuote={onRemoveQuote}
-        focusNonce={quoteFocusNonce}
+        focusNonce={(quoteFocusNonce ?? 0) + questionLayout.returnFocusNonce}
         onInterrupt={onInterrupt}
         pendingInputs={pendingInputs}
         onUpdatePending={onUpdatePending}

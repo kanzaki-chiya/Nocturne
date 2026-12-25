@@ -1793,6 +1793,138 @@ it("提问替代输入框，完成后恢复同一草稿输入节点", async () =
   expect(field.value).toBe("提问前的草稿");
 });
 
+it("真实 App/SessionComposer：打字中或组字中弹出提问卡片保留输入框且不抢焦点，清空与发送不中途隐藏，答完后回焦，下个提问重判", async () => {
+  const host = replayHost();
+  render(<App host={host} />);
+  fireEvent.click(await screen.findByRole("button", { name: /^gamma (?:会话|正文)/ }));
+  await screen.findByRole("region", { name: "会话消息" });
+  const field = await screen.findByLabelText<HTMLTextAreaElement>("消息输入");
+  const backendId = host.calls.find(
+    (c) => c.method === "runtime.resumeSession" && c.params.sessionId === "gamma",
+  )?.backendId;
+  if (backendId === undefined) throw new Error("缺少后台");
+
+  // 1) 打字中弹出提问卡片：输入框不隐藏，焦点与文字不变，按 1/回车不答复提问
+  field.focus();
+  fireEvent.change(field, { target: { value: "abc" } });
+  expect(document.activeElement).toBe(field);
+  act(() =>
+    host.emitEvent(backendId, "gamma", {
+      type: "question.requested",
+      seq: undefined,
+      payload: {
+        requestId: "q-typing",
+        callId: "q-call-1",
+        questions: [
+          { question: "先处理哪一个？", options: [{ label: "登录页" }, { label: "订单列表" }] },
+        ],
+      },
+    }),
+  );
+  await screen.findByRole("region", { name: "提问" });
+  expect(field.closest(".composer")).toHaveProperty("hidden", false);
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("abc");
+  fireEvent.keyDown(field, { key: "1" });
+  expect(host.calls.some((c) => c.method === "session.respondQuestion")).toBe(false);
+
+  // 2) 留着输入框时清空与发消息，输入框不中途隐藏
+  fireEvent.change(field, { target: { value: "" } });
+  expect(field.closest(".composer")).toHaveProperty("hidden", false);
+  expect(document.activeElement).toBe(field);
+  fireEvent.change(field, { target: { value: "顺手发一句" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.closest(".composer")).toHaveProperty("hidden", false);
+  expect(host.calls.some((c) => c.method === "session.respondQuestion")).toBe(false);
+
+  // 3) 用户去点卡片并提交回答：答完后焦点回到输入框（输入框一直没 hidden 也要回来）
+  fireEvent.click(screen.getByRole("radio", { name: /登录页/ }));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  await waitFor(() =>
+    expect(host.calls.some((c) => c.method === "session.respondQuestion")).toBe(true),
+  );
+  act(() =>
+    host.emitEvent(backendId, "gamma", {
+      type: "tool.completed",
+      payload: {
+        callId: "q-call-1",
+        name: "ask_user",
+        status: "ok",
+        modelContent: "回答已接收",
+        durationMs: 10,
+      },
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("region", { name: "提问" })).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(field));
+
+  // 4) 输入框为空但正在组字时弹出第二个提问：同样不隐藏输入框、不抢焦点
+  fireEvent.change(field, { target: { value: "" } });
+  field.focus();
+  fireEvent.compositionStart(field);
+  act(() =>
+    host.emitEvent(backendId, "gamma", {
+      type: "question.requested",
+      seq: undefined,
+      payload: {
+        requestId: "q-ime",
+        callId: "q-call-2",
+        questions: [{ question: "继续吗？", options: [{ label: "是" }, { label: "否" }] }],
+      },
+    }),
+  );
+  await screen.findByRole("region", { name: "提问" });
+  expect(field.closest(".composer")).toHaveProperty("hidden", false);
+  expect(document.activeElement).toBe(field);
+  fireEvent.compositionEnd(field);
+
+  // 若提问结束时焦点在别的可输入位置，不把焦点抢回输入框
+  const otherInput = document.createElement("input");
+  document.body.appendChild(otherInput);
+  otherInput.focus();
+  act(() =>
+    host.emitEvent(backendId, "gamma", {
+      type: "tool.completed",
+      payload: {
+        callId: "q-call-2",
+        name: "ask_user",
+        status: "ok",
+        modelContent: "回答已接收",
+        durationMs: 10,
+      },
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("region", { name: "提问" })).toBeNull());
+  expect(document.activeElement).toBe(otherInput);
+  otherInput.remove();
+
+  // 5) 没打字（空输入框）时弹出下一个提问：输入框隐藏，卡片拿焦点，数字 1 与回车立刻可用
+  field.focus();
+  fireEvent.change(field, { target: { value: "" } });
+  act(() =>
+    host.emitEvent(backendId, "gamma", {
+      type: "question.requested",
+      seq: undefined,
+      payload: {
+        requestId: "q-idle",
+        callId: "q-call-3",
+        questions: [{ question: "选一个", options: [{ label: "甲" }, { label: "乙" }] }],
+      },
+    }),
+  );
+  const qcard = await screen.findByRole("region", { name: "提问" });
+  expect(field.closest(".composer")).toHaveProperty("hidden", true);
+  await waitFor(() => expect(document.activeElement).toBe(qcard));
+  const respondBefore = host.calls.filter((c) => c.method === "session.respondQuestion").length;
+  fireEvent.keyDown(qcard, { key: "1" });
+  fireEvent.keyDown(qcard, { key: "Enter" });
+  await waitFor(() =>
+    expect(host.calls.filter((c) => c.method === "session.respondQuestion").length).toBe(
+      respondBefore + 1,
+    ),
+  );
+});
+
 it("会话内输入框工具栏控件调用真实 setter", async () => {
   const host = replayHost();
   render(<App host={host} />);
