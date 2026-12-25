@@ -15,6 +15,7 @@ describe("握手", () => {
       protocolVersion: RPC_PROTOCOL_VERSION,
       nocturneVersion: "0.0.0-test",
       sessionHistoryBoundary: true,
+      assistantSettings: true,
       sessionsDir: h.sessionsDir,
     });
     expect(h.inits).toEqual([{ clientName: "rpc-test", interactive: true }]);

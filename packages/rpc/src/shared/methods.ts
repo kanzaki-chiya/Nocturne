@@ -4,6 +4,7 @@ import type {
   DeleteMemoryInput,
   MemoryDescription,
   MemoryEntry,
+  MemoryEntryMeta,
   PluginOverview,
   PluginsDescription,
   ProjectSubagentsDescription,
@@ -101,6 +102,7 @@ import type {
   ScheduleChangedPayload,
   ScheduleHistoryEntry,
   ScheduleListResult,
+  SchedulePlan,
   ScheduleRunNowResult,
   ScheduleSaveInput,
   ScheduleTaskOverview,
@@ -197,6 +199,8 @@ export interface InitializeResult {
   protocolVersion: number;
   nocturneVersion: string;
   sessionHistoryBoundary?: true;
+  /** 服务端支持手机/远程修改助理设置（ADR-0147 修订第 7 节）；旧服务端缺省 */
+  assistantSettings?: true;
   /** 会话日志目录（只读信息）；服务端不知道时缺省 */
   sessionsDir?: string;
   /** 服务端选定的下行压缩算法；从 initialize 响应之后的第一条消息开始生效 */
@@ -856,7 +860,7 @@ export interface RpcMethods {
     params: Parameters<Runtime["updateAssistant"]>[0];
     result: Awaited<ReturnType<Runtime["updateAssistant"]>>;
   };
-  /** 上传的形象图片：`data` 是 base64，不超过 1 MB，只收 PNG、JPEG、WebP。读写都只在本机可用。 */
+  /** 上传的形象图片：`data` 是 base64，不超过 1 MB，只收 PNG、JPEG、WebP。本机与远程均可用。 */
   "assistant.setAvatarImage": {
     params: Parameters<Runtime["setAssistantImage"]>[0];
     result: Awaited<ReturnType<Runtime["setAssistantImage"]>>;
@@ -864,6 +868,31 @@ export interface RpcMethods {
   "assistant.readAvatarImage": {
     params: { id: string };
     result: Awaited<ReturnType<Runtime["readAssistantImage"]>>;
+  };
+  /** 助理设置专用的窄任务保存接口：仅限该助理的每日简报与定期检查，只改计划和开关，保留电脑上其他字段。 */
+  "assistant.saveTask": {
+    params: {
+      id: string;
+      kind: "briefing" | "check";
+      schedule?: SchedulePlan | undefined;
+      enabled: boolean;
+    };
+    result: ScheduleTaskOverview;
+  };
+  /** 助理专属记忆列表（不含电脑绝对路径、不含其他范围记忆）。 */
+  "assistant.listMemory": {
+    params: { id: string };
+    result: { entries: MemoryEntryMeta[] };
+  };
+  /** 读取单条助理专属记忆。 */
+  "assistant.readMemory": {
+    params: { id: string; name: string };
+    result: MemoryEntry;
+  };
+  /** 删除单条助理专属记忆。 */
+  "assistant.deleteMemory": {
+    params: { id: string; name: string };
+    result: null;
   };
   "runtime.setPlainWorkspace": { params: { directory: string }; result: null };
   "assistant.delete": { params: { id: string }; result: null };
@@ -1518,6 +1547,10 @@ const METHOD_TABLE: Record<RpcMethodName, true> = {
   "assistant.update": true,
   "assistant.setAvatarImage": true,
   "assistant.readAvatarImage": true,
+  "assistant.saveTask": true,
+  "assistant.listMemory": true,
+  "assistant.readMemory": true,
+  "assistant.deleteMemory": true,
   "runtime.setPlainWorkspace": true,
   "assistant.delete": true,
   "assistant.listParts": true,

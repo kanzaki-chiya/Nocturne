@@ -4,6 +4,7 @@ import type {
   DeleteMemoryInput,
   MemoryDescription,
   MemoryEntry,
+  MemoryEntryMeta,
   PluginOverview,
   PluginsDescription,
   ProjectSubagentsDescription,
@@ -416,6 +417,10 @@ export interface RpcRuntime {
   setAssistantImage: Runtime["setAssistantImage"];
   readAssistantImage: Runtime["readAssistantImage"];
   updateAssistant: Runtime["updateAssistant"];
+  saveAssistantTask(input: RpcParams<"assistant.saveTask">): Promise<ScheduleTaskOverview>;
+  listAssistantMemory(input: { id: string }): Promise<{ entries: MemoryEntryMeta[] }>;
+  readAssistantMemory(input: { id: string; name: string }): Promise<MemoryEntry>;
+  deleteAssistantMemory(input: { id: string; name: string }): Promise<void>;
   setPlainWorkspace(directory: string): Promise<void>;
   deleteAssistant: Runtime["deleteAssistant"];
   listAssistantParts: Runtime["listAssistantParts"];
@@ -1322,6 +1327,12 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
     updateAssistant: (input) => call("assistant.update", input),
     setAssistantImage: (input) => call("assistant.setAvatarImage", input),
     readAssistantImage: (id) => call("assistant.readAvatarImage", { id }),
+    saveAssistantTask: (input) => call("assistant.saveTask", input),
+    listAssistantMemory: (input) => call("assistant.listMemory", input),
+    readAssistantMemory: (input) => call("assistant.readMemory", input),
+    deleteAssistantMemory: async (input) => {
+      await call("assistant.deleteMemory", input);
+    },
     setPlainWorkspace: async (directory) => {
       await call("runtime.setPlainWorkspace", { directory });
     },

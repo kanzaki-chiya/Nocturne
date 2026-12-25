@@ -662,6 +662,11 @@ describe("公开 API 与 RPC 方法集合一致", () => {
       "mcp.cancelLogin", // LoginSession.cancel() on the connection that started the MCP login
       "assistant.submitChatPairingCode", // ChatPairingHandle 的方法
       "assistant.cancelChatPairing",
+      // ADR-0147 修订第 7 节：面向助理设置页的窄接口（内部委托 saveSchedule / describeMemory / readMemory / deleteMemory）
+      "assistant.saveTask",
+      "assistant.listMemory",
+      "assistant.readMemory",
+      "assistant.deleteMemory",
       "remote.describe",
       "remote.register",
       "remote.unregister",

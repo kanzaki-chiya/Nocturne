@@ -79,9 +79,15 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   const changed = vi.fn();
   phone.client.onNotification("assistant.changed", changed);
   expect(REMOTE_METHODS.filter((m) => m.startsWith("assistant.")).sort()).toEqual([
+    "assistant.deleteMemory",
     "assistant.get",
+    "assistant.listMemory",
     "assistant.listParts",
     "assistant.readAvatarImage",
+    "assistant.readMemory",
+    "assistant.saveTask",
+    "assistant.setAvatarImage",
+    "assistant.update",
   ]);
   expect(await api.getAssistant()).toBeNull();
   const config = {
@@ -151,15 +157,19 @@ it("助理常开，远程只读，普通任务列表隔离", async () => {
   });
   await api.updateAssistant({ id, name: "助理" });
   expect((await other.getAssistant())?.name).toBe("助理");
-  // 远程只能读取头像。
+  // ADR-0147 修订第 7 节：远程允许修改助理设置与上传合规头像，但仍受 Core 格式校验与字段白名单限制。
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
   await expect(other.setAssistantImage({ id, data: png })).rejects.toMatchObject({
-    code: "remote_not_allowed",
+    code: "invalid_field",
   });
   await expect(other.readAssistantImage(id)).resolves.toBeNull();
-  await expect(other.updateAssistant({ id, alwaysAllow: { start: true } })).rejects.toMatchObject({
+  await expect(other.updateAssistant({ id, workspaces: [h.ws] })).rejects.toMatchObject({
     code: "remote_not_allowed",
   });
+  expect((await other.updateAssistant({ id, alwaysAllow: { start: true } })).alwaysAllow).toEqual({
+    start: true,
+  });
+  await other.updateAssistant({ id, alwaysAllow: { start: false } });
   expect((await api.getAssistant(id))?.avatar).toBeUndefined();
   const bytes = Buffer.alloc(24);
   Buffer.from(png, "base64").copy(bytes);

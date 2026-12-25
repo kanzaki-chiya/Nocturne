@@ -15,6 +15,7 @@ import {
   discardDraftLogin,
   discardProvider,
   isMemoryScope,
+  isValidMemoryName,
   externalAgentSessionRecipe,
   isReasoningEffort,
   isExternalAgentReasoningEffort,
@@ -33,6 +34,7 @@ import {
   updateSetupProvider,
   type AddProviderInput,
   type ApplicationTarget,
+  type AssistantUpdate,
   type ChatPairingHandle,
   type ContentBlock,
   type CreateSessionOptions,
@@ -56,6 +58,8 @@ import {
   type RuntimeConfig,
   type RuntimeEvent,
   type RuntimeSession,
+  type SchedulePlan,
+  type ScheduleSaveInput,
   type SessionClient,
   type SettingsPatch,
   type SubagentObservation,
@@ -212,6 +216,10 @@ export interface RpcServer {
 /**
  * ADR-0052 修订（2026-10-15）：显式能力白名单，新增方法默认不开放给远程连接。
  * 原则是撤销手机后不留后患：会话内操作放开，设置、凭据、持久授权、项目信任只在本机。
+ * 例外：ADR-0147 修订（2026-12-25）第 7 节开放手机修改助理设置（`assistant.update`、
+ * `assistant.setAvatarImage`、`assistant.saveTask`、`assistant.listMemory` / `readMemory` /
+ * `deleteMemory`），由服务端白名单与窄方法严格约束范围；`schedule.save`、`schedule.delete`、
+ * 全部 `memory.*`、`assistant.create`/`delete`/聊天软件接口仍只在本机。
  * `session.setShell` 会写 settings.json（与 `runtime.setShellSetting` 同一处），不放开。
  */
 export const REMOTE_METHODS = [
@@ -245,10 +253,17 @@ export const REMOTE_METHODS = [
   "runtime.listShells",
   "skills.describeSkills",
   // ADR-0064：手机能看任务与历史、立即运行（不改任务、跑完不留撤销后仍生效的东西，等同会话内操作）；
-  // schedule.save / schedule.delete 改持久配置（含启停），只在本机
+  // schedule.save / schedule.delete 改持久配置（含启停），只在本机；
+  // 助理的简报与检查通过窄方法 assistant.saveTask 修改（ADR-0147 修订第 7 节）
   "assistant.get",
+  "assistant.update",
+  "assistant.setAvatarImage",
   "assistant.listParts",
   "assistant.readAvatarImage",
+  "assistant.saveTask",
+  "assistant.listMemory",
+  "assistant.readMemory",
+  "assistant.deleteMemory",
   "schedule.list",
   "schedule.history",
   "schedule.runNow",
@@ -815,6 +830,51 @@ class Connection implements HubPeer {
         if (typeof ws === "string" && ws.trim() !== "") {
           await this.hub.checkRemoteWorkspace(undefined, ws);
         }
+      }
+    }
+    if (method === "assistant.update") {
+      assertAllowedKeys(p, REMOTE_ASSISTANT_UPDATE_KEYS, deny);
+      if (p.alwaysAllow !== undefined) {
+        assertPlainObjectKeys(
+          p.alwaysAllow,
+          REMOTE_ASSISTANT_ALWAYS_ALLOW_KEYS,
+          "alwaysAllow",
+          deny,
+        );
+      }
+      if (p.avatar !== undefined) {
+        assertPlainObjectKeys(p.avatar, REMOTE_ASSISTANT_AVATAR_KEYS, "avatar", deny);
+      }
+      if (p.addWorkspaces !== undefined) {
+        const dirs = requireStringArray(p.addWorkspaces, "addWorkspaces");
+        if (this.initialized && this.hub.available) {
+          for (const dir of dirs) {
+            await this.hub.checkRemoteAssistantWorkspace(dir);
+          }
+        }
+      }
+      if (p.removeWorkspaces !== undefined) {
+        requireStringArray(p.removeWorkspaces, "removeWorkspaces");
+      }
+    }
+    if (method === "assistant.setAvatarImage") {
+      assertAllowedKeys(p, REMOTE_ASSISTANT_IMAGE_KEYS, deny);
+    }
+    if (method === "assistant.saveTask") {
+      assertAllowedKeys(p, REMOTE_ASSISTANT_SAVE_TASK_KEYS, deny);
+      const kind = p.kind;
+      if (kind !== "briefing" && kind !== "check") {
+        deny("远程连接只能修改助理的每日简报或定期检查");
+      }
+    }
+    if (method === "assistant.listMemory") {
+      assertAllowedKeys(p, REMOTE_ASSISTANT_LIST_MEMORY_KEYS, deny);
+    }
+    if (method === "assistant.readMemory" || method === "assistant.deleteMemory") {
+      assertAllowedKeys(p, REMOTE_ASSISTANT_MEMORY_ITEM_KEYS, deny);
+      const name = reqString(p, "name");
+      if (!isValidMemoryName(name)) {
+        deny(`无效的记忆名称：${name}`);
       }
     }
   }
@@ -1548,6 +1608,7 @@ class Connection implements HubPeer {
         protocolVersion: RPC_PROTOCOL_VERSION,
         nocturneVersion: this.options.nocturneVersion,
         sessionHistoryBoundary: true as const,
+        assistantSettings: true as const,
         ...(this.hub.sessionsDir !== undefined ? { sessionsDir: this.hub.sessionsDir } : {}),
         ...(selectedCompression !== undefined ? { compression: selectedCompression } : {}),
         ...(registeredAgent !== undefined
@@ -2422,10 +2483,83 @@ class Connection implements HubPeer {
       },
       "assistant.get": (p) => this.runtime().getAssistant(optString(p, "id")),
       "assistant.create": (p) => this.runtime().createAssistant(p),
-      "assistant.update": (p) => this.runtime().updateAssistant({ ...p, id: reqString(p, "id") }),
+      "assistant.update": (p) => {
+        const id = reqString(p, "id");
+        if (this.origin === "remote") {
+          return this.runtime().updateAssistant(pickRemoteAssistantUpdate(id, p));
+        }
+        return this.runtime().updateAssistant({ ...p, id });
+      },
       "assistant.setAvatarImage": (p) =>
         this.runtime().setAssistantImage({ id: reqString(p, "id"), data: reqString(p, "data") }),
       "assistant.readAvatarImage": (p) => this.runtime().readAssistantImage(reqString(p, "id")),
+      "assistant.saveTask": async (p) => {
+        const id = reqString(p, "id");
+        const kind = reqString(p, "kind");
+        if (kind !== "briefing" && kind !== "check") {
+          throw new RpcProtocolError("remote_not_allowed", "只能修改助理的每日简报或定期检查");
+        }
+        const enabled = optBool(p, "enabled");
+        if (enabled === undefined) throw new InvalidParamsError("参数 enabled 必须是布尔值");
+        const overview = await this.runtime().getAssistant(id);
+        if (overview === null) {
+          throw new RpcProtocolError("assistant_not_found", "助理不存在");
+        }
+        const existing = overview.tasks
+          .filter((task) => (task.kind ?? "reminder") === kind)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+        const schedule = parseAssistantTaskSchedule(kind, p.schedule, existing?.schedule);
+        const input: ScheduleSaveInput = {
+          target: { assistantId: id },
+          kind,
+          schedule,
+          enabled,
+          name: existing?.name ?? (kind === "briefing" ? "每日简报" : "定期检查"),
+          prompt: existing?.prompt ?? "",
+          ...(existing
+            ? {
+                id: existing.id,
+                workspace: existing.workspace,
+                model: existing.model,
+                permissionPreset: existing.permissionPreset,
+                reasoningEffort: existing.reasoningEffort,
+                maxDurationMinutes: existing.maxDurationMinutes,
+              }
+            : {}),
+        };
+        return this.runtime().saveSchedule(input);
+      },
+      "assistant.listMemory": async (p) => {
+        const id = reqString(p, "id");
+        if ((await this.runtime().getAssistant(id)) === null) {
+          throw new RpcProtocolError("assistant_not_found", "助理不存在");
+        }
+        const desc = await this.runtime().describeMemory({ assistantId: id });
+        return { entries: desc.assistant?.entries ?? [] };
+      },
+      "assistant.readMemory": async (p) => {
+        const id = reqString(p, "id");
+        const name = reqString(p, "name");
+        if (!isValidMemoryName(name)) {
+          throw new InvalidParamsError(`无效的记忆名称：${name}`);
+        }
+        if ((await this.runtime().getAssistant(id)) === null) {
+          throw new RpcProtocolError("assistant_not_found", "助理不存在");
+        }
+        return this.runtime().readMemory({ scope: "assistant", key: id, name });
+      },
+      "assistant.deleteMemory": async (p) => {
+        const id = reqString(p, "id");
+        const name = reqString(p, "name");
+        if (!isValidMemoryName(name)) {
+          throw new InvalidParamsError(`无效的记忆名称：${name}`);
+        }
+        if ((await this.runtime().getAssistant(id)) === null) {
+          throw new RpcProtocolError("assistant_not_found", "助理不存在");
+        }
+        await this.runtime().deleteMemory({ scope: "assistant", key: id, name });
+        return null;
+      },
       "runtime.setPlainWorkspace": (p) => {
         this.runtime().setPlainWorkspace(reqString(p, "directory"));
         return null;
@@ -3886,4 +4020,121 @@ function parseUpdateSuiteInput(p: Params): UpdateSuiteInput {
       ? { threadDefaults: parseSuiteThreadDefaults(p.threadDefaults) }
       : {}),
   };
+}
+
+/** 远程 `assistant.update` 允许的字段白名单（ADR-0147 修订第 7 节；不含 `workspaces`，未来新字段默认不开放） */
+const REMOTE_ASSISTANT_UPDATE_KEYS = new Set([
+  "id",
+  "name",
+  "model",
+  "reasoningEffort",
+  "permissionPreset",
+  "alwaysAllow",
+  "addWorkspaces",
+  "removeWorkspaces",
+  "instructions",
+  "avatar",
+]);
+const REMOTE_ASSISTANT_ALWAYS_ALLOW_KEYS = new Set(["start", "send"]);
+const REMOTE_ASSISTANT_AVATAR_KEYS = new Set(["figure", "looks"]);
+const REMOTE_ASSISTANT_IMAGE_KEYS = new Set(["id", "data"]);
+const REMOTE_ASSISTANT_SAVE_TASK_KEYS = new Set(["id", "kind", "schedule", "enabled"]);
+const REMOTE_ASSISTANT_LIST_MEMORY_KEYS = new Set(["id"]);
+const REMOTE_ASSISTANT_MEMORY_ITEM_KEYS = new Set(["id", "name"]);
+
+function assertAllowedKeys(
+  obj: Params,
+  allowed: ReadonlySet<string>,
+  deny: (message: string) => never,
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      deny(`远程连接不允许修改字段：${key}`);
+    }
+  }
+}
+
+function assertPlainObjectKeys(
+  value: unknown,
+  allowed: ReadonlySet<string>,
+  field: string,
+  deny: (message: string) => never,
+): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new InvalidParamsError(`参数 ${field} 必须是对象`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      deny(`远程连接不允许修改字段：${field}.${key}`);
+    }
+  }
+}
+
+function requireStringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new InvalidParamsError(`参数 ${field} 必须是字符串数组`);
+  }
+  return value as string[];
+}
+
+function pickRemoteAssistantUpdate(id: string, p: Params): AssistantUpdate {
+  const out: Record<string, unknown> = { id };
+  for (const key of REMOTE_ASSISTANT_UPDATE_KEYS) {
+    if (key !== "id" && p[key] !== undefined) {
+      out[key] = p[key];
+    }
+  }
+  if (out.alwaysAllow !== undefined) {
+    const raw = out.alwaysAllow as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const key of REMOTE_ASSISTANT_ALWAYS_ALLOW_KEYS) {
+      if (raw[key] !== undefined) clean[key] = raw[key];
+    }
+    out.alwaysAllow = clean;
+  }
+  if (out.avatar !== undefined) {
+    const raw = out.avatar as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const key of REMOTE_ASSISTANT_AVATAR_KEYS) {
+      if (raw[key] !== undefined) clean[key] = raw[key];
+    }
+    out.avatar = clean;
+  }
+  return out as unknown as AssistantUpdate;
+}
+
+function parseAssistantTaskSchedule(
+  kind: "briefing" | "check",
+  raw: unknown,
+  existing: SchedulePlan | undefined,
+): SchedulePlan {
+  if (raw === undefined) {
+    if (existing !== undefined) return existing;
+    throw new InvalidParamsError("参数 schedule 必填");
+  }
+  if (existing !== undefined && JSON.stringify(raw) === JSON.stringify(existing)) {
+    return existing;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new InvalidParamsError("参数 schedule 必须是对象");
+  }
+  const obj = raw as Record<string, unknown>;
+  if (kind === "briefing") {
+    if (
+      obj.type !== "daily" ||
+      typeof obj.time !== "string" ||
+      Object.keys(obj).some((k) => k !== "type" && k !== "time")
+    ) {
+      throw new RpcProtocolError("remote_not_allowed", "每日简报只能修改每日时间");
+    }
+    return { type: "daily", time: obj.time };
+  }
+  if (
+    obj.type !== "interval" ||
+    typeof obj.minutes !== "number" ||
+    Object.keys(obj).some((k) => k !== "type" && k !== "minutes")
+  ) {
+    throw new RpcProtocolError("remote_not_allowed", "定期检查只能修改固定间隔");
+  }
+  return { type: "interval", minutes: obj.minutes };
 }

@@ -571,6 +571,38 @@ export class Hub {
   }
 
   /**
+   * 远程修改助理工作目录的校验（ADR-0147 修订第 7 节）：
+   * 只接受电脑上已有顶层非助理会话（含已归档）使用过的真实目录路径；
+   * 相对路径、不存在的目录、指向无会话目录的符号链接一律拒绝；不改变项目信任状态。
+   */
+  async checkRemoteAssistantWorkspace(directory: string): Promise<void> {
+    if (directory === "" || !this.platform.paths.isAbsolute(directory)) {
+      throw new RpcProtocolError("remote_not_allowed", "工作目录必须是电脑上的绝对路径");
+    }
+    const resolved = await this.platform.resolveReal(directory).catch(() => undefined);
+    const stat =
+      resolved === undefined
+        ? undefined
+        : await this.platform.fs.stat(resolved).catch(() => undefined);
+    if (resolved === undefined || stat?.type !== "directory") {
+      throw new RpcProtocolError("remote_not_allowed", `工作目录不存在或不是文件夹：${directory}`);
+    }
+    const summaries = await this.runtime().listSessions({
+      includeSubagents: false,
+      includeArchived: true,
+    });
+    for (const summary of summaries) {
+      if (summary.assistant !== undefined) continue;
+      for (const candidate of [summary.cwd, summary.workspaceRoot]) {
+        if (resolved === (await this.platform.resolveReal(candidate).catch(() => undefined))) {
+          return;
+        }
+      }
+    }
+    throw new RpcProtocolError("remote_not_allowed", "只能添加电脑上已有会话的项目目录");
+  }
+
+  /**
    * 远程新建会话的目录检查（ADR-0052 修订 2026-10-15）：目录必须是已存在的绝对路径；
    * 工作区根有项目配置却未信任、且不是已有会话用过的工作区时，信任要在电脑上决定，
    * 手机不能代为在新目录里以未信任方式开始。
