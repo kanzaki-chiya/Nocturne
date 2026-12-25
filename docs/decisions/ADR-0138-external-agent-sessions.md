@@ -471,7 +471,7 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 
 > 状态：提议，待用户确认。
 
-给助理测 Antigravity 模型时发现两个现有缺陷，影响所有 Antigravity 会话。
+给助理测 Antigravity 模型时发现两个现有缺陷，用户随后又发现聊久了的会话不会主动画内嵌页面。三个问题影响所有 Antigravity 会话。
 
 ### 实测依据（2026-12-25，agy 1.6.4，临时目录）
 
@@ -480,6 +480,7 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 - agy 调用 Nocturne 的工具之前，先发 `session/request_permission`，里面有工具名和完整入参，直接调用和 `call_mcp_tool` 两种形式都是如此。这个请求等 4.5 分钟和 40 分钟后再答复允许，调用都照常成功，过夜没有测。`default`、`accept-edits` 和 `plan` 模式都会发，带 `--dangerously-skip-permissions` 启动时不发。
 - 用 `accept-edits` 模式启动，由客户端对 agy 的每个权限请求自动答复允许，与带 `--dangerously-skip-permissions` 启动对比：新建、改名和删除文件，在工作目录外写文件，运行命令，用子代理写文件，结果相同。Nocturne 工具的确认仍然收得到。
 - agy 默认按需加载工具，把每个工具的说明写进 `~/.gemini/antigravity-cli/mcp/<服务名>/`。这个目录按服务名共用，后启动的会话工具较少时，会删掉前一个会话的说明文件（实测 19 个变成 5 个）。
+- 按需加载时，模型聊了几轮、又读过几个技能之后，就想不起 Nocturne 的工具。重放一段六轮的对话，最后一句是「状态栏画一下看看效果」：按需加载 3 次都用文字线框代替，直接加载 3 次都调用 `render_html`。按需加载加一句追加的系统提示也是 3 次都画；同一句写进 MCP 服务的 `instructions` 没有作用，agy 只把它存成文件。
 - `_meta.antigravity.eagerMcpServers` 让工具直接出现在模型的工具声明里，不写文件。它有总量上限，超出的工具被静默丢掉：40 个约 1500 字符的工具剩 37 个，60 个约 4000 字符的剩 15 个，合计都在 5.5 万字符以上。
 
 ### 1. 在权限请求阶段执行
@@ -503,7 +504,7 @@ opencode 2.5.1 的 `tools.nocturne.*` 出现在 `execute` 的代码中，`todowr
 
 ### 3. 直接加载工具
 
-- 启动或接回 Antigravity 会话时声明直接加载 Nocturne 的 MCP 服务，键名写进配方数据。代价是工具说明每轮都随请求发送，助理的 19 个工具约多 2000 token。
+- 启动或接回 Antigravity 会话时声明直接加载 Nocturne 的 MCP 服务，键名写进配方数据。代价是工具说明每轮都随请求发送，助理的 19 个工具约多 2000 token。不追加系统提示，正文第 8 节第 1 条不变。
 - 工具说明合计超过 4 万字符时不声明，维持按需加载，避免工具被丢掉。
 
 ### 4. 文档
