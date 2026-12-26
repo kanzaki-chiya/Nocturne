@@ -200,6 +200,8 @@ describe("ADR-0136 Runtime 派发", () => {
     const before = source
       .durableEvents()
       .filter((event) => event.type === "message.user" && event.payload.sessionReport).length;
+    // 回报在 turn.completed 时就送出，目标还要把日志落盘才空闲
+    await vi.waitFor(() => expect(target.isIdle()).toBe(true), { timeout: 5_000, interval: 10 });
     await target.submit({ text: "后续由用户发起的独立轮次" });
     expect(
       source
