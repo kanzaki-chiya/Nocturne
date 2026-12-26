@@ -6,6 +6,7 @@
 import { CREDENTIAL_NAME } from "../config/schema.js";
 import {
   effectiveEvents,
+  escapeMarkdownQuote,
   estimateTokens,
   formatMemoryQuoteLine,
   isMemoryType,
@@ -395,6 +396,7 @@ export function mergeConsolidatedMemory(
   preserveBody?: boolean | undefined;
 } {
   const quoteLine = formatMemoryQuoteLine(op.date, op.quote);
+  const bodyLead = escapeMarkdownQuote(op.description);
   const incomingKey = normalizeQuoteKey(op.quote);
 
   if (existing === undefined) {
@@ -402,7 +404,7 @@ export function mergeConsolidatedMemory(
       name: op.name,
       description: op.description,
       type: op.type,
-      content: `${op.description}\n\n## 原话\n\n${quoteLine}`,
+      content: `${bodyLead}\n\n## 原话\n\n${quoteLine}`,
       sources: [{ sessionId: op.sessionId, seq: op.seq, quote: op.quote }],
     };
   }
@@ -453,7 +455,7 @@ export function mergeConsolidatedMemory(
     name: op.name,
     description: op.description,
     type: op.type,
-    content: `${op.description}\n\n${quotesSection}`,
+    content: `${bodyLead}\n\n${quotesSection}`,
     sources,
   };
 }
@@ -546,32 +548,44 @@ export function halveBatch(batch: ConsolidationBatch): ConsolidationBatch {
 export interface PartLog {
   sessionId: string;
   part: number;
-  events: readonly DurableEvent[];
+  /** 缺省表示该段存在但不可读或无需读取 */
+  events?: readonly DurableEvent[] | undefined;
 }
 
-/** 从所有可读段中提取下一批尚未整理的用户消息 */
+/** 从完整段列表（含不可读段占位）中提取下一批尚未整理的用户消息 */
 export function selectNextConsolidationBatch(
   parts: readonly PartLog[],
   batchTokens: number,
+  explicitWatermark?: { sessionId: string; seq: number },
 ): ConsolidationBatch | undefined {
-  // 1. 读全部日志（回退不撤销），取最后一条 assistant.memory_consolidated 的 through
-  let watermark: { sessionId: string; seq: number } | undefined;
-  for (const part of parts) {
-    for (const ev of part.events) {
-      if (ev.type === "assistant.memory_consolidated") {
-        watermark = ev.payload.through;
+  // 1. 若调用方未显式给出水位，则从最新一段倒序查找最后一条 assistant.memory_consolidated（回退不撤销）
+  let watermark = explicitWatermark;
+  if (watermark === undefined) {
+    outer: for (let pIdx = parts.length - 1; pIdx >= 0; pIdx -= 1) {
+      const events = parts[pIdx]?.events;
+      if (events === undefined) continue;
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i];
+        if (ev?.type === "assistant.memory_consolidated") {
+          watermark = ev.payload.through;
+          break outer;
+        }
       }
     }
   }
 
+  // 2. 用完整日志列表（包括不可读的）确定先后；有水位却完全找不到所在段时绝不回扫旧日志
   const wmPartIdx =
     watermark === undefined ? -1 : parts.findIndex((p) => p.sessionId === watermark.sessionId);
+  if (watermark !== undefined && wmPartIdx < 0) {
+    return undefined;
+  }
 
+  const startIdx = wmPartIdx >= 0 ? wmPartIdx : 0;
   const units: RawUserUnit[] = [];
-  for (let pIdx = 0; pIdx < parts.length; pIdx += 1) {
-    if (wmPartIdx >= 0 && pIdx < wmPartIdx) continue;
+  for (let pIdx = startIdx; pIdx < parts.length; pIdx += 1) {
     const part = parts[pIdx];
-    if (part === undefined) continue;
+    if (part?.events === undefined) continue;
     const effective = effectiveEvents(part.events);
     let lastCompletedSeq = 0;
     for (const ev of effective) {
@@ -691,6 +705,7 @@ export function createAssistantMemoryConsolidator(deps: ConsolidatorDeps) {
   let failureStreak: { key: string; count: number } | undefined;
   let caughtUp = false;
   let detached = false;
+  const reportedCorruptParts = new Set<string>();
 
   function clearTimer(): void {
     if (timer !== undefined) {
@@ -754,31 +769,102 @@ export function createAssistantMemoryConsolidator(deps: ConsolidatorDeps) {
     }, delay);
   }
 
-  async function loadParts(session: ConsolidatorSession, assistantId: string): Promise<PartLog[]> {
+  async function loadPartsForConsolidation(
+    session: ConsolidatorSession,
+    assistantId: string,
+  ): Promise<
+    | {
+        kind: "ready";
+        parts: PartLog[];
+        watermark: { sessionId: string; seq: number } | undefined;
+      }
+    | { kind: "watermark_missing"; watermark: { sessionId: string; seq: number } }
+  > {
     const summaries = await deps.parts(assistantId);
-    const loaded: PartLog[] = [];
-    for (const part of summaries) {
+    const loadedEvents = new Map<string, readonly DurableEvent[] | undefined>();
+
+    const readPart = async (
+      part: AssistantPartSummary,
+    ): Promise<readonly DurableEvent[] | undefined> => {
       if (part.sessionId === session.id) {
-        loaded.push({
-          sessionId: part.sessionId,
-          part: part.part,
-          events: session.durableEvents(),
-        });
-        continue;
+        const events = session.durableEvents();
+        loadedEvents.set(part.sessionId, events);
+        return events;
+      }
+      if (loadedEvents.has(part.sessionId)) {
+        return loadedEvents.get(part.sessionId);
       }
       try {
         const events = await deps.readPartEvents(part.sessionId);
-        loaded.push({ sessionId: part.sessionId, part: part.part, events });
+        loadedEvents.set(part.sessionId, events);
+        return events;
       } catch (error) {
-        deps.diagnostics.record("assistant.memory_consolidate_part_skipped", {
-          assistantId,
-          sessionId: part.sessionId,
-          part: part.part,
-          reason: error instanceof Error ? error.name : "read_failed",
-        });
+        loadedEvents.set(part.sessionId, undefined);
+        if (!reportedCorruptParts.has(part.sessionId)) {
+          reportedCorruptParts.add(part.sessionId);
+          deps.diagnostics.record("assistant.memory_consolidate_part_skipped", {
+            assistantId,
+            sessionId: part.sessionId,
+            part: part.part,
+            reason: error instanceof Error ? error.name : "read_failed",
+          });
+        }
+        return undefined;
+      }
+    };
+
+    // 从最新一段往前找最后一条整理记录，找到即停，避免反复读更早的旧日志
+    let watermark: { sessionId: string; seq: number } | undefined;
+    for (let i = summaries.length - 1; i >= 0; i -= 1) {
+      const part = summaries[i];
+      if (part === undefined) continue;
+      const events = await readPart(part);
+      if (events === undefined) continue;
+      for (let j = events.length - 1; j >= 0; j -= 1) {
+        const ev = events[j];
+        if (ev?.type === "assistant.memory_consolidated") {
+          watermark = ev.payload.through;
+          break;
+        }
+      }
+      if (watermark !== undefined) break;
+    }
+
+    if (watermark === undefined) {
+      // 首次回填：所有段已在倒序扫描时读取完毕
+      return {
+        kind: "ready",
+        watermark: undefined,
+        parts: summaries.map((p) => ({
+          sessionId: p.sessionId,
+          part: p.part,
+          events: loadedEvents.get(p.sessionId),
+        })),
+      };
+    }
+
+    const wmIdx = summaries.findIndex((p) => p.sessionId === watermark.sessionId);
+    if (wmIdx < 0) {
+      return { kind: "watermark_missing", watermark };
+    }
+
+    // 定位后只读 through 所在段及其后的段；更早的段不再读取
+    for (let i = wmIdx; i < summaries.length; i += 1) {
+      const part = summaries[i];
+      if (part !== undefined) {
+        await readPart(part);
       }
     }
-    return loaded;
+
+    return {
+      kind: "ready",
+      watermark,
+      parts: summaries.map((p, idx) => ({
+        sessionId: p.sessionId,
+        part: p.part,
+        events: idx >= wmIdx ? loadedEvents.get(p.sessionId) : undefined,
+      })),
+    };
   }
 
   async function runOneBatch(
@@ -786,9 +872,30 @@ export function createAssistantMemoryConsolidator(deps: ConsolidatorDeps) {
     assistantId: string,
     signal: AbortSignal,
   ): Promise<"done" | "more" | "failed"> {
-    const parts = await loadParts(session, assistantId);
+    const loaded = await loadPartsForConsolidation(session, assistantId);
     signal.throwIfAborted();
-    let batch = selectNextConsolidationBatch(parts, batchTokens);
+    if (loaded.kind === "watermark_missing") {
+      const latestSeq = session.durableEvents().at(-1)?.seq ?? 0;
+      const resetThrough = { sessionId: session.id, seq: latestSeq };
+      deps.diagnostics.record("assistant.memory_consolidate_watermark_missing", {
+        assistantId,
+        sessionId: session.id,
+        through: loaded.watermark,
+        resetTo: resetThrough,
+        reason: "watermark_part_missing",
+      });
+      await session.emitConsolidated({
+        through: resetThrough,
+        saved: [],
+        deleted: [],
+        rejected: 0,
+        model: session.modelInfo().modelRef,
+      });
+      failureStreak = undefined;
+      lastFailureAt = undefined;
+      return "done";
+    }
+    let batch = selectNextConsolidationBatch(loaded.parts, batchTokens, loaded.watermark);
     if (batch === undefined) return "done";
 
     for (;;) {

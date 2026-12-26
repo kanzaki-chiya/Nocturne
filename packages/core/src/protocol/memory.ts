@@ -119,23 +119,26 @@ export function isValidMemoryName(value: unknown): value is string {
 }
 
 /**
- * 把用户原话转义成在 Markdown 渲染器（GFM + breaks + KaTeX 数学扩展）里原样显示的文本：
+ * 把用户原话或自动整理结论转义成在 Markdown 渲染器（GFM + breaks + KaTeX 数学扩展）里原样显示的文本：
  * - 不产生 `\(` 或 `\[`（避免命中 marked-math 的行内/块级公式定界符）；
- * - 转义 `\`、`` ` ``、`*`、`_`、`~`、`<`、`>`、`$`、`]`、`!`、`|`、`@`，以及协议冒号 `://`、`mailto:`、`www.` 与行首列表/标题/分隔符；
- * - 多行原话用列表项内软换行与缩进保留行结构。
+ * - 去掉会导致缩进代码块（4+ 空格或 Tab）的开头空白；
+ * - 转义 `\`、`` ` ``、`*`、`_`、`~`、`\<`、`>`、`$`、`]`、`!`、`|`、`@`，以及协议冒号 `://`、`mailto:`、`www.` 与行首列表（含 `1.` / `1)`）/标题/分隔符；
+ * - 多行文本用列表项内续行缩进保留行结构。
  */
 export function escapeMarkdownQuote(quote: string): string {
   const normalized = quote.replace(/\r\n?/g, "\n");
   return normalized
     .split("\n")
     .map((line, index) => {
-      let escaped = line
+      const dedented =
+        index > 0 ? line.replace(/^[ \t]+/, "") : line.replace(/^(?:[ \t]*\t[ \t]*| {4,})/, "");
+      let escaped = dedented
         .replace(/([\\`*_~<>$!|@\]])/g, "\\$1")
         .replace(/:\/\//g, "\\://")
         .replace(/\bmailto:/gi, (m) => `${m.slice(0, -1)}\\:`)
         .replace(/\bwww\./gi, (m) => `${m.slice(0, -1)}\\.`)
         .replace(/^(\s*)([-+#=])/g, "$1\\$2")
-        .replace(/^(\s*\d+)\./g, "$1\\.");
+        .replace(/^(\s*\d+)([.)])/g, "$1\\$2");
       if (index > 0 && escaped.length > 0) {
         escaped = `  ${escaped}`;
       }

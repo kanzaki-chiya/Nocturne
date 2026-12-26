@@ -9980,11 +9980,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         for (const op of ops.saves) {
           const currentRaw = await readRaw(op.name);
           if (currentRaw !== expected.get(op.name)) continue;
-          const existingRes =
-            currentRaw !== undefined
-              ? await readMemoryEntry(platform, target.dir, "assistant", op.name)
-              : undefined;
-          const existing = existingRes?.ok === true ? existingRes.entry : undefined;
+          let existing: MemoryEntry | undefined;
+          if (currentRaw !== undefined) {
+            const existingRes = await readMemoryEntry(platform, target.dir, "assistant", op.name);
+            if (!existingRes.ok) {
+              diagnostics.record("assistant.memory_consolidate_file_skipped", {
+                assistantId: id,
+                name: op.name,
+                reason: existingRes.code,
+              });
+              continue;
+            }
+            existing = existingRes.entry;
+          }
           const merged = mergeConsolidatedMemory(existing, op);
           const written = await writeMemoryEntry(
             platform,
