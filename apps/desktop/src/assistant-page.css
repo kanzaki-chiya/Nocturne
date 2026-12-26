@@ -560,6 +560,15 @@
   gap: var(--space-2-5);
   min-width: 0;
 }
+.sopen-row.assistant-chat-row .sopen-btn .lab-text {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.sopen-row.assistant-chat-row .sopen-btn .val {
+  display: inline-flex;
+  align-items: center;
+}
 .sopen-row.assistant-chat-row-bad .sopen-btn .val {
   color: var(--a-error);
 }
@@ -583,8 +592,9 @@
 .assistant-chat-body {
   padding-top: 0;
 }
-.assistant-chat-disconnect {
+.assistant-chat-body .assistant-chat-disconnect {
   color: var(--a-error);
+  padding-inline: var(--space-4);
 }
 .assistant-chat-stage {
   display: grid;
@@ -607,14 +617,14 @@
   color: var(--a-secondary);
 }
 .assistant-chat-pin-input {
-  width: 168px;
+  width: 224px;
   height: 48px;
   border-radius: var(--radius-composer);
   background: var(--a-panel);
   text-align: center;
-  font-size: var(--fs-5);
-  letter-spacing: 0.4em;
-  text-indent: 0.4em;
+  font-size: var(--fs-4);
+  letter-spacing: 0.25em;
+  text-indent: 0.25em;
   font-variant-numeric: tabular-nums;
 }
 .assistant-chat-pin-input:not(.err) {

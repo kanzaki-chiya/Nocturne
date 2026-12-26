@@ -48,7 +48,7 @@ function makeChatClient(initial: AssistantChatPlatform[]) {
     async (_input: { pairingId: string; code: string }) => true,
   );
   const cancelAssistantChatPairing = vi.fn(async (_input: { pairingId: string }) => undefined);
-  const disconnectAssistantChat = vi.fn(async (_platform: string) => undefined);
+  const disconnectAssistantChat = vi.fn(async (_platform: string): Promise<void> => undefined);
   const setAssistantChatBriefing = vi.fn(
     async (_input: { platform: string; enabled: boolean }) => undefined,
   );
@@ -177,7 +177,7 @@ describe("助理面板「连接」一组", () => {
     );
   });
 
-  it("未连接进入子页即开始配对：二维码替换、输入 4 位数字自动提交、数字不对标错清空、失败重试", async () => {
+  it("未连接进入子页即开始配对：二维码替换、配对数字不限 4 位并支持回车与确定提交、数字不对标错清空、失败重试", async () => {
     const { emit, startAssistantChatPairing, submitAssistantChatPairingCode, container } =
       await openSettings([
         {
@@ -218,27 +218,65 @@ describe("助理面板「连接」一组", () => {
     expect(qr2).toBeTruthy();
     expect(qr2).not.toBe(qr1);
 
-    // 手机上的数字
+    // 手机上的数字：空输入不可点、回车不提交；输入 4 位不自动提交；6 位回车提交；按钮提交；提交中不可点
     act(() => {
       emit("assistant.chatPairing", { pairingId: firstId, state: "code" });
     });
     expect(screen.getByText("手机上的数字")).toBeTruthy();
     const codeInput = screen.getByRole("textbox", { name: "手机上的数字" }) as HTMLInputElement;
     expect(codeInput.placeholder).toBe("");
-    fireEvent.change(codeInput, { target: { value: "4821" } });
-    await waitFor(() =>
-      expect(submitAssistantChatPairingCode).toHaveBeenCalledWith({
-        pairingId: firstId,
-        code: "4821",
-      }),
-    );
+    expect(codeInput.maxLength).toBe(12);
+    const confirmBtn = screen.getByRole("button", { name: "确定" }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
 
-    // 数字不对：标错并清空
+    // 空输入按回车不提交
+    fireEvent.submit(codeInput.form ?? codeInput);
+    fireEvent.keyDown(codeInput, { key: "Enter" });
+    expect(submitAssistantChatPairingCode).not.toHaveBeenCalled();
+
+    // 输入 4 位数字时不自动提交
+    fireEvent.change(codeInput, { target: { value: "4821" } });
+    expect(codeInput.value).toBe("4821");
+    expect(confirmBtn.disabled).toBe(false);
+    expect(submitAssistantChatPairingCode).not.toHaveBeenCalled();
+
+    // 输入 6 位数字按回车完整提交，提交中按钮不可点
+    let resolveSubmit!: (ok: boolean) => void;
+    submitAssistantChatPairingCode.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    fireEvent.change(codeInput, { target: { value: "123456" } });
+    expect(codeInput.value).toBe("123456");
+    fireEvent.submit(codeInput.form ?? codeInput);
+    expect(submitAssistantChatPairingCode).toHaveBeenCalledTimes(1);
+    expect(submitAssistantChatPairingCode).toHaveBeenLastCalledWith({
+      pairingId: firstId,
+      code: "123456",
+    });
+    expect(confirmBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveSubmit(true);
+    });
+
+    // 数字不对：标错并清空，随后点「确定」按钮提交一次
     act(() => {
       emit("assistant.chatPairing", { pairingId: firstId, state: "code_wrong" });
     });
     expect(codeInput.value).toBe("");
     expect(codeInput.getAttribute("aria-invalid")).toBe("true");
+    expect(confirmBtn.disabled).toBe(true);
+
+    fireEvent.change(codeInput, { target: { value: "908172" } });
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+    await waitFor(() => expect(submitAssistantChatPairingCode).toHaveBeenCalledTimes(2));
+    expect(submitAssistantChatPairingCode).toHaveBeenLastCalledWith({
+      pairingId: firstId,
+      code: "908172",
+    });
 
     // 失败与全部九种原因 + 重试
     const reasons: AssistantChatPairFailure[] = [
@@ -300,6 +338,62 @@ describe("助理面板「连接」一组", () => {
     expect(disconnectAssistantChat).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "断开连接" }));
     await waitFor(() => expect(disconnectAssistantChat).toHaveBeenCalledWith("qq"));
+  });
+
+  it("断开连接时 chatsChanged 先于 RPC 返回到达：不误开新配对，成功后返回列表；失败停在原页报错", async () => {
+    const { emit, disconnectAssistantChat, startAssistantChatPairing } = await openSettings([
+      { platform: "weixin", name: "微信", status: "connected", proactive: false, briefing: false },
+      { platform: "qq", name: "QQ", status: "connected", proactive: true, briefing: true },
+    ]);
+
+    let resolveDisconnect!: () => void;
+    disconnectAssistantChat.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDisconnect = resolve;
+        }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /微信/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "断开连接" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "断开连接" }));
+    await waitFor(() => expect(disconnectAssistantChat).toHaveBeenCalledWith("weixin"));
+
+    // 服务端在 disconnect RPC 返回之前就推送了 disconnected
+    act(() => {
+      emit("assistant.chatsChanged", {
+        platforms: [
+          {
+            platform: "weixin",
+            name: "微信",
+            status: "disconnected",
+            proactive: false,
+            briefing: false,
+          },
+          { platform: "qq", name: "QQ", status: "connected", proactive: true, briefing: true },
+        ],
+      });
+    });
+    expect(startAssistantChatPairing).not.toHaveBeenCalled();
+
+    // RPC 返回后回到设置列表，仍未发起任何配对
+    await act(async () => {
+      resolveDisconnect();
+    });
+    await screen.findByText("连接");
+    expect(startAssistantChatPairing).not.toHaveBeenCalled();
+
+    // 断开失败时停留在子页并显示错误
+    disconnectAssistantChat.mockRejectedValueOnce(new Error("断开失败测试"));
+    fireEvent.click(screen.getByRole("button", { name: /QQ/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "断开连接" }));
+    const dialog2 = screen.getByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "断开连接" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("断开失败测试");
+    expect(screen.getByRole("button", { name: "断开连接" })).toBeTruthy();
+    expect(startAssistantChatPairing).not.toHaveBeenCalled();
   });
 
   it("离开子页、反复进出、卸载与窗口关闭时取消配对", async () => {

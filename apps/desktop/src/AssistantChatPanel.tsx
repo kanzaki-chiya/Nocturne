@@ -86,7 +86,7 @@ type PairingViewState =
   | { phase: "code"; wrong: boolean; submitting: boolean }
   | { phase: "failed"; reason: string };
 
-const CODE_LENGTH = 4;
+const MAX_CODE_LENGTH = 12;
 
 export interface AssistantChatSubpageProps {
   api: RpcRuntime;
@@ -115,6 +115,7 @@ export function AssistantChatSubpage({
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState<string>();
+  const disconnectingRef = useRef(false);
   const activePairingId = useRef<string | undefined>(undefined);
   const codeInputRef = useRef<HTMLInputElement>(null);
   const codeLabelId = useId();
@@ -128,9 +129,9 @@ export function AssistantChatSubpage({
     [api],
   );
 
-  // 未连接或需要重新扫码时进入即开始配对；离开、关面板、卸载、窗口关闭时取消
+  // 未连接或需要重新扫码时进入即开始配对；断开过程中不发起配对；离开、关面板、卸载、窗口关闭时取消
   useEffect(() => {
-    if (paired || !active) {
+    if (paired || !active || disconnecting || disconnectingRef.current) {
       cancelPairing(activePairingId.current);
       return;
     }
@@ -205,7 +206,17 @@ export function AssistantChatSubpage({
       window.removeEventListener("pagehide", cancelThis);
       cancelThis();
     };
-  }, [api, client, platform.platform, paired, active, attempt, cancelPairing, onRefreshChats]);
+  }, [
+    api,
+    client,
+    platform.platform,
+    paired,
+    active,
+    disconnecting,
+    attempt,
+    cancelPairing,
+    onRefreshChats,
+  ]);
 
   const submitDigits = (digits: string) => {
     const id = activePairingId.current;
@@ -257,7 +268,7 @@ export function AssistantChatSubpage({
         {icon !== undefined && <BrandIcon icon={icon} className="assistant-chat-brand" />}
         <h2 className="assistant-title">{platform.name}</h2>
       </div>
-      {paired ? (
+      {paired || disconnecting ? (
         <div className="assistant-panel-body assistant-chat-body">
           {platform.proactive && (
             <SettingsGroup>
@@ -294,7 +305,13 @@ export function AssistantChatSubpage({
         <div className="assistant-chat-stage">
           {pairing.phase === "qr" && <ChatQr value={pairing.qr} label={platform.name} />}
           {pairing.phase === "code" && (
-            <div className="assistant-chat-pin">
+            <form
+              className="assistant-chat-pin"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (code.length > 0 && !pairing.submitting) submitDigits(code);
+              }}
+            >
               <label id={codeLabelId} htmlFor={`${codeLabelId}-input`}>
                 手机上的数字
               </label>
@@ -304,23 +321,30 @@ export function AssistantChatSubpage({
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={CODE_LENGTH}
+                maxLength={MAX_CODE_LENGTH}
                 autoFocus
                 disabled={pairing.submitting}
                 aria-labelledby={codeLabelId}
                 aria-invalid={pairing.wrong || undefined}
                 className={`input assistant-chat-pin-input${pairing.wrong ? " err" : ""}`}
                 value={code}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter") return;
+                  e.preventDefault();
+                  if (code.length > 0 && !pairing.submitting) submitDigits(code);
+                }}
                 onChange={(e) => {
-                  const digits = e.target.value.replace(/\D/g, "").slice(0, CODE_LENGTH);
+                  const digits = e.target.value.replace(/\D/g, "").slice(0, MAX_CODE_LENGTH);
                   setCode(digits);
                   if (pairing.wrong && digits.length > 0) {
                     setPairing({ phase: "code", wrong: false, submitting: false });
                   }
-                  if (digits.length === CODE_LENGTH) submitDigits(digits);
                 }}
               />
-            </div>
+              <Button type="submit" disabled={code.length === 0 || pairing.submitting}>
+                确定
+              </Button>
+            </form>
           )}
           {pairing.phase === "failed" && (
             <div className="assistant-chat-failed">
@@ -347,6 +371,7 @@ export function AssistantChatSubpage({
             setConfirmDisconnect(false);
           }}
           onConfirm={async () => {
+            disconnectingRef.current = true;
             setDisconnecting(true);
             try {
               await api.disconnectAssistantChat(platform.platform);
@@ -354,10 +379,10 @@ export function AssistantChatSubpage({
               onRefreshChats();
               onBack();
             } catch (error) {
+              disconnectingRef.current = false;
+              setDisconnecting(false);
               setConfirmDisconnect(false);
               setDisconnectError(assistantFailure(error).message);
-            } finally {
-              setDisconnecting(false);
             }
           }}
         />

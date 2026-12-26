@@ -515,7 +515,9 @@ export function AssistantPanel({
             return (
               <SettingsOpenRow
                 key={chat.platform}
-                className={status?.bad ? "assistant-chat-row-bad" : undefined}
+                className={
+                  status?.bad ? "assistant-chat-row assistant-chat-row-bad" : "assistant-chat-row"
+                }
                 label={
                   <span className="assistant-chat-label">
                     {icon !== undefined && <BrandIcon icon={icon} size="lg" />}
