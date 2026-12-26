@@ -168,8 +168,24 @@ pub async fn user_browser_site_icon(
     state: State<'_, UserBrowserHandle>,
     site: String,
 ) -> Result<Option<String>, String> {
-    Ok(state
-        .0
-        .as_ref()
-        .and_then(|browser| browser.site_icon(&site)))
+    let Some(browser) = state.0.clone() else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || browser.site_icon(&site))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// 用对应浏览器打开它的扩展商店页面。
+#[tauri::command]
+pub async fn user_browser_open_url(
+    state: State<'_, UserBrowserHandle>,
+    browser: String,
+    url: String,
+) -> Result<(), String> {
+    let kind = kind(&browser)?;
+    let handle = state.get()?;
+    tauri::async_runtime::spawn_blocking(move || handle.open_store_url(kind, &url))
+        .await
+        .map_err(|error| error.to_string())?
 }

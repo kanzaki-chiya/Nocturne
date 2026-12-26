@@ -75,3 +75,16 @@ it("只服务本机：远程和外部 agent 都不能看也不能改", async () 
   await h.client.shutdown();
   await Promise.all([h.served, remote.served]);
 });
+
+it("client.sites 封装 describe、setPermission 和 onChanged", async () => {
+  const h = await connectManyWithConfig();
+  const seen: SitesDescription[] = [];
+  const stop = h.client.sites.onChanged((next) => seen.push(next));
+  expect(await h.client.sites.describe()).toEqual({ rules: [] });
+  const afterAdd = await h.client.sites.setPermission({ site: "notion.so", action: "ask" });
+  expect(afterAdd).toEqual({ rules: [{ kind: "site", pattern: "notion.so", action: "ask" }] });
+  expect(seen.at(-1)).toEqual(afterAdd);
+  stop();
+  await h.client.shutdown();
+  await h.served;
+});

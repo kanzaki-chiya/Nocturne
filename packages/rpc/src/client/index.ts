@@ -10,6 +10,7 @@ export {
   type EventListener,
   type RpcClient,
   type RpcComputer,
+  type RpcSites,
   type RpcClientOptions,
   type RpcLogin,
   type RpcProvider,

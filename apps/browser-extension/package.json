@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsdown",
     "build:dev": "tsdown --config tsdown.dev.config.ts",
+    "pack": "node ../../scripts/pack-browser-extension.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run"
   }

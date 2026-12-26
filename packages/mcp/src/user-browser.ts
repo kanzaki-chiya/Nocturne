@@ -150,7 +150,10 @@ class Binding {
   }
 
   /** 标签此刻所在的网站；标签不能操作时抛出外壳给的原因。 */
-  async tabSite(sessionId: string, tabId: string): Promise<{ site: string; path: string }> {
+  async tabSite(
+    sessionId: string,
+    tabId: string,
+  ): Promise<{ site: string; path: string; browser?: "chrome" | "edge" | undefined }> {
     let answer: Record<string, unknown>;
     try {
       const response = await this.request("/tab-site", "POST", { sessionId, tabId });
@@ -162,7 +165,26 @@ class Binding {
     if (typeof error.code === "string")
       throw Object.assign(new Error(String(error.message)), { code: error.code });
     if (typeof answer.site !== "string" || typeof answer.path !== "string") throw unavailable();
-    return { site: answer.site, path: answer.path };
+    const browser = parseBrowser(answer.browser);
+    return { site: answer.site, path: answer.path, ...(browser !== undefined ? { browser } : {}) };
+  }
+
+  /** 查操作所在浏览器（open 没指定或 navigate 用已有标签）；查不到时返回 undefined，不拦截操作。 */
+  async browser(
+    sessionId: string,
+    options: { tabId?: string | undefined; browser?: string | undefined },
+  ): Promise<"chrome" | "edge" | undefined> {
+    try {
+      const response = await this.request("/browser", "POST", {
+        sessionId,
+        ...(options.tabId !== undefined ? { tabId: options.tabId } : {}),
+        ...(options.browser !== undefined ? { browser: options.browser } : {}),
+      });
+      if (!response.ok) return undefined;
+      return parseBrowser(record(await response.json()).browser);
+    } catch {
+      return undefined;
+    }
   }
 }
 
@@ -225,17 +247,30 @@ async function openInner(
   return { key, binding, connection };
 }
 
+function parseBrowser(value: unknown): "chrome" | "edge" | undefined {
+  return value === "chrome" || value === "edge" ? value : undefined;
+}
+
 /** 判定对象（ADR-0155 第 5 节）：open、navigate 按目标网址，其余带标签的工具按标签当前网址。 */
 function targetOf(url: unknown): { site: string; path: string } | undefined {
   const site = typeof url === "string" ? siteOf(url.trim()) : undefined;
   return site === undefined ? undefined : { site, path: new URL(String(url).trim()).pathname };
 }
 
-const subject = ({ site, path }: { site: string; path: string }): SubjectRequest => ({
+const subject = ({
+  site,
+  path,
+  browser,
+}: {
+  site: string;
+  path: string;
+  browser?: "chrome" | "edge" | undefined;
+}): SubjectRequest => ({
   kind: "site",
   target: site,
   // 确认卡只显示主机名和路径，不带查询参数
   ...(path !== "/" ? { detail: path } : {}),
+  ...(browser !== undefined ? { browser } : {}),
 });
 
 export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): RuntimeMcpSource {
@@ -275,20 +310,31 @@ export function createUserBrowserSource(bootstrap: UserBrowserBootstrap): Runtim
             : {}),
           permissionSubjects: (input) => {
             if (unasked) return [];
-            const target = byUrl ? targetOf(record(input).url) : undefined;
+            const rec = record(input);
+            const target = byUrl ? targetOf(rec.url) : undefined;
+            const browser = name === "open" ? parseBrowser(rec.browser) : undefined;
             // 标签所在的网站要问外壳，留给 resolveSubject；没解析出来的空身份由权限层拒绝
-            return [target === undefined ? { kind: "site", target: "" } : subject(target)];
+            return [
+              target === undefined ? { kind: "site", target: "" } : subject({ ...target, browser }),
+            ];
           },
-          ...(!byUrl && !unasked
+          ...(!unasked
             ? {
-                resolveSubject: async (_request, toolScope, input): Promise<PermissionSubject> => {
+                resolveSubject: async (request, toolScope, input): Promise<PermissionSubject> => {
+                  const rec = record(input);
+                  const actor = toolScope.sessionId ?? scope.sessionId;
+                  if (byUrl) {
+                    if (request.browser !== undefined || inner === undefined) return request;
+                    const browser = await inner.binding.browser(
+                      actor,
+                      name === "navigate"
+                        ? { tabId: typeof rec.tabId === "string" ? rec.tabId : undefined }
+                        : { browser: typeof rec.browser === "string" ? rec.browser : undefined },
+                    );
+                    return browser !== undefined ? { ...request, browser } : request;
+                  }
                   if (inner === undefined) throw unavailable();
-                  return subject(
-                    await inner.binding.tabSite(
-                      toolScope.sessionId ?? scope.sessionId,
-                      String(record(input).tabId),
-                    ),
-                  );
+                  return subject(await inner.binding.tabSite(actor, String(rec.tabId)));
                 },
               }
             : {}),

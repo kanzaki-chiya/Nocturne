@@ -19,6 +19,7 @@ import type {
   DesktopHost,
   FileAppList,
   TerminalMessage,
+  UserBrowserStatus,
 } from "./host";
 import type { NotifyResult } from "./notify";
 import { decodePickedImages } from "./picked-images";
@@ -131,6 +132,36 @@ export function createTauriHost(): DesktopHost {
       setEnabled: (enabled) => invoke<AgentBrowserStatus>("agent_browser_set_enabled", { enabled }),
       status: () => invoke<AgentBrowserStatus>("agent_browser_status"),
     },
+    ...(isWindows()
+      ? {
+          userBrowser: {
+            status: () => invoke<UserBrowserStatus[]>("user_browser_status"),
+            consent: (browser) =>
+              invoke<{ storeUrl: string | null }>("user_browser_consent", { browser }),
+            openStore: async (browser, url) => {
+              await invoke("user_browser_open_url", { browser, url });
+            },
+            setEnabled: async (browser, enabled) => {
+              await invoke("user_browser_set_enabled", { browser, enabled });
+            },
+            siteIcon: (site) => invoke<string | null>("user_browser_site_icon", { site }),
+            onChanged(handler) {
+              let disposed = false;
+              let stop: (() => void) | undefined;
+              void listen("user-browser-changed", () => {
+                handler();
+              }).then((unlisten) => {
+                if (disposed) unlisten();
+                else stop = unlisten;
+              });
+              return () => {
+                disposed = true;
+                stop?.();
+              };
+            },
+          },
+        }
+      : {}),
     async detectEditors() {
       try {
         return await invoke<{ vscode: boolean; cursor: boolean }>("detect_editors");

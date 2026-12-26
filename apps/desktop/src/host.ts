@@ -252,6 +252,25 @@ export interface ArtifactViewHost {
   destroy: (id: number) => Promise<void>;
 }
 
+/** 用户自己的 Chrome / Edge（ADR-0155）：状态、启用、开关与网站图标；只支持 Windows 桌面外壳 */
+export type UserBrowserKind = "chrome" | "edge";
+
+export interface UserBrowserStatus {
+  browser: UserBrowserKind;
+  connected: boolean;
+  enabled: boolean;
+  online: boolean;
+}
+
+export interface UserBrowserHost {
+  status: () => Promise<UserBrowserStatus[]>;
+  consent: (browser: UserBrowserKind) => Promise<{ storeUrl: string | null }>;
+  openStore: (browser: UserBrowserKind, url: string) => Promise<void>;
+  setEnabled: (browser: UserBrowserKind, enabled: boolean) => Promise<void>;
+  siteIcon: (site: string) => Promise<string | null>;
+  onChanged: (handler: () => void) => () => void;
+}
+
 /**
  * 宿主抽象：前端对 Tauri 的全部依赖都在这一个接口后面，
  * 测试用假宿主替换（docs/apps/desktop.md）。
@@ -338,4 +357,6 @@ export interface DesktopHost {
   artifactViews?: ArtifactViewHost;
   /** Agent 浏览器；没有时「设置 › 浏览器」不显示「Agent 浏览器」一组 */
   agentBrowser?: AgentBrowserHost;
+  /** 我的浏览器（ADR-0155）；没有时「设置 › 浏览器」不显示「我的浏览器」一组 */
+  userBrowser?: UserBrowserHost;
 }

@@ -1400,6 +1400,27 @@
   content: "· ";
   color: var(--a-faint);
 }
+.ask-subjects li.ask-site {
+  flex-wrap: nowrap;
+}
+.ask-site .app-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ask-site .app-name:has(+ .title) {
+  flex-shrink: 0;
+  max-width: 65%;
+}
+.ask-site .title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .subject-detail {
   margin: 6px 0 0;
 }

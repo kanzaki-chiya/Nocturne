@@ -212,7 +212,7 @@ pub struct UserBrowser {
     turns: Mutex<HashMap<String, String>>,
     /// 版本对不上时要更新哪一边
     mismatch: Mutex<HashMap<Kind, &'static str>>,
-    icons: Mutex<HashMap<String, String>>,
+    icons: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl UserBrowser {
@@ -430,6 +430,23 @@ impl UserBrowser {
         let result = self.reconcile();
         (self.notify)();
         result
+    }
+
+    /// 用对应的浏览器打开扩展商店页，避免一律用系统默认浏览器打开。
+    pub fn open_store_url(&self, kind: Kind, url: &str) -> Result<(), String> {
+        let parsed = tauri::Url::parse(url).map_err(|_| "无效的商店地址".to_string())?;
+        let allowed_host = match kind {
+            Kind::Chrome => "chromewebstore.google.com",
+            Kind::Edge => "microsoftedge.microsoft.com",
+        };
+        if parsed.scheme() != "https" || parsed.host_str() != Some(allowed_host) {
+            return Err("只能打开对应浏览器的商店页面".to_string());
+        }
+        let exe = env::find(&*self.env, kind)
+            .ok_or_else(|| format!("没有找到 {}", kind.label()))?;
+        self.env
+            .launch_url(&exe, parsed.as_str())
+            .map_err(|error| format!("无法打开 {}：{error}", kind.label()))
     }
 
     pub fn set_enabled(self: &Arc<Self>, kind: Kind, enabled: bool) -> Result<(), String> {

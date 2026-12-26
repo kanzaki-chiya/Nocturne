@@ -30,3 +30,15 @@ it("会话主体等没有错误码的解析失败保持原有说明", () => {
     message: "无法解析权限主体：目标会话不存在或不可读取",
   });
 });
+
+it("解析 site 主体时保留 browser 标识", async () => {
+  const resolved = await resolveSubjects(
+    [{ kind: "site", target: "acme.feishu.cn", browser: "edge" }],
+    { platform: {} as never },
+  );
+  expect(resolved[0]).toMatchObject({
+    kind: "site",
+    target: "acme.feishu.cn",
+    browser: "edge",
+  });
+});

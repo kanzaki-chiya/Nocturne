@@ -31,8 +31,17 @@ const TUI_TOOL_LABELS: Readonly<Record<string, string>> = {
   note_write: "笔记",
 };
 
-/** 工具行头部显示的名字：已登记中文标签的工具用标签，其余沿用工具名 */
-export function toolDisplayName(name: string): string {
+const USER_BROWSER_PREFIX = "mcp__user_browser__";
+
+/** 工具行头部显示的名字：已登记中文标签的工具用标签，用户浏览器按主体显示 Chrome / Edge / 浏览器，其余沿用工具名 */
+export function toolDisplayName(name: string, subjects?: ToolEntry["subjects"]): string {
+  if (name.startsWith(USER_BROWSER_PREFIX)) {
+    const browser = subjects?.find((entry) => entry.kind === "site")?.browser;
+    if (browser === "chrome") return "Chrome";
+    if (browser === "edge") return "Edge";
+    return "浏览器";
+  }
+  if (name.startsWith("mcp__computer__")) return "电脑操控";
   return TUI_TOOL_LABELS[name] ?? name;
 }
 

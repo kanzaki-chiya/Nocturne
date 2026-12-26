@@ -71,12 +71,15 @@ function optionsOf(pending: PendingPermission, assistant: boolean): Option[] {
     key: OPTION_KEYS[option],
     label:
       (assistant ? ASSISTANT_LABELS[option] : undefined) ??
-      (option === "allow_session" && pending.subjects.some((s) => s.kind === "network")
-        ? `本会话允许访问 ${pending.subjects
-            .filter((s) => s.kind === "network")
-            .map((s) => s.target)
-            .join("、")}`
-        : OPTION_LABELS[option]),
+      (option === "allow_always" &&
+      (pending.subjects[0]?.kind === "app" || pending.subjects[0]?.kind === "site")
+        ? `始终允许 ${pending.subjects[0].app?.name ?? pending.subjects[0].target}`
+        : option === "allow_session" && pending.subjects.some((s) => s.kind === "network")
+          ? `本会话允许访问 ${pending.subjects
+              .filter((s) => s.kind === "network")
+              .map((s) => s.target)
+              .join("、")}`
+          : OPTION_LABELS[option]),
     reply: OPTION_REPLIES[option],
   }));
 }
@@ -85,6 +88,12 @@ function subjectText(pending: PendingPermission): string {
   return pending.subjects
     .map((s) => {
       if (s.builtinAction) return s.builtinAction;
+      if (s.kind === "site") {
+        const cleanPath = (s.detail ?? "").split(/[?#]/u)[0]?.trim() ?? "";
+        return cleanPath !== "" && cleanPath !== "/"
+          ? `操作网页: ${s.target} · ${cleanPath}`
+          : `操作网页: ${s.target}`;
+      }
       const resolved =
         s.resolved !== undefined && s.resolved !== s.target ? ` → ${s.resolved}` : "";
       return `${s.kind}: ${s.target}${resolved}`;

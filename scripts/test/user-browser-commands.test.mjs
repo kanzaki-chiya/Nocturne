@@ -9,6 +9,7 @@ const commands = [
   "user_browser_consent",
   "user_browser_set_enabled",
   "user_browser_site_icon",
+  "user_browser_open_url",
 ];
 
 it("用户浏览器的 Tauri 命令同时登记在生成器和主窗口能力清单", () => {

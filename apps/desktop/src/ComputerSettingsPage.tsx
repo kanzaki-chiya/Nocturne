@@ -2,22 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ApplicationTarget, PermissionAction } from "@nocturne/core/protocol";
 import type { ComputerDescription, RpcComputer } from "@nocturne/rpc/client";
 import { Dropdown } from "./Dropdown";
-import { MoreMenu } from "./MoreMenu";
+import { badgeColorOf, PERMISSION_ACTIONS, PermissionRuleRow } from "./permission-list";
 import type { PrefsStore } from "./prefs";
 import { ConfirmDialog } from "./ProvidersPage";
 import { Button, PageHeader, SettingsGroup, SettingsRow, Switch } from "./ui";
 
-const ACTIONS = [
-  { value: "allow", label: "允许" },
-  { value: "ask", label: "询问" },
-  { value: "deny", label: "拒绝" },
-] as const;
-const COLORS = ["#3b78c4", "#1f7a46", "#d9a227", "#c8509a", "#2f80c9", "#2aae67"];
-function colorOf(identity: string): string {
-  let hash = 0;
-  for (let i = 0; i < identity.length; i += 1) hash += identity.charCodeAt(i);
-  return COLORS[hash % COLORS.length] ?? "#3b78c4";
-}
 function stateLabel(
   state: NonNullable<ComputerDescription["state"]>["state"],
   enabled: boolean,
@@ -173,7 +162,7 @@ export function ComputerSettingsPage({
                 <Dropdown
                   label="其他软件"
                   value={otherAction}
-                  options={ACTIONS}
+                  options={PERMISSION_ACTIONS}
                   disabled={enabled ? undefined : "请先开启电脑操控"}
                   onChange={(value) => {
                     if (computer)
@@ -189,62 +178,37 @@ export function ComputerSettingsPage({
               {specific.map((rule) => {
                 const name = rule.app?.name ?? rule.pattern;
                 return (
-                  <SettingsRow
+                  <PermissionRuleRow
                     key={rule.pattern}
                     dimmed={!enabled}
-                    label={
-                      <span className="computer-app">
-                        <span
-                          className="app-ic"
-                          style={{
-                            background: rule.app?.icon ? "transparent" : colorOf(rule.pattern),
-                          }}
-                        >
-                          {rule.app?.icon ? (
-                            <img src={`data:image/png;base64,${rule.app.icon}`} alt="" />
-                          ) : (
-                            (name[0] ?? "A")
-                          )}
-                        </span>
-                        <span className="app-name">{name}</span>
-                        {/\.exe$/iu.test(rule.pattern) && (
-                          <span className="exe in-row">{rule.pattern}</span>
-                        )}
-                      </span>
+                    iconSrc={rule.app?.icon ? `data:image/png;base64,${rule.app.icon}` : undefined}
+                    name={name}
+                    seed={rule.pattern}
+                    extra={
+                      /\.exe$/iu.test(rule.pattern) ? (
+                        <span className="exe in-row">{rule.pattern}</span>
+                      ) : undefined
                     }
-                  >
-                    <Dropdown
-                      label={name}
-                      value={rule.action}
-                      options={ACTIONS}
-                      disabled={enabled ? undefined : "请先开启电脑操控"}
-                      onChange={(value) => {
-                        if (computer)
-                          void run(() =>
-                            computer.setPermission({
-                              identity: rule.pattern,
-                              action: value as PermissionAction,
-                              app: rule.app,
-                            }),
-                          );
-                      }}
-                    />
-                    <MoreMenu
-                      items={[
-                        {
-                          label: `移除 ${name}`,
-                          danger: true,
-                          disabled: !enabled || busy,
-                          onSelect: () => {
-                            if (computer)
-                              void run(() =>
-                                computer.setPermission({ identity: rule.pattern, action: null }),
-                              );
-                          },
-                        },
-                      ]}
-                    />
-                  </SettingsRow>
+                    action={rule.action}
+                    disabled={enabled ? undefined : "请先开启电脑操控"}
+                    removeDisabled={!enabled || busy}
+                    onChangeAction={(value) => {
+                      if (computer)
+                        void run(() =>
+                          computer.setPermission({
+                            identity: rule.pattern,
+                            action: value,
+                            app: rule.app,
+                          }),
+                        );
+                    }}
+                    onRemove={() => {
+                      if (computer)
+                        void run(() =>
+                          computer.setPermission({ identity: rule.pattern, action: null }),
+                        );
+                    }}
+                  />
                 );
               })}
               <div className="computer-add-wrap" ref={menuRef}>
@@ -297,7 +261,9 @@ export function ComputerSettingsPage({
                         >
                           <span
                             className="app-ic"
-                            style={{ background: app.icon ? "transparent" : colorOf(identity) }}
+                            style={{
+                              background: app.icon ? "transparent" : badgeColorOf(identity),
+                            }}
                           >
                             {app.icon ? (
                               <img src={`data:image/png;base64,${app.icon}`} alt="" />

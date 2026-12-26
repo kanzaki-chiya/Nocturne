@@ -296,7 +296,24 @@ export function summarizeToolInput(
   name: string | undefined,
   input: unknown,
   output?: unknown,
+  subjects?: readonly {
+    kind: string;
+    target: string;
+    browser?: string | undefined;
+    app?: { name?: string | undefined } | undefined;
+  }[],
 ): string {
+  if (name?.startsWith("mcp__user_browser__")) {
+    const action = name.slice("mcp__user_browser__".length);
+    const site = subjects?.find((item) => item.kind === "site")?.target;
+    return site !== undefined && site !== "" ? `${action} · ${site}` : action;
+  }
+  if (name?.startsWith("mcp__computer__")) {
+    const action = name.slice("mcp__computer__".length);
+    const app = subjects?.find((item) => item.kind === "app");
+    const target = app?.app?.name ?? app?.target;
+    return target !== undefined && target !== "" ? `${action} · ${target}` : action;
+  }
   const ensemble = name === undefined ? undefined : ensembleToolSummary(name, input);
   if (ensemble !== undefined) return ensemble;
   if (name === "note_write") return noteWriteSummary(input, output);

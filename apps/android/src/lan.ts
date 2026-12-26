@@ -393,6 +393,10 @@ class SwitchingRpcFacade {
       ...wrapMethodObject((c) => c.computer),
       onChanged: (handler) => register((c) => c.computer.onChanged(handler)),
     };
+    const sitesProxy: RpcClient["sites"] = {
+      ...wrapMethodObject((c) => c.sites),
+      onChanged: (handler) => register((c) => c.sites.onChanged(handler)),
+    };
 
     return {
       closed: this.closedDeferred,
@@ -412,6 +416,7 @@ class SwitchingRpcFacade {
       provider: providerProxy,
       login: loginProxy,
       computer: computerProxy,
+      sites: sitesProxy,
       session: (sessionId: string) => {
         type SessionHandle = ReturnType<RpcClient["session"]>;
         // 只读观察会话通过枚举句柄的方法建立包装，保留实际句柄的属性。

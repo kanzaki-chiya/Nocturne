@@ -234,6 +234,8 @@ import {
 } from "./compaction-feedback";
 import { MCP_STATE_NOTICE_CODES } from "./mcp-status";
 import { openWarningsToShow } from "./open-warnings";
+import { badgeColorOf } from "./permission-list";
+import { cachedSiteIcon } from "./site-icon";
 import { useStickyOutput } from "./useStickyOutput";
 import { ShellToolOutput } from "./ShellPane";
 import type { ShellSession } from "./use-shell-output";
@@ -440,6 +442,7 @@ export interface ConversationProps {
       }
     | undefined;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
   /** 平台接管文件保存（安卓 App）；未传时沿用外层 ImageViewerProvider 或 `<a download>` */
   saveFile?: SaveFileFn | undefined;
   /** 帖子送达头部「作者 → 本会话 · #n」中的本会话显示名：指挥会话默认「指挥」，成员会话传 `@name` */
@@ -3154,6 +3157,15 @@ function toolArgumentValue(
         const target = subject?.app?.name ?? subject?.target;
         return plain(target === undefined ? action : `${action} · ${target}`, false);
       }
+      if (name.startsWith("mcp__user_browser__")) {
+        const action = name.slice("mcp__user_browser__".length);
+        const subject = entry.subjects.find((item) => item.kind === "site");
+        const target = subject?.target;
+        return plain(
+          target !== undefined && target !== "" ? `${action} · ${target}` : action,
+          false,
+        );
+      }
       if (mcpToolLabel(name, entry.subjects) !== undefined) {
         if (input === undefined) return plain("", false);
         return plain(
@@ -5353,6 +5365,7 @@ export function PermissionCard({
   shellHistory,
   hidePersistentPermissions = false,
   resolveAppIcon,
+  resolveSiteIcon,
 }: {
   pending: PendingPermission;
   session?: Pick<RpcSession, "respondPermission"> | undefined;
@@ -5364,6 +5377,7 @@ export function PermissionCard({
   shellHistory?: readonly PermissionSubject[] | undefined;
   hidePersistentPermissions?: boolean;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }) {
   const assistantCard = !!useContext(AssistantChatContext);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -5371,6 +5385,15 @@ export function PermissionCard({
   const [inPhone, setInPhone] = useState(false);
   const sessionTitles = useContext(SessionTitlesContext);
   const [icons, setIcons] = useState<ReadonlyMap<string, string>>(() => new Map(appIconCache));
+  const [siteIcons, setSiteIcons] = useState<ReadonlyMap<string, string>>(() => {
+    const initial = new Map<string, string>();
+    for (const s of pending.subjects) {
+      if (s.kind !== "site") continue;
+      const hit = cachedSiteIcon(s.target);
+      if (typeof hit === "string") initial.set(s.target, hit);
+    }
+    return initial;
+  });
   useEffect(() => {
     setFeedback(null);
     setRulePattern(null);
@@ -5394,6 +5417,29 @@ export function PermissionCard({
       alive = false;
     };
   }, [pending.subjects, resolveAppIcon]);
+  useEffect(() => {
+    let alive = true;
+    for (const s of pending.subjects) {
+      if (s.kind !== "site" || !s.target) continue;
+      const hit = cachedSiteIcon(s.target);
+      if (typeof hit === "string") {
+        setSiteIcons((prev) =>
+          prev.get(s.target) === hit ? prev : new Map(prev).set(s.target, hit),
+        );
+        continue;
+      }
+      if (hit === null || !resolveSiteIcon) continue;
+      void resolveSiteIcon(s.target).then((icon) => {
+        if (!alive || !icon) return;
+        setSiteIcons((prev) =>
+          prev.get(s.target) === icon ? prev : new Map(prev).set(s.target, icon),
+        );
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [pending.subjects, resolveSiteIcon]);
   const { reply, busy, error } = useReply((value: PermissionReply) => {
     if (onRespond !== undefined) return onRespond(value);
     if (session === undefined) return Promise.reject(new Error("会话未连接"));
@@ -5655,6 +5701,31 @@ export function PermissionCard({
       {subjects.length > 0 ? (
         <ul className="ask-subjects">
           {subjects.map((subject, index) => {
+            if (subject.kind === "site") {
+              const rawPath = (subject.detail ?? "").split(/[?#]/u)[0]?.trim() ?? "";
+              const sitePath = rawPath === "" || rawPath === "/" ? "" : rawPath;
+              const icon = siteIcons.get(subject.target);
+              return (
+                <li key={index} className="ask-app ask-site">
+                  <span
+                    className="app-ic"
+                    style={{
+                      background: icon ? "transparent" : badgeColorOf(subject.target),
+                    }}
+                  >
+                    {icon ? <img src={icon} alt="" /> : (subject.target[0] ?? "W").toUpperCase()}
+                  </span>
+                  <span className="app-name" title={subject.target}>
+                    {subject.target}
+                  </span>
+                  {sitePath !== "" && (
+                    <span className="title" title={sitePath}>
+                      {sitePath}
+                    </span>
+                  )}
+                </li>
+              );
+            }
             if (subject.kind === "app") {
               const name = subject.appUnresolved
                 ? subject.app?.pid !== undefined
@@ -5719,9 +5790,7 @@ export function PermissionCard({
               );
             }
             const shown =
-              subject.kind === "network" || subject.kind === "site"
-                ? subject.target
-                : displayPath(subject.target, cwd);
+              subject.kind === "network" ? subject.target : displayPath(subject.target, cwd);
             const full =
               subject.resolved !== undefined && subject.resolved !== subject.target
                 ? `${shown} → ${subject.resolved}`
@@ -6693,6 +6762,7 @@ function ConversationContent({
   scheduleSource,
   searchTarget,
   resolveAppIcon,
+  resolveSiteIcon,
   localEntries = [],
   entryKey,
   onOpenEnsembleMember,
@@ -7892,6 +7962,7 @@ function ConversationContent({
               {...(hidePersistentPermissions !== undefined ? { hidePersistentPermissions } : {})}
               {...(shellKind !== undefined ? { shellKind } : {})}
               {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
+              {...(resolveSiteIcon !== undefined ? { resolveSiteIcon } : {})}
             />
           ) : (
             // 子代理转发请求属于 childSessionId，父对话未加载该子会话视图时不混入父会话历史
@@ -7914,6 +7985,7 @@ function ConversationContent({
               {...(hidePersistentPermissions !== undefined ? { hidePersistentPermissions } : {})}
               {...(shellKind !== undefined ? { shellKind } : {})}
               {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
+              {...(resolveSiteIcon !== undefined ? { resolveSiteIcon } : {})}
             />
           ),
         )}

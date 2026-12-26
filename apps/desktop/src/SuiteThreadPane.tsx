@@ -3,6 +3,7 @@
  * `QuestionCard` 与 `Composer` 查看线程对话与确认权限；底部输入框发送走 `sendToThread`。
  */
 import { useEffect, useMemo, useState } from "react";
+import type { ApplicationTarget } from "@nocturne/core/protocol";
 import type { RpcClient, RpcSession } from "@nocturne/rpc/client";
 
 import type { AttachmentImageSource } from "./attachment-images";
@@ -33,6 +34,8 @@ export interface SuiteThreadPaneProps {
   prefs?: PrefsStore | undefined;
   pickImages: DesktopHost["pickImages"];
   compactionStore?: CompactionFeedbackStore | undefined;
+  resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 export function SuiteThreadPane({
@@ -48,6 +51,8 @@ export function SuiteThreadPane({
   prefs,
   pickImages,
   compactionStore,
+  resolveAppIcon,
+  resolveSiteIcon,
 }: SuiteThreadPaneProps) {
   const store = useCompactionFeedbackStore(compactionStore);
   const compaction = useCompactionFeedback(store, childSessionId);
@@ -144,6 +149,8 @@ export function SuiteThreadPane({
         busy={showRunning}
         compaction={compaction}
         fileLinks={fileLinks}
+        resolveAppIcon={resolveAppIcon}
+        resolveSiteIcon={resolveSiteIcon}
       />
       {submitError !== undefined ? (
         <p className="conversation-error" role="alert">

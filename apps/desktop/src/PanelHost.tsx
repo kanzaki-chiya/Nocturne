@@ -335,6 +335,7 @@ export function useSidePanel({
   fileLinks,
   shellKind,
   resolveAppIcon,
+  resolveSiteIcon,
   suites,
   suitesVersion,
   onUpdateSuite,
@@ -374,6 +375,7 @@ export function useSidePanel({
   fileLinks?: FileLinkHooks | undefined;
   shellKind?: string | undefined;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
   suites?: readonly SuiteRecord[] | undefined;
   suitesVersion?: number | undefined;
   onUpdateSuite?: ((input: UpdateSuiteInput) => Promise<SuiteRecord>) | undefined;
@@ -2355,6 +2357,8 @@ export function useSidePanel({
                   .querySelector<HTMLTextAreaElement>(".mainpane .composer textarea")
                   ?.focus();
               },
+              resolveAppIcon,
+              resolveSiteIcon,
             }
           : undefined
       }
@@ -2388,6 +2392,8 @@ export function useSidePanel({
                 });
               },
               onUpdateSuite,
+              resolveAppIcon,
+              resolveSiteIcon,
             }
           : undefined
       }
@@ -2415,6 +2421,7 @@ export function useSidePanel({
                 : {}),
               shellKind,
               resolveAppIcon,
+              resolveSiteIcon,
             }
       }
       agents={

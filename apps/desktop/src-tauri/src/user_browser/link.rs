@@ -476,12 +476,16 @@ impl UserBrowser {
     }
 
     /// 按主机名取网站图标（浏览器已有的缓存，不联网）。没有时为 None。
+    /// 没连着扩展时立即返回 None 且不写入缓存；连着时命中或缺失都只查一次。
     pub fn site_icon(&self, site: &str) -> Option<String> {
         site_of(&format!("https://{site}/")).filter(|parsed| parsed == site)?;
-        if let Some(icon) = lock(&self.icons).get(site) {
-            return Some(icon.clone());
+        if let Some(cached) = lock(&self.icons).get(site) {
+            return cached.clone();
         }
         let mut conns = self.conns();
+        if conns.is_empty() {
+            return None;
+        }
         conns.sort_by_key(|conn| std::cmp::Reverse(conn.focused.load(Ordering::SeqCst)));
         let icon = conns.into_iter().find_map(|conn| {
             conn.request(
@@ -494,8 +498,8 @@ impl UserBrowser {
             .as_str()
             .filter(|icon| icon.starts_with("data:image/png;base64,"))
             .map(str::to_string)
-        })?;
+        });
         lock(&self.icons).insert(site.to_string(), icon.clone());
-        Some(icon)
+        icon
     }
 }

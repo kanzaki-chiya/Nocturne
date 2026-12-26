@@ -244,14 +244,19 @@ export function operationForSubjectKind(kind: SubjectKind | undefined, fallback 
 /** 旧名别名（notify.test.ts 用）：与 operationForSubjectKind 同一函数 */
 export const permissionOperation = operationForSubjectKind;
 
-/** 首个 subject 的目标（权限卡片同款：shell 是命令、路径类是规范化后的路径） */
+/** 首个 subject 的目标（权限卡片同款：shell 是命令、路径类是规范化后的路径、site 是主机名） */
 function subjectTarget(subject: PermissionSubject | undefined): string | undefined {
   if (subject === undefined) return undefined;
-  // schedule 的 detail 是多行任务说明，通知只用短 target（动作:任务名）
+  // schedule 的 detail 是多行任务说明，site 的 detail 是路径（不含主机名），通知只用短 target
   const raw =
-    subject.kind === "schedule" || subject.kind === "assistant" || subject.kind === "session"
+    subject.kind === "schedule" ||
+    subject.kind === "assistant" ||
+    subject.kind === "session" ||
+    subject.kind === "site"
       ? subject.target
-      : (subject.detail ?? subject.target);
+      : subject.kind === "app"
+        ? (subject.app?.name ?? subject.target)
+        : (subject.detail ?? subject.target);
   const target = raw.trim();
   return target === "" ? undefined : ellipsize(target);
 }

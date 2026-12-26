@@ -19,6 +19,7 @@ struct FakeEnv {
     products: Mutex<HashMap<PathBuf, String>>,
     running: Mutex<HashSet<PathBuf>>,
     launched: Mutex<Vec<PathBuf>>,
+    launched_urls: Mutex<Vec<(PathBuf, String)>>,
     default: Mutex<Option<Kind>>,
     registry: Mutex<HashMap<String, String>>,
     writes: AtomicUsize,
@@ -56,6 +57,10 @@ impl Env for FakeEnv {
         if self.start_on_launch.load(Ordering::SeqCst) {
             lock(&self.running).insert(exe.to_path_buf());
         }
+        Ok(())
+    }
+    fn launch_url(&self, exe: &Path, url: &str) -> Result<(), String> {
+        lock(&self.launched_urls).push((exe.to_path_buf(), url.to_string()));
         Ok(())
     }
     fn write_key(&self, key: &str, value: &str) -> Result<(), String> {
@@ -1622,7 +1627,10 @@ fn the_backend_asks_which_site_a_tab_is_on_before_deciding() {
     *lock(&page.url) = "https://b.test:8443/issues/1?token=9#x".into();
     assert_eq!(
         ask("tab-site", &bearer, "r"),
-        (200, json!({ "site": "b.test:8443", "path": "/issues/1" }))
+        (
+            200,
+            json!({ "site": "b.test:8443", "path": "/issues/1", "browser": "chrome" })
+        )
     );
     assert_eq!(ask("tab-site", "wrong", "r").0, 403);
     assert_eq!(
@@ -1954,4 +1962,88 @@ fn site_icons_come_from_the_extension_and_are_cached() {
     assert_eq!(rig.browser.site_icon("b.test"), None);
     assert_eq!(rig.browser.site_icon("a.test/../x"), None);
     assert_eq!(extension.ops("icon").len(), 2);
+}
+
+#[test]
+fn open_store_url_uses_the_target_browser_executable() {
+    let rig = rig();
+    let chrome = r"C:\fake\chrome.exe";
+    let edge = r"C:\fake\msedge.exe";
+    rig.browser
+        .open_store_url(
+            Kind::Chrome,
+            "https://chromewebstore.google.com/detail/test-id",
+        )
+        .unwrap();
+    rig.browser
+        .open_store_url(
+            Kind::Edge,
+            "https://microsoftedge.microsoft.com/addons/detail/test-id",
+        )
+        .unwrap();
+    assert_eq!(
+        *lock(&rig.env.launched_urls),
+        vec![
+            (
+                PathBuf::from(chrome),
+                "https://chromewebstore.google.com/detail/test-id".to_string()
+            ),
+            (
+                PathBuf::from(edge),
+                "https://microsoftedge.microsoft.com/addons/detail/test-id".to_string()
+            ),
+        ]
+    );
+    assert!(rig
+        .browser
+        .open_store_url(Kind::Chrome, "https://evil.example/x")
+        .is_err());
+}
+
+#[test]
+fn tab_site_and_browser_lookup_report_the_browser_kind() {
+    let rig = rig();
+    let _ext = ready(
+        &rig,
+        "edge",
+        "p",
+        Arc::new(|op, _body| {
+            Ok(match op {
+                "open" | "prepare" | "info" => {
+                    json!({ "url": "https://acme.feishu.cn/docx/1", "title": "t", "loading": false })
+                }
+                _ => Value::Null,
+            })
+        }),
+    );
+    let sess = session(&rig, "root");
+    let opened = sess
+        .call(
+            Some(&["acme.feishu.cn"]),
+            "open",
+            json!({ "url": "https://acme.feishu.cn/docx/1" }),
+        )
+        .unwrap();
+    let tab_id = opened.structured["tabId"].as_str().unwrap().to_string();
+    let (site, path, browser) = crate::agent_browser::user::tab_site(
+        rig.browser.agents(),
+        rig.browser.as_ref(),
+        &sess.binding,
+        "root",
+        &tab_id,
+    )
+    .unwrap();
+    assert_eq!(site, "acme.feishu.cn");
+    assert_eq!(path, "/docx/1");
+    assert_eq!(browser, "edge");
+    assert_eq!(
+        crate::agent_browser::user::tab_browser(
+            rig.browser.agents(),
+            rig.browser.as_ref(),
+            &sess.binding,
+            "root",
+            &tab_id,
+        ),
+        Some("edge")
+    );
 }

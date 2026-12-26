@@ -405,7 +405,7 @@ ADR-0060 第 4 轮的只读子会话方法与通知见第 4.1 节。它们不复
 | `sites.setPermission` | `{ site: string, action: PermissionAction \| null }` → `SitesDescription`；`action` 为 `allow` / `ask` / `deny`，`null` 删除该条；写入成功后才返回最新列表 |
 | `sites.changed`（服务端→客户端通知） | `SitesDescription`；本机 `sitePermissions.subscribe()` 触发，配置重载先替换订阅；只发给本机连接 |
 
-开关、浏览器是否安装/连接过、同意与图标不在这里：由桌面端 Tauri 命令 `user_browser_status`、`user_browser_consent`、`user_browser_set_enabled`、`user_browser_site_icon` 与事件 `user-browser-changed` 提供。
+开关、浏览器是否安装/连接过、同意、用指定浏览器打开商店页与图标不在这里：由桌面端 Tauri 命令 `user_browser_status`、`user_browser_consent`、`user_browser_open_url`、`user_browser_set_enabled`、`user_browser_site_icon` 与事件 `user-browser-changed` 提供。
 
 ### 3.14 `plugins.*`（ADR-0096 第二期 / ADR-0100）
 

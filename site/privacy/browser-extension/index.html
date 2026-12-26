@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>浏览器扩展隐私政策 — Nocturne</title>
+    <link rel="canonical" href="https://nocturne.koxia.cn/privacy/browser-extension/" />
+    <link
+      rel="alternate"
+      hreflang="zh-CN"
+      href="https://nocturne.koxia.cn/privacy/browser-extension/"
+    />
+    <link
+      rel="alternate"
+      hreflang="en"
+      href="https://nocturne.koxia.cn/en/privacy/browser-extension/"
+    />
+    <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../assets/base.css" />
+    <link rel="stylesheet" href="../../assets/site.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">跳至正文</a>
+    <header class="masthead">
+      <div class="wrap">
+        <a class="wordmark" href="../../" aria-label="Nocturne 首页">
+          <svg viewBox="143 143 738 738" aria-hidden="true">
+            <defs>
+              <linearGradient
+                id="wordmark-moon-g"
+                gradientUnits="userSpaceOnUse"
+                x1="276"
+                y1="232"
+                x2="786"
+                y2="802"
+              >
+                <stop offset=".1" stop-color="var(--mark)" />
+                <stop offset=".9" stop-color="var(--moon-alt)" />
+              </linearGradient>
+              <clipPath id="wordmark-moon-clip">
+                <path d="M499.1 212.3A300 300 0 1 0 792.1 619.5A252 252 0 0 1 499.1 212.3Z" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#wordmark-moon-clip)" fill="url(#wordmark-moon-g)">
+              <rect y="210" width="1024" height="40.1" />
+              <rect y="264.2" width="1024" height="37.9" />
+              <rect y="317.4" width="1024" height="35.8" />
+              <rect y="369.6" width="1024" height="33.6" />
+              <rect y="420.8" width="1024" height="31.4" />
+              <rect y="471.1" width="1024" height="29.3" />
+              <rect y="520.4" width="1024" height="27.1" />
+              <rect y="568.8" width="1024" height="24.9" />
+              <rect y="616.2" width="1024" height="22.7" />
+              <rect y="662.6" width="1024" height="20.6" />
+              <rect y="708" width="1024" height="18.4" />
+              <rect y="752.5" width="1024" height="16.2" />
+              <rect y="796" width="1024" height="54" />
+            </g>
+          </svg>
+          Nocturne
+        </a>
+        <nav class="site-nav" aria-label="站点导航">
+          <a href="../../docs/">文档</a>
+          <a href="../../changelog/">更新日志</a>
+          <a href="https://github.com/kanzaki-chiya/Nocturne">GitHub</a>
+          <a class="nav-lang" href="../../en/privacy/browser-extension/" hreflang="en" lang="en"
+            >EN</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main class="wrap privacy release" id="main">
+      <h1>浏览器扩展隐私政策</h1>
+      <p>生效日期：2026-12-26</p>
+      <p>
+        本页说明 Nocturne 浏览器扩展（Chrome 与 Edge）如何处理数据。Nocturne
+        桌面端与其他功能的隐私说明见<a href="../">主隐私政策</a>。
+      </p>
+      <h2>扩展能看到什么</h2>
+      <ul>
+        <li>
+          扩展只操作它自己新建的标签页，以及这些标签页里的网页在同一窗口打开的新标签页。你的其他已打开标签页、书签、浏览历史和保存的密码，扩展既不读取也不列出。
+        </li>
+        <li>
+          只在上述属于 Nocturne
+          的标签页上，扩展会读取网页地址、标题、加载状态、可访问性树、页面元素位置与截图，以及网页弹窗打开/关闭事件，并转发固定白名单内的
+          15 条调试命令完成点击、输入、按键和导航。
+        </li>
+        <li>
+          扩展会监听窗口焦点时间与当前活动标签页编号，用于在后台打开新标签后切回你原本正在看的标签页，以及在多个浏览器配置之间选择最近获得焦点的窗口。
+        </li>
+        <li>
+          收到
+          <code>webNavigation.onCreatedNavigationTarget</code> 事件时，扩展只核对来源标签是否属于
+          Nocturne；不属于的立即忽略，不记录、不转发。
+        </li>
+        <li>
+          操作期间为保证 Windows 后台标签正常渲染而开启的 32×32
+          录屏帧在扩展内部直接确认并丢弃，不离开扩展。
+        </li>
+        <li>
+          扩展会通过浏览器本地的 <code>/_favicon/</code>
+          接口读取缓存的网站图标，不为此向外部网站发起网络请求。
+        </li>
+      </ul>
+      <h2>数据发给谁</h2>
+      <ul>
+        <li>
+          扩展本身不连接任何远程服务器、不含统计分析脚本，也不向外部发送数据。点扩展图标且本机程序尚未登记时，只会在浏览器里打开
+          Nocturne 官网。
+        </li>
+        <li>
+          所有扩展消息经浏览器原生消息（标准输入输出）交给同台电脑上的
+          <code>nocturne-browser-host.exe</code>，再经仅限当前 Windows 用户的命名管道发给本机运行的
+          Nocturne 桌面端。
+        </li>
+        <li>
+          在得到你的网站权限确认后，模型在任务中读取到的网页文字与截图会由 Nocturne
+          发送给你自己选用的模型服务商，由该服务商按其条款和隐私政策处理。
+        </li>
+        <li>
+          如果你启用了手机远程，对话内容经端到端加密后由你登记的中继服务器转发，中继服务器只收到密文。如果你自行配置了
+          Hook、插件或外部工具，它们可能收到任务用到的内容。
+        </li>
+        <li>
+          除此之外，扩展和 Nocturne
+          不向任何第三方传输、出售这些数据，也不用于广告或训练通用模型。Nocturne
+          开发者看不到任何数据。
+        </li>
+      </ul>
+      <h2>存在哪里与存多久</h2>
+      <ul>
+        <li>
+          扩展只在 <code>chrome.storage.session</code>
+          里保存当前浏览器配置的随机标识、本次连接的 Nocturne
+          运行标识、最近焦点时间，以及当前受管标签页与标签页组的编号映射。关闭浏览器后这些数据自动清除。
+        </li>
+        <li>
+          Nocturne 在本机应用数据目录的
+          <code>settings.json</code> 里保存每个浏览器的启用与连接状态，在用户配置目录的
+          <code>config.json</code>
+          里保存网站允许/询问/拒绝规则；网站图标仅缓存在本次运行的内存中，不写入配置文件。
+        </li>
+        <li>
+          扩展与本机程序的原生消息清单和副本存放在本机应用数据目录的
+          <code>user-browser/host/</code> 下，启动时会自动清理不再被占用的旧版本目录。
+        </li>
+        <li>任务中模型读取过的网页内容和截图会保存在本机的对话记录文件里，直到你手动删除。</li>
+      </ul>
+      <h2>怎样停止和删除</h2>
+      <ul>
+        <li>
+          立即停止当前操作：点击浏览器顶部调试提示条上的「取消」，即可在本轮内阻止模型继续操作该浏览器；把标签页拖出
+          Nocturne 标签页组或关闭标签页，扩展也会立即停止操作它。
+        </li>
+        <li>
+          停用浏览器：在 Nocturne 的「设置 › 浏览器 › 我的浏览器」里关闭 Chrome 或 Edge
+          的开关，会立即停止进行中的操作、断开连接并删除对应的原生消息注册表登记。
+        </li>
+        <li>
+          移除网站规则：在「设置 › 浏览器 › 我的浏览器」里点击对应网站右侧的「⋯」选择「移除」。
+        </li>
+        <li>
+          彻底删除：在浏览器的扩展管理页移除 Nocturne 扩展；卸载 Nocturne
+          桌面端会同时删除本机程序副本和原生消息注册表登记。要清除历史对话中保存的网页内容，退出
+          Nocturne 后按<a
+            href="https://nocturne.koxia.cn/docs/plugins/#%E5%88%A0%E9%99%A4%E5%AF%B9%E8%AF%9D%E8%AE%B0%E5%BD%95"
+            >帮助文档</a
+          >删除对话记录文件。
+        </li>
+      </ul>
+      <h2>权限说明</h2>
+      <ul>
+        <li>
+          <code>debugger</code>：仅附加到属于 Nocturne 的标签页，转发固定的 15
+          条调试命令以读取页面、截图、点击、输入和导航。浏览器会因此显示「读取和更改您在所有网站上的所有数据」，权限无法缩小，但扩展只对受管标签页使用它。
+        </li>
+        <li>
+          <code>tabs</code
+          >：在后台新建和关闭受管标签页、查询和恢复你原本正在看的标签页、读取受管标签页的地址、标题和加载状态，以及把标签页加入分组。
+        </li>
+        <li>
+          <code>tabGroups</code>：把同一个会话打开的标签页放进同一个标签页组，并按会话标题命名分组。
+        </li>
+        <li>
+          <code>nativeMessaging</code>：通过标准输入输出与本机的
+          <code>nocturne-browser-host.exe</code> 通信。
+        </li>
+        <li>
+          <code>alarms</code>：连接断开后每 30 秒尝试重新连接本机程序，避免扩展休眠后无法恢复连接。
+        </li>
+        <li>
+          <code>storage</code>：在
+          <code>chrome.storage.session</code>
+          中暂存受管标签页与分组映射、随机配置标识和焦点时间，供后台脚本重启后恢复。
+        </li>
+        <li>
+          <code>favicon</code>：经浏览器本地 <code>/_favicon/</code>
+          读取已缓存的网站图标，在设置页和确认卡片里显示。
+        </li>
+        <li>
+          <code>webNavigation</code>：仅监听
+          <code>onCreatedNavigationTarget</code
+          >，确认新打开的标签页是否由受管标签页触发；其他来源直接忽略。
+        </li>
+      </ul>
+      <h2>变更与联系</h2>
+      <p>
+        本说明更新时会同步修改生效日期。有疑问请在
+        <a href="https://github.com/kanzaki-chiya/Nocturne/issues">GitHub Issues</a>
+        联系，不要在其中张贴个人网页内容或账号信息。
+      </p>
+    </main>
+    <footer class="home-footer">
+      <div class="wrap fgrid">
+        <div class="fbrand"><b>Nocturne</b><span>GPL-3.0</span></div>
+        <nav aria-label="开始">
+          <b>开始</b>
+          <a href="../../docs/">安装</a>
+          <a href="../../docs/providers/">连接服务商</a>
+          <a href="../../docs/first-session/">第一个会话</a>
+          <a href="../../docs/work-modes/">执行方式</a>
+          <a href="../../docs/permissions/">权限模式</a>
+        </nav>
+        <nav aria-label="功能">
+          <b>功能</b>
+          <a href="../../docs/panels/">右侧面板</a>
+          <a href="../../docs/suites/">组曲</a>
+          <a href="../../docs/subagents/">子代理</a>
+          <a href="../../docs/schedule/">定时任务</a>
+          <a href="../../docs/memory/">记忆</a>
+          <a href="../../docs/computer-use/">电脑操控</a>
+        </nav>
+        <nav aria-label="扩展">
+          <b>扩展</b>
+          <a href="../../docs/mcp/">MCP</a>
+          <a href="../../docs/skills/">技能</a>
+          <a href="../../docs/plugins/">插件</a>
+          <a href="../../docs/hooks/">Hook</a>
+          <a href="../../docs/outside-agents/">外部 Agent</a>
+        </nav>
+        <nav aria-label="更多">
+          <b>更多</b>
+          <a href="../../docs/tui-cli/">TUI 和命令行</a>
+          <a href="../../docs/remote/">手机远程</a>
+          <a href="../../docs/config/">配置参考</a>
+          <a href="../../docs/faq/">常见问题</a>
+          <a href="../../changelog/">更新日志</a>
+          <a href="../">隐私政策</a>
+          <a href="./">浏览器扩展隐私政策</a>
+          <a href="../../en/privacy/browser-extension/" hreflang="en" lang="en">English</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

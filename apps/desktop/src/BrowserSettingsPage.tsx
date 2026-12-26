@@ -2,13 +2,20 @@
  * 设置 › 浏览器（ADR-0078）：Agent 浏览器开关、模型回复里链接的打开方式、两份浏览数据。
  * 只有桌面端有这一页。
  */
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { parseSiteInput, type PermissionAction } from "@nocturne/core/protocol";
+import type { RpcSites, SitesDescription } from "@nocturne/rpc/client";
 
+import chromeIcon from "./browser-icons/chrome.png";
+import edgeIcon from "./browser-icons/edge.png";
 import { Dropdown } from "./Dropdown";
-import type { AgentBrowserHost } from "./host";
+import type { AgentBrowserHost, UserBrowserHost, UserBrowserKind, UserBrowserStatus } from "./host";
+import { EntityBadge, PERMISSION_ACTIONS, PermissionRuleRow } from "./permission-list";
 import { isMacOS } from "./platform";
 import type { LinkOpener, PrefsStore } from "./prefs";
 import { ConfirmDialog } from "./ProvidersPage";
+import { cachedSiteIcon, siteIconResolver } from "./site-icon";
+import { Button } from "./ui/Button";
 import { PageHeader } from "./ui/PageHeader";
 import { SettingsGroup } from "./ui/SettingsGroup";
 import { SettingsOpenRow } from "./ui/SettingsOpenRow";
@@ -45,6 +52,8 @@ export interface BrowsingDataHost {
 export function BrowserSettingsPage({
   prefs,
   agentBrowser,
+  userBrowser,
+  sites,
   browsingData,
   relaunch,
   version,
@@ -54,6 +63,10 @@ export function BrowserSettingsPage({
   browsingData?: BrowsingDataHost | undefined;
   /** 没有外壳时不显示「Agent 浏览器」 */
   agentBrowser?: AgentBrowserHost | undefined;
+  /** 没有外壳或非 Windows 时不显示「我的浏览器」 */
+  userBrowser?: UserBrowserHost | undefined;
+  /** 本机网站规则 RPC */
+  sites?: RpcSites | undefined;
   /** 「重启应用」 */
   relaunch: () => Promise<void>;
   /** 进入页面时递增：重新读外壳状态 */
@@ -75,6 +88,9 @@ export function BrowserSettingsPage({
                   version={version}
                 />
               </SettingsGroup>
+            )}
+            {!mac && userBrowser !== undefined && (
+              <MyBrowserSection host={userBrowser} sites={sites} version={version} />
             )}
             <SettingsGroup title="打开方式">
               <LinkOpenerRow label="网页链接" field="webLinkOpener" prefs={prefs} />
@@ -190,6 +206,332 @@ function AgentBrowserRow({
         />
       )}
     </>
+  );
+}
+
+const BROWSER_META: Record<UserBrowserKind, { label: string; icon: string }> = {
+  chrome: { label: "Chrome", icon: chromeIcon },
+  edge: { label: "Edge", icon: edgeIcon },
+};
+
+/**
+ * 「我的浏览器」（ADR-0155 第 7、8 节）：Chrome / Edge 安装扩展与开关，以及网站权限列表。
+ * 外壳返回空列表时整组隐藏；至少一个浏览器已连接并打开时显示第二张网站卡片。
+ */
+function MyBrowserSection({
+  host,
+  sites,
+  version,
+}: {
+  host: UserBrowserHost;
+  sites?: RpcSites | undefined;
+  version: number;
+}) {
+  const [statuses, setStatuses] = useState<UserBrowserStatus[]>([]);
+  const [description, setDescription] = useState<SitesDescription | null>(null);
+  const [confirming, setConfirming] = useState<UserBrowserKind | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [invalid, setInvalid] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [siteIcons, setSiteIcons] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const resolveIcon = useMemo(() => siteIconResolver(host.siteIcon), [host]);
+
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      void host
+        .status()
+        .then((next) => {
+          if (live) setStatuses(next);
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    const stop = host.onChanged(refresh);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [host, version]);
+
+  const anyEnabled = statuses.some((item) => item.connected && item.enabled);
+  const anyOnline = statuses.some((item) => item.online);
+
+  useEffect(() => {
+    if (!sites || !anyEnabled) return;
+    let live = true;
+    const stop = sites.onChanged((next) => {
+      if (live) setDescription(next);
+    });
+    void sites
+      .describe()
+      .then((next) => {
+        if (live) setDescription(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [sites, anyEnabled, version]);
+
+  useEffect(() => {
+    if (adding) inputRef.current?.focus();
+  }, [adding]);
+
+  const rules = description?.rules ?? [];
+  const otherAction = rules.find((rule) => rule.pattern === "*")?.action ?? "ask";
+  const specific = rules.filter((rule) => rule.pattern !== "*");
+  const listed = new Set(specific.map((rule) => rule.pattern.toLowerCase()));
+  const specificKey = specific.map((rule) => rule.pattern).join("\n");
+
+  useEffect(() => {
+    if (!anyEnabled || specificKey === "") return;
+    const targets = specificKey.split("\n");
+    const cached = new Map<string, string>();
+    for (const site of targets) {
+      const hit = cachedSiteIcon(site);
+      if (typeof hit === "string") cached.set(site, hit);
+    }
+    if (cached.size > 0) {
+      setSiteIcons((prev) => {
+        let changed = false;
+        const next = new Map(prev);
+        for (const [site, icon] of cached) {
+          if (next.get(site) !== icon) {
+            next.set(site, icon);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (!anyOnline) return;
+    let live = true;
+    for (const site of targets) {
+      if (cachedSiteIcon(site) !== undefined) continue;
+      void resolveIcon(site).then((icon) => {
+        if (!live || icon === undefined) return;
+        setSiteIcons((prev) => {
+          if (prev.get(site) === icon) return prev;
+          const next = new Map(prev);
+          next.set(site, icon);
+          return next;
+        });
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, [anyEnabled, anyOnline, specificKey, resolveIcon]);
+
+  if (statuses.length === 0) return null;
+
+  const runSite = async (work: () => Promise<SitesDescription>) => {
+    setBusy(true);
+    try {
+      setDescription(await work());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggle = async (browser: UserBrowserKind, next: boolean) => {
+    setBusy(true);
+    try {
+      await host.setEnabled(browser, next);
+      setStatuses(await host.status());
+    } catch {
+      // 失败后恢复外壳实际状态
+      void host
+        .status()
+        .then(setStatuses)
+        .catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeAdd = () => {
+    setAdding(false);
+    setDraft("");
+    setInvalid(false);
+  };
+
+  const submitAdd = async () => {
+    const parsed = parseSiteInput(draft);
+    if (parsed === undefined) {
+      setInvalid(true);
+      inputRef.current?.focus();
+      return;
+    }
+    if (listed.has(parsed.toLowerCase())) {
+      closeAdd();
+      return;
+    }
+    if (!sites) return;
+    await runSite(() => sites.setPermission({ site: parsed, action: "ask" }));
+    closeAdd();
+  };
+
+  return (
+    <SettingsGroup title="我的浏览器" plain>
+      <div className="user-browser-stack">
+        <div className="card">
+          {statuses.map((item) => {
+            const meta = BROWSER_META[item.browser];
+            return (
+              <SettingsRow
+                key={item.browser}
+                label={<EntityBadge iconSrc={meta.icon} name={meta.label} seed={item.browser} />}
+              >
+                {item.connected ? (
+                  <Switch
+                    aria-label={meta.label}
+                    checked={item.enabled}
+                    disabled={busy}
+                    onChange={(next) => {
+                      void toggle(item.browser, next);
+                    }}
+                  />
+                ) : (
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirming(item.browser);
+                    }}
+                  >
+                    安装扩展
+                  </Button>
+                )}
+              </SettingsRow>
+            );
+          })}
+        </div>
+        {anyEnabled && (
+          <div className="card">
+            <SettingsRow label="其他网站">
+              <Dropdown
+                label="其他网站"
+                value={otherAction}
+                options={PERMISSION_ACTIONS}
+                disabled={busy || !sites ? "" : undefined}
+                onChange={(value) => {
+                  if (sites)
+                    void runSite(() =>
+                      sites.setPermission({
+                        site: "*",
+                        action: value === "ask" ? null : (value as PermissionAction),
+                      }),
+                    );
+                }}
+              />
+            </SettingsRow>
+            {specific.map((rule) => (
+              <PermissionRuleRow
+                key={rule.pattern}
+                iconSrc={siteIcons.get(rule.pattern)}
+                name={rule.pattern}
+                seed={rule.pattern}
+                fallback="W"
+                action={rule.action}
+                disabled={busy || !sites ? "" : undefined}
+                removeDisabled={busy || !sites}
+                onChangeAction={(value) => {
+                  if (sites)
+                    void runSite(() => sites.setPermission({ site: rule.pattern, action: value }));
+                }}
+                onRemove={() => {
+                  if (sites)
+                    void runSite(() => sites.setPermission({ site: rule.pattern, action: null }));
+                }}
+              />
+            ))}
+            {adding ? (
+              <SettingsRow
+                label={
+                  <input
+                    ref={inputRef}
+                    className={invalid ? "input err" : "input"}
+                    aria-label="添加网站"
+                    aria-invalid={invalid || undefined}
+                    value={draft}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setDraft(event.target.value);
+                      if (invalid) setInvalid(false);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closeAdd();
+                      } else if (event.key === "Enter") {
+                        event.preventDefault();
+                        void submitAdd();
+                      }
+                    }}
+                  />
+                }
+              >
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    void submitAdd();
+                  }}
+                >
+                  添加
+                </Button>
+              </SettingsRow>
+            ) : (
+              <div className="computer-add-wrap">
+                <button
+                  type="button"
+                  className="computer-add"
+                  disabled={busy || !sites}
+                  onClick={() => {
+                    setAdding(true);
+                    setDraft("");
+                    setInvalid(false);
+                  }}
+                >
+                  + 添加网站
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {confirming !== null && (
+        <ConfirmDialog
+          title={`启用 ${BROWSER_META[confirming].label}`}
+          body="模型能在允许的网站里，用你登录的账号替你点击和输入。"
+          confirmLabel="仍然启用"
+          onClose={() => {
+            setConfirming(null);
+          }}
+          onConfirm={async () => {
+            const target = confirming;
+            setConfirming(null);
+            setBusy(true);
+            try {
+              const result = await host.consent(target);
+              if (result.storeUrl) {
+                await host.openStore(target, result.storeUrl);
+              }
+              setStatuses(await host.status());
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+    </SettingsGroup>
   );
 }
 

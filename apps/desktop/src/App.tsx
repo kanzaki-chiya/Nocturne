@@ -51,6 +51,7 @@ import { runThemeTransition } from "./motion";
 import { subscribeThemeSettings } from "./theme-sync";
 import { PRESETS, type CustomTheme } from "./theme-presets";
 import { appIconResolver } from "./app-icon";
+import { siteIconResolver } from "./site-icon";
 import { ArchivePage } from "./ArchivePage";
 import { ImportPage } from "./ImportPage";
 import { createAttachmentImageSource, type AttachmentImageSource } from "./attachment-images";
@@ -2448,6 +2449,11 @@ export function App({ host }: { host: DesktopHost }) {
     () => (panelClient === undefined ? undefined : appIconResolver(panelClient.computer)),
     [panelClient],
   );
+  const resolveSiteIcon = useMemo(
+    () =>
+      host.userBrowser === undefined ? undefined : siteIconResolver(host.userBrowser.siteIcon),
+    [host.userBrowser],
+  );
   const [panelShell, setPanelShell] = useState<{
     sessionId: string;
     kind: string | undefined;
@@ -2497,6 +2503,7 @@ export function App({ host }: { host: DesktopHost }) {
         ? panelShell.kind
         : undefined,
     resolveAppIcon: panelResolveAppIcon,
+    resolveSiteIcon,
     suites,
     suitesVersion,
     onUpdateSuite: async (input: UpdateSuiteInput) => {
@@ -3340,6 +3347,8 @@ export function App({ host }: { host: DesktopHost }) {
                       <BrowserSettingsPage
                         prefs={prefs}
                         agentBrowser={host.agentBrowser}
+                        userBrowser={host.userBrowser}
+                        sites={pageClient?.sites}
                         browsingData={browsingData}
                         relaunch={requestRestart}
                         version={settingsVersion}
@@ -3621,6 +3630,7 @@ export function App({ host }: { host: DesktopHost }) {
                     live={active}
                     presentation={cached?.presentation ?? active?.presentation}
                     previewClient={panelClient}
+                    resolveSiteIcon={resolveSiteIcon}
                     shellKind={panelShell?.sessionId === displayedId ? panelShell.kind : undefined}
                     prefs={prefs}
                     fileLinks={fileLinks}
@@ -4238,6 +4248,7 @@ interface SessionPaneProps {
   onRemoveQuote?: ((index: number) => void) | undefined;
   quoteFocusNonce?: number | undefined;
   onShellKindChange?: ((sessionId: string, kind: string | undefined) => void) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
   turnNavHidden?: boolean | undefined;
 }
 
@@ -4299,6 +4310,7 @@ function SessionPane({
   activeArtifactUrl,
   onQuote,
   ruleEligibleCalls,
+  resolveSiteIcon,
   turnNavHidden = false,
   ...composer
 }: SessionPaneProps) {
@@ -4496,6 +4508,7 @@ function SessionPane({
         subagentLinks={subagentLinks}
         fileLinks={fileLinks}
         resolveAppIcon={resolveAppIcon}
+        resolveSiteIcon={resolveSiteIcon}
         onOpenEnsemble={onOpenEnsemble}
         onOpenEnsembleMember={onOpenEnsembleMember}
         onOpenPage={onOpenPage}

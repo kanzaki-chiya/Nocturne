@@ -126,6 +126,7 @@ import type {
   SessionHistoryBoundary,
   SessionOpened,
   SessionStateSummary,
+  SitesDescription,
 } from "../shared/methods.js";
 import type { LineTransport } from "../shared/transport.js";
 
@@ -732,9 +733,15 @@ export interface RpcComputer {
   setPermission(input: RpcParams<"computer.setPermission">): Promise<ComputerDescription>;
   onChanged(handler: (description: ComputerDescription) => void): () => void;
 }
+export interface RpcSites {
+  describe(): Promise<SitesDescription>;
+  setPermission(input: RpcParams<"sites.setPermission">): Promise<SitesDescription>;
+  onChanged(handler: (description: SitesDescription) => void): () => void;
+}
 export interface RpcClient {
   readonly supportsSessionHistoryBoundary?: boolean;
   readonly computer: RpcComputer;
+  readonly sites: RpcSites;
   onNotification<M extends keyof RpcServerNotifications>(
     method: M,
     handler: (params: RpcServerNotifications[M]) => void,
@@ -1723,6 +1730,19 @@ export function createRpcClient(transport: LineTransport, options: RpcClientOpti
         const listeners =
           notificationListeners.get("computer.changed") ?? new Set<(params: never) => void>();
         notificationListeners.set("computer.changed", listeners);
+        listeners.add(handler);
+        return () => {
+          listeners.delete(handler);
+        };
+      },
+    },
+    sites: {
+      describe: () => call("sites.describe", {}),
+      setPermission: (input) => call("sites.setPermission", input),
+      onChanged: (handler) => {
+        const listeners =
+          notificationListeners.get("sites.changed") ?? new Set<(params: never) => void>();
+        notificationListeners.set("sites.changed", listeners);
         listeners.add(handler);
         return () => {
           listeners.delete(handler);

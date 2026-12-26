@@ -27,12 +27,12 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 
 - 原生消息只收已登记扩展的消息；本机程序核对管道服务端进程路径与配置的 Nocturne 程序是同一个文件，防止别的程序抢先占用固定管道名。
 - 扩展管道 `nocturne[-dev]-user-browser-<当前用户SID>` 只给当前用户，`FILE_FLAG_FIRST_PIPE_INSTANCE` 防抢先；控制管道随机名，每次后台启动的 `NOCTURNE_USER_BROWSER_BOOTSTRAP` 给 `{version:1,pipe,secret}`，secret 为常量时间比较。
-- 回环 MCP 只绑 `127.0.0.1`，请求鉴权沿用 [desktop-browser.md 的边界与生命周期](desktop-browser.md#1-边界与接入)：Host、Origin、bearer、绑定撤销与 `/mcp/<bindingId>` 规则相同；`/bindings/<id>/finish` 与 `/bindings/<id>/tab-site` 只对本机 bearer 开放。浏览器标签与网页内容不会进入另一浏览器或另一用户配置。
+- 回环 MCP 只绑 `127.0.0.1`，请求鉴权沿用 [desktop-browser.md 的边界与生命周期](desktop-browser.md#1-边界与接入)：Host、Origin、bearer、绑定撤销与 `/mcp/<bindingId>` 规则相同；`/bindings/<id>/finish`、`/bindings/<id>/tab-site` 与 `/bindings/<id>/browser` 只对本机 bearer 开放。浏览器标签与网页内容不会进入另一浏览器或另一用户配置。
 - 管道同一用户下的恶意进程、调试器和管理员不在防护范围；浏览器自己的取消提示条是用户停止操作的入口。
 
 ## 2. 扩展安装与版本目录
 
-- 源码 `apps/browser-extension/`，`pnpm --dir apps/browser-extension build` 生成 `dist/chrome` 和 `dist/edge` 两个 MV3 商店包；`pnpm --dir apps/browser-extension run build:dev` 生成 `dist/dev`。商店包不压缩、不混淆。
+- 源码 `apps/browser-extension/`，`pnpm --dir apps/browser-extension build` 生成 `dist/chrome` 和 `dist/edge` 两个 MV3 商店包；`pnpm pack:browser-extension` 在构建后检查并打出 Chrome 和 Edge 两个可复现的商店 zip（根目录即 `manifest.json`，不含开发版公钥、sourcemap、测试文件与本机路径，不进仓库、不挂 Release）；`pnpm --dir apps/browser-extension run build:dev` 生成 `dist/dev`。商店包不压缩、不混淆。
 - 商店扩展 ID 在 `store-ids.json` 的 `chrome`、`edge` 中，目前为空；开发版固定公钥在 `dev-key.json`，由它得到固定 ID，私钥不进仓库。商店某个 ID 为空时正式版不显示该浏览器；开发版仍显示。
 - 本机程序是可执行文件 `nocturne-browser-host.exe`。它随桌面端安装原件打包，源在 `apps/browser-host/`；不放进 macOS 包。
 - 启用时把程序复制到用户本地数据目录：
@@ -133,6 +133,6 @@ packages/mcp 的 user_browser 运行时来源 → Core 工具、权限层、附�
 ## 5. 生命周期
 
 - 根会话的一轮结束（包括外部会话的 `finishTurn`）、中断、会话关闭、关开关和后台退出都会取消进行中的操作并断开对应标签调试；标签留在浏览器，下一轮可按新快照重新操作，Nocturne 重启后不再认旧标签。
-- 每个根会话绑定独立 bearer。`POST /bindings/<id>/finish` 的 JSON 可带 `sessionId`：带上时只断开该 actor 的标签；省略时断开整个根会话绑定下的标签。`POST /bindings/<id>/tab-site` 带 `{sessionId, tabId}`，返回 `{site, path}`，失败返回 `{error:{code,message}}`；确认卡用它显示当前主机名和路径，工具执行前外壳再核对权限层交来的主机名。
+- 每个根会话绑定独立 bearer。`POST /bindings/<id>/finish` 的 JSON 可带 `sessionId`：带上时只断开该 actor 的标签；省略时断开整个根会话绑定下的标签。`POST /bindings/<id>/tab-site` 带 `{sessionId, tabId}`，返回 `{site, path, browser?}`，失败返回 `{error:{code,message}}`；`POST /bindings/<id>/browser` 带 `{sessionId, tabId?, browser?}`，返回 `{browser}`（用于 `open` 与 `navigate` 为 `site` 主体补齐浏览器名，查询失败不阻断操作）。确认卡用主机名和路径显示（不含查询参数），工具执行前外壳再核对权限层交来的主机名。
 - `open` 等扩展连接至少 40 秒才判定超时（开关刚打开时扩展最多约 30 秒才能被 alarm 唤醒重连）；等待期间可取消，已关闭开关立即失败。浏览器没运行且权限通过后由外壳启动它。扩展报告版本过旧时提前返回 `version_mismatch` 并指出更新哪一边；运行满 40 秒仍无连接按“扩展未安装/停用”处理。`open` 等完后若网页跳到另一个网站，只返回新的主机名。
-- 网站规则的查询/设置/删除由本机 RPC 的 `sites.describe`、`sites.setPermission` 完成并通知 `sites.changed`；开关、浏览器状态、图标走 Tauri 命令 `user_browser_status`、`user_browser_consent`、`user_browser_set_enabled`、`user_browser_site_icon` 与事件 `user-browser-changed`。详见 [rpc.md 第 3.13.1 节](rpc.md#3131-sitesadr-0155) 与 [mcp.md](../architecture/mcp.md#10-桌面与用户浏览器运行时来源)。四个命令同时登记在 `build.rs` 的命令生成器、`lib.rs` 的 `invoke_handler` 和 `capabilities/main.json` 的主窗口能力清单；缺任一处，运行时会返回 `Command not found`。
+- 网站规则的查询/设置/删除由本机 RPC 的 `sites.describe`、`sites.setPermission` 完成并通知 `sites.changed`；开关、浏览器是否安装/连接过、同意、用指定浏览器打开商店页与图标走 Tauri 命令 `user_browser_status`、`user_browser_consent`、`user_browser_open_url`、`user_browser_set_enabled`、`user_browser_site_icon` 与事件 `user-browser-changed`。详见 [rpc.md 第 3.13.1 节](rpc.md#3131-sitesadr-0155) 与 [mcp.md](../architecture/mcp.md#10-桌面与用户浏览器运行时来源)。五个命令同时登记在 `build.rs` 的命令生成器、`lib.rs` 的 `invoke_handler` 和 `capabilities/main.json` 的主窗口能力清单；缺任一处，运行时会返回 `Command not found`。

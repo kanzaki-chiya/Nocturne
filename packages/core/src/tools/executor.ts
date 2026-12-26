@@ -111,6 +111,7 @@ export async function resolveSubjects(
           kind: req.kind,
           target: req.target,
           detail: req.detail,
+          ...(req.browser !== undefined ? { browser: req.browser } : {}),
           shell: req.shell,
           shellCwd:
             req.shellCwd === undefined ? undefined : await scope.platform.resolveReal(req.shellCwd),
@@ -136,6 +137,7 @@ export async function resolveSubjects(
         kind: req.kind,
         target: req.target,
         detail: req.detail,
+        ...(req.browser !== undefined ? { browser: req.browser } : {}),
         shell: req.shell,
         shellCwd:
           req.shellCwd === undefined ? undefined : await scope.platform.resolveReal(req.shellCwd),

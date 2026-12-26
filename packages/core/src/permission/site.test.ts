@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPolicyGate, createRulePolicy, PERMISSION_PRESET_NAMES } from "./index.js";
 import type { GateTurnContext, HookRunner, SecurityReviewer } from "./types.js";
-import { normalizeSite, siteOf } from "../protocol/index.js";
+import { durableEventSchema, normalizeSite, parseSiteInput, siteOf } from "../protocol/index.js";
 import type { AnnotatedRule, Grant, PermissionSubject } from "../protocol/index.js";
 
 const ctx = { workspaceRoot: "C:/ws", caseSensitive: false, nocturneHome: "C:/home" };
@@ -105,6 +105,81 @@ describe("ADR-0155 site 主体的身份", () => {
     [" github.com", undefined],
   ])("用户写的 %s → %s", (input, expected) => {
     expect(normalizeSite(input)).toBe(expected);
+  });
+
+  it.each([
+    ["notion.so", "notion.so"],
+    ["  Notion.SO  ", "notion.so"],
+    ["example.org:8080", "example.org:8080"],
+    ["https://GitHub.com/owner/repo?tab=readme#top", "github.com"],
+    ["https://github.com:443/path", "github.com"],
+    ["http://github.com:80/path", "github.com"],
+    ["http://localhost:3000/app?x=1", "localhost:3000"],
+    ["https://acme.feishu.cn:8443/docx/Kx2dWk7qPo", "acme.feishu.cn:8443"],
+    ["例子.测试", "xn--fsqu00a.xn--0zwm56d"],
+    ["http://[::1]:8080/a", "[::1]:8080"],
+    ["*", undefined],
+    ["", undefined],
+    ["   ", undefined],
+    ["*.github.com", undefined],
+    ["ftp://example.com", undefined],
+    ["chrome://settings", undefined],
+    ["javascript:alert(1)", undefined],
+    ["not a host", undefined],
+    ["a..b.com", undefined],
+    ["github.com/path", undefined],
+  ])("添加网站输入 %s → %s", (input, expected) => {
+    expect(parseSiteInput(input)).toBe(expected);
+  });
+
+  it("site 主体支持 browser 字段且兼容不含 browser 的旧日志", async () => {
+    const withBrowser = durableEventSchema.parse({
+      v: 1,
+      seq: 1,
+      time: "2026-12-26T00:00:00Z",
+      sessionId: "s1",
+      turnId: "t1",
+      type: "tool.started",
+      payload: {
+        callId: "c1",
+        name: "mcp__user_browser__open",
+        input: { url: "https://acme.feishu.cn/docx/Kx2dWk7qPo" },
+        subjects: [
+          {
+            kind: "site",
+            target: "acme.feishu.cn",
+            detail: "/docx/Kx2dWk7qPo",
+            browser: "chrome",
+          },
+        ],
+        permission: { action: "allow", source: "user" },
+      },
+    });
+    expect(withBrowser.type).toBe("tool.started");
+    if (withBrowser.type === "tool.started") {
+      expect(withBrowser.payload.subjects[0]).toMatchObject({
+        kind: "site",
+        target: "acme.feishu.cn",
+        browser: "chrome",
+      });
+    }
+
+    const legacy = durableEventSchema.parse({
+      v: 1,
+      seq: 2,
+      time: "2026-12-26T00:00:00Z",
+      sessionId: "s1",
+      turnId: "t1",
+      type: "tool.started",
+      payload: {
+        callId: "c2",
+        name: "mcp__user_browser__open",
+        input: { url: "https://acme.feishu.cn/" },
+        subjects: [{ kind: "site", target: "acme.feishu.cn" }],
+        permission: { action: "allow", source: "user" },
+      },
+    });
+    expect(legacy.type).toBe("tool.started");
   });
 });
 

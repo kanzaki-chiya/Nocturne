@@ -154,6 +154,7 @@ export function ToolRow({
             entry.name,
             entry.input,
             entry.status === "ok" ? entry.result?.output : undefined,
+            entry.subjects,
           ),
           Math.max(10, width - 24),
           g.ellipsis,
@@ -164,7 +165,7 @@ export function ToolRow({
       ? ` ${subagentApplyLine(entry.result.output)}`
       : name === "switch_worktree"
         ? ` 切换工作树 · ${summary}`
-        : ` ${toolDisplayName(name)}${subagentModel(entry)}${summaryPart}`;
+        : ` ${toolDisplayName(name, entry.subjects)}${subagentModel(entry)}${summaryPart}`;
   const duration = entry.result?.durationMs;
   const boardCount = ensembleReadCountText(entry);
   const suffix = subagentStartRejected(entry)

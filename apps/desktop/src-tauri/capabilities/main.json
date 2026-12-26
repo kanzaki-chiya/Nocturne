@@ -96,6 +96,7 @@
     "allow-user-browser-consent",
     "allow-user-browser-set-enabled",
     "allow-user-browser-site-icon",
+    "allow-user-browser-open-url",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-request-user-attention"

@@ -636,6 +636,7 @@ function layoutEntryBody(
           shownName,
           shownInput,
           entry.status === "ok" ? entry.result?.output : undefined,
+          entry.subjects,
         );
         const summaryPart = summary !== "" ? ` ${summary}` : "";
         const head =
@@ -645,7 +646,7 @@ function layoutEntryBody(
               ? `${mark} 切换工作树 · ${summary} ${status}`
               : shownName === "mcp_search"
                 ? `${mark} 搜索 MCP 工具：${summary} ${status}`
-                : `${mark} ${shownName === undefined ? "?" : toolDisplayName(shownName)}${subagentModel(entry)}${summaryPart} ${status}`;
+                : `${mark} ${shownName === undefined ? "?" : toolDisplayName(shownName, entry.subjects)}${subagentModel(entry)}${summaryPart} ${status}`;
         lines = [
           ...review,
           ...rows(entry.key, `${head}${grantSuffix}`, width, {

@@ -177,7 +177,7 @@ describe("工具行与文案", () => {
         "ensemble_remove_member",
         "ensemble_end",
         "ensemble_checkout",
-      ].map(toolDisplayName),
+      ].map((name) => toolDisplayName(name)),
     ).toEqual(["合奏", "添加", "发帖", "换模型", "移除", "结束", "检出"]);
     expect(toolDisplayName("shell")).toBe("shell");
     expect(toolDisplayName("history_read")).toBe("history_read");

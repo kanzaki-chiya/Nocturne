@@ -75,6 +75,7 @@ pnpm build          # tsdown 构建 packages/core/dist
 pnpm build:browser-host  # 构建 apps/browser-host release 并复制到 src-tauri/resources/browser-host（Windows；macOS 跳过）
 pnpm test:browser-host   # cargo test --locked 跑本机程序 crate（Windows）
 pnpm --dir apps/browser-extension build       # 打 Chrome / Edge 商店扩展到 dist/chrome、dist/edge
+pnpm pack:browser-extension                   # 构建、校验并打出 Chrome / Edge 两个可复现商店 zip
 pnpm --dir apps/browser-extension run build:dev  # 打开发版扩展到 dist/dev（固定公钥在 dev-key.json）
 pnpm --dir apps/browser-extension test        # 假 chrome API 的扩展测试
 ```

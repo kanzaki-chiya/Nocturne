@@ -60,6 +60,7 @@ fn main() {
             "user_browser_consent",
             "user_browser_set_enabled",
             "user_browser_site_icon",
+            "user_browser_open_url",
         ]),
     ))
     .expect("failed to run tauri-build");

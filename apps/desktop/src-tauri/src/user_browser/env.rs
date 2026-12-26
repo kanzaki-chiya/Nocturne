@@ -12,6 +12,8 @@ pub trait Env: Send + Sync {
     /// 系统默认浏览器；不是 Chrome 或 Edge 时为 None。
     fn default_browser(&self) -> Option<Kind>;
     fn launch(&self, exe: &Path) -> Result<(), String>;
+    /// 用指定浏览器打开一个网址（安装扩展时打开对应商店页，不走系统默认浏览器）。
+    fn launch_url(&self, exe: &Path, url: &str) -> Result<(), String>;
     /// 当前用户注册表里一个键的默认值。
     fn write_key(&self, key: &str, value: &str) -> Result<(), String>;
     fn read_key(&self, key: &str) -> Option<String>;
@@ -188,6 +190,18 @@ impl Env for SystemEnv {
     fn launch(&self, exe: &Path) -> Result<(), String> {
         use std::process::{Command, Stdio};
         Command::new(exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    fn launch_url(&self, exe: &Path, url: &str) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        Command::new(exe)
+            .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

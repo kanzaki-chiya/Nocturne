@@ -39,6 +39,7 @@ async function fakeShell() {
     finished: [] as unknown[],
     released: 0,
     tabs: {} as Record<string, unknown>,
+    pickedBrowser: undefined as string | undefined,
     on,
     off,
   };
@@ -70,6 +71,14 @@ async function fakeShell() {
             error: { code: "tab_not_found", message: "没有这个标签" },
           },
         );
+      }
+      if (req.url.endsWith("/browser")) {
+        if (typeof body.tabId === "string" && body.tabId !== "") {
+          const entry = shell.tabs[`${String(body.sessionId)}/${body.tabId}`] as
+            { browser?: string } | undefined;
+          return reply(200, { browser: entry?.browser ?? null });
+        }
+        return reply(200, { browser: body.browser ?? shell.pickedBrowser ?? null });
       }
       if (req.method === "DELETE") {
         if (req.url.startsWith("/bindings/")) shell.released += 1;
@@ -241,10 +250,13 @@ describe.skipIf(process.platform !== "win32")("用户浏览器来源", () => {
     const url = "https://User:pw@GitHub.com:8443/a/b?token=1#x";
     for (const name of ["open", "navigate"]) {
       const item = tool(session, name);
-      expect(item.permissionSubjects({ url, tabId: "t1" }, toolScope("root"))).toEqual([
-        { kind: "site", target: "github.com:8443", detail: "/a/b" },
-      ]);
-      expect(item.resolveSubject).toBeUndefined();
+      const [request] = item.permissionSubjects({ url, tabId: "t1" }, toolScope("root"));
+      expect(request).toEqual({ kind: "site", target: "github.com:8443", detail: "/a/b" });
+      if (request === undefined) throw new Error("没有判定对象");
+      // open 和 navigate 的 resolveSubject 只补浏览器名，不改主机名和路径，外壳不可达也不失败
+      expect(await item.resolveSubject?.(request, toolScope("root"), { url, tabId: "t1" })).toEqual(
+        request,
+      );
       expect(item.validateInput?.({ url })).toBeUndefined();
       for (const wrong of ["github.com", "file:///c:/x", "about:blank", "javascript:1", 3])
         expect(item.validateInput?.({ url: wrong })).toContain("http");
@@ -381,5 +393,81 @@ describe.skipIf(process.platform !== "win32")("用户浏览器来源", () => {
     expect(shell.finished).toEqual(["child"]);
     await session.close();
     expect(shell.released).toBe(1);
+  });
+
+  it("site 主体带浏览器名（open/navigate/tab 工具），未知时省略，不带网址和标题", async () => {
+    const shell = await fakeShell();
+    shell.tabs["root/t-chrome"] = {
+      site: "acme.feishu.cn",
+      path: "/docx/Kx2dWk7qPo",
+      browser: "chrome",
+    };
+    shell.tabs["root/t-edge"] = {
+      site: "github.com",
+      path: "/",
+      browser: "edge",
+    };
+    await shell.on();
+    const session = await openSession(shell);
+    await nextTurn(session);
+
+    const read = tool(session, "read");
+    const resolvedRead = await read.resolveSubject?.(
+      { kind: "site", target: "" },
+      { sessionId: "root" } as ToolScope,
+      { tabId: "t-chrome" },
+    );
+    expect(resolvedRead).toEqual({
+      kind: "site",
+      target: "acme.feishu.cn",
+      detail: "/docx/Kx2dWk7qPo",
+      browser: "chrome",
+    });
+
+    const openTool = tool(session, "open");
+    expect(
+      openTool.permissionSubjects?.(
+        { url: "https://acme.feishu.cn/docx/Kx2dWk7qPo?from=tab", browser: "edge" },
+        {} as ToolScope,
+      ),
+    ).toEqual([
+      {
+        kind: "site",
+        target: "acme.feishu.cn",
+        detail: "/docx/Kx2dWk7qPo",
+        browser: "edge",
+      },
+    ]);
+
+    // open 未指定 browser 时通过 /browser 解析；未知时省略 browser
+    shell.pickedBrowser = "chrome";
+    const openAuto = await openTool.resolveSubject?.(
+      { kind: "site", target: "acme.feishu.cn", detail: "/docx/Kx2dWk7qPo" },
+      { sessionId: "root" } as ToolScope,
+      { url: "https://acme.feishu.cn/docx/Kx2dWk7qPo" },
+    );
+    expect(openAuto).toEqual({
+      kind: "site",
+      target: "acme.feishu.cn",
+      detail: "/docx/Kx2dWk7qPo",
+      browser: "chrome",
+    });
+
+    shell.pickedBrowser = undefined;
+    const openUnknown = await openTool.resolveSubject?.(
+      { kind: "site", target: "acme.feishu.cn" },
+      { sessionId: "root" } as ToolScope,
+      { url: "https://acme.feishu.cn/" },
+    );
+    expect(openUnknown).toEqual({ kind: "site", target: "acme.feishu.cn" });
+
+    // navigate 按已有标签取浏览器名
+    const navTool = tool(session, "navigate");
+    const navResolved = await navTool.resolveSubject?.(
+      { kind: "site", target: "notion.so" },
+      { sessionId: "root" } as ToolScope,
+      { tabId: "t-edge", url: "https://notion.so/" },
+    );
+    expect(navResolved).toEqual({ kind: "site", target: "notion.so", browser: "edge" });
   });
 });

@@ -176,6 +176,7 @@ const SUITE_TOOL_LABELS: Readonly<Record<string, string>> = {
 
 export function suiteToolLabel(name: string): string {
   if (name.startsWith("mcp__computer__")) return "电脑操控";
+  if (name.startsWith("mcp__user_browser__")) return "浏览器";
   if (name.startsWith("mcp__")) {
     const rest = name.slice("mcp__".length);
     const sep = rest.indexOf("__");

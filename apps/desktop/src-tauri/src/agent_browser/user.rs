@@ -42,6 +42,10 @@ pub trait UserHooks: Send + Sync {
     fn current_url(&self, tab: &Arc<AgentTab>) -> String;
     /// 列表里显示的浏览器名（`chrome` 或 `edge`）。
     fn browser_of(&self, tab: &Arc<AgentTab>) -> &'static str;
+    /// 没建标签前按当前设置与运行状态推算 `open` 会选哪个浏览器（仅用于工具行显示）。
+    fn pick_browser(&self, _browser: Option<&str>) -> Option<&'static str> {
+        None
+    }
     /// 一轮结束：断开这个会话（`actor` 为 None 时整个绑定）标签上的调试，标签保留。
     fn finish_turn(
         &self,
@@ -123,7 +127,7 @@ pub fn site_of(url: &str) -> Option<String> {
     })
 }
 
-/// 权限层判定之前查标签所在的网站，返回主机名和路径（确认卡显示，不含查询参数）。
+/// 权限层判定之前查标签所在的网站，返回主机名、路径和所属浏览器（确认卡显示，不含查询参数）。
 /// 浏览器此刻连不上时用记下的网址，执行前还会再核对。
 pub fn tab_site(
     state: &Arc<super::AgentBrowserState>,
@@ -131,7 +135,7 @@ pub fn tab_site(
     binding_id: &str,
     actor: &str,
     tab_id: &str,
-) -> Result<(String, String), ToolError> {
+) -> Result<(String, String, &'static str), ToolError> {
     if let Some(error) = state
         .gone_code(tab_id)
         .and_then(|code| platform_error(&format!("{code}|{}", gone_message(code))))
@@ -150,7 +154,22 @@ pub fn tab_site(
     }
     let site = site_of(&url).ok_or_else(|| site_changed(&tab, None))?;
     let path = tauri::Url::parse(&url).map_or_else(|_| String::new(), |url| url.path().into());
-    Ok((site, path))
+    Ok((site, path, hooks.browser_of(&tab)))
+}
+
+/// 查标签所属浏览器（`navigate` 即使标签停在非 http(s) 地址也要知道是哪一个浏览器）。
+pub fn tab_browser(
+    state: &Arc<super::AgentBrowserState>,
+    hooks: &dyn UserHooks,
+    binding_id: &str,
+    actor: &str,
+    tab_id: &str,
+) -> Option<&'static str> {
+    let tab = state
+        .tab(tab_id)
+        .filter(|tab| tab.binding_id == binding_id && tab.actor == actor)?;
+    let name = hooks.browser_of(&tab);
+    (!name.is_empty()).then_some(name)
 }
 
 pub fn site_changed(tab: &Arc<AgentTab>, site: Option<&str>) -> ToolError {

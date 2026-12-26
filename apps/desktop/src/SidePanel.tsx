@@ -133,6 +133,7 @@ export interface PanelSubagents {
     | undefined;
   shellKind?: string | undefined;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 export interface SidePanelProps {
@@ -261,6 +262,8 @@ export interface PanelSuite {
   openDirectory?: ((path: string) => Promise<void>) | undefined;
   onOpenThread: (thread: SuiteThreadView) => void;
   onUpdateSuite?: ((input: UpdateSuiteInput) => Promise<SuiteRecord>) | undefined;
+  resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 export interface PanelEnsemble {
@@ -278,6 +281,8 @@ export interface PanelEnsemble {
   openUrl: (url: string) => void;
   onOpenMember: (member: EnsembleMemberView) => void;
   onSelectMaestro?: (() => void) | undefined;
+  resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 /** agent 标签的显示与操作；标签信息来自外壳的 watch 快照 */
@@ -1753,6 +1758,7 @@ export function SidePanel(props: SidePanelProps) {
                       onRespondPermission={props.subagents.respondPermission}
                       shellKind={props.subagents.shellKind}
                       resolveAppIcon={props.subagents.resolveAppIcon}
+                      resolveSiteIcon={props.subagents.resolveSiteIcon}
                     />
                   )
                 ) : tab.kind === "shell" ? (
@@ -1798,6 +1804,8 @@ export function SidePanel(props: SidePanelProps) {
                       fileLinks={props.suite.fileLinks}
                       prefs={props.suite.prefs}
                       pickImages={props.suite.pickImages}
+                      resolveAppIcon={props.suite.resolveAppIcon}
+                      resolveSiteIcon={props.suite.resolveSiteIcon}
                     />
                   ) : (
                     <div className="sp-ensemble-member" />
@@ -1839,6 +1847,8 @@ export function SidePanel(props: SidePanelProps) {
                       fileLinks={props.ensemble.fileLinks}
                       prefs={props.ensemble.prefs}
                       pickImages={props.ensemble.pickImages}
+                      resolveAppIcon={props.ensemble.resolveAppIcon}
+                      resolveSiteIcon={props.ensemble.resolveSiteIcon}
                     />
                   ) : (
                     <div className="sp-ensemble-member" />

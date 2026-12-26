@@ -23,4 +23,10 @@ pub mod commands {
         let _ = site;
         None
     }
+
+    #[tauri::command]
+    pub async fn user_browser_open_url(browser: String, url: String) -> Result<(), String> {
+        let _ = (browser, url);
+        Err("只支持 Windows".into())
+    }
 }

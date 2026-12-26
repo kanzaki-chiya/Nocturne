@@ -270,6 +270,10 @@ impl UserHooks for UserBrowser {
         self.link(tab).map_or("", |link| link.kind.id())
     }
 
+    fn pick_browser(&self, browser: Option<&str>) -> Option<&'static str> {
+        self.pick(browser).ok().map(Kind::id)
+    }
+
     fn finish_turn(&self, state: &Arc<AgentBrowserState>, binding_id: &str, actor: Option<&str>) {
         for tab in state.tabs_of_binding(binding_id) {
             if actor.is_some_and(|actor| actor != tab.actor) {

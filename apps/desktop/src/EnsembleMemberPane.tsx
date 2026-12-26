@@ -4,7 +4,11 @@
  * 成员被移除或 Ensemble 结束后转为只读冻结展示，隐藏输入区；关闭标签只释放句柄。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { EnsembleMemberStatus, EnsembleView } from "@nocturne/core/protocol";
+import type {
+  ApplicationTarget,
+  EnsembleMemberStatus,
+  EnsembleView,
+} from "@nocturne/core/protocol";
 import type { RpcClient } from "@nocturne/rpc/client";
 
 import type { AttachmentImageSource } from "./attachment-images";
@@ -51,6 +55,8 @@ export interface EnsembleMemberPaneProps {
   prefs?: PrefsStore | undefined;
   pickImages: DesktopHost["pickImages"];
   compactionStore?: CompactionFeedbackStore | undefined;
+  resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 export function EnsembleMemberPane({
@@ -67,6 +73,8 @@ export function EnsembleMemberPane({
   prefs,
   pickImages,
   compactionStore,
+  resolveAppIcon,
+  resolveSiteIcon,
 }: EnsembleMemberPaneProps) {
   const store = useCompactionFeedbackStore(compactionStore);
   const compaction = useCompactionFeedback(store, childSessionId);
@@ -274,6 +282,8 @@ export function EnsembleMemberPane({
         busy={showRunning}
         compaction={compaction}
         fileLinks={fileLinks}
+        resolveAppIcon={resolveAppIcon}
+        resolveSiteIcon={resolveSiteIcon}
         ensembleRecipientLabel={recipientLabel}
         localEntries={localTurnEntries(outgoing, (key, data, mimeType) => {
           images.preview(key, data, mimeType);

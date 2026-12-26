@@ -59,6 +59,15 @@ export const TOOL_META: Record<string, string> = {
 };
 
 const MCP_NAME_PREFIX = "mcp__";
+const USER_BROWSER_PREFIX = "mcp__user_browser__";
+
+/** 用户浏览器工具行名称：按 site 主体给出的浏览器名显示，未知或旧日志显示「浏览器」。 */
+export function userBrowserLabel(subjects?: ToolEntry["subjects"]): string {
+  const browser = subjects?.find((entry) => entry.kind === "site")?.browser;
+  if (browser === "chrome") return "Chrome";
+  if (browser === "edge") return "Edge";
+  return "浏览器";
+}
 
 /**
  * MCP 工具的展示名：与权限主体、设置页一致的 `server/tool`。
@@ -67,6 +76,7 @@ const MCP_NAME_PREFIX = "mcp__";
  */
 export function mcpToolLabel(name: string, subjects?: ToolEntry["subjects"]): string | undefined {
   if (name.startsWith("mcp__computer__")) return "电脑操控";
+  if (name.startsWith(USER_BROWSER_PREFIX)) return userBrowserLabel(subjects);
   const subject = subjects?.find((entry) => entry.kind === "mcp");
   if (subject !== undefined) return subject.target;
   if (!name.startsWith(MCP_NAME_PREFIX)) return undefined;

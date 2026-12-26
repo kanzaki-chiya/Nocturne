@@ -90,6 +90,7 @@ const permissionSubjectSchema = z.object({
   appUnresolved: z.boolean().optional(),
   target: z.string(),
   detail: z.string().optional(),
+  browser: z.enum(["chrome", "edge"]).optional(),
   resolved: z.string().optional(),
   where: z.enum(["workspace", "outside"]).optional(),
   // ADR-0022：执行该命令的 shell 种类（旧日志无此字段 → 按 POSIX 保守求值）

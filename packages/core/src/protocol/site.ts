@@ -24,3 +24,22 @@ export function normalizeSite(input: string): string | undefined {
   // http 会去掉 :80，改用 https 解析才能留下来
   return siteOf(`${/:0*80$/u.test(input) ? "https" : "http"}://${input}`);
 }
+
+/**
+ * 解析用户在「添加网站」里输入的主机名或完整网址（ADR-0155 第 7 节）：
+ * 完整 http(s) 网址去掉默认端口和路径，裸主机名保留显式端口；不接受 `*`、通配符或非法主机名。
+ */
+export function parseSiteInput(input: string): string | undefined {
+  const trimmed = input.trim();
+  if (!trimmed || trimmed === "*") return undefined;
+  const hasScheme = trimmed.includes("://");
+  if (!hasScheme && /^\d+(?::\d+)?$/u.test(trimmed)) return undefined;
+  const host = hasScheme ? siteOf(trimmed) : normalizeSite(trimmed);
+  if (host === undefined || host === "*") return undefined;
+  // 去掉端口部分检查主机名本身：拒绝空段（a..b）与首尾点
+  const bare = host.startsWith("[")
+    ? host.slice(0, host.indexOf("]") + 1)
+    : (host.split(":")[0] ?? "");
+  if (!bare || bare.startsWith(".") || bare.endsWith(".") || bare.includes("..")) return undefined;
+  return host;
+}

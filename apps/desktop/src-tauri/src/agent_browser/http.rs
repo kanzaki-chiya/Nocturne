@@ -398,7 +398,7 @@ pub fn handle(
     if let Some((binding_id, action, hooks)) = path
         .strip_prefix("/bindings/")
         .and_then(|rest| rest.split_once('/'))
-        .filter(|(_, action)| matches!(*action, "finish" | "tab-site"))
+        .filter(|(_, action)| matches!(*action, "finish" | "tab-site" | "browser"))
         .and_then(|(id, action)| Some((id, action, state.platform().user()?)))
     {
         if request.method != "POST" {
@@ -418,11 +418,30 @@ pub fn handle(
             hooks.finish_turn(state, binding_id, actor);
             return Response::empty(204);
         }
+        if action == "browser" {
+            let browser = match body["tabId"].as_str() {
+                Some(tab_id) if !tab_id.is_empty() => super::user::tab_browser(
+                    state,
+                    hooks,
+                    binding_id,
+                    actor.unwrap_or(""),
+                    tab_id,
+                ),
+                _ => hooks.pick_browser(body["browser"].as_str()),
+            };
+            return Response::json(200, &json!({ "browser": browser }));
+        }
         let tab_id = body["tabId"].as_str().unwrap_or("");
         return Response::json(
             200,
             &match super::user::tab_site(state, hooks, binding_id, actor.unwrap_or(""), tab_id) {
-                Ok((site, path)) => json!({ "site": site, "path": path }),
+                Ok((site, path, browser)) => {
+                    if browser.is_empty() {
+                        json!({ "site": site, "path": path })
+                    } else {
+                        json!({ "site": site, "path": path, "browser": browser })
+                    }
+                }
                 Err(error) => json!({ "error": {
                     "code": error.code,
                     "message": if error.hint.is_empty() {

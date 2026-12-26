@@ -269,6 +269,7 @@ pub fn run() {
         user_browser::commands::user_browser_consent,
         user_browser::commands::user_browser_set_enabled,
         user_browser::commands::user_browser_site_icon,
+        user_browser::commands::user_browser_open_url,
     ];
     let builder = tauri::Builder::default()
         .invoke_system(sandbox::main_frame_only_invoke_script())

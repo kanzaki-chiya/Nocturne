@@ -59,6 +59,7 @@ export interface SubagentPaneProps {
   hidePersistentPermissions?: boolean | undefined;
   shellKind?: string | undefined;
   resolveAppIcon?: ((app: ApplicationTarget) => Promise<string | undefined>) | undefined;
+  resolveSiteIcon?: ((site: string) => Promise<string | undefined>) | undefined;
 }
 
 /** 每秒刷新的本地时钟：运行中的秒数靠它，不靠查询 */
@@ -105,6 +106,7 @@ export function SubagentPane({
   hidePersistentPermissions = false,
   shellKind,
   resolveAppIcon,
+  resolveSiteIcon,
 }: SubagentPaneProps) {
   const child = tab.childSessionId;
   useSyncExternalStore(watcher.subscribe, watcher.getVersion);
@@ -229,6 +231,7 @@ export function SubagentPane({
               {...(itemShellHistory !== undefined ? { shellHistory: itemShellHistory } : {})}
               {...(shellKind !== undefined ? { shellKind } : {})}
               {...(resolveAppIcon !== undefined ? { resolveAppIcon } : {})}
+              {...(resolveSiteIcon !== undefined ? { resolveSiteIcon } : {})}
             />
           );
         })}

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Browser Extension Privacy Policy — Nocturne</title>
+    <link rel="canonical" href="https://nocturne.koxia.cn/en/privacy/browser-extension/" />
+    <link
+      rel="alternate"
+      hreflang="zh-CN"
+      href="https://nocturne.koxia.cn/privacy/browser-extension/"
+    />
+    <link
+      rel="alternate"
+      hreflang="en"
+      href="https://nocturne.koxia.cn/en/privacy/browser-extension/"
+    />
+    <link rel="icon" href="../../../assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="../../../assets/base.css" />
+    <link rel="stylesheet" href="../../../assets/site.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="masthead">
+      <div class="wrap">
+        <a class="wordmark" href="../../" aria-label="Nocturne home">
+          <svg viewBox="143 143 738 738" aria-hidden="true">
+            <defs>
+              <linearGradient
+                id="wordmark-moon-g"
+                gradientUnits="userSpaceOnUse"
+                x1="276"
+                y1="232"
+                x2="786"
+                y2="802"
+              >
+                <stop offset=".1" stop-color="var(--mark)" />
+                <stop offset=".9" stop-color="var(--moon-alt)" />
+              </linearGradient>
+              <clipPath id="wordmark-moon-clip">
+                <path d="M499.1 212.3A300 300 0 1 0 792.1 619.5A252 252 0 0 1 499.1 212.3Z" />
+              </clipPath>
+            </defs>
+            <g clip-path="url(#wordmark-moon-clip)" fill="url(#wordmark-moon-g)">
+              <rect y="210" width="1024" height="40.1" />
+              <rect y="264.2" width="1024" height="37.9" />
+              <rect y="317.4" width="1024" height="35.8" />
+              <rect y="369.6" width="1024" height="33.6" />
+              <rect y="420.8" width="1024" height="31.4" />
+              <rect y="471.1" width="1024" height="29.3" />
+              <rect y="520.4" width="1024" height="27.1" />
+              <rect y="568.8" width="1024" height="24.9" />
+              <rect y="616.2" width="1024" height="22.7" />
+              <rect y="662.6" width="1024" height="20.6" />
+              <rect y="708" width="1024" height="18.4" />
+              <rect y="752.5" width="1024" height="16.2" />
+              <rect y="796" width="1024" height="54" />
+            </g>
+          </svg>
+          Nocturne
+        </a>
+        <nav class="site-nav" aria-label="Site navigation">
+          <a href="../../../docs/" hreflang="zh-CN">Docs</a>
+          <a href="../../../changelog/" hreflang="zh-CN">Changelog</a>
+          <a href="https://github.com/kanzaki-chiya/Nocturne">GitHub</a>
+          <a
+            class="nav-lang"
+            href="../../../privacy/browser-extension/"
+            hreflang="zh-CN"
+            lang="zh-CN"
+            >中文</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main class="wrap privacy release" id="main">
+      <h1>Browser Extension Privacy Policy</h1>
+      <p>Effective date: 2026-12-26</p>
+      <p>
+        This page describes how the Nocturne browser extension for Chrome and Edge handles data. For
+        the Nocturne desktop app and other features, see the
+        <a href="../">main Privacy Policy</a>.
+      </p>
+      <h2>What the extension can see</h2>
+      <ul>
+        <li>
+          The extension only operates on tabs it creates itself and new tabs opened within the same
+          window by pages inside those tabs. It does not read, list or interact with your other open
+          tabs, bookmarks, browsing history or saved passwords.
+        </li>
+        <li>
+          On those owned tabs only, the extension reads URL, title, loading state, accessibility
+          tree, element coordinates, screenshots and JavaScript dialog open/close events, and
+          forwards a fixed allowlist of 15 debugger commands for clicking, typing, key presses and
+          navigation.
+        </li>
+        <li>
+          The extension tracks window focus timestamps and the active tab ID per window so it can
+          restore your active tab if a background tab takes focus and pick the most recently focused
+          browser profile.
+        </li>
+        <li>
+          When <code>webNavigation.onCreatedNavigationTarget</code> fires, the extension checks only
+          whether the source tab belongs to Nocturne; all other navigations are ignored immediately
+          without recording or forwarding.
+        </li>
+        <li>
+          The 32×32 screencast frames used to keep background tabs painting on Windows are
+          acknowledged and discarded inside the extension and never leave the browser.
+        </li>
+        <li>
+          Website icons are read from the browser's local <code>/_favicon/</code> cache without
+          making external network requests.
+        </li>
+      </ul>
+      <h2>Where the data goes</h2>
+      <ul>
+        <li>
+          The extension makes no external network requests of its own and includes no analytics or
+          telemetry. Clicking the extension icon when the native host is not registered simply opens
+          the Nocturne homepage in a browser tab.
+        </li>
+        <li>
+          All extension messages travel locally via browser Native Messaging (stdin/stdout) to
+          <code>nocturne-browser-host.exe</code>, and then over a current-user-only Windows named
+          pipe to the Nocturne desktop app running on the same computer.
+        </li>
+        <li>
+          After you approve a site, webpage content and screenshots read during a task are sent by
+          Nocturne to the AI model provider you configured, under that provider's own terms and
+          privacy policy.
+        </li>
+        <li>
+          If you set up phone remote access, conversation content is end-to-end encrypted and
+          forwarded by the relay server you registered, which receives only ciphertext. If you
+          configure hooks, plugins or other external tools yourself, they may receive task content.
+        </li>
+        <li>
+          Otherwise, neither the extension nor Nocturne transfers or sells this data, or uses it for
+          advertising or training generalized AI models. The Nocturne developer cannot see any of
+          it.
+        </li>
+      </ul>
+      <h2>Where data is stored and for how long</h2>
+      <ul>
+        <li>
+          In the browser, the extension stores only a random session profile ID, the connected
+          Nocturne instance ID, the last window focus timestamp and owned tab/group ID mappings in
+          <code>chrome.storage.session</code>. This data is cleared automatically when the browser
+          closes.
+        </li>
+        <li>
+          On your computer, Nocturne saves per-browser enabled/connected state in
+          <code>settings.json</code> under the local app data folder and website permission rules
+          (allow/ask/deny) in <code>config.json</code> under your Nocturne home folder. Cached
+          website icons stay in memory only for the current app run and are never written to
+          configuration files.
+        </li>
+        <li>
+          Versioned copies of the native messaging host and its manifest are placed under
+          <code>user-browser/host/</code> in the local app data folder, and unused older versions
+          are removed automatically on startup.
+        </li>
+        <li>
+          Webpage content and screenshots read by the model during a session remain in the local
+          conversation record files on your computer until you delete them.
+        </li>
+      </ul>
+      <h2>How to stop and delete</h2>
+      <ul>
+        <li>
+          Stop immediately: click Cancel on the browser's debugging banner to block the model from
+          using that browser for the rest of the turn, or drag a tab out of Nocturne's tab group or
+          close it to stop operations on that tab immediately.
+        </li>
+        <li>
+          Disable a browser: turn off the Chrome or Edge switch in Nocturne under Settings › Browser
+          › My Browser. This stops active operations, disconnects the extension and removes the
+          native messaging registry entry.
+        </li>
+        <li>
+          Remove site permissions: click the menu beside a site under Settings › Browser › My
+          Browser and choose Remove.
+        </li>
+        <li>
+          Remove completely: uninstall the extension from Chrome or Edge, and uninstall Nocturne to
+          remove the native host files and registry entries. To delete webpage content saved in past
+          conversations, quit Nocturne and delete the session record files as described in the
+          <a
+            href="https://nocturne.koxia.cn/docs/plugins/#%E5%88%A0%E9%99%A4%E5%AF%B9%E8%AF%9D%E8%AE%B0%E5%BD%95"
+            >help pages</a
+          >.
+        </li>
+      </ul>
+      <h2>Permissions</h2>
+      <ul>
+        <li>
+          <code>debugger</code>: attaches only to tabs owned by Nocturne to forward a fixed
+          allowlist of 15 commands for reading pages, capturing screenshots, clicking, typing and
+          navigating. Browsers display "Read and change all your data on all websites" for this
+          permission; it cannot be narrowed, but the extension uses it only on owned tabs.
+        </li>
+        <li>
+          <code>tabs</code>: creates and closes owned background tabs, queries and restores your
+          active tab, reads URL, title and loading state of owned tabs, and groups owned tabs.
+        </li>
+        <li>
+          <code>tabGroups</code>: places tabs from the same session into a tab group named after the
+          session title.
+        </li>
+        <li>
+          <code>nativeMessaging</code>: communicates locally with
+          <code>nocturne-browser-host.exe</code> over stdin/stdout.
+        </li>
+        <li>
+          <code>alarms</code>: retries connecting to the native host every 30 seconds when
+          disconnected so the service worker can reconnect after sleep.
+        </li>
+        <li>
+          <code>storage</code>: stores owned tab/group mappings, the random profile ID and focus
+          timestamp in <code>chrome.storage.session</code> across service worker restarts.
+        </li>
+        <li>
+          <code>favicon</code>: reads locally cached site icons from <code>/_favicon/</code> for
+          display in Settings and confirmation cards.
+        </li>
+        <li>
+          <code>webNavigation</code>: listens only to <code>onCreatedNavigationTarget</code> to
+          check whether a newly opened tab came from a Nocturne-owned tab; events from other tabs
+          are ignored immediately.
+        </li>
+      </ul>
+      <h2>Changes and contact</h2>
+      <p>
+        Changes to this policy are published on this page with a new effective date. For questions,
+        open an issue on
+        <a href="https://github.com/kanzaki-chiya/Nocturne/issues">GitHub Issues</a>. Do not include
+        personal webpage content or account details there.
+      </p>
+    </main>
+    <footer class="home-footer">
+      <div class="wrap fgrid">
+        <div class="fbrand"><b>Nocturne</b><span>GPL-3.0</span></div>
+        <nav aria-label="Get started">
+          <b>Get started</b>
+          <a href="../../../docs/" hreflang="zh-CN">Install</a>
+          <a href="../../../docs/providers/" hreflang="zh-CN">Providers</a>
+          <a href="../../../docs/first-session/" hreflang="zh-CN">First session</a>
+          <a href="../../../docs/work-modes/" hreflang="zh-CN">Work modes</a>
+          <a href="../../../docs/permissions/" hreflang="zh-CN">Permissions</a>
+        </nav>
+        <nav aria-label="Features">
+          <b>Features</b>
+          <a href="../../../docs/panels/" hreflang="zh-CN">Side panel</a>
+          <a href="../../../docs/suites/" hreflang="zh-CN">Suites</a>
+          <a href="../../../docs/subagents/" hreflang="zh-CN">Subagents</a>
+          <a href="../../../docs/schedule/" hreflang="zh-CN">Scheduled tasks</a>
+          <a href="../../../docs/memory/" hreflang="zh-CN">Memory</a>
+          <a href="../../../docs/computer-use/" hreflang="zh-CN">Computer use</a>
+        </nav>
+        <nav aria-label="Extend">
+          <b>Extend</b>
+          <a href="../../../docs/mcp/" hreflang="zh-CN">MCP</a>
+          <a href="../../../docs/skills/" hreflang="zh-CN">Skills</a>
+          <a href="../../../docs/plugins/" hreflang="zh-CN">Plugins</a>
+          <a href="../../../docs/hooks/" hreflang="zh-CN">Hooks</a>
+          <a href="../../../docs/outside-agents/" hreflang="zh-CN">Outside agents</a>
+        </nav>
+        <nav aria-label="More">
+          <b>More</b>
+          <a href="../../../docs/tui-cli/" hreflang="zh-CN">TUI and CLI</a>
+          <a href="../../../docs/remote/" hreflang="zh-CN">Phone remote</a>
+          <a href="../../../docs/config/" hreflang="zh-CN">Configuration</a>
+          <a href="../../../docs/faq/" hreflang="zh-CN">FAQ</a>
+          <a href="../../../changelog/" hreflang="zh-CN">Changelog</a>
+          <a href="../">Privacy Policy</a>
+          <a href="./">Browser Extension Privacy Policy</a>
+          <a href="../../../privacy/browser-extension/" hreflang="zh-CN" lang="zh-CN">中文</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
