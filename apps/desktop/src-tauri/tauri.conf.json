@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Nocturne",
-  "version": "0.81.1",
+  "version": "0.82.0",
   "identifier": "io.github.kanzaki-chiya.nocturne",
   "build": {
     "beforeDevCommand": "node ../../scripts/fetch-computer.mjs && node ../../scripts/build-browser-host.mjs && pnpm vite",
