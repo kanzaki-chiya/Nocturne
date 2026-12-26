@@ -355,7 +355,11 @@ describe("当前分支与自动归档", { timeout: 60_000 }, () => {
     expect(Date.now() - began).toBeLessThan(10_000);
     expect((await query).items).toEqual([]);
     const pid = gh.calls("graphql")[0]?.pid ?? 0;
-    expect(() => process.kill(pid, 0)).toThrow();
+    // POSIX 的 kill() 发出信号即返回，系统回收进程还要几毫秒
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), {
+      timeout: 1_000,
+      interval: 20,
+    });
   });
 
   it("gh 卡住时会话照常发送", async () => {

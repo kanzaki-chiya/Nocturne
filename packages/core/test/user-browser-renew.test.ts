@@ -103,6 +103,8 @@ describe("用户浏览器轮次恢复", () => {
     expect(renewals).toEqual([true]);
     await vi.waitFor(() => expect(renewals).toHaveLength(2), { timeout: 5000 });
     expect(renewals).toEqual([true, false]);
+    // 续期标记在轮次开头就送出，自动唤醒的那轮还没收尾
+    await vi.waitFor(() => expect(session.isIdle()).toBe(true), { timeout: 5_000, interval: 10 });
     expect(await session.submit({ text: "下一条" })).toBe("done");
     expect(renewals).toEqual([true, false, true]);
   }, 20000);

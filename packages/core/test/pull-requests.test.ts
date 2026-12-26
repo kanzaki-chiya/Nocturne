@@ -284,7 +284,13 @@ describe("gh 查询", { timeout: 30_000 }, () => {
     await vi.waitFor(() => expect(gh.calls()).toHaveLength(2), { timeout: 10_000 });
     abort.abort();
     await rejected;
-    for (const { pid } of gh.calls()) expect(() => process.kill(pid, 0)).toThrow();
+    // POSIX 的 kill() 发出信号即返回，系统回收进程还要几毫秒
+    await vi.waitFor(
+      () => {
+        for (const { pid } of gh.calls()) expect(() => process.kill(pid, 0)).toThrow();
+      },
+      { timeout: 1_000, interval: 20 },
+    );
   });
 
   it("没装 gh", async () => {
