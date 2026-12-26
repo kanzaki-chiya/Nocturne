@@ -415,6 +415,14 @@ const payloadSchemas = {
   }),
   "assistant.approval_snapshot": z.object({ pending: z.array(assistantApprovalSchema) }),
   "assistant.approval_expired": assistantApprovalSchema,
+  "assistant.memory_consolidated": z.object({
+    through: z.object({ sessionId: z.string(), seq: z.number().int().positive() }),
+    saved: z.array(z.string()),
+    deleted: z.array(z.string()),
+    rejected: z.number().int().nonnegative(),
+    usage: usageSchema.optional(),
+    model: z.string(),
+  }),
   "message.user": z.object({
     localTimeContext: z.string().optional(),
     origin: z.enum(["user", "schedule"]).optional(),
@@ -928,6 +936,7 @@ export const durableEventSchema = z.discriminatedUnion("type", [
   envelope("assistant.chat_delivery", payloadSchemas["assistant.chat_delivery"]),
   envelope("assistant.approval_expired", payloadSchemas["assistant.approval_expired"]),
   envelope("assistant.approval_snapshot", payloadSchemas["assistant.approval_snapshot"]),
+  envelope("assistant.memory_consolidated", payloadSchemas["assistant.memory_consolidated"]),
   envelope("message.assistant", payloadSchemas["message.assistant"]),
   envelope("tool.started", payloadSchemas["tool.started"]),
   envelope("permission.requested", payloadSchemas["permission.requested"]),

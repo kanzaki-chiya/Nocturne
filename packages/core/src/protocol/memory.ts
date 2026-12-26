@@ -27,12 +27,22 @@ export interface MemoryEntryMeta {
   updatedAt: string;
 }
 
+export interface MemorySourceRef {
+  sessionId: string;
+  seq: number;
+  quote?: string | undefined;
+}
+
 export interface MemoryEntry extends MemoryEntryMeta {
   scope: MemoryScope;
   /** Markdown 正文（不含 YAML 前言） */
   content: string;
   /** 文件全文（含 YAML 前言） */
   raw: string;
+  /** 自动整理写入的原话出处（保存在 YAML 前言里，界面不展示） */
+  sources?: MemorySourceRef[] | undefined;
+  /** 由 memory_write 手动创建的记忆正文不可覆盖，仅更新描述并追加原话 */
+  preserveBody?: boolean | undefined;
 }
 
 export interface MemoryScopeOverview {
@@ -69,6 +79,10 @@ export interface MemoryScopeIndex {
 export interface MemoryContextSnapshot {
   writable: boolean;
   scopes: readonly MemoryScopeIndex[];
+  /** 可选覆盖记忆段前言（由会话装配层按需传入，Context 层不判断会话类型） */
+  preamble?: string | undefined;
+  /** 可选覆盖写入说明（由会话装配层按需传入，Context 层不判断会话类型） */
+  writeGuidance?: string | undefined;
 }
 
 export interface MemorySettings {
@@ -102,4 +116,35 @@ export function isMemoryType(value: unknown): value is MemoryType {
 
 export function isValidMemoryName(value: unknown): value is string {
   return typeof value === "string" && MEMORY_NAME_RE.test(value);
+}
+
+/**
+ * 把用户原话转义成在 Markdown 渲染器（GFM + breaks + KaTeX 数学扩展）里原样显示的文本：
+ * - 不产生 `\(` 或 `\[`（避免命中 marked-math 的行内/块级公式定界符）；
+ * - 转义 `\`、`` ` ``、`*`、`_`、`~`、`<`、`>`、`$`、`]`、`!`、`|`、`@`，以及协议冒号 `://`、`mailto:`、`www.` 与行首列表/标题/分隔符；
+ * - 多行原话用列表项内软换行与缩进保留行结构。
+ */
+export function escapeMarkdownQuote(quote: string): string {
+  const normalized = quote.replace(/\r\n?/g, "\n");
+  return normalized
+    .split("\n")
+    .map((line, index) => {
+      let escaped = line
+        .replace(/([\\`*_~<>$!|@\]])/g, "\\$1")
+        .replace(/:\/\//g, "\\://")
+        .replace(/\bmailto:/gi, (m) => `${m.slice(0, -1)}\\:`)
+        .replace(/\bwww\./gi, (m) => `${m.slice(0, -1)}\\.`)
+        .replace(/^(\s*)([-+#=])/g, "$1\\$2")
+        .replace(/^(\s*\d+)\./g, "$1\\.");
+      if (index > 0 && escaped.length > 0) {
+        escaped = `  ${escaped}`;
+      }
+      return escaped;
+    })
+    .join("\n");
+}
+
+/** 构造记忆正文「原话」一节中的单条列表项 */
+export function formatMemoryQuoteLine(date: string, quote: string): string {
+  return `- ${date}：${escapeMarkdownQuote(quote)}`;
 }

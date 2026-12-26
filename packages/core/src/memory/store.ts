@@ -17,6 +17,7 @@ import {
   type MemoryScopeIndex,
   type MemoryScopeOverview,
   type MemorySettings,
+  type MemorySourceRef,
   type MemoryType,
   type OtherProjectMemory,
 } from "../protocol/index.js";
@@ -37,8 +38,27 @@ export type ParseMemoryResult =
       type: MemoryType;
       content: string;
       raw: string;
+      sources?: MemorySourceRef[] | undefined;
+      preserveBody?: boolean | undefined;
     }
   | { ok: false; error: string };
+
+function parseMemorySources(value: unknown): MemorySourceRef[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: MemorySourceRef[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.sessionId !== "string" || rec.sessionId === "") continue;
+    if (typeof rec.seq !== "number" || !Number.isInteger(rec.seq) || rec.seq <= 0) continue;
+    out.push({
+      sessionId: rec.sessionId,
+      seq: rec.seq,
+      ...(typeof rec.quote === "string" ? { quote: rec.quote } : {}),
+    });
+  }
+  return out;
+}
 
 /** 解析单条记忆文件的前言与正文 */
 export function parseMemoryFile(text: string, expectedName: string): ParseMemoryResult {
@@ -71,6 +91,8 @@ export function parseMemoryFile(text: string, expectedName: string): ParseMemory
   if (!isMemoryType(fields.type)) {
     return { ok: false, error: "前言 type 必须是 user | feedback | project | reference" };
   }
+  const sources = parseMemorySources(fields.sources);
+  const preserveBody = fields.preserveBody === true ? true : undefined;
   const content = normalized
     .slice(end + 4)
     .replace(/^\n{1,2}/, "")
@@ -81,6 +103,8 @@ export function parseMemoryFile(text: string, expectedName: string): ParseMemory
     type: fields.type,
     content,
     raw: text,
+    ...(sources !== undefined ? { sources } : {}),
+    ...(preserveBody !== undefined ? { preserveBody } : {}),
   };
 }
 
@@ -90,13 +114,26 @@ export function formatMemoryFile(input: {
   description: string;
   type: MemoryType;
   content: string;
+  sources?: readonly MemorySourceRef[] | undefined;
+  preserveBody?: boolean | undefined;
 }): string {
   const cleanDescription = input.description.replace(/\r?\n/g, " ").trim();
-  const frontmatter = stringify({
+  const frontmatterObj: Record<string, unknown> = {
     name: input.name,
     description: cleanDescription,
     type: input.type,
-  }).trimEnd();
+  };
+  if (input.sources !== undefined && input.sources.length > 0) {
+    frontmatterObj.sources = input.sources.map((s) => ({
+      sessionId: s.sessionId,
+      seq: s.seq,
+      ...(s.quote !== undefined ? { quote: s.quote } : {}),
+    }));
+  }
+  if (input.preserveBody === true) {
+    frontmatterObj.preserveBody = true;
+  }
+  const frontmatter = stringify(frontmatterObj).trimEnd();
   const body = input.content.replace(/\r\n/g, "\n").trim();
   return `---\n${frontmatter}\n---\n\n${body}\n`;
 }
@@ -230,6 +267,8 @@ export async function readMemoryEntry(
       type: parsed.type,
       content: parsed.content,
       raw: parsed.raw,
+      ...(parsed.sources !== undefined ? { sources: parsed.sources } : {}),
+      ...(parsed.preserveBody !== undefined ? { preserveBody: parsed.preserveBody } : {}),
       updatedAt: new Date(stat.mtimeMs).toISOString(),
     },
   };
@@ -248,6 +287,8 @@ export async function writeMemoryEntry(
     description: string;
     type: MemoryType;
     content: string;
+    sources?: readonly MemorySourceRef[] | undefined;
+    preserveBody?: boolean | undefined;
   },
 ): Promise<MemoryEntry> {
   if (!isValidMemoryName(input.name)) {
@@ -277,6 +318,10 @@ export async function writeMemoryEntry(
     type: input.type,
     content: input.content.replace(/\r\n/g, "\n").trim(),
     raw,
+    ...(input.sources !== undefined && input.sources.length > 0
+      ? { sources: [...input.sources] }
+      : {}),
+    ...(input.preserveBody === true ? { preserveBody: true } : {}),
     updatedAt: new Date(stat.mtimeMs).toISOString(),
   };
 }
@@ -365,6 +410,8 @@ export async function snapshotMemoryContext(
     assistantId?: string | undefined;
     suiteId?: string | undefined;
     writable: boolean;
+    preamble?: string | undefined;
+    writeGuidance?: string | undefined;
   },
 ): Promise<MemoryContextSnapshot | undefined> {
   if (input.scopes.length === 0) return undefined;
@@ -389,7 +436,12 @@ export async function snapshotMemoryContext(
     });
   }
   if (scopes.length === 0) return undefined;
-  return { writable: input.writable, scopes };
+  return {
+    writable: input.writable,
+    scopes,
+    ...(input.preamble !== undefined ? { preamble: input.preamble } : {}),
+    ...(input.writeGuidance !== undefined ? { writeGuidance: input.writeGuidance } : {}),
+  };
 }
 
 /** 查询全局、当前项目、其他项目（及可选组曲）的记忆总览（ADR-0098 §7） */

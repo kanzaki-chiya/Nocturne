@@ -53,6 +53,13 @@ interface Dependencies<T extends Handle> {
         removed(assistantId: string): Promise<unknown>;
       }
     | undefined;
+  /** 助理空闲时自动整理记忆（ADR-0156），仅随当前段启用 */
+  memoryConsolidator?:
+    | {
+        attach(session: T, assistantId: string): void;
+        detach(): Promise<unknown>;
+      }
+    | undefined;
 }
 
 export function approvalRecord({
@@ -151,6 +158,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
   }
   async function release() {
     const old = hold();
+    await deps.memoryConsolidator?.detach();
     await deps.chat?.detach();
     await old?.close();
   }
@@ -193,6 +201,7 @@ export function createAssistantController<T extends Handle>(deps: Dependencies<T
         if (greet) deps.greet(session);
         else deps.recoverReports?.(session);
         deps.chat?.attach(session, config.id);
+        deps.memoryConsolidator?.attach(session, config.id);
       }
     } finally {
       if (!opened && held !== session) await session.close();

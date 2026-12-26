@@ -1,6 +1,6 @@
 import { imageRefsInCap } from "../context/index.js";
 import { timedStream, type ModelRequest, type ResolvedModel } from "../provider/index.js";
-import type { Usage } from "../protocol/index.js";
+import type { FinishReason, Usage } from "../protocol/index.js";
 import { effectiveEvents } from "../protocol/index.js";
 import type { TurnDeps } from "./types.js";
 import stringWidth from "string-width";
@@ -30,17 +30,18 @@ export function cleanTitle(text: string): string {
   return title.trim();
 }
 
-/** 单轮角色调用：共用 Provider、图片适配与等待上限，独立记录用量。 */
-export async function runRoleCall(
+/** 单轮角色调用（返回结束原因，允许空文本以便区分截断/内容过滤与空响应）。 */
+export async function runRoleCallRaw(
   model: ResolvedModel,
   request: ModelRequest,
   signal: AbortSignal,
   firstTimeout = 30_000,
   idleTimeout = 300_000,
-): Promise<{ text: string; usage?: Usage | undefined }> {
+): Promise<{ text: string; usage?: Usage | undefined; finishReason?: FinishReason | undefined }> {
   signal.throwIfAborted();
   let text = "";
   let usage: Usage | undefined;
+  let finishReason: FinishReason | undefined;
   for await (const event of timedStream(
     model.provider,
     request,
@@ -50,10 +51,29 @@ export async function runRoleCall(
   )) {
     if (event.type === "text_delta") text += event.text;
     if (event.type === "usage") usage = event.usage;
-    if (event.type === "finish") break;
+    if (event.type === "finish") {
+      finishReason = event.reason;
+      break;
+    }
   }
-  if (!text.trim()) throw new Error("角色请求返回空响应");
-  return { text: text.trim(), ...(usage !== undefined ? { usage } : {}) };
+  return {
+    text: text.trim(),
+    ...(usage !== undefined ? { usage } : {}),
+    ...(finishReason !== undefined ? { finishReason } : {}),
+  };
+}
+
+/** 单轮角色调用：共用 Provider、图片适配与等待上限，独立记录用量。 */
+export async function runRoleCall(
+  model: ResolvedModel,
+  request: ModelRequest,
+  signal: AbortSignal,
+  firstTimeout = 30_000,
+  idleTimeout = 300_000,
+): Promise<{ text: string; usage?: Usage | undefined; finishReason?: FinishReason | undefined }> {
+  const result = await runRoleCallRaw(model, request, signal, firstTimeout, idleTimeout);
+  if (!result.text) throw new Error("角色请求返回空响应");
+  return result;
 }
 
 export async function describeImages(deps: TurnDeps, turnId: string): Promise<void> {

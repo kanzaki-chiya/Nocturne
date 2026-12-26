@@ -3,6 +3,7 @@ export { runTurn } from "./turn.js";
 export { runHookContextSnapshot } from "./hook-context.js";
 export {
   runRoleCall,
+  runRoleCallRaw,
   cleanTitle,
   TITLE_SYSTEM_PROMPT,
   TITLE_USER_PREFIX,

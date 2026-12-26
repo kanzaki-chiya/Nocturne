@@ -21,10 +21,18 @@ import { createWeixinAdapter } from "./assistant/chat/weixin.js";
 export type { ChatPairingHandle };
 import {
   ASSISTANT_BASE_PROMPT,
+  ASSISTANT_MEMORY_PREAMBLE,
+  ASSISTANT_MEMORY_WRITE_GUIDANCE,
   ASSISTANT_OPENING,
   assistantInstructions,
   assistantPrompt,
 } from "./assistant/prompts.js";
+import {
+  createAssistantMemoryConsolidator,
+  mergeConsolidatedMemory,
+  type AssistantMemoryTimingOptions,
+  type ConsolidatorSession,
+} from "./assistant/memory-consolidate.js";
 import { createSessionManageTool } from "./tools/builtin/sessions.js";
 import { createAssistantSettingsTool } from "./tools/builtin/assistant-settings.js";
 import type {
@@ -34,6 +42,7 @@ import type {
   AssistantChatPlatform,
   AssistantConfig,
   AssistantCreate,
+  AssistantMemoryConsolidated,
   AssistantOverview,
   AssistantPartSummary,
   AssistantApprovalExpired,
@@ -91,6 +100,7 @@ import {
   runHookContextSnapshot,
   runTurn,
   runRoleCall,
+  runRoleCallRaw,
   cleanTitle,
   TITLE_SYSTEM_PROMPT,
   formatTitleUserMessage,
@@ -191,6 +201,7 @@ import {
   clearMemoryDir,
   deleteMemoryEntry,
   describeMemoryStore,
+  globalMemoryDir,
   isDefaultMemoryWorkspace,
   isValidMemoryScopeKey,
   readMemoryEntry,
@@ -670,6 +681,8 @@ export interface RuntimeOptions {
         timing?: Partial<ChatTiming> | undefined;
       }
     | undefined;
+  /** 助理空闲时自动整理记忆的时间与分批参数，只供测试和评测从代码传入，没有对应的配置项。 */
+  assistantMemory?: AssistantMemoryTimingOptions | undefined;
   shell?: { background: boolean } | undefined;
   /** ADR-0049：外部 agent 连接器；Core 只负责委派、权限和共享并发限制。 */
   externalAgents?: ExternalAgentConnector | undefined;
@@ -2249,6 +2262,20 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       }
     }
   };
+  const assistantMemoryQueues = new Map<string, Promise<void>>();
+  function withAssistantMemoryLock<R>(id: string, fn: () => Promise<R>): Promise<R> {
+    const prev = assistantMemoryQueues.get(id) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    assistantMemoryQueues.set(id, settled);
+    void settled.finally(() => {
+      if (assistantMemoryQueues.get(id) === settled) assistantMemoryQueues.delete(id);
+    });
+    return run;
+  }
   /** 每次配置广播递增；打开途中错过的广播在登记时补成待应用（下一 Turn 边界生效） */
   let configGeneration = 0;
   /**
@@ -2687,6 +2714,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         workspaceRoot: meta.workspaceRoot,
         ...(suiteId !== undefined ? { suiteId } : {}),
         writable: memoryPolicy.write,
+        ...(assistantId !== undefined
+          ? {
+              preamble: ASSISTANT_MEMORY_PREAMBLE,
+              writeGuidance: ASSISTANT_MEMORY_WRITE_GUIDANCE,
+            }
+          : {}),
       });
     };
     await refreshMemorySnapshot();
@@ -3393,6 +3426,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     if (memoryPolicy.read) {
       const memoryTools = createMemoryTools({
         availableScopes: availableMemoryScopes,
+        ...(assistantId !== undefined ? { writeGuidance: ASSISTANT_MEMORY_WRITE_GUIDANCE } : {}),
         async readMemory(scope, name) {
           const targetDir = await resolveMemoryScopeDir(platform, nocturneHome, {
             scope,
@@ -3412,48 +3446,58 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           return readMemoryEntry(platform, targetDir.dir, scope, name);
         },
         async writeMemory(input) {
-          const targetDir = await resolveMemoryScopeDir(platform, nocturneHome, {
-            scope: input.scope,
-            ...(input.scope === "assistant"
-              ? { key: assistantId }
-              : input.scope === "suite"
-                ? { key: suiteId }
-                : { workspaceRoot: meta.workspaceRoot }),
-          });
-          if (targetDir === undefined) {
-            throw new Error(`Memory scope "${input.scope}" is not available for this workspace.`);
-          }
-          const entry = await writeMemoryEntry(
-            platform,
-            {
-              dir: targetDir.dir,
+          const runWrite = async () => {
+            const targetDir = await resolveMemoryScopeDir(platform, nocturneHome, {
               scope: input.scope,
-              ...(targetDir.projectPath !== undefined
-                ? { projectPath: targetDir.projectPath }
-                : {}),
-            },
-            input,
-          );
-          notifyMemoryChanged();
-          if (assistantId) assistants.changed();
-          return entry;
-        },
-        async deleteMemory(scope, name) {
-          const targetDir = await resolveMemoryScopeDir(platform, nocturneHome, {
-            scope,
-            ...(scope === "assistant"
-              ? { key: assistantId }
-              : scope === "suite"
-                ? { key: suiteId }
-                : { workspaceRoot: meta.workspaceRoot }),
-          });
-          if (targetDir === undefined) return false;
-          const deleted = await deleteMemoryEntry(platform, targetDir.dir, name);
-          if (deleted) {
+              ...(input.scope === "assistant"
+                ? { key: assistantId }
+                : input.scope === "suite"
+                  ? { key: suiteId }
+                  : { workspaceRoot: meta.workspaceRoot }),
+            });
+            if (targetDir === undefined) {
+              throw new Error(`Memory scope "${input.scope}" is not available for this workspace.`);
+            }
+            const entry = await writeMemoryEntry(
+              platform,
+              {
+                dir: targetDir.dir,
+                scope: input.scope,
+                ...(targetDir.projectPath !== undefined
+                  ? { projectPath: targetDir.projectPath }
+                  : {}),
+              },
+              input,
+            );
             notifyMemoryChanged();
             if (assistantId) assistants.changed();
-          }
-          return deleted;
+            return entry;
+          };
+          return input.scope === "assistant" && assistantId !== undefined
+            ? withAssistantMemoryLock(assistantId, runWrite)
+            : runWrite();
+        },
+        async deleteMemory(scope, name) {
+          const runDelete = async () => {
+            const targetDir = await resolveMemoryScopeDir(platform, nocturneHome, {
+              scope,
+              ...(scope === "assistant"
+                ? { key: assistantId }
+                : scope === "suite"
+                  ? { key: suiteId }
+                  : { workspaceRoot: meta.workspaceRoot }),
+            });
+            if (targetDir === undefined) return false;
+            const deleted = await deleteMemoryEntry(platform, targetDir.dir, name);
+            if (deleted) {
+              notifyMemoryChanged();
+              if (assistantId) assistants.changed();
+            }
+            return deleted;
+          };
+          return scope === "assistant" && assistantId !== undefined
+            ? withAssistantMemoryLock(assistantId, runDelete)
+            : runDelete();
         },
       });
       tools.register(memoryTools.read);
@@ -5453,6 +5497,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     const busy = () => controller !== undefined || rewinding || archiving || modelSwitching;
     const compacting = () => compactController !== undefined;
     const idleListeners = new Set<() => void>();
+    const consolidationStateListeners = new Set<() => void>();
+    const notifyConsolidationState = () => {
+      if (closing) return;
+      for (const listener of consolidationStateListeners) {
+        try {
+          listener();
+        } catch {
+          /* 整理监听失败不影响主会话 */
+        }
+      }
+    };
     const isIdle = () =>
       controller === undefined &&
       backgroundSubagents.count(session.id) === 0 &&
@@ -5461,6 +5516,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       !(suiteController?.hasRunningWork() ?? false);
     const notifyIdle = () => {
       if (closing) return;
+      notifyConsolidationState();
       dispatchManager.check(session.id);
       if (!isIdle()) return;
       for (const listener of idleListeners) {
@@ -6715,6 +6771,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         }
         compactSettled = undefined;
         settleCompact();
+        notifyConsolidationState();
       }
     };
 
@@ -7461,6 +7518,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       } finally {
         rewinding = false;
         settle();
+        notifyConsolidationState();
       }
     };
 
@@ -8085,6 +8143,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         } finally {
           rewinding = false;
           settle();
+          notifyConsolidationState();
         }
       },
       state: () => session.state(),
@@ -9278,6 +9337,38 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         async expired(payload) {
           await session.emit("assistant.approval_expired", payload);
         },
+        consolidationIdle: () =>
+          !closing &&
+          session.health === "ok" &&
+          !busy() &&
+          !compacting() &&
+          pendingInputStore.snapshot().items.length === 0 &&
+          forwardedPermissions.snapshots().length === 0 &&
+          questions.snapshots().length === 0 &&
+          !assistants.awaitingApproval(assistantId),
+        onConsolidationStateChange(listener) {
+          consolidationStateListeners.add(listener);
+          return () => {
+            consolidationStateListeners.delete(listener);
+          };
+        },
+        modelInfo: () => ({
+          modelRef: `${model.model.ref.provider}/${model.model.ref.model}`,
+          maxOutputTokens: model.model.maxOutputTokens,
+        }),
+        callModel(request, signal) {
+          const combined = AbortSignal.any([signal, session.failedSignal]);
+          return runRoleCallRaw(
+            model,
+            { ...request, protocol: model.model.protocol },
+            combined,
+            options.turn?.firstEventTimeoutMs,
+            options.turn?.idleTimeoutMs,
+          );
+        },
+        async emitConsolidated(payload) {
+          await session.emit("assistant.memory_consolidated", payload);
+        },
       });
     // 内部 Session 句柄只留给各包测试：非导出 Symbol 键，不在 RuntimeSession 类型里
     Object.defineProperty(runtimeSession, INTERNAL_SESSION, { value: session });
@@ -9761,6 +9852,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       prepare(input: SubmitInput, signal: AbortSignal): Promise<PreparedInput>;
       chatDelivery(payload: AssistantChatDelivery): Promise<void>;
       expired(payload: AssistantApprovalExpired): Promise<void>;
+      consolidationIdle(): boolean;
+      onConsolidationStateChange(listener: () => void): () => void;
+      modelInfo: ConsolidatorSession["modelInfo"];
+      callModel: ConsolidatorSession["callModel"];
+      emitConsolidated(payload: AssistantMemoryConsolidated): Promise<void>;
     }
   >();
   function controlsFor(session: RuntimeSession) {
@@ -9815,6 +9911,109 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       throw new RuntimeCommandError("invalid_command", "不支持这个聊天软件");
     if (!done) throw new AssistantError("assistant_unavailable", "当前无法更改聊天连接");
   }
+  function consolidatorSession(session: RuntimeSession): ConsolidatorSession {
+    const controls = controlsFor(session);
+    return {
+      id: session.id,
+      durableEvents: () => session.durableEvents(),
+      subscribe: (listener) => session.subscribe(listener),
+      isConsolidationIdle: () => controls.consolidationIdle(),
+      onStateChange: (listener) => controls.onConsolidationStateChange(listener),
+      modelInfo: () => controls.modelInfo(),
+      callModel: (request, signal) => controls.callModel(request, signal),
+      emitConsolidated: (payload) => controls.emitConsolidated(payload),
+    };
+  }
+  const memoryConsolidator = createAssistantMemoryConsolidator({
+    parts: (id) => assistants.parts(id),
+    async readPartEvents(sessionId) {
+      const log = await readLogReadonly(
+        fs,
+        paths.join(sessionsDir, `${sessionId}.jsonl`),
+        sessionId,
+      );
+      return log.events;
+    },
+    async listAssistantMemory(id) {
+      const target = await resolveMemoryScopeDir(platform, nocturneHome, {
+        scope: "assistant",
+        key: id,
+      });
+      return target ? (await listMemoryDir(platform, target.dir)).entries : [];
+    },
+    async listGlobalMemory() {
+      const switches = config?.memoryConfig() ?? { global: true, project: true };
+      if (!switches.global) return undefined;
+      return (await listMemoryDir(platform, globalMemoryDir(platform, nocturneHome))).entries;
+    },
+    async snapshotAssistantMemoryRaw(id) {
+      const target = await resolveMemoryScopeDir(platform, nocturneHome, {
+        scope: "assistant",
+        key: id,
+      });
+      const snapshot = new Map<string, string>();
+      if (!target || !(await fs.exists(target.dir))) return snapshot;
+      const entries = await fs.readdir(target.dir);
+      for (const item of entries) {
+        if (item.type !== "file" || !item.name.endsWith(".md")) continue;
+        const stem = item.name.slice(0, -3);
+        const raw = await fs.readTextFile(item.path).catch(() => undefined);
+        if (raw !== undefined) snapshot.set(stem, raw);
+      }
+      return snapshot;
+    },
+    applyAssistantMemoryChanges: (id, preSnapshot, ops) =>
+      withAssistantMemoryLock(id, async () => {
+        const target = await resolveMemoryScopeDir(platform, nocturneHome, {
+          scope: "assistant",
+          key: id,
+        });
+        if (!target) return { saved: [], deleted: [] };
+        const expected = new Map(preSnapshot);
+        const saved: string[] = [];
+        const deleted: string[] = [];
+        const readRaw = async (name: string): Promise<string | undefined> => {
+          const filePath = paths.join(target.dir, `${name}.md`);
+          return fs.readTextFile(filePath).catch(() => undefined);
+        };
+
+        for (const op of ops.saves) {
+          const currentRaw = await readRaw(op.name);
+          if (currentRaw !== expected.get(op.name)) continue;
+          const existingRes =
+            currentRaw !== undefined
+              ? await readMemoryEntry(platform, target.dir, "assistant", op.name)
+              : undefined;
+          const existing = existingRes?.ok === true ? existingRes.entry : undefined;
+          const merged = mergeConsolidatedMemory(existing, op);
+          const written = await writeMemoryEntry(
+            platform,
+            { dir: target.dir, scope: "assistant" },
+            merged,
+          );
+          expected.set(op.name, written.raw);
+          if (!saved.includes(op.name)) saved.push(op.name);
+        }
+
+        for (const op of ops.deletes) {
+          const currentRaw = await readRaw(op.name);
+          if (currentRaw === undefined || currentRaw !== expected.get(op.name)) continue;
+          const removed = await deleteMemoryEntry(platform, target.dir, op.name);
+          if (removed) {
+            expected.delete(op.name);
+            if (!deleted.includes(op.name)) deleted.push(op.name);
+          }
+        }
+
+        if (saved.length > 0 || deleted.length > 0) {
+          notifyMemoryChanged();
+          assistants.changed();
+        }
+        return { saved, deleted };
+      }),
+    diagnostics,
+    timing: options.assistantMemory,
+  });
   const partActivity = new Map<string, { targets: string[]; started: boolean }>();
   const assistants = createAssistantController<RuntimeSession>({
     store: assistantStore,
@@ -9953,6 +10152,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
       },
       detach: chatHub.detach,
       removed: chatHub.removed,
+    },
+    memoryConsolidator: {
+      attach: (session, id) => {
+        memoryConsolidator.attach(consolidatorSession(session), id);
+      },
+      detach: () => memoryConsolidator.detach(),
     },
   });
   const scheduleStore = createScheduleStore({ platform, home: nocturneHome });
@@ -10846,8 +11051,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         .strict()
         .parse(input);
       const target = await resolveMemoryTarget(parsed);
-      const deleted = await deleteMemoryEntry(platform, target.dir, parsed.name);
-      if (deleted) notifyMemoryChanged();
+      const runDelete = async () => {
+        const deleted = await deleteMemoryEntry(platform, target.dir, parsed.name);
+        if (deleted) {
+          notifyMemoryChanged();
+          if (target.scope === "assistant") assistants.changed();
+        }
+      };
+      if (target.scope === "assistant" && parsed.key !== undefined) {
+        await withAssistantMemoryLock(parsed.key, runDelete);
+      } else {
+        await runDelete();
+      }
     },
     async clearMemory(input) {
       const parsed = z
@@ -10859,8 +11074,16 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         .strict()
         .parse(input);
       const target = await resolveMemoryTarget(parsed);
-      await clearMemoryDir(platform, target.dir, target.scope);
-      notifyMemoryChanged();
+      const runClear = async () => {
+        await clearMemoryDir(platform, target.dir, target.scope);
+        notifyMemoryChanged();
+        if (target.scope === "assistant") assistants.changed();
+      };
+      if (target.scope === "assistant" && parsed.key !== undefined) {
+        await withAssistantMemoryLock(parsed.key, runClear);
+      } else {
+        await runClear();
+      }
     },
     onMemoryChanged(listener) {
       memoryChangedListeners.add(listener);

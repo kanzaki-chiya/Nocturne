@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from "./types.js";
+import type { ReasoningEffort, Usage } from "./types.js";
 import type { ScheduleTaskOverview } from "./schedule.js";
 
 /** 助理形象的标识（ADR-0147 修订 2026-12-22 第 8 节）。只存标识，图形和颜色值在客户端。 */
@@ -198,4 +198,13 @@ export interface AssistantApprovalExpired {
   requestId: string;
   callId: string;
   targets: string[];
+}
+
+export interface AssistantMemoryConsolidated {
+  through: { sessionId: string; seq: number };
+  saved: string[];
+  deleted: string[];
+  rejected: number;
+  usage?: Usage | undefined;
+  model: string;
 }

@@ -181,6 +181,7 @@ function parse(text: string): FileAggregate {
         if (e.payload.skill) result.skills.push({ time, name: e.payload.skill.name });
         break;
       case "session.titled":
+      case "assistant.memory_consolidated":
         if (e.payload.usage && e.payload.model)
           result.requests.push({ time, usage: e.payload.usage, model: modelRef(e.payload.model) });
         break;

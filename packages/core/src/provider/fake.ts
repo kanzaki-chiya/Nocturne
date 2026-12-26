@@ -95,7 +95,9 @@ export class FakeProvider implements Provider {
             text:
               request.purpose === "title"
                 ? (titleText?.split("\n", 1)[0]?.trim() ?? "测试会话")
-                : "测试会话",
+                : request.purpose === "memory_consolidate"
+                  ? '{"save":[],"delete":[]}'
+                  : "测试会话",
           },
           { type: "finish", reason: "stop" },
         ])

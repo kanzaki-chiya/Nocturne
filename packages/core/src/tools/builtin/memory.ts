@@ -29,6 +29,8 @@ export interface MemoryDeleteInput {
 
 export interface MemoryToolDeps {
   availableScopes: readonly MemoryScope[];
+  /** 可选覆盖 memory_write 的写入指导文案（由会话装配层传入） */
+  writeGuidance?: string | undefined;
   readMemory(
     scope: MemoryScope,
     name: string,
@@ -129,7 +131,7 @@ export function createMemoryTools(deps: MemoryToolDeps): {
     name: "memory_write",
     description:
       "Create or overwrite a long-term memory entry (<name>.md) in the selected scope. " +
-      MEMORY_WRITE_GUIDANCE,
+      (deps.writeGuidance ?? MEMORY_WRITE_GUIDANCE),
     inputSchema: {
       type: "object",
       required: ["scope", "name", "description", "type", "content"],
