@@ -9,7 +9,12 @@ import {
   type Runtime,
 } from "@nocturne/core";
 import type { RuntimeEvent } from "@nocturne/core/protocol";
-import { createMemoryTransportPair, createRpcClient, type RpcClient } from "@nocturne/rpc/client";
+import {
+  createMemoryTransportPair,
+  createRpcClient,
+  RpcError,
+  type RpcClient,
+} from "@nocturne/rpc/client";
 import { createRpcServer } from "@nocturne/rpc/server";
 import { cleanupTmp, textScript, tmpDir, until, VISION_MODELS } from "./harness.js";
 
@@ -49,6 +54,24 @@ async function waitUntil(
     },
     { timeout: timeoutMs, interval: 10 },
   );
+}
+
+/** 列表里的运行状态先消失，会话随后才收尾完；收尾期间提交会被拒绝，等它结束再交 */
+async function submitWhenIdle(
+  session: { submit(input: { text: string }): Promise<unknown> },
+  text: string,
+): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      await session.submit({ text });
+      return;
+    } catch (error) {
+      const busy = error instanceof RpcError && error.code === "session_busy";
+      if (!busy || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
 }
 
 interface Deferred {
@@ -370,7 +393,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
       const localChanged = countSessionsChanged(h.client);
       const remoteChanged = countSessionsChanged(remote.client);
 
-      const assistantTurn = assistantSession.submit({ text: "帮我开个会话干活" });
+      const assistantTurn = submitWhenIdle(assistantSession, "帮我开个会话干活");
       await until(() => assistantWaiting, "助理进入本轮首步");
       // 等过助理自己的合并窗口
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 100);
@@ -584,7 +607,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
 
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 100);
       changed.reset();
-      await initiator.submit({ text: "批准目标权限" });
+      await submitWhenIdle(initiator, "批准目标权限");
       await until(() => enteredStep2, "权限处理后目标恢复运行");
 
       const afterPerm = (await h.client.runtime.listSessions({ includeArchived: true })).find(
@@ -654,7 +677,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
 
       await vi.advanceTimersByTimeAsync(WINDOW_MS + 100);
       changed.reset();
-      await initiator.submit({ text: "回答目标提问" });
+      await submitWhenIdle(initiator, "回答目标提问");
       await until(() => enteredStep3, "提问回答后目标恢复运行");
 
       const afterQuestion = (await h.client.runtime.listSessions({ includeArchived: true })).find(
@@ -957,7 +980,7 @@ describe("Core 自主打开会话的 Hub 状态登记与通知", () => {
         }
         return textScript("二轮已派");
       };
-      await initiator.submit({ text: "再派一次" });
+      await submitWhenIdle(initiator, "再派一次");
       await until(() => secondStarted, "二轮运行中");
       const { session: openedOnce } = await h.client.runtime.resumeSession(targetId);
       await openedOnce.close();

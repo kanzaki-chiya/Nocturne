@@ -1358,8 +1358,9 @@ describe("助理空闲时自动整理记忆（ADR-0156）", () => {
       expect(joined).toContain("第一段第二条偏好");
       expect(joined).toContain("第三段偏好：喜欢猫");
       expect(joined).toContain("新插入的一句话");
+      // 最后一批的事件在模型答复之后才写入
+      expect(consolidateEvents(session).length).toBeGreaterThanOrEqual(3);
     });
-    expect(consolidateEvents(session).length).toBeGreaterThanOrEqual(3);
   });
 
   it("第 24 条：助理使用新的记忆说明，编码会话的系统提示和工具描述与基线逐字节一致", async () => {

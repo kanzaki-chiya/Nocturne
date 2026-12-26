@@ -547,6 +547,10 @@ it("一个平台连不上，不影响另一个平台和助理", async () => {
   await until(async () => expect((await status(both.runtime, "weixin")).status).toBe("connecting"));
   both.qq.say("在吗");
   await phone(both, "qq").replied("ok");
+  // 回复先送到聊天，这一轮随后才收尾
+  await until(() => {
+    expect(both.session.isIdle()).toBe(true);
+  });
   await both.session.submit({ text: "电脑上说" });
   expect(users(both.session)).toHaveLength(2);
   await weixin.start();
