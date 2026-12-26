@@ -57,6 +57,7 @@ export function PermissionRuleRow({
   dimmed,
   disabled,
   removeDisabled,
+  error,
   onChangeAction,
   onRemove,
 }: {
@@ -69,12 +70,14 @@ export function PermissionRuleRow({
   dimmed?: boolean | undefined;
   disabled?: string | undefined;
   removeDisabled?: boolean | undefined;
+  error?: string | undefined;
   onChangeAction: (action: PermissionAction) => void;
   onRemove: () => void;
 }) {
   return (
     <SettingsRow
       dimmed={dimmed}
+      error={error}
       label={
         <EntityBadge iconSrc={iconSrc} name={name} seed={seed} fallback={fallback} extra={extra} />
       }

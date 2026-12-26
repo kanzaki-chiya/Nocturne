@@ -234,6 +234,7 @@ function MyBrowserSection({
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [rowError, setRowError] = useState<{ key: string; message: string } | null>(null);
   const [siteIcons, setSiteIcons] = useState<ReadonlyMap<string, string>>(() => new Map());
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -330,10 +331,20 @@ function MyBrowserSection({
 
   if (statuses.length === 0) return null;
 
-  const runSite = async (work: () => Promise<SitesDescription>) => {
+  const errorFor = (key: string) => (rowError?.key === key ? rowError.message : undefined);
+
+  const runSite = async (
+    errorKey: string,
+    work: () => Promise<SitesDescription>,
+  ): Promise<boolean> => {
     setBusy(true);
+    setRowError(null);
     try {
       setDescription(await work());
+      return true;
+    } catch (e) {
+      setRowError({ key: errorKey, message: errText(e) });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -341,10 +352,12 @@ function MyBrowserSection({
 
   const toggle = async (browser: UserBrowserKind, next: boolean) => {
     setBusy(true);
+    setRowError(null);
     try {
       await host.setEnabled(browser, next);
       setStatuses(await host.status());
-    } catch {
+    } catch (e) {
+      setRowError({ key: `browser:${browser}`, message: errText(e) });
       // 失败后恢复外壳实际状态
       void host
         .status()
@@ -359,6 +372,7 @@ function MyBrowserSection({
     setAdding(false);
     setDraft("");
     setInvalid(false);
+    setRowError((prev) => (prev?.key === "site:add" ? null : prev));
   };
 
   const submitAdd = async () => {
@@ -373,8 +387,10 @@ function MyBrowserSection({
       return;
     }
     if (!sites) return;
-    await runSite(() => sites.setPermission({ site: parsed, action: "ask" }));
-    closeAdd();
+    const ok = await runSite("site:add", () =>
+      sites.setPermission({ site: parsed, action: "ask" }),
+    );
+    if (ok) closeAdd();
   };
 
   return (
@@ -387,6 +403,7 @@ function MyBrowserSection({
               <SettingsRow
                 key={item.browser}
                 label={<EntityBadge iconSrc={meta.icon} name={meta.label} seed={item.browser} />}
+                error={errorFor(`browser:${item.browser}`)}
               >
                 {item.connected ? (
                   <Switch
@@ -402,6 +419,7 @@ function MyBrowserSection({
                     size="sm"
                     disabled={busy}
                     onClick={() => {
+                      setRowError(null);
                       setConfirming(item.browser);
                     }}
                   >
@@ -414,7 +432,7 @@ function MyBrowserSection({
         </div>
         {anyEnabled && (
           <div className="card">
-            <SettingsRow label="其他网站">
+            <SettingsRow label="其他网站" error={errorFor("site:*")}>
               <Dropdown
                 label="其他网站"
                 value={otherAction}
@@ -422,7 +440,7 @@ function MyBrowserSection({
                 disabled={busy || !sites ? "" : undefined}
                 onChange={(value) => {
                   if (sites)
-                    void runSite(() =>
+                    void runSite("site:*", () =>
                       sites.setPermission({
                         site: "*",
                         action: value === "ask" ? null : (value as PermissionAction),
@@ -441,18 +459,24 @@ function MyBrowserSection({
                 action={rule.action}
                 disabled={busy || !sites ? "" : undefined}
                 removeDisabled={busy || !sites}
+                error={errorFor(`site:${rule.pattern}`)}
                 onChangeAction={(value) => {
                   if (sites)
-                    void runSite(() => sites.setPermission({ site: rule.pattern, action: value }));
+                    void runSite(`site:${rule.pattern}`, () =>
+                      sites.setPermission({ site: rule.pattern, action: value }),
+                    );
                 }}
                 onRemove={() => {
                   if (sites)
-                    void runSite(() => sites.setPermission({ site: rule.pattern, action: null }));
+                    void runSite(`site:${rule.pattern}`, () =>
+                      sites.setPermission({ site: rule.pattern, action: null }),
+                    );
                 }}
               />
             ))}
             {adding ? (
               <SettingsRow
+                error={errorFor("site:add")}
                 label={
                   <input
                     ref={inputRef}
@@ -495,6 +519,7 @@ function MyBrowserSection({
                   className="computer-add"
                   disabled={busy || !sites}
                   onClick={() => {
+                    setRowError(null);
                     setAdding(true);
                     setDraft("");
                     setInvalid(false);
@@ -519,13 +544,19 @@ function MyBrowserSection({
             const target = confirming;
             setConfirming(null);
             setBusy(true);
+            setRowError(null);
             try {
               const result = await host.consent(target);
               if (result.storeUrl) {
                 await host.openStore(target, result.storeUrl);
               }
-              setStatuses(await host.status());
+            } catch (e) {
+              setRowError({ key: `browser:${target}`, message: errText(e) });
             } finally {
+              void host
+                .status()
+                .then(setStatuses)
+                .catch(() => undefined);
               setBusy(false);
             }
           }}

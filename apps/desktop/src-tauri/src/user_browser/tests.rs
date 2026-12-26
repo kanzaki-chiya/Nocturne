@@ -1965,6 +1965,42 @@ fn site_icons_come_from_the_extension_and_are_cached() {
 }
 
 #[test]
+fn site_icon_retries_after_miss_and_caches_hit() {
+    let rig = rig();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let extension = ready(
+        &rig,
+        "chrome",
+        "p",
+        Arc::new(move |op, body| {
+            if op == "icon" && body["site"].as_str() == Some("later.test") {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                return Ok(if n == 0 {
+                    Value::Null
+                } else {
+                    json!("data:image/png;base64,BBBB")
+                });
+            }
+            Ok(Value::Null)
+        }),
+    );
+    // 第一次返回空，不永久缓存
+    assert_eq!(rig.browser.site_icon("later.test"), None);
+    // 第二次返回图标，能够取到
+    assert_eq!(
+        rig.browser.site_icon("later.test").as_deref(),
+        Some("data:image/png;base64,BBBB")
+    );
+    // 第三次命中缓存，不再请求扩展
+    assert_eq!(
+        rig.browser.site_icon("later.test").as_deref(),
+        Some("data:image/png;base64,BBBB")
+    );
+    assert_eq!(extension.ops("icon").len(), 2);
+}
+
+#[test]
 fn open_store_url_uses_the_target_browser_executable() {
     let rig = rig();
     let chrome = r"C:\fake\chrome.exe";

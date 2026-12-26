@@ -306,6 +306,218 @@ describe("设置 › 浏览器 › 我的浏览器", () => {
     await screen.findByText("github.com");
     expect(userBrowser.siteIcon).toHaveBeenCalledTimes(1);
   });
+
+  it("取不到图标不永久缓存：先返回空后返回图标能拿到，取到后不再请求，并发只发一次", async () => {
+    let resolvePending: ((value: string | null) => void) | undefined;
+    let calls = 0;
+    const fetchIcon = vi.fn((site: string) => {
+      calls += 1;
+      if (site === "slow.example") {
+        return new Promise<string | null>((resolve) => {
+          resolvePending = resolve;
+        });
+      }
+      if (calls === 1) return Promise.resolve(null);
+      if (calls === 2) return Promise.reject(new Error("offline"));
+      return Promise.resolve("data:image/png;base64,R0lGODlhAQABAAAAACw=");
+    });
+    const resolve = siteIconResolver(fetchIcon);
+
+    // 同一时刻同一网站只发一个请求
+    const p1 = resolve("slow.example");
+    const p2 = resolve("slow.example");
+    expect(fetchIcon).toHaveBeenCalledTimes(1);
+    resolvePending?.(null);
+    expect(await p1).toBeUndefined();
+    expect(await p2).toBeUndefined();
+
+    // 确认卡片：第一次取到空显示首字母，不永久缓存；第二次再显示能拿到图标；第三次复用缓存不再请求
+    calls = 0;
+    fetchIcon.mockClear();
+    const pending: PendingPermission = {
+      requestId: "r-retry-1",
+      callId: "c-retry-1",
+      toolName: "mcp__user_browser__open",
+      subjects: [{ kind: "site", target: "late.example", detail: "/doc", browser: "chrome" }],
+      reason: "按权限规则需要确认",
+      options: ["allow_session", "allow_always", "deny"],
+    };
+
+    const first = render(
+      <PermissionCard pending={pending} cwd="Z:/ws" resolveSiteIcon={resolve} />,
+    );
+    await waitFor(() => expect(fetchIcon).toHaveBeenCalledTimes(1));
+    expect(first.container.querySelector(".ask-site .app-ic img")).toBeNull();
+    first.unmount();
+
+    // 第二次失败也不永久缓存
+    const second = render(
+      <PermissionCard pending={pending} cwd="Z:/ws" resolveSiteIcon={resolve} />,
+    );
+    await waitFor(() => expect(fetchIcon).toHaveBeenCalledTimes(2));
+    expect(second.container.querySelector(".ask-site .app-ic img")).toBeNull();
+    second.unmount();
+
+    // 第三次拿到图标并显示
+    const third = render(
+      <PermissionCard pending={pending} cwd="Z:/ws" resolveSiteIcon={resolve} />,
+    );
+    await waitFor(() =>
+      expect(third.container.querySelector(".ask-site .app-ic img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,R0lGODlhAQABAAAAACw=",
+      ),
+    );
+    expect(fetchIcon).toHaveBeenCalledTimes(3);
+    third.unmount();
+
+    // 取到后再次挂载不再请求
+    const fourth = render(
+      <PermissionCard pending={pending} cwd="Z:/ws" resolveSiteIcon={resolve} />,
+    );
+    await waitFor(() =>
+      expect(fourth.container.querySelector(".ask-site .app-ic img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,R0lGODlhAQABAAAAACw=",
+      ),
+    );
+    expect(fetchIcon).toHaveBeenCalledTimes(3);
+  });
+
+  it("consent、openStore、setEnabled、sites.setPermission 失败时在对应行显示错误，无未处理异常", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const userBrowser = makeUserBrowserHost([
+        { browser: "chrome", connected: false, enabled: false, online: false },
+        { browser: "edge", connected: false, enabled: false, online: false },
+      ]);
+      const sites = makeSitesRpc([{ kind: "site", pattern: "github.com", action: "allow" }]);
+
+      render(
+        <BrowserSettingsPage
+          prefs={createPrefsStore(memory())}
+          userBrowser={userBrowser}
+          sites={sites}
+          relaunch={async () => undefined}
+          version={1}
+        />,
+      );
+      const group = await screen.findByRole("region", { name: "我的浏览器" });
+      const [chromeInstall, edgeInstall] = within(group).getAllByRole("button", {
+        name: "安装扩展",
+      });
+      if (chromeInstall === undefined || edgeInstall === undefined) {
+        throw new Error("缺少安装扩展按钮");
+      }
+
+      // 1) consent 失败：错误显示在 Chrome 这一行
+      userBrowser.consent = vi.fn(async () => {
+        throw new Error("登记本机程序失败");
+      });
+      fireEvent.click(chromeInstall);
+      fireEvent.click(screen.getByRole("button", { name: "仍然启用" }));
+      const chromeRow = chromeInstall.closest(".srow");
+      if (chromeRow === null) throw new Error("缺少 Chrome 设置行");
+      await waitFor(() =>
+        expect(within(chromeRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "登记本机程序失败",
+        ),
+      );
+
+      // 2) openStore 失败：下次操作清掉旧错，新错显示在 Edge 这一行
+      userBrowser.consent = vi.fn(async () => ({
+        storeUrl: "https://microsoftedge.microsoft.com/addons/detail/test-edge",
+      }));
+      userBrowser.openStore = vi.fn(async () => {
+        throw new Error("启动 Edge 商店页失败");
+      });
+      fireEvent.click(edgeInstall);
+      fireEvent.click(screen.getByRole("button", { name: "仍然启用" }));
+      const edgeRow = edgeInstall.closest(".srow");
+      if (edgeRow === null) throw new Error("缺少 Edge 设置行");
+      await waitFor(() =>
+        expect(within(edgeRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "启动 Edge 商店页失败",
+        ),
+      );
+      expect(within(chromeRow as HTMLElement).queryByRole("alert")).toBeNull();
+
+      // 3) setEnabled 失败：错误显示在 Chrome 开关这一行
+      userBrowser.emitChanged([
+        { browser: "chrome", connected: true, enabled: true, online: true },
+        { browser: "edge", connected: false, enabled: false, online: false },
+      ]);
+      const chromeSwitch = await screen.findByRole("switch", { name: "Chrome" });
+      userBrowser.setEnabled = vi.fn(async () => {
+        throw new Error("写入开关失败");
+      });
+      fireEvent.click(chromeSwitch);
+      const chromeSwitchRow = chromeSwitch.closest(".srow");
+      if (chromeSwitchRow === null) throw new Error("缺少 Chrome 开关行");
+      await waitFor(() =>
+        expect(within(chromeSwitchRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "写入开关失败",
+        ),
+      );
+
+      // 4) sites.setPermission 失败：分别覆盖其他网站、单个网站行、添加网站行（添加失败保留输入框与内容）
+      sites.setPermission = vi.fn(async () => {
+        throw new Error("保存网站规则失败");
+      });
+
+      // 4a) 改「其他网站」
+      const otherBtn = await screen.findByRole("combobox", { name: "其他网站" });
+      fireEvent.click(otherBtn);
+      fireEvent.click(screen.getByRole("option", { name: "允许" }));
+      const otherRow = otherBtn.closest(".srow");
+      if (otherRow === null) throw new Error("缺少其他网站行");
+      await waitFor(() =>
+        expect(within(otherRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "保存网站规则失败",
+        ),
+      );
+      expect(within(chromeSwitchRow as HTMLElement).queryByRole("alert")).toBeNull();
+
+      // 4b) 改 github.com 行
+      const ghBtn = screen.getByRole("combobox", { name: "github.com" });
+      fireEvent.click(ghBtn);
+      fireEvent.click(screen.getByRole("option", { name: "拒绝" }));
+      const ghRow = ghBtn.closest(".srow");
+      if (ghRow === null) throw new Error("缺少 github.com 行");
+      await waitFor(() =>
+        expect(within(ghRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "保存网站规则失败",
+        ),
+      );
+      expect(within(otherRow as HTMLElement).queryByRole("alert")).toBeNull();
+
+      // 4c) 添加网站失败：错误显示在添加行，且保留输入框和已输入内容
+      fireEvent.click(screen.getByRole("button", { name: /\+ 添加网站/ }));
+      const addInput = screen.getByRole("textbox", { name: "添加网站" });
+      fireEvent.change(addInput, { target: { value: "notion.so" } });
+      fireEvent.click(screen.getByRole("button", { name: "添加" }));
+      const addRow = addInput.closest(".srow");
+      if (addRow === null) throw new Error("缺少添加网站行");
+      await waitFor(() =>
+        expect(within(addRow as HTMLElement).getByRole("alert").textContent).toBe(
+          "保存网站规则失败",
+        ),
+      );
+      expect((screen.getByRole("textbox", { name: "添加网站" }) as HTMLInputElement).value).toBe(
+        "notion.so",
+      );
+
+      // 排空微任务队列确认无未处理的 Promise rejection
+      await new Promise<void>((resolve) => {
+        queueMicrotask(resolve);
+      });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("网站确认卡片与工具行", () => {

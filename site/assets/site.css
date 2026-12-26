@@ -1761,7 +1761,10 @@ main.night {
 }
 .privacy h1 {
   margin: 0;
-  font: 900 clamp(32px, 4vw, 44px) / 1.25 var(--serif);
+  font-family: inherit;
+  font-weight: 700;
+  font-size: clamp(32px, 4vw, 44px);
+  line-height: 1.25;
   color: var(--ink);
 }
 .privacy.release h2 {

@@ -476,11 +476,11 @@ impl UserBrowser {
     }
 
     /// 按主机名取网站图标（浏览器已有的缓存，不联网）。没有时为 None。
-    /// 没连着扩展时立即返回 None 且不写入缓存；连着时命中或缺失都只查一次。
+    /// 只缓存取到的图标；没连着扩展或暂时取不到时不写缓存，下次显示可再取。
     pub fn site_icon(&self, site: &str) -> Option<String> {
         site_of(&format!("https://{site}/")).filter(|parsed| parsed == site)?;
         if let Some(cached) = lock(&self.icons).get(site) {
-            return cached.clone();
+            return Some(cached.clone());
         }
         let mut conns = self.conns();
         if conns.is_empty() {
@@ -498,8 +498,8 @@ impl UserBrowser {
             .as_str()
             .filter(|icon| icon.starts_with("data:image/png;base64,"))
             .map(str::to_string)
-        });
+        })?;
         lock(&self.icons).insert(site.to_string(), icon.clone());
-        icon
+        Some(icon)
     }
 }

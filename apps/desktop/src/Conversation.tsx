@@ -5422,13 +5422,13 @@ export function PermissionCard({
     for (const s of pending.subjects) {
       if (s.kind !== "site" || !s.target) continue;
       const hit = cachedSiteIcon(s.target);
-      if (typeof hit === "string") {
+      if (hit !== undefined) {
         setSiteIcons((prev) =>
           prev.get(s.target) === hit ? prev : new Map(prev).set(s.target, hit),
         );
         continue;
       }
-      if (hit === null || !resolveSiteIcon) continue;
+      if (!resolveSiteIcon) continue;
       void resolveSiteIcon(s.target).then((icon) => {
         if (!alive || !icon) return;
         setSiteIcons((prev) =>

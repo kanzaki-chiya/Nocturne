@@ -212,7 +212,7 @@ pub struct UserBrowser {
     turns: Mutex<HashMap<String, String>>,
     /// 版本对不上时要更新哪一边
     mismatch: Mutex<HashMap<Kind, &'static str>>,
-    icons: Mutex<HashMap<String, Option<String>>>,
+    icons: Mutex<HashMap<String, String>>,
 }
 
 impl UserBrowser {

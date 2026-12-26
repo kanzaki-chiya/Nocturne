@@ -1,11 +1,11 @@
 /**
- * 网站图标的内存缓存（ADR-0155 第 7 节）：同一次应用运行里每个网站最多向外壳取一次，
- * 命中或缺失都只留在内存，不写进配置。
+ * 网站图标的内存缓存（ADR-0155 第 7 节）：只缓存取到的图标，不写进配置；
+ * 取不到或失败时不永久缓存，下次显示再试；同一时刻同一网站只发一个请求。
  */
-const cache = new Map<string, string | null>();
+const cache = new Map<string, string>();
 const inflight = new Map<string, Promise<string | undefined>>();
 
-export function cachedSiteIcon(site: string): string | null | undefined {
+export function cachedSiteIcon(site: string): string | undefined {
   return cache.get(site);
 }
 
@@ -13,20 +13,21 @@ export function siteIconResolver(
   fetchIcon: (site: string) => Promise<string | null>,
 ): (site: string) => Promise<string | undefined> {
   return (site: string) => {
-    if (cache.has(site)) {
-      return Promise.resolve(cache.get(site) ?? undefined);
+    const hit = cache.get(site);
+    if (hit !== undefined) {
+      return Promise.resolve(hit);
     }
     const pending = inflight.get(site);
     if (pending !== undefined) return pending;
     const request = fetchIcon(site)
       .then(
-        (icon) => (typeof icon === "string" && icon !== "" ? icon : null),
-        () => null,
+        (icon) => (typeof icon === "string" && icon !== "" ? icon : undefined),
+        () => undefined,
       )
       .then((icon) => {
-        cache.set(site, icon);
+        if (icon !== undefined) cache.set(site, icon);
         inflight.delete(site);
-        return icon ?? undefined;
+        return icon;
       });
     inflight.set(site, request);
     return request;
