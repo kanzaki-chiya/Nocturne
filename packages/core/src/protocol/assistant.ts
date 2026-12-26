@@ -144,6 +144,8 @@ export interface AssistantNotification {
  */
 export interface AssistantChatDelivery {
   turnId: string;
+  /** 确认卡片送达记录的请求 id；回复送达记录省略 */
+  requestId?: string | undefined;
   platform: string;
   connection: string;
   status: "sent" | "failed" | "unknown" | "waiting";

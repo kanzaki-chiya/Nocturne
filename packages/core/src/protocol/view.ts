@@ -805,7 +805,9 @@ function reduceDurable(view: SessionView, event: DurableEvent, rebuilding = fals
       const { turnId: target, ...delivery } = event.payload;
       const all = (view.chatDeliveries ??= {});
       all[target] = [
-        ...(all[target] ?? []).filter((d) => d.connection !== delivery.connection),
+        ...(all[target] ?? []).filter(
+          (d) => !(d.connection === delivery.connection && d.requestId === delivery.requestId),
+        ),
         delivery,
       ];
       break;

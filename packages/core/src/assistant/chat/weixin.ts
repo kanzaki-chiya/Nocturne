@@ -164,7 +164,7 @@ export function createWeixinAdapter(options: {
 
   return {
     platform: "weixin",
-    // 超过 24 小时没有来信时能否主动发送还没有测完
+    // 12-26 实测安静一天后平台拒收，不能稳定主动发送（ADR-0147 第二期第 8 节）
     proactive: false,
     buttons: false,
     retainsCredential: true,

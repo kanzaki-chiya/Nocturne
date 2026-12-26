@@ -407,6 +407,7 @@ const payloadSchemas = {
   "assistant.notified": z.object({ title: z.string(), body: z.string() }),
   "assistant.chat_delivery": z.object({
     turnId: z.string(),
+    requestId: z.string().optional(),
     platform: z.string(),
     connection: z.string(),
     status: z.enum(["sent", "failed", "unknown", "waiting"]),

@@ -68,6 +68,7 @@ export * from "./quotes.js";
 export * from "./shell-pattern.js";
 export * from "./git.js";
 export * from "./assistant.js";
+export * from "./chat-channel.js";
 export {
   assistantAnswers,
   askedQuestion,

@@ -252,7 +252,11 @@ export const users = (session: RuntimeSession) =>
 export const deliveries = (session: RuntimeSession) =>
   session
     .durableEvents()
-    .flatMap((event) => (event.type === "assistant.chat_delivery" ? [event.payload.status] : []));
+    .flatMap((event) =>
+      event.type === "assistant.chat_delivery" && event.payload.requestId === undefined
+        ? [event.payload.status]
+        : [],
+    );
 export const idle = (session: RuntimeSession) =>
   until(() => {
     expect(session.isIdle()).toBe(true);

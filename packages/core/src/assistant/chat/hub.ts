@@ -127,6 +127,8 @@ interface Card {
   elsewhere?: true | undefined;
   /** 已经开始发送 */
   shown?: boolean | undefined;
+  /** 断网等待重试时已记录过一次 waiting */
+  waiting?: boolean | undefined;
   /** 按编号回答时的发出时间（平台时钟）。没有值时不收编号。 */
   openedAt?: number | undefined;
   /** 按钮只认当前这张卡片 */
@@ -771,10 +773,29 @@ export function createChatHub(options: ChatHubOptions) {
     showCard(link);
     refreshTyping(link);
   }
+  async function recordCard(link: Link, card: Card, status: AssistantChatDelivery["status"]) {
+    if (!card.turnId) return;
+    await held?.session
+      .record({
+        turnId: card.turnId,
+        requestId: card.id,
+        platform: link.adapter.platform,
+        connection: link.chat.id,
+        status,
+      })
+      .catch(() => undefined);
+  }
   /** 一次只发一张，答完再发下一张 */
   function showCard(link: Link) {
     const card = link.cards[0];
-    if (!card || card.shown || link.closing || link.expired) return;
+    if (!card || card.shown || link.closing) return;
+    if (link.expired) {
+      card.shown = true;
+      link.handled.set(card.id, card);
+      background(link, recordCard(link, card, "failed"));
+      dropCards(link, (item) => item === card);
+      return;
+    }
     card.shown = true;
     link.sending = link.sending.then(() => present(link, card));
     background(link, link.sending);
@@ -814,10 +835,19 @@ export function createChatHub(options: ChatHubOptions) {
     }
     if (sent.status === "offline") {
       card.shown = false;
+      const first = !card.waiting;
+      card.waiting = true;
+      if (first) await recordCard(link, card, "waiting");
       retryLater(link);
     } else if (sent.status === "sent" && !buttons && !notice) {
       card.openedAt = sent.at;
       card.ref = sent.ref;
+      await recordCard(link, card, "sent");
+    } else if (notice && !buttons) {
+      // 仅提示到电脑或手机处理，聊天里无法确认，系统通知照常发
+      await recordCard(link, card, "failed");
+    } else {
+      await recordCard(link, card, sent.status);
     }
     background(link, save());
     // 只能在电脑上处理的，不挡住后面的卡片
@@ -962,19 +992,32 @@ export function createChatHub(options: ChatHubOptions) {
     return first?.type === "message.user" ? first.payload : undefined;
   }
 
+  function isBriefingTurn(events: readonly DurableEvent[], turnId: string | undefined): boolean {
+    if (!turnId) return false;
+    return events.some(
+      (item) =>
+        item.turnId === turnId &&
+        item.type === "message.user" &&
+        !item.payload.steer &&
+        item.payload.schedule?.kind === "briefing",
+    );
+  }
+
   /** 这条日志要发给这个聊天的内容 */
-  function replyFor(
+  function repliesFor(
     events: readonly DurableEvent[],
     event: DurableEvent,
     chat: StoredChat,
     session: string,
-  ): Omit<StoredReply, "next"> | undefined {
-    if (event.type === "assistant.notified")
-      return chat.briefing
-        ? { text: notificationText(event.payload), source: { session, seq: event.seq } }
-        : undefined;
+  ): Omit<StoredReply, "next">[] {
+    if (event.type === "assistant.notified") {
+      if (!chat.briefing) return [];
+      // 简报轮次留到本轮结束再决定：有正文时只发正文，没有正文时才发通知
+      if (isBriefingTurn(events, event.turnId)) return [];
+      return [{ text: notificationText(event.payload), source: { session, seq: event.seq } }];
+    }
     if (event.type !== "turn.completed" && !(event.type === "message.user" && event.payload.steer))
-      return undefined;
+      return [];
     const { turnId } = event;
     const inside = events.filter((item) => item.turnId === turnId && item.seq < event.seq);
     const last = inside.findLast(
@@ -984,7 +1027,7 @@ export function createChatHub(options: ChatHubOptions) {
       event.type === "message.user" &&
       (last?.type !== "message.assistant" || last.payload.toolCalls.length > 0)
     )
-      return undefined;
+      return [];
     // 只按这之前已经插话的聊天发送；插话前写的段落不补发。
     const before = inside.filter((item) => last === undefined || item.seq < last.seq);
     const own = before.findLast(
@@ -1010,11 +1053,11 @@ export function createChatHub(options: ChatHubOptions) {
       const latest = inside.findLast(
         (item) => item.type === "message.user" && item.payload.channel?.connection === chat.id,
       );
-      if (!latest) return undefined;
+      if (!latest) return [];
       const stoppedTo = chat.refs.findLast(
         (ref) => ref.replyTarget && ref.session === session && ref.seq === latest.seq,
       )?.id;
-      return { turnId, replyTo: stoppedTo, text: CHAT_TEXTS.stopped };
+      return [{ turnId, replyTo: stoppedTo, text: CHAT_TEXTS.stopped }];
     }
     const text =
       last?.type === "message.assistant" &&
@@ -1022,15 +1065,30 @@ export function createChatHub(options: ChatHubOptions) {
         ? replyText(inside, last)
         : "";
     const failure = reason === "done" ? "" : assistantFailure(reason, error?.message);
-    if (!text) return failure && anyOwn ? { turnId, text: failure } : undefined;
-    if (!own && !briefing) return undefined;
-    return {
-      turnId,
-      replyTo,
-      text: [text, failure].filter(Boolean).join("\n\n"),
-      markdown: true,
-      ...(last ? { source: { session, seq: last.seq } } : {}),
-    };
+    if (!text) {
+      if (event.type === "turn.completed" && briefing) {
+        const notices = inside.filter(
+          (item): item is DurableEvent & { type: "assistant.notified" } =>
+            item.type === "assistant.notified",
+        );
+        if (notices.length > 0)
+          return notices.map((item) => ({
+            text: notificationText(item.payload),
+            source: { session, seq: item.seq },
+          }));
+      }
+      return failure && anyOwn ? [{ turnId, text: failure }] : [];
+    }
+    if (!own && !briefing) return [];
+    return [
+      {
+        turnId,
+        replyTo,
+        text: [text, failure].filter(Boolean).join("\n\n"),
+        markdown: true,
+        ...(last ? { source: { session, seq: last.seq } } : {}),
+      },
+    ];
   }
 
   /** 从上次处理到的位置往后看日志。直播和重启走同一条路。 */
@@ -1045,10 +1103,10 @@ export function createChatHub(options: ChatHubOptions) {
       const start = events.findLastIndex((event) => event.seq <= from) + 1;
       let found = false;
       for (const event of events.slice(start)) {
-        const reply = replyFor(events, event, chat, session.id);
-        if (!reply) continue;
-        push(link, reply);
-        found = true;
+        for (const reply of repliesFor(events, event, chat, session.id)) {
+          push(link, reply);
+          found = true;
+        }
       }
       chat.done = { session: session.id, seq };
       if (found)
