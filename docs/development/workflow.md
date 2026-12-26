@@ -147,6 +147,17 @@ Phase 2 的 CLI 冒烟（`apps/cli`）：在临时目录生成一个含失败测
 
 仅在不含敏感信息的测试工作区中运行冒烟测试——工作区内容会发送给模型服务。文档改动至少检查所有相对链接可达。
 
+助理长期记忆真实模型评测（[ADR-0156](../decisions/ADR-0156-assistant-memory.md)）同样独立于 `pnpm test` 与 `pnpm test:smoke`，通过单独命令运行：
+
+```bash
+pnpm build
+node --env-file=.env scripts/eval-assistant-memory.mjs \
+  --model opencode-go/muse-ember-1.1 \
+  --days 30 --mode both --runs 2
+```
+
+脚本使用完全虚构的 30 天合成对话（`scripts/eval-assistant-memory-data.mjs`），在临时 `NOCTURNE_HOME` 中分别在「自动整理（`consolidate`）」与「不整理（`baseline`）」两种设置下跑完真实整理流程与两次以上真实摘要，再逐题向助理提问并按确定性规则汇报「记对 / 记错 / 没说过的事编出」三项计数、判错回答与总用量。凭据与端点地址只从 `.env` / 环境变量读取（`NOCTURNE_SMOKE_API_KEY` + `NOCTURNE_SMOKE_BASE_URL`，或 `NOCTURNE_SMOKE_OPENCODE_API_KEY` + `NOCTURNE_SMOKE_OPENCODE_BASE_URL`），不读取用户真实助理日志或记忆。
+
 ADR-0061 Gemini 冒烟只要求 `NOCTURNE_SMOKE_OPENCODE_API_KEY` 与 `NOCTURNE_SMOKE_OPENCODE_GEMINI_MODEL`，覆盖纯文本、带工具调用的后续一步（签名回传）、`high` 思考档位；与三协议回归独立跳过。用例经隔离的 providers.json 和内置快照装配，实际请求走 models.dev `/inference/go/...` 地址，测试输出仅记录 URL，不输出鉴权头。可临时设置模型变量为 `gemini-4-argon-contributor`，无需改 `.env`。
 
 ### UI 截图验收清单

@@ -8,6 +8,7 @@
 |---|---|
 | message.assistant | 按事件模型计入每次请求 |
 | session.titled | 按 provider/model 字符串计入标题请求 |
+| assistant.memory_consolidated | 按 provider/model 字符串计入助理自动整理记忆请求，口径同 `session.titled` |
 | attachment.described | 同上，计入图片描述请求 |
 | page.model_called | 按事件中的 provider/model 统计页面调用。记录的用量计入会话，独立于 Turn 的用量 |
 | permission.reviewed | 有模型与用量且 cached=false 时计入，缓存结果不重复收费 |

@@ -148,7 +148,7 @@
 
 ### assistant
 
-负责[助理](assistant.md)配置、当前段生命周期与内置提示词。依赖 protocol、platform 和 config 的文件写入接口。Runtime 注入会话、记忆与调度能力。
+负责[助理](assistant.md)配置、当前段生命周期、空闲自动整理记忆（`assistant/memory-consolidate.ts`）与内置提示词。依赖 protocol、platform、config（文件写入与凭据键名规则）与 provider（错误分类与中性请求类型），不直接依赖 memory 或 agent；Runtime 注入会话、记忆读写、只读旧段与调度能力。
 
 ### schedule
 
