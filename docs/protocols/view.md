@@ -255,7 +255,7 @@ interface SessionNotice {
 
 ## 3. 持久事件归约
 
-[助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin`、`schedule` 和 `channel`。客户端按 `channel.platform` 显示平台图标，不认识的值按普通消息显示。`chatDeliveries[turnId]` 是这一轮回复发到聊天软件的结果，每个连接一条 `{ platform, connection, status }`，取自[最后一条 `assistant.chat_delivery`](events.md#31-持久化事件)。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。`origin: "schedule"` 也可表示继承权限的回报或外部唤醒，只有 `schedule` 字段存在才显示计划触发行。开场只记 `turnOrigins`，不生成 `UserEntry`、待发项、搜索文本或标题。回复正常显示，完成时沿用 `schedule` 的静默规则。`localTimeContext` 不进入客户端 `content`。首句标题跳过 schedule 来源。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，前者在忙时可无 turnId，后者还生成 `permission` 类型的 notice。`assistant.approval_snapshot` 不生成可答复的卡片。回退时随有效历史重建。
+[助理](../architecture/assistant.md)的 `meta.assistant` 标识段。`UserEntry` 与 `input.pending.items` 透传 `origin`、`schedule` 和 `channel`。客户端按 `channel.platform` 显示平台图标，不认识的值按普通消息显示。`chatDeliveries[turnId]` 是这一轮回复（无 `requestId`）与确认卡片（带 `requestId`）发到聊天软件的结果，每个连接及请求各留一条 `{ requestId?, platform, connection, status }`，取自[最后一条 `assistant.chat_delivery`](events.md#31-持久化事件)。`turnOrigins[turnId]` 只由非插话的首条输入设置，缺省按 `user` 处理。`origin: "schedule"` 也可表示继承权限的回报或外部唤醒，只有 `schedule` 字段存在才显示计划触发行。开场只记 `turnOrigins`，不生成 `UserEntry`、待发项、搜索文本或标题。回复正常显示，完成时沿用 `schedule` 的静默规则。`localTimeContext` 不进入客户端 `content`。首句标题跳过 schedule 来源。`assistantRecords` 按日志顺序保留 `assistant.notified` 与 `assistant.approval_expired` 的事件信封和载荷，前者在忙时可无 turnId，后者还生成 `permission` 类型的 notice。`assistant.approval_snapshot` 不生成可答复的卡片。回退时随有效历史重建。
 
 助理的待发用户消息以条目 id 作为送达时的 messageId，客户端按该值替换气泡。成功的 `ask_user` 从输入恢复题目，`output.asked` 标记不等待的提问，旧 `answers` 按题目与回答分别呈现。无需创建 pendingQuestion。
 

@@ -609,7 +609,9 @@ DEALINGS IN THE FONT SOFTWARE.
 
 `omp.svg`（Oh My Pi）取自官方仓库 [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) `main` 分支的 `assets/icon.svg`，该项目按 **MIT** 许可分发（许可证全文在同一仓库 `LICENSE`）；π 字形的浅色填充改为 `currentColor` 以适配明暗主题，橙色插件接口保持原样。
 
-图标中的商标归各自所有者，仅用于标识对应的服务商、模型与工具。
+`wechat.svg`、`wechat-color.svg`（WeChat）与 `qq.svg`、`qq-color.svg`（QQ）路径取自 [Simple Icons](https://github.com/simple-icons/simple-icons)（**CC0-1.0** 公有领域献出），去掉 `<title>` 与 `role`，单色版改用 `currentColor`，彩色版填入对应品牌色。
+
+图标中的商标归各自所有者，仅用于标识对应的服务商、模型、工具与聊天平台。
 
 ## 参考的预设地址数据
 

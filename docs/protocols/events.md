@@ -107,7 +107,7 @@ Code Mode（[ADR-0137](../decisions/ADR-0137-code-mode.md)）：`execute` 代码
 |---|---|---|
 | `assistant.approval_snapshot` | — | `pending` 为 `{ requestId, callId, targets }` 数组，仅供启动时恢复，空数组表示已清空 |
 | `assistant.notified` | 可选 | `{ title, body }`，请求通知的时间用事件 `time` |
-| `assistant.chat_delivery` | — | `{ turnId, platform, connection, status }`，这一轮的回复发到聊天软件的结果。`status` 为 `sent`、`failed`、`unknown`（不确定，不重发）或 `waiting`（断网未发出，恢复后补发）。同一轮、同一连接以最后一条为准 |
+| `assistant.chat_delivery` | — | `{ turnId, requestId?, platform, connection, status }`，这一轮的回复（无 `requestId`）或确认卡片（带 `requestId`）发到聊天软件的结果。`status` 为 `sent`、`failed`、`unknown`（不确定，不重发）或 `waiting`（断网未发出，恢复后补发）。同一轮、同一连接与同一请求（或回复）以最后一条为准 |
 | `assistant.approval_expired` | — | `{ requestId, callId, targets: string[] }`，记录未获批准的操作，不发起请求 |
 | `session.created` | — | `formatVersion`、`nocturneVersion`、`cwd`、`workspaceRoot`、`model: ModelRef`、`permissionPreset`、`reasoningEffort?`（思考档位，ADR-0018；缺省按 `off` 处理）、`parent?`（`{ sessionId, callId }`，仅子会话存在；Phase 6，[subagent.md](../architecture/subagent.md) 第 5 节）、`schedule?`（`{ taskId, scheduledAt, trigger }`，仅定时任务发起的会话存在；可选字段，旧版本忽略，ADR-0064，见 [schedule.md](../architecture/schedule.md)）、`client?`（`{ kind: "agent", name, deviceId, id? } \| { kind: "session", sessionId }`：agent 来源由 RPC 服务端在 `origin: "agent"` 连接创建会话时填入，session 来源由 Runtime 在顶层会话派发创建时填入，不取自工具入参；旧 agent 形状保持不变，降级恢复限制见本节上文；见 [ADR-0074](../decisions/ADR-0074-mcp-server-for-outside-agents.md) §5）、`suite?`（`{ id, role: "coordinator" | "thread", threadId? }`，仅组曲指挥与组曲线程存在；可选字段，旧版本忽略，不提升 `formatVersion`，见 [ADR-0097](../decisions/ADR-0097-suites.md)） |
 | `session.dispatched` | — | `dispatchId`、`targetSessionId`、`action: "start" \| "send"`（ADR-0136：顶层会话派发关联） |
