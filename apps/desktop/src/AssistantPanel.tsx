@@ -3,6 +3,7 @@
  * 选形象和编辑形象。外壳的动画和窄窗口规则与右侧面板一致。
  */
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,7 @@ import {
   ASSISTANT_FIGURES,
   ASSISTANT_LOOK_OPTIONS,
   describeSchedulePlan,
+  type AssistantChatPlatform,
   type AssistantFigure as Figure,
   type AssistantLookKey,
   type AssistantOverview,
@@ -21,7 +23,7 @@ import {
   type MemoryScopeOverview,
   type ReasoningEffort,
 } from "@nocturne/core/protocol";
-import type { RpcRuntime } from "@nocturne/rpc/client";
+import type { RpcClient, RpcRuntime } from "@nocturne/rpc/client";
 
 import {
   formatDayClock,
@@ -38,9 +40,12 @@ import {
   lookOf,
   type AssistantMood,
 } from "./assistant-avatar";
+import { AssistantChatSubpage, chatStatusDisplay } from "./AssistantChatPanel";
 import { AssistantFigure, FigureSvg } from "./AssistantFigure";
 import { ASSISTANT_IMAGE_TYPES } from "./assistant-image";
 import { StateDot } from "./AssistantSessionRow";
+import { BrandIcon } from "./BrandIcon";
+import { chatPlatformIcon } from "./brand-icons";
 import {
   assistantFailure,
   assistantTaskInput,
@@ -77,7 +82,7 @@ export const ASSISTANT_PANEL_WIDTH = 340;
 export type { AssistantDrafts };
 export const taskInput = assistantTaskInput;
 
-type View = "activity" | "settings" | "figures" | "figure" | "memory";
+type View = "activity" | "settings" | "figures" | "figure" | "memory" | "chat";
 
 /** 对话页里 /model 等斜杠命令改的是助理配置，不是当前段 */
 export function assistantTarget(
@@ -188,6 +193,9 @@ export function AssistantRail({
 
 export interface AssistantPanelProps {
   api: RpcRuntime;
+  client?: RpcClient | undefined;
+  /** 面板是否打开（关闭动画期间为 false，便于立即取消进行中的聊天配对） */
+  open?: boolean | undefined;
   overview: AssistantOverview;
   /** 上传图片的 data URL */
   image: string | undefined;
@@ -210,6 +218,8 @@ export interface AssistantPanelProps {
 
 export function AssistantPanel({
   api,
+  client,
+  open = true,
   overview,
   image,
   mood,
@@ -234,6 +244,28 @@ export function AssistantPanel({
   const [selected, setSelected] = useState<string>();
   const [detail, setDetail] = useState<MemoryEntry>();
   const [deleting, setDeleting] = useState(false);
+  const [chats, setChats] = useState<AssistantChatPlatform[]>([]);
+  const [chatPlatform, setChatPlatform] = useState<string>();
+
+  const loadChats = useCallback(() => {
+    if (typeof api.listAssistantChats !== "function") return;
+    void api
+      .listAssistantChats()
+      .then((list) => {
+        setChats(list);
+      })
+      .catch(() => undefined);
+  }, [api]);
+
+  useEffect(() => {
+    loadChats();
+    const off = client?.onNotification("assistant.chatsChanged", ({ platforms }) => {
+      setChats(platforms);
+    });
+    return () => {
+      off?.();
+    };
+  }, [client, loadChats, overview.id]);
 
   const {
     models,
@@ -279,6 +311,9 @@ export function AssistantPanel({
         setSelected(undefined);
         root.current?.focus({ preventScroll: true });
       }
+    } else if (view === "chat") {
+      setChatPlatform(undefined);
+      show("settings");
     }
   };
   useEffect(() => {
@@ -468,6 +503,37 @@ export function AssistantPanel({
           (permissionPreset) => ({ permissionPreset }),
         )}
       </SettingsGroup>
+      <SettingsGroup>
+        {taskRow("briefing")}
+        {taskRow("check")}
+      </SettingsGroup>
+      {chats.length > 0 && (
+        <SettingsGroup title="连接">
+          {chats.map((chat) => {
+            const status = chatStatusDisplay(chat.status);
+            const icon = chatPlatformIcon(chat.platform);
+            return (
+              <SettingsOpenRow
+                key={chat.platform}
+                className={status?.bad ? "assistant-chat-row-bad" : undefined}
+                label={
+                  <span className="assistant-chat-label">
+                    {icon !== undefined && <BrandIcon icon={icon} size="lg" />}
+                    <span className="assistant-row-name">{chat.name}</span>
+                  </span>
+                }
+                value={status?.text}
+                onClick={() =>
+                  void leave(() => {
+                    setChatPlatform(chat.platform);
+                    show("chat");
+                  })
+                }
+              />
+            );
+          })}
+        </SettingsGroup>
+      )}
       <SettingsGroup title="始终允许">
         {(
           [
@@ -484,10 +550,6 @@ export function AssistantPanel({
             />
           </SettingsRow>
         ))}
-      </SettingsGroup>
-      <SettingsGroup>
-        {taskRow("briefing")}
-        {taskRow("check")}
       </SettingsGroup>
       <SettingsGroup title="工作目录">
         {overview.workspaces.map((path, index) => (
@@ -761,6 +823,8 @@ export function AssistantPanel({
     </div>
   );
 
+  const activeChat =
+    chatPlatform !== undefined ? chats.find((item) => item.platform === chatPlatform) : undefined;
   const glow = glowOf(avatar);
   const editing = view === "figures" || view === "figure";
   const main = (
@@ -819,19 +883,30 @@ export function AssistantPanel({
       aria-label={overview.name}
       tabIndex={-1}
       style={
-        glow === undefined || view === "memory"
+        glow === undefined || view === "memory" || view === "chat"
           ? undefined
           : ({ "--assistant-glow": glow } as CSSProperties)
       }
     >
       <div className="settings-deck">
-        {view === "memory"
-          ? memoryBody
-          : view === "figures" || (view === "figure" && !editor)
-            ? figures
-            : view === "figure"
-              ? editor
-              : main}
+        {view === "memory" ? (
+          memoryBody
+        ) : view === "chat" && activeChat !== undefined ? (
+          <AssistantChatSubpage
+            api={api}
+            client={client}
+            platform={activeChat}
+            active={open}
+            onBack={back}
+            onRefreshChats={loadChats}
+          />
+        ) : view === "figures" || (view === "figure" && !editor) ? (
+          figures
+        ) : view === "figure" ? (
+          editor
+        ) : (
+          main
+        )}
       </div>
       {deleting && selected !== undefined && (
         <MemoryDeleteDialog

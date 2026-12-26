@@ -94,6 +94,19 @@
   max-width: 76%;
   min-width: 0;
 }
+.conversation .u-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+}
+.conversation .u-channel {
+  color: var(--a-muted);
+  flex: none;
+  margin-bottom: var(--space-2-5);
+}
 .conversation .u-bubble {
   background: var(--a-raised);
   border-radius: var(--radius-3);

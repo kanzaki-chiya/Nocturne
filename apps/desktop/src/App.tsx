@@ -169,6 +169,7 @@ import { BackendPool } from "./backends";
 import type { DesktopHost } from "./host";
 import { NodeHelp } from "./NodeHelp";
 import {
+  ChatDeliveryGate,
   decideNotification,
   recordNotification,
   reportTarget,
@@ -178,6 +179,7 @@ import {
   notifyPrefsFrom,
   sessionMarkFor,
   pushRemoteNotification,
+  type NotifyDecision,
 } from "./notify";
 import { abbreviateHome } from "./paths";
 import { useSidePanel, type SidePanelController } from "./PanelHost";
@@ -599,6 +601,7 @@ export function App({ host }: { host: DesktopHost }) {
     ensembleSeenRequests: new Map<string, Set<string>>(),
     subagentSeenRequests: new Map<string, Set<string>>(),
     ensembleNotifyMember: new Map<string, string>(),
+    chatGate: new ChatDeliveryGate(),
   });
   notifyState.current.selectedId = selectedId;
   notifyState.current.page = page;
@@ -612,6 +615,7 @@ export function App({ host }: { host: DesktopHost }) {
   const markSeen = useCallback(
     (id: string | null) => {
       if (id === null) return;
+      notifyState.current.chatGate.clearSession(id);
       void host.dismissNotification(id);
       setSessionMarks((cur) => {
         if (!(id in cur)) return cur;
@@ -621,6 +625,12 @@ export function App({ host }: { host: DesktopHost }) {
     },
     [host],
   );
+  useEffect(() => {
+    const gate = notifyState.current.chatGate;
+    return () => {
+      gate.clear();
+    };
+  }, []);
 
   // Conversations 只建一次：事件回调经 ref 读最新实现，避免闭包停在首帧
   const onSessionEventRef = useRef<(sessionId: string, event: RuntimeEvent, live: boolean) => void>(
@@ -740,7 +750,7 @@ export function App({ host }: { host: DesktopHost }) {
         ? {
             name: context.overview?.name ?? "助理",
             view: () => assistantView,
-            ...(event.type === "turn.completed" && event.turnId && assistantView
+            ...(event.turnId && assistantView
               ? {
                   sentByThisDevice: sentByThisDevice(sessionId, assistantView, event.turnId),
                   sentByOtherDevice: sentByOtherDevice(sessionId, assistantView, event.turnId),
@@ -824,17 +834,24 @@ export function App({ host }: { host: DesktopHost }) {
         }
         return;
       }
+      if (live && isAssistant) state.chatGate.onEvent(sessionId, event);
       // 在看 = 窗口有焦点 + 正显示该会话 + 没被设置区盖住（page === null）
-      const watching =
-        state.focused &&
-        state.page === null &&
-        !state.schedulesOpen &&
-        !state.suitesOpen &&
-        !state.pagesOpen &&
-        state.selectedId === sessionId &&
-        (isAssistant
-          ? context.assistantVisible && !context.assistantCovered && !context.searchOpen
-          : !context.assistantVisible);
+      const isCurrentlyWatching = () => {
+        const cur = notifyState.current;
+        const ctx = assistantState.current;
+        return (
+          cur.focused &&
+          cur.page === null &&
+          !cur.schedulesOpen &&
+          !cur.suitesOpen &&
+          !cur.pagesOpen &&
+          cur.selectedId === sessionId &&
+          (isAssistant
+            ? ctx.assistantVisible && !ctx.assistantCovered && !ctx.searchOpen
+            : !ctx.assistantVisible)
+        );
+      };
+      const watching = isCurrentlyWatching();
       if (!isAssistant && live && !watching) {
         const mark = sessionMarkFor(event);
         if (mark !== null) {
@@ -884,17 +901,57 @@ export function App({ host }: { host: DesktopHost }) {
         session: notifySession,
         seenRequestIds: subagentSeen,
       });
-      if (subagentDecision !== null) {
-        recordNotification(state.seen, sessionId, "attention");
+      const deliverDesktopNotice = (resolved: NotifyDecision) => {
+        if (resolved.remoteOnly) {
+          void pushRemoteNotification(pool.get(), remoteRef.current, host.note);
+          return;
+        }
+        recordNotification(state.seen, sessionId, resolved.kind);
         state.ensembleNotifyMember.delete(sessionId);
         void host.notify({
           sessionId,
-          title: subagentDecision.title,
-          body: subagentDecision.body,
+          title: resolved.title,
+          body: resolved.body,
           sound: state.prefs.sound,
         });
         void host.requestAttention();
         void pushRemoteNotification(pool.get(), remoteRef.current, host.note);
+      };
+      if (subagentDecision !== null) {
+        if (isAssistant) {
+          const parentCallId =
+            event.type === "subagent.permissions"
+              ? event.payload.pending.find((p) => p.requestId === subagentDecision.requestId)
+                  ?.parentCallId
+              : undefined;
+          const launchEntry =
+            parentCallId !== undefined
+              ? assistantView?.entries.findLast(
+                  (entry) => entry.kind === "tool" && entry.callId === parentCallId,
+                )
+              : undefined;
+          const launchTurnId = launchEntry?.kind === "tool" ? launchEntry.turnId : undefined;
+          state.chatGate.handle({
+            sessionId,
+            event,
+            view: assistantView,
+            decision: subagentDecision,
+            requestId: subagentDecision.requestId,
+            parentCallId,
+            sentByThisDevice:
+              launchTurnId && assistantView
+                ? sentByThisDevice(sessionId, assistantView, launchTurnId)
+                : false,
+            sentByOtherDevice:
+              launchTurnId && assistantView
+                ? sentByOtherDevice(sessionId, assistantView, launchTurnId)
+                : false,
+            isWatching: isCurrentlyWatching,
+            fire: deliverDesktopNotice,
+          });
+          return;
+        }
+        deliverDesktopNotice(subagentDecision);
         return;
       }
       const decision = decideNotification({
@@ -908,20 +965,20 @@ export function App({ host }: { host: DesktopHost }) {
         turnStartedAt: state.turnStarts.get(sessionId),
       });
       if (decision === null) return;
-      if (decision.remoteOnly) {
-        void pushRemoteNotification(pool.get(), remoteRef.current, host.note);
+      if (isAssistant) {
+        state.chatGate.handle({
+          sessionId,
+          event,
+          view: assistantView,
+          decision,
+          sentByThisDevice: source?.sentByThisDevice,
+          sentByOtherDevice: source?.sentByOtherDevice,
+          isWatching: isCurrentlyWatching,
+          fire: deliverDesktopNotice,
+        });
         return;
       }
-      recordNotification(state.seen, sessionId, decision.kind);
-      state.ensembleNotifyMember.delete(sessionId);
-      void host.notify({
-        sessionId,
-        title: decision.title,
-        body: decision.body,
-        sound: state.prefs.sound,
-      });
-      void host.requestAttention();
-      void pushRemoteNotification(pool.get(), remoteRef.current, host.note);
+      deliverDesktopNotice(decision);
     },
     [host, conversations, pool],
   );
@@ -3941,6 +3998,8 @@ export function App({ host }: { host: DesktopHost }) {
               <AssistantPanel
                 key={overview.id}
                 api={pageClient.runtime}
+                client={pageClient}
+                open={assistantPanelOpen}
                 overview={overview}
                 image={assistantImage}
                 mood={mood}

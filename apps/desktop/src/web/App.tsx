@@ -219,7 +219,7 @@ export function PhoneApp({
                         current.sessionId === id,
                     ),
                   turnOrigin: event.turnId ? entry.view.turnOrigins?.[event.turnId] : undefined,
-                  ...(event.type === "turn.completed" && event.turnId
+                  ...(event.turnId
                     ? {
                         sentByThisDevice: sentByThisDevice(sessionId, entry.view, event.turnId),
                         sentByOtherDevice: sentByOtherDevice(sessionId, entry.view, event.turnId),

@@ -14,6 +14,8 @@ import {
   type ReactNode,
 } from "react";
 import { type Token, type Tokens } from "marked";
+import { BrandIcon } from "./BrandIcon";
+import { chatPlatformIcon } from "./brand-icons";
 import { Badge, Button, Checkbox, ICON_MD, ICON_SM, Icon, IconButton } from "./ui";
 import { DraftAttachments } from "./DraftAttachments";
 import {
@@ -162,6 +164,7 @@ import {
   type TurnChangeDiff,
   type Grant,
   type ApplicationTarget,
+  CHAT_PLATFORMS,
   isImportedTurn,
 } from "@nocturne/core/protocol";
 import type { RpcSession } from "@nocturne/rpc/client";
@@ -2574,6 +2577,11 @@ function UserMessage({
       ? `${untrackedCallsText(target?.untrackedCalls ?? 0, target?.untrackedByKind)}的改动不还原`
       : "";
   const editInfo = [editInfoLead, editInfoTail].filter(Boolean).join("；");
+  const channelPlatform = entry.channel?.platform;
+  const channelIcon =
+    channelPlatform !== undefined ? chatPlatformIcon(channelPlatform, true) : undefined;
+  const channelLabel =
+    channelPlatform !== undefined ? CHAT_PLATFORMS[channelPlatform]?.name : undefined;
   return (
     <article
       className={`u${editing ? " editing" : ""}${searchHit ? " search-hit" : ""}${quoteFlash && quoteFlashMode === "message" ? " quote-flash" : ""}`}
@@ -2714,156 +2722,168 @@ function UserMessage({
           </div>
         ) : (
           <>
-            <div className="u-bubble" ref={bubble}>
-              {scheduleSource?.preface !== undefined && (
-                <span className="sched-pre">{scheduleSource.preface}</span>
+            <div className="u-row">
+              {channelIcon !== undefined && channelLabel !== undefined && (
+                <BrandIcon
+                  icon={channelIcon}
+                  size="sm"
+                  className="u-channel"
+                  label={channelLabel}
+                />
               )}
-              <UserImages
-                attachments={entry.attachments ?? []}
-                images={images}
-                session={session}
-                visible={visible}
-              />
-              {(entry.files ?? []).map((file) => (
-                <button
-                  type="button"
-                  className="fcard"
-                  key={file.file}
-                  title={fileSaveErrors[file.file]}
-                  onClick={() => {
-                    // 本地消息的文件还没写进会话，点了没有可打开的副本
-                    if (file.sha256.startsWith("local:")) return;
-                    if (fileLinks) {
-                      const escaped = file.file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                      const reference = entry.content
-                        .filter((block) => block.type === "text")
-                        .map((block) => block.text)
-                        .join("\n");
-                      const raw = new RegExp(`path="([^"]*[\\\\/]${escaped})"`).exec(
-                        reference,
-                      )?.[1];
-                      if (raw) {
-                        const path = raw
-                          .replace(/&quot;/g, '"')
-                          .replace(/&lt;/g, "<")
-                          .replace(/&gt;/g, ">")
-                          .replace(/&amp;/g, "&");
-                        const action =
-                          file.text && fileLinks.viewSource
-                            ? fileLinks.viewSource(path)
-                            : fileLinks.reveal(path);
-                        void action.catch((reason: unknown) => {
-                          setError(String(reason));
-                        });
+              <div className="u-bubble" ref={bubble}>
+                {scheduleSource?.preface !== undefined && (
+                  <span className="sched-pre">{scheduleSource.preface}</span>
+                )}
+                <UserImages
+                  attachments={entry.attachments ?? []}
+                  images={images}
+                  session={session}
+                  visible={visible}
+                />
+                {(entry.files ?? []).map((file) => (
+                  <button
+                    type="button"
+                    className="fcard"
+                    key={file.file}
+                    title={fileSaveErrors[file.file]}
+                    onClick={() => {
+                      // 本地消息的文件还没写进会话，点了没有可打开的副本
+                      if (file.sha256.startsWith("local:")) return;
+                      if (fileLinks) {
+                        const escaped = file.file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                        const reference = entry.content
+                          .filter((block) => block.type === "text")
+                          .map((block) => block.text)
+                          .join("\n");
+                        const raw = new RegExp(`path="([^"]*[\\\\/]${escaped})"`).exec(
+                          reference,
+                        )?.[1];
+                        if (raw) {
+                          const path = raw
+                            .replace(/&quot;/g, '"')
+                            .replace(/&lt;/g, "<")
+                            .replace(/&gt;/g, ">")
+                            .replace(/&amp;/g, "&");
+                          const action =
+                            file.text && fileLinks.viewSource
+                              ? fileLinks.viewSource(path)
+                              : fileLinks.reveal(path);
+                          void action.catch((reason: unknown) => {
+                            setError(String(reason));
+                          });
+                          return;
+                        }
+                      }
+                      if (saveFile !== undefined) {
+                        setFileSaveErrors((prev) =>
+                          prev[file.file] === undefined
+                            ? prev
+                            : { ...prev, [file.file]: undefined },
+                        );
+                        void (async () => {
+                          try {
+                            const result = await session.readAttachment(file.file);
+                            await saveFile({
+                              filename: file.label,
+                              mimeType: result.mimeType,
+                              bytes: result.data,
+                            });
+                          } catch (reason: unknown) {
+                            const msg = reason instanceof Error ? reason.message : String(reason);
+                            setFileSaveErrors((prev) => ({ ...prev, [file.file]: msg }));
+                          }
+                        })();
                         return;
                       }
-                    }
-                    if (saveFile !== undefined) {
-                      setFileSaveErrors((prev) =>
-                        prev[file.file] === undefined ? prev : { ...prev, [file.file]: undefined },
+                      void session.readAttachment(file.file).then(
+                        (result) => {
+                          const url = URL.createObjectURL(
+                            new Blob([result.data as BlobPart], { type: result.mimeType }),
+                          );
+                          const link = document.createElement("a");
+                          link.href = url;
+                          link.download = file.label;
+                          link.click();
+                          setTimeout(() => {
+                            URL.revokeObjectURL(url);
+                          }, 1000);
+                        },
+                        (reason: unknown) => {
+                          setError(String(reason));
+                        },
                       );
-                      void (async () => {
-                        try {
-                          const result = await session.readAttachment(file.file);
-                          await saveFile({
-                            filename: file.label,
-                            mimeType: result.mimeType,
-                            bytes: result.data,
-                          });
-                        } catch (reason: unknown) {
-                          const msg = reason instanceof Error ? reason.message : String(reason);
-                          setFileSaveErrors((prev) => ({ ...prev, [file.file]: msg }));
-                        }
-                      })();
-                      return;
+                    }}
+                  >
+                    <span className="ficon" aria-hidden="true">
+                      {fileIconText(file.label)}
+                    </span>
+                    <span className="fname">{file.label}</span>
+                    <span className="fsize">{formatBytes(file.bytes)}</span>
+                  </button>
+                ))}
+                {entry.pageComments !== undefined && (
+                  <div className="u-page-comments">
+                    <span className="page-comment-chip">
+                      <Icon name="chat_1" size={ICON_SM} />
+                      <span className="page-comment-chip-text">
+                        {pageCommentsLabel(entry.pageComments)}
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {entry.openArtifactWake !== undefined && (
+                  <div className="u-page-comments">
+                    <span className="page-comment-chip">
+                      <Icon name="chat_1" size={ICON_SM} />
+                      <span className="page-comment-chip-text">
+                        {(() => {
+                          const wake = entry.openArtifactWake;
+                          const where = wake.threads?.find((t) => t.where)?.where;
+                          const base = wake.title || wake.artifactId;
+                          return where ? `${base} › ${where}` : base;
+                        })()}
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {entry.quotes !== undefined && entry.quotes.length > 0 && (
+                  <div className="u-quotes">
+                    {entry.quotes.map((quote, index) => {
+                      const jumpable =
+                        quote.seq !== undefined &&
+                        availableSeqs !== undefined &&
+                        availableSeqs.has(quote.seq) &&
+                        onJumpQuote !== undefined;
+                      return (
+                        <button
+                          key={`${quote.seq ?? ""}:${index}:${quote.text}`}
+                          type="button"
+                          className="u-quote"
+                          data-jumpable={jumpable ? "true" : undefined}
+                          title={quote.text}
+                          onClick={() => {
+                            if (jumpable) onJumpQuote(quote);
+                          }}
+                        >
+                          <span className="u-quote-text">{quote.text}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {(body !== "" || entry.delegate !== undefined || snapshot !== undefined) && (
+                  <div
+                    className="u-text"
+                    data-quote-source-seq={
+                      quotable ? (entry.seq > 0 ? String(entry.seq) : "") : undefined
                     }
-                    void session.readAttachment(file.file).then(
-                      (result) => {
-                        const url = URL.createObjectURL(
-                          new Blob([result.data as BlobPart], { type: result.mimeType }),
-                        );
-                        const link = document.createElement("a");
-                        link.href = url;
-                        link.download = file.label;
-                        link.click();
-                        setTimeout(() => {
-                          URL.revokeObjectURL(url);
-                        }, 1000);
-                      },
-                      (reason: unknown) => {
-                        setError(String(reason));
-                      },
-                    );
-                  }}
-                >
-                  <span className="ficon" aria-hidden="true">
-                    {fileIconText(file.label)}
-                  </span>
-                  <span className="fname">{file.label}</span>
-                  <span className="fsize">{formatBytes(file.bytes)}</span>
-                </button>
-              ))}
-              {entry.pageComments !== undefined && (
-                <div className="u-page-comments">
-                  <span className="page-comment-chip">
-                    <Icon name="chat_1" size={ICON_SM} />
-                    <span className="page-comment-chip-text">
-                      {pageCommentsLabel(entry.pageComments)}
-                    </span>
-                  </span>
-                </div>
-              )}
-              {entry.openArtifactWake !== undefined && (
-                <div className="u-page-comments">
-                  <span className="page-comment-chip">
-                    <Icon name="chat_1" size={ICON_SM} />
-                    <span className="page-comment-chip-text">
-                      {(() => {
-                        const wake = entry.openArtifactWake;
-                        const where = wake.threads?.find((t) => t.where)?.where;
-                        const base = wake.title || wake.artifactId;
-                        return where ? `${base} › ${where}` : base;
-                      })()}
-                    </span>
-                  </span>
-                </div>
-              )}
-              {entry.quotes !== undefined && entry.quotes.length > 0 && (
-                <div className="u-quotes">
-                  {entry.quotes.map((quote, index) => {
-                    const jumpable =
-                      quote.seq !== undefined &&
-                      availableSeqs !== undefined &&
-                      availableSeqs.has(quote.seq) &&
-                      onJumpQuote !== undefined;
-                    return (
-                      <button
-                        key={`${quote.seq ?? ""}:${index}:${quote.text}`}
-                        type="button"
-                        className="u-quote"
-                        data-jumpable={jumpable ? "true" : undefined}
-                        title={quote.text}
-                        onClick={() => {
-                          if (jumpable) onJumpQuote(quote);
-                        }}
-                      >
-                        <span className="u-quote-text">{quote.text}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {(body !== "" || entry.delegate !== undefined || snapshot !== undefined) && (
-                <div
-                  className="u-text"
-                  data-quote-source-seq={
-                    quotable ? (entry.seq > 0 ? String(entry.seq) : "") : undefined
-                  }
-                >
-                  {segments}
-                </div>
-              )}
-              {snapshot && modeOpen && <pre className="mode-body">{snapshot.body}</pre>}
+                  >
+                    {segments}
+                  </div>
+                )}
+                {snapshot && modeOpen && <pre className="mode-body">{snapshot.body}</pre>}
+              </div>
             </div>
             <div className="u-actions">
               <button

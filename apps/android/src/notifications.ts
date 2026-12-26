@@ -1,10 +1,12 @@
 import type { RuntimeEvent } from "@nocturne/core/protocol";
 import {
+  ChatDeliveryGate,
   decideNotification,
   recordNotification,
   type NotificationHistory,
   decideSubagentPermissionNotification,
   type NotifyAssistant,
+  type NotifyDecision,
   NOTIFY_DEFAULTS,
   DONE_THRESHOLD_CHOICES,
   type NotifyPrefs,
@@ -49,6 +51,8 @@ export function saveNotifyPrefs(prefs: NotifyPrefs): void {
 export class LocalNotifications {
   private readonly histories = new Map<string, NotificationHistory>();
   private readonly seenRequests = new Set<string>();
+  private readonly chatGate = new ChatDeliveryGate();
+  private readonly watchingState = new Map<string, boolean>();
   prefs = readNotifyPrefs();
   constructor(private readonly host: AppHost) {}
 
@@ -61,6 +65,9 @@ export class LocalNotifications {
     watching: boolean,
     turnStartedAt?: number,
   ): void {
+    const key = `${hostId}\0${sessionId}`;
+    this.watchingState.set(key, watching);
+    if (live && session.assistant !== undefined) this.chatGate.onEvent(key, event);
     const seen = this.histories.get(hostId) ?? new Map<string, Set<string>>();
     this.histories.set(hostId, seen);
     if (live && event.type === "turn.started") seen.delete(sessionId);
@@ -74,20 +81,47 @@ export class LocalNotifications {
       prefs: this.prefs,
       turnStartedAt,
     };
-    const decision =
-      decideNotification(input) ??
-      (session.assistant &&
-        decideSubagentPermissionNotification({ ...input, seenRequestIds: this.seenRequests }));
+    const subagentDecision =
+      session.assistant !== undefined
+        ? decideSubagentPermissionNotification({ ...input, seenRequestIds: this.seenRequests })
+        : null;
+    const decision = subagentDecision ?? decideNotification(input);
     if (!decision || decision.remoteOnly) return;
-    recordNotification(seen, sessionId, decision.kind);
-    // 失败（未授权、渠道被关）静默，不把权限弹窗放在事件路径上。
-    const { kind, title, body } = decision;
-    void this.host
-      .showNotification({ hostId, sessionId, kind, title, body })
-      .catch(() => undefined);
+    const emit = (resolved: NotifyDecision) => {
+      recordNotification(seen, sessionId, resolved.kind);
+      // 失败（未授权、渠道被关）静默，不把权限弹窗放在事件路径上。
+      const { kind, title, body } = resolved;
+      void this.host
+        .showNotification({ hostId, sessionId, kind, title, body })
+        .catch(() => undefined);
+    };
+    if (session.assistant !== undefined) {
+      const parentCallId =
+        subagentDecision !== null && event.type === "subagent.permissions"
+          ? event.payload.pending.find((p) => p.requestId === subagentDecision.requestId)
+              ?.parentCallId
+          : undefined;
+      this.chatGate.handle({
+        sessionId: key,
+        event,
+        view: session.assistant.view?.(),
+        decision,
+        requestId: subagentDecision?.requestId,
+        parentCallId,
+        sentByThisDevice: session.assistant.sentByThisDevice,
+        sentByOtherDevice: session.assistant.sentByOtherDevice,
+        isWatching: () => this.watchingState.get(key) === true,
+        fire: emit,
+      });
+      return;
+    }
+    emit(decision);
   }
 
   dismiss(hostId: string, sessionId: string): void {
+    const key = `${hostId}\0${sessionId}`;
+    this.watchingState.set(key, true);
+    this.chatGate.clearSession(key);
     void this.host.dismissNotification(hostId, sessionId).catch(() => undefined);
   }
 }

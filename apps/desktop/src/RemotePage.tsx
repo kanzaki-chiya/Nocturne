@@ -9,10 +9,10 @@ import type {
   RemoteStatus,
   RpcClient,
 } from "@nocturne/rpc/client";
-import qrcode from "qrcode-generator";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { MoreMenu } from "./MoreMenu";
 import { ConfirmDialog, Scrim } from "./ProvidersPage";
+import { qrModules } from "./qr";
 import { REMOTE_CONNECTION_TEXT, useRemoteStatus } from "./remote";
 import {
   Badge,
@@ -29,22 +29,7 @@ import "./pages.css";
 import "./mcp.css";
 import "./remote.css";
 
-export function qrModules(url: string): { size: number; path: string; count: number } {
-  const code = qrcode(0, "M");
-  code.addData(url, "Byte");
-  code.make();
-  const size = code.getModuleCount();
-  let path = "",
-    count = 0;
-  for (let row = 0; row < size; row++)
-    for (let col = 0; col < size; col++) {
-      if (code.isDark(row, col)) {
-        path += `M${col + 4},${row + 4}h1v1h-1z`;
-        count++;
-      }
-    }
-  return { size: size + 8, path, count };
-}
+export { qrModules };
 export function PairingQr({ url }: { url: string }) {
   const qr = qrModules(url);
   return (

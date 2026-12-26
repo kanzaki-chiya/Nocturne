@@ -42,6 +42,8 @@ import openaiSvg from "./brand-icons/openai.svg?raw";
 import opencodeSvg from "./brand-icons/opencode.svg?raw";
 import openrouterSvg from "./brand-icons/openrouter.svg?raw";
 import piSvg from "./brand-icons/pi.svg?raw";
+import qqColorSvg from "./brand-icons/qq-color.svg?raw";
+import qqSvg from "./brand-icons/qq.svg?raw";
 import qwenColorSvg from "./brand-icons/qwen-color.svg?raw";
 import siliconcloudSvg from "./brand-icons/siliconcloud.svg?raw";
 import stepfunColorSvg from "./brand-icons/stepfun-color.svg?raw";
@@ -49,6 +51,8 @@ import tencentcloudSvg from "./brand-icons/tencentcloud.svg?raw";
 import togetherSvg from "./brand-icons/together.svg?raw";
 import vercelSvg from "./brand-icons/vercel.svg?raw";
 import volcengineSvg from "./brand-icons/volcengine.svg?raw";
+import wechatColorSvg from "./brand-icons/wechat-color.svg?raw";
+import wechatSvg from "./brand-icons/wechat.svg?raw";
 import wenxinColorSvg from "./brand-icons/wenxin-color.svg?raw";
 import xiaomimimoSvg from "./brand-icons/xiaomimimo.svg?raw";
 import zaiSvg from "./brand-icons/zai.svg?raw";
@@ -97,6 +101,8 @@ const BRAND_ICON_SVGS = {
   opencode: opencodeSvg,
   openrouter: openrouterSvg,
   pi: piSvg,
+  qq: qqSvg,
+  "qq-color": qqColorSvg,
   "qwen-color": qwenColorSvg,
   siliconcloud: siliconcloudSvg,
   "stepfun-color": stepfunColorSvg,
@@ -104,6 +110,8 @@ const BRAND_ICON_SVGS = {
   together: togetherSvg,
   vercel: vercelSvg,
   volcengine: volcengineSvg,
+  wechat: wechatSvg,
+  "wechat-color": wechatColorSvg,
   "wenxin-color": wenxinColorSvg,
   xiaomimimo: xiaomimimoSvg,
   zai: zaiSvg,
@@ -243,6 +251,23 @@ const EXTERNAL_AGENT_ICON_MAP: Readonly<Record<string, BrandIconName>> = {
   omp: "omp",
   antigravity: "antigravity",
 };
+
+const CHAT_PLATFORM_ICON_MAP: Readonly<
+  Record<string, { color: BrandIconName; mono: BrandIconName }>
+> = {
+  weixin: { color: "wechat-color", mono: "wechat" },
+  qq: { color: "qq-color", mono: "qq" },
+};
+
+/** 按聊天平台名解析品牌图标；认不出的平台返回 undefined。 */
+export function chatPlatformIcon(
+  platform: string,
+  monochrome = false,
+): BrandIconResult | undefined {
+  const entry = CHAT_PLATFORM_ICON_MAP[platform.trim().toLowerCase()];
+  if (entry === undefined) return undefined;
+  return brandResult(monochrome ? entry.mono : entry.color);
+}
 
 /** 按受管配方名解析品牌图标；无匹配返回 undefined（调用方回退通用图标）。 */
 export function externalAgentIcon(recipe: string): BrandIconResult | undefined {

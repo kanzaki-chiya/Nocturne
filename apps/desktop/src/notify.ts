@@ -17,6 +17,7 @@
  * 按 `ensemble.member_updated` 的实时差量单独判定（ADR-0089 §8）。
  */
 import type {
+  AssistantChatDelivery,
   SessionView,
   PermissionSubject,
   QuestionItem,
@@ -96,7 +97,7 @@ export interface NotifySession {
  * `turnOrigins[turnId]`，为 schedule 的轮次完成不提醒（出错照常提醒）。
  */
 export interface NotifyAssistant {
-  view?: () => Pick<SessionView, "entries" | "assistantRecords"> | undefined;
+  view?: () => Pick<SessionView, "entries" | "assistantRecords" | "chatDeliveries"> | undefined;
   target?: (id: string) => { watching: boolean; pending: boolean | undefined };
   name: string;
   turnOrigin?: "user" | "schedule" | undefined;
@@ -607,4 +608,298 @@ export const DONE_THRESHOLD_CHOICES: readonly { seconds: number; label: string }
 export function thresholdLabel(seconds: number): string {
   const hit = DONE_THRESHOLD_CHOICES.find((choice) => choice.seconds === seconds);
   return hit?.label ?? `${seconds} 秒`;
+}
+
+/**
+ * 聊天发起的轮次：等待 `assistant.chat_delivery` 到达的最长时间（毫秒）。
+ * 送达结果 `sent` 在此窗口内到达即静默；`failed`/`unknown`/`waiting` 到达立即照常提醒；
+ * 超时仍等不到结果时照常提醒（ADR-0147 第二期「简报和提醒」）。
+ */
+export const CHAT_DELIVERY_WAIT_MS = 5000;
+
+interface PendingChatNotice {
+  sessionId: string;
+  turnId: string;
+  requestId: string | undefined;
+  channels: readonly string[];
+  minSeq: number;
+  decision: NotifyDecision;
+  isWatching: () => boolean;
+  fire: (decision: NotifyDecision) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface DeliveryRecord {
+  status: AssistantChatDelivery["status"];
+  seq: number;
+}
+
+export interface ChatDeliveryGateInput {
+  sessionId: string;
+  event: RuntimeEvent;
+  view: Pick<SessionView, "entries" | "chatDeliveries"> | undefined;
+  decision: NotifyDecision;
+  /** 权限确认请求 id（permission.requested / subagent.permissions） */
+  requestId?: string | undefined;
+  /** 子代理权限对应的父会话 task 工具调用 id */
+  parentCallId?: string | undefined;
+  sentByThisDevice?: boolean | undefined;
+  sentByOtherDevice?: boolean | undefined;
+  isWatching: () => boolean;
+  fire: (decision: NotifyDecision) => void;
+}
+
+function deliveryKey(sessionId: string, turnId: string, requestId: string | undefined): string {
+  return `${sessionId}\0${turnId}\0${requestId ?? ""}`;
+}
+
+function evaluateDeliveries(
+  channels: readonly string[],
+  statuses: ReadonlyMap<string, AssistantChatDelivery["status"]>,
+): "suppress" | "send" | "wait" {
+  let allSent = true;
+  for (const conn of channels) {
+    const status = statuses.get(conn);
+    if (status === "failed" || status === "unknown" || status === "waiting") return "send";
+    if (status !== "sent") allSent = false;
+  }
+  return allSent ? "suppress" : "wait";
+}
+
+function chatTargetForEvent(
+  event: RuntimeEvent,
+  view: Pick<SessionView, "entries">,
+  requestId: string | undefined,
+  parentCallId: string | undefined,
+):
+  | { turnId: string; requestId: string | undefined; channels: string[]; minSeq: number }
+  | undefined {
+  if (event.type === "permission.requested") {
+    const turnId = event.turnId;
+    if (!turnId) return undefined;
+    const channels = [
+      ...new Set(
+        view.entries
+          .filter(
+            (entry) =>
+              entry.kind === "user" &&
+              entry.turnId === turnId &&
+              entry.seq < event.seq &&
+              entry.channel !== undefined,
+          )
+          .map((entry) => (entry.kind === "user" ? entry.channel?.connection : undefined))
+          .filter((c): c is string => c !== undefined),
+      ),
+    ];
+    if (channels.length === 0) return undefined;
+    return { turnId, requestId: requestId ?? event.payload.requestId, channels, minSeq: 0 };
+  }
+  if (event.type === "subagent.permissions") {
+    if (!requestId || !parentCallId) return undefined;
+    const launch = view.entries.findLast(
+      (entry) => entry.kind === "tool" && entry.callId === parentCallId,
+    );
+    const turnId = launch?.kind === "tool" ? launch.turnId : undefined;
+    if (!launch || !turnId) return undefined;
+    const channels = [
+      ...new Set(
+        view.entries
+          .filter(
+            (entry) =>
+              entry.kind === "user" &&
+              entry.turnId === turnId &&
+              entry.seq < launch.seq &&
+              entry.channel !== undefined,
+          )
+          .map((entry) => (entry.kind === "user" ? entry.channel?.connection : undefined))
+          .filter((c): c is string => c !== undefined),
+      ),
+    ];
+    if (channels.length === 0) return undefined;
+    return { turnId, requestId, channels, minSeq: 0 };
+  }
+  if (event.type === "turn.completed") {
+    const turnId = event.turnId;
+    if (!turnId) return undefined;
+    const inside = view.entries.filter((entry) => "turnId" in entry && entry.turnId === turnId);
+    const lastAssistant = inside.findLast(
+      (entry) => entry.kind === "assistant" && entry.text.trim() !== "",
+    );
+    const hasSteer = inside.some((entry) => entry.kind === "user" && entry.steer === true);
+    const minSeq = hasSteer && lastAssistant !== undefined ? lastAssistant.seq : 0;
+    const userLimit =
+      lastAssistant !== undefined && event.payload.reason !== "error"
+        ? lastAssistant.seq
+        : Number.POSITIVE_INFINITY;
+    const channels = [
+      ...new Set(
+        inside
+          .filter(
+            (entry) =>
+              entry.kind === "user" && entry.seq < userLimit && entry.channel !== undefined,
+          )
+          .map((entry) => (entry.kind === "user" ? entry.channel?.connection : undefined))
+          .filter((c): c is string => c !== undefined),
+      ),
+    ];
+    if (channels.length === 0) return undefined;
+    return { turnId, requestId: undefined, channels, minSeq };
+  }
+  return undefined;
+}
+
+/**
+ * 聊天软件与系统通知去重协调器（桌面、手机推送与安卓共用）。
+ * 处理 `turn.completed` / `permission.requested` / `subagent.permissions` 与 `assistant.chat_delivery`
+ * 到达的任意先后顺序：已 `sent` 则静默；`failed`/`unknown`/`waiting` 立即发；等不到结果超时照常发。
+ */
+export class ChatDeliveryGate {
+  private readonly recent = new Map<string, Map<string, DeliveryRecord>>();
+  private readonly pending = new Map<string, PendingChatNotice>();
+
+  constructor(private readonly waitMs = CHAT_DELIVERY_WAIT_MS) {}
+
+  onEvent(sessionId: string, event: RuntimeEvent): void {
+    if (event.type === "assistant.chat_delivery") {
+      const { turnId, requestId, connection, status } = event.payload;
+      const key = deliveryKey(sessionId, turnId, requestId);
+      let map = this.recent.get(key);
+      if (map === undefined) {
+        map = new Map();
+        this.recent.set(key, map);
+      }
+      map.set(connection, { status, seq: event.seq });
+      const waiting = this.pending.get(key);
+      if (waiting !== undefined) this.resolvePending(key, waiting);
+      return;
+    }
+    if (event.type === "permission.resolved") {
+      const targetId = event.payload.requestId;
+      for (const [key, item] of this.pending) {
+        if (item.sessionId === sessionId && item.requestId === targetId) {
+          clearTimeout(item.timer);
+          this.pending.delete(key);
+        }
+      }
+      return;
+    }
+    if (event.type === "subagent.permissions") {
+      const active = new Set(event.payload.pending.map((p) => p.requestId));
+      for (const [key, item] of this.pending) {
+        if (
+          item.sessionId === sessionId &&
+          item.requestId !== undefined &&
+          !active.has(item.requestId)
+        ) {
+          clearTimeout(item.timer);
+          this.pending.delete(key);
+        }
+      }
+    }
+  }
+
+  handle(args: ChatDeliveryGateInput): void {
+    if (
+      args.sentByThisDevice === true ||
+      args.sentByOtherDevice === true ||
+      args.decision.remoteOnly === true ||
+      args.view === undefined
+    ) {
+      args.fire(args.decision);
+      return;
+    }
+    const target = chatTargetForEvent(args.event, args.view, args.requestId, args.parentCallId);
+    if (target === undefined) {
+      args.fire(args.decision);
+      return;
+    }
+    const key = deliveryKey(args.sessionId, target.turnId, target.requestId);
+    const statuses = this.knownStatuses(
+      key,
+      args.view,
+      target.turnId,
+      target.requestId,
+      target.minSeq,
+    );
+    const verdict = evaluateDeliveries(target.channels, statuses);
+    if (verdict === "suppress") return;
+    if (verdict === "send") {
+      args.fire(args.decision);
+      return;
+    }
+    const prev = this.pending.get(key);
+    if (prev !== undefined) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+      const current = this.pending.get(key);
+      if (current === undefined) return;
+      this.pending.delete(key);
+      if (!current.isWatching()) current.fire(current.decision);
+    }, this.waitMs);
+    this.pending.set(key, {
+      sessionId: args.sessionId,
+      turnId: target.turnId,
+      requestId: target.requestId,
+      channels: target.channels,
+      minSeq: target.minSeq,
+      decision: args.decision,
+      isWatching: args.isWatching,
+      fire: args.fire,
+      timer,
+    });
+  }
+
+  clearSession(sessionId: string): void {
+    for (const [key, item] of this.pending) {
+      if (item.sessionId === sessionId) {
+        clearTimeout(item.timer);
+        this.pending.delete(key);
+      }
+    }
+    for (const key of this.recent.keys()) {
+      if (key.startsWith(`${sessionId}\0`)) this.recent.delete(key);
+    }
+  }
+
+  clear(): void {
+    for (const item of this.pending.values()) clearTimeout(item.timer);
+    this.pending.clear();
+    this.recent.clear();
+  }
+
+  private knownStatuses(
+    key: string,
+    view: Pick<SessionView, "chatDeliveries"> | undefined,
+    turnId: string,
+    requestId: string | undefined,
+    minSeq: number,
+  ): Map<string, AssistantChatDelivery["status"]> {
+    const out = new Map<string, AssistantChatDelivery["status"]>();
+    if (minSeq === 0) {
+      for (const item of view?.chatDeliveries?.[turnId] ?? []) {
+        if (item.requestId === requestId) out.set(item.connection, item.status);
+      }
+    }
+    const recorded = this.recent.get(key);
+    if (recorded !== undefined) {
+      for (const [conn, rec] of recorded) {
+        if (rec.seq > minSeq) out.set(conn, rec.status);
+      }
+    }
+    return out;
+  }
+
+  private resolvePending(key: string, item: PendingChatNotice): void {
+    const recorded = this.recent.get(key);
+    const statuses = new Map<string, AssistantChatDelivery["status"]>();
+    if (recorded !== undefined) {
+      for (const [conn, rec] of recorded) {
+        if (rec.seq > item.minSeq) statuses.set(conn, rec.status);
+      }
+    }
+    const verdict = evaluateDeliveries(item.channels, statuses);
+    if (verdict === "wait") return;
+    clearTimeout(item.timer);
+    this.pending.delete(key);
+    if (verdict === "send" && !item.isWatching()) item.fire(item.decision);
+  }
 }

@@ -554,6 +554,96 @@
   color: var(--a-error);
   overflow-wrap: anywhere;
 }
+.assistant-chat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-width: 0;
+}
+.sopen-row.assistant-chat-row-bad .sopen-btn .val {
+  color: var(--a-error);
+}
+.assistant-chat-sub {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  flex: 1 0 auto;
+}
+.assistant-chat-top {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2-5);
+  margin-top: var(--space-4);
+  padding: var(--space-12) var(--space-4) var(--space-6);
+}
+.assistant-chat-top .brand-icon.assistant-chat-brand {
+  width: 44px;
+  height: 44px;
+}
+.assistant-chat-body {
+  padding-top: 0;
+}
+.assistant-chat-disconnect {
+  color: var(--a-error);
+}
+.assistant-chat-stage {
+  display: grid;
+  justify-items: center;
+  padding: 0 var(--space-4) var(--space-6);
+}
+.assistant-chat-qr {
+  display: block;
+  width: 224px;
+  height: 224px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--a-border);
+  background: var(--a-qr-bg);
+}
+.assistant-chat-pin {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  font-size: var(--fs-2);
+  color: var(--a-secondary);
+}
+.assistant-chat-pin-input {
+  width: 168px;
+  height: 48px;
+  border-radius: var(--radius-composer);
+  background: var(--a-panel);
+  text-align: center;
+  font-size: var(--fs-5);
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-chat-pin-input:not(.err) {
+  border-color: var(--a-ctl-border);
+}
+.input.assistant-chat-pin-input.err,
+.input.assistant-chat-pin-input.err:focus {
+  border-color: var(--a-error);
+  box-shadow: 0 0 0 3px var(--a-error-border);
+}
+.assistant-chat-failed {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-3);
+  width: 224px;
+  min-height: 224px;
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--a-border);
+  background: var(--a-panel);
+  text-align: center;
+}
+.assistant-chat-reason {
+  margin: 0;
+  color: var(--a-secondary);
+  font-size: var(--fs-2);
+  overflow-wrap: anywhere;
+}
 .assistant-name-field input {
   text-align: center;
   font-weight: var(--fw-medium);
